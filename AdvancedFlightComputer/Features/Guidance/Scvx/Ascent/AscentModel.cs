@@ -258,6 +258,20 @@ public sealed class AscentSettings
     /// </summary>
     public double AlphaRounding = 0.05;
 
+    /// <summary>
+    /// Fastest the plan's thrust direction may turn, deg/s, or 0 for no limit: |d_k+1 - d_k| &lt;= rate * dt between neighbouring nodes, d the thrust's unit direction (AscentSubproblem). The plan is flown by an attitude controller that turns at a finite rate, and the point-mass model otherwise assumes it turns instantly.
+    ///
+    /// WITHOUT IT A HIGH-TWR STACK SNAPS OVER AT LIFT-OFF (#171). Only the first node is pinned straight up; the smoothing term alone prices a turn by its square per interval, and at lift-off the intervals are a second long. boosters_controlled's plan turned 5 deg in its first 1.2 s and 16 deg by 4.7 s, the lunar hopper's 35 deg in its first 5 s. At 3 deg/s boosters_controlled turns 14 deg by 4.7 s and delivers 25.39 t against 25.75 t unlimited; 2 deg/s costs it 1.18 t, 4 deg/s nothing. The hopper loses 30 kg of 14.49 t. A plan that never turns this fast, as 2stage_controlled's (0.8 deg/s at most), is unchanged. Below the ascent's 5 deg/s command slew (Ascent.MaxSlewDegS), so the flight computer can follow the plan's turn rather than lag it. A staging is left free: the plan's two nodes there are the same instant, but the vehicle coasts for seconds between them.
+    /// </summary>
+    public double AttitudeRateMaxDegS = 3.0;
+
+    /// <summary>
+    /// The rate limit is imposed only on the intervals where the reference already turns at this fraction of it or more, as q and q-alpha are only where the reference's q is over QActive. The merit counts the true violation on every interval, so a step that turns an unconstrained interval past the limit pays for it.
+    ///
+    /// AN ACTIVE SET SO THAT A PLAN THE LIMIT NEVER REACHES SOLVES EXACTLY AS IT DID WITHOUT ONE. Cones on every interval are slack there, but they move the interior-point path in the last digits, and the end of a solve is a near-tie in the ratio test: 2stage_controlled_1, which never turns faster than 1.6 deg/s, followed the unlimited solve to seven figures for 17 iterations and then stalled 13 kg short of converging where the unlimited one converged.
+    /// </summary>
+    public double AttitudeRateActive = 0.5;
+
     /// <summary>Fraction of the q and q-alpha limits the linearised constraints enforce.</summary>
     public double PathBackoff = 0.98;
 

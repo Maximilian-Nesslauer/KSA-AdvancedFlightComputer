@@ -146,6 +146,17 @@ public static class AscentScvx
     private const int NX = AscentCase.NX;
     private const int NU = AscentCase.NU;
 
+    /// <summary>Where the thrust-against-the-airflow charge starts to ramp in, as a fraction of QActive: see <see cref="ProgradeWeight"/>.</summary>
+    private const double ProgradeMargin = 0.5;
+
+    /// <summary>
+    /// The weight of the thrust-against-the-airflow charge at dynamic pressure q: 1 over QActive, as before, ramping linearly to 0 at ProgradeMargin QActive.
+    ///
+    /// A STEP CHARGE COULD NOT BE STEPPED ACROSS. The subproblem imposes the limit where the reference's q is over QActive, the merit where the candidate's is, so a node just under QActive thrusting against the airflow is free in the subproblem, and any step that lifts its q over QActive was charged the whole of -v_rel_hat . u at once, however small the trust region. prisma_sat's first stage ends at about 100 Pa pointed 2-3 deg against the airflow, and with the attitude rate limit at 2 or 4 deg/s its solve stalled rejecting that same step until it gave up. Ramped, the charge is continuous in q; the subproblem prices the row at the reference's weight on the ramp, so the two still agree at the reference. Only a node whose reference thrust is more than 60 deg off the airflow gets the row there, so an ascent that never thrusts that far off it solves exactly as before.
+    /// </summary>
+    private static double ProgradeWeight(AscentSettings st, double q)
+        => Math.Clamp((q / st.QActive - ProgradeMargin) / (1.0 - ProgradeMargin), 0.0, 1.0);
+
     /// <param name="start">A converged plan of the same stages to start from instead of a gravity-turn seed, or null. It is used only when its nodes fall into the same stages as this problem's, and its throttle is raised to this problem's floor where it is under it.</param>
     public static AscentSolution Solve(AscentProblem problem, Action<AscentIteration>? onIteration = null,
                                        Action<string>? onPhase = null, CancellationToken cancel = default, AscentSolution? start = null)
@@ -267,7 +278,27 @@ public static class AscentScvx
             for (int k = 0; k < c.N; k++)
                 if (lin.Q[k] > st.QActive) act.Add(k);
 
-            var sub = new AscentSubproblem(c, [.. act]);
+            var rateAct = new List<int>();
+            if (c.AttitudeRateC > 0.0)
+                foreach (int k in c.Coll)
+                    if (DirectionStep(ubar, k) >= st.AttitudeRateActive * c.AttitudeRateC * sigBar[c.NodeStage[k]] * c.Dtau[k])
+                        rateAct.Add(k);
+
+            // The airflow row where its merit weight ramps in, under QActive: see ProgradeWeight.
+            var proMargin = new List<int>();
+            var proWeight = new List<double>();
+            for (int k = 0; k < c.N; k++)
+            {
+                double wk = ProgradeWeight(st, lin.Q[k]);
+                if (lin.Q[k] <= st.QActive && wk > 0.0
+                    && AirAlong(c, xbar.AsSpan(k * NX, NX), ubar.AsSpan(k * NU, NU)) < 0.5 * AscentCase.Norm3(ubar.AsSpan(k * NU, NU)))
+                {
+                    proMargin.Add(k);
+                    proWeight.Add(wk);
+                }
+            }
+
+            var sub = new AscentSubproblem(c, [.. act], [.. rateAct], [.. proMargin], [.. proWeight]);
             AscentSubproblem.Solved sol;
             try
             {
@@ -307,7 +338,7 @@ public static class AscentScvx
             double jLin = (1.0 - sol.X[(c.N - 1) * NX + 6]) + Smoothing(c, sol.U)
                 + st.RhoVirtualControl * SumSquaresScaled(sol.Wv, c.DScale)
                 + st.RhoTerminal * SumSquares(sol.STerm)
-                + st.RhoPath * (sol.Sq.Sum() + sol.Sqa.Sum() + sol.Spro.Sum() + sol.Sg.Sum())
+                + st.RhoPath * (sol.Sq.Sum() + sol.Sqa.Sum() + sol.Spro.Sum() + sol.Sg.Sum() + (sol.Sw?.Sum() ?? 0.0) + WeightedSum(sol.SproMargin, proWeight))
                 + TurnCost(st, sol.Phi)
                 + st.RhoRecovery * sol.SRec;
             Merit cand = TrueCost(c, sol.X, sol.U, sol.Sigma, sol.Phi, sol.DR, refMerit.Need.Ok ? refMerit.Need.Impulse : null);
@@ -490,8 +521,8 @@ public static class AscentScvx
             double q = c.Dyn.QValue(x.AsSpan(k * NX, NX));
             double vqa = Math.Max(0.0, qa / c.QAlphaMax - 1.0);
             double vq = Math.Max(0.0, q / c.QMax - 1.0);
-            // Thrust against the airflow, where the subproblem forbids it (AscentSubproblem): the true -v_rel_hat . u.
-            double vpro = q > st.QActive ? Math.Max(0.0, -AirAlong(c, x.AsSpan(k * NX, NX), u.AsSpan(k * NU, NU))) : 0.0;
+            // Thrust against the airflow, where the subproblem forbids it (AscentSubproblem): the true -v_rel_hat . u, ramped in under QActive (ProgradeWeight).
+            double vpro = ProgradeWeight(st, q) * Math.Max(0.0, -AirAlong(c, x.AsSpan(k * NX, NX), u.AsSpan(k * NU, NU)));
             path += vqa + vq + vpro;
             pathWorst = Math.Max(pathWorst, Math.Max(Math.Max(vqa, vq), vpro));
         }
@@ -504,6 +535,15 @@ public static class AscentScvx
             path += vg;
             pathWorst = Math.Max(pathWorst, vg);
         }
+
+        // The thrust direction turning faster than the limit, where the plan has one (AscentSubproblem): the true |d_k+1 - d_k| over omega dt, in the same units as the rate rows' slack, which it equals at the reference.
+        if (c.AttitudeRateC > 0.0)
+            foreach (int k in c.Coll)
+            {
+                double vw = Math.Max(0.0, DirectionStep(u, k) - c.AttitudeRateC * sig[c.NodeStage[k]] * c.Dtau[k]);
+                path += vw;
+                pathWorst = Math.Max(pathWorst, vw);
+            }
 
         double j0 = (1.0 - x[(n - 1) * NX + 6]) + Smoothing(c, u)
             + st.RhoVirtualControl * defect + st.RhoTerminal * term + st.RhoPath * path + TurnCost(st, phi);
@@ -519,6 +559,32 @@ public static class AscentScvx
             j0 += st.RhoRecovery * shortC;
         }
         return new Merit(j0, worst, pathWorst, termWorst, shortC, need);
+    }
+
+    /// <summary>sum w_a s_a: slacks priced at their own weights in the subproblem.</summary>
+    private static double WeightedSum(double[]? s, List<double> w)
+    {
+        double sum = 0.0;
+        if (s != null)
+            for (int a = 0; a < s.Length; a++) sum += w[a] * s[a];
+        return sum;
+    }
+
+    /// <summary>|d_k+1 - d_k|, the chord between the thrust's unit directions at node k and the next; 0 where either has none.</summary>
+    private static double DirectionStep(double[] u, int k)
+    {
+        int a = k * NU, b = (k + 1) * NU;
+        double na = Math.Sqrt(u[a] * u[a] + u[a + 1] * u[a + 1] + u[a + 2] * u[a + 2]);
+        double nb = Math.Sqrt(u[b] * u[b] + u[b + 1] * u[b + 1] + u[b + 2] * u[b + 2]);
+        if (na < 1e-6 || nb < 1e-6)
+            return 0.0;
+        double sum = 0.0;
+        for (int i = 0; i < 3; i++)
+        {
+            double d = u[b + i] / nb - u[a + i] / na;
+            sum += d * d;
+        }
+        return Math.Sqrt(sum);
     }
 
     /// <summary>The throttle vector's component along the air-relative velocity: |u| cos(alpha).</summary>

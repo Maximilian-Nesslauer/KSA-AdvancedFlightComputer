@@ -260,6 +260,25 @@ internal sealed class AscentCase
 
         QMax = p.QMax;
         QAlphaMax = p.QAlphaMax;
+        AttitudeRateC = st.AttitudeRateMaxDegS > 0.0 ? st.AttitudeRateMaxDegS * Math.PI / 180.0 * tu : 0.0;
+    }
+
+    /// <summary>The thrust direction's rate limit, radians per canonical time unit, 0 for none (AscentSettings.AttitudeRateMaxDegS).</summary>
+    public readonly double AttitudeRateC;
+
+    /// <summary>
+    /// The thrust's unit direction at a node, linearised about the reference's: d(u) = u_bar_hat + P u / |u_bar|, P = I - u_bar_hat u_bar_hat^T the projection across it. Exact at the reference, so the rate rows are exact at a converged plan, and blind to the throttle, which only moves u along u_bar_hat: a throttle-down is not a turn. Writes u_bar_hat and the 3x3 matrix P / |u_bar|, row-major; false where the reference has no direction to linearise about.
+    /// </summary>
+    public static bool DirectionJacobian(ReadOnlySpan<double> ubar, Span<double> hat, Span<double> jac)
+    {
+        double un = Math.Sqrt(ubar[0] * ubar[0] + ubar[1] * ubar[1] + ubar[2] * ubar[2]);
+        if (un < 1e-6)
+            return false;
+        for (int i = 0; i < 3; i++) hat[i] = ubar[i] / un;
+        for (int i = 0; i < 3; i++)
+            for (int j = 0; j < 3; j++)
+                jac[i * 3 + j] = ((i == j ? 1.0 : 0.0) - hat[i] * hat[j]) / un;
+        return true;
     }
 
     /// <summary>The most throttle a stage's acceleration limit leaves it at a state, held at the subproblem's back-off, and 1 for a stage with no limit or no liquid thrust.</summary>

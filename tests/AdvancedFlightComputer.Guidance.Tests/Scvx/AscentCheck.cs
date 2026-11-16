@@ -213,6 +213,8 @@ internal static class AscentCheck
         if (p.PlaneTurnMin != p.PlaneTurnMax)
             Console.WriteLine($"plane turned {sol.PlaneTurn * 180.0 / Math.PI:F3} deg: a lift-off {(p.Omega != 0.0 ? -sol.PlaneTurn / p.Omega : double.NaN):F1} s later, or that much more LAN");
         Console.WriteLine($"{(sol.Usable ? "usable" : "not usable")}: {sol.Status}, gates {(sol.GatesMet ? "met" : "not met")}, last predicted gain {sol.RemainingGainKg:F2} kg");
+        if (sol.Nodes > 1)
+            PrintTurnRates(sol);
         // --throttle: the plan's throttle node by node, where it is below full - what UPFG would have to inherit after the hand-over.
         if (args.Contains("--throttle"))
             for (int n = 0; n < sol.Nodes; n++)
@@ -222,6 +224,39 @@ internal static class AscentCheck
                 Console.WriteLine($"  node {n,3} stage {sol.NodeStage[n] + 1} T+{sol.Time[n],6:F1} s {(rr - p.BodyRadius) / 1000.0,6:F1} km throttle {u * 100.0,5:F1} % accel {u * p.Stages[sol.NodeStage[n]].Thrust / sol.Mass[n] / 9.80665,5:F2} g");
             }
         return sol.Usable ? 0 : 1;
+    }
+
+    /// <summary>How fast the plan's thrust direction turns: the fastest interval, the largest jump at a staging (zero time between the nodes), and how far it has tilted from the lift-off thrust after the first seconds.</summary>
+    internal static void PrintTurnRates(AscentSolution sol)
+    {
+        double[] Dir(int k)
+        {
+            double x = sol.Throttle[3 * k], y = sol.Throttle[3 * k + 1], z = sol.Throttle[3 * k + 2];
+            double n = Math.Sqrt(x * x + y * y + z * z);
+            return n > 1e-9 ? [x / n, y / n, z / n] : [0.0, 0.0, 0.0];
+        }
+        double Angle(double[] a, double[] b) => Math.Acos(Math.Clamp(a[0] * b[0] + a[1] * b[1] + a[2] * b[2], -1.0, 1.0)) * 180.0 / Math.PI;
+
+        double worst = 0.0, worstT = 0.0, jump = 0.0, jumpT = 0.0;
+        for (int k = 0; k + 1 < sol.Nodes; k++)
+        {
+            double a = Angle(Dir(k), Dir(k + 1)), dt = sol.Time[k + 1] - sol.Time[k];
+            if (dt > 1e-6)
+            {
+                if (a / dt > worst) { worst = a / dt; worstT = sol.Time[k]; }
+            }
+            else if (a > jump) { jump = a; jumpT = sol.Time[k]; }
+        }
+        double[] d0 = Dir(0);
+        var tilts = new List<string>();
+        foreach (double t in new[] { 2.0, 5.0, 10.0, 20.0 })
+        {
+            int k = 0;
+            while (k + 1 < sol.Nodes && sol.Time[k + 1] <= t) k++;
+            tilts.Add($"T+{sol.Time[k]:F1} s {Angle(d0, Dir(k)):F1} deg");
+        }
+        Console.WriteLine($"turn: fastest {worst:F2} deg/s at T+{worstT:F1} s, largest staging jump {jump:F2} deg at T+{jumpT:F1} s; "
+            + $"node spacing at lift-off {sol.Time[1] - sol.Time[0]:F2} s; tilt from lift-off {string.Join(", ", tilts)}");
     }
 
     internal static int Run(bool verbose)

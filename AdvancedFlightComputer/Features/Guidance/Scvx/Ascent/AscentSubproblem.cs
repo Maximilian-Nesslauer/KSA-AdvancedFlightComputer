@@ -17,6 +17,7 @@ namespace AdvancedFlightComputer.Guidance.Scvx.Ascent;
 ///              r_bar_hat . r_k &gt;= R_floor,  m_k &gt;= m_floor              ground, structure
 ///              tangent q &lt;= backoff + s^q,  cone q-alpha &lt;= backoff + s^qa   where q_bar &gt; QActive
 ///              -v_rel_bar_hat . u_k &lt;= s^pro                          thrust never against the airflow, there too
+///              ||d_k+1 - d_k|| &lt;= omega sigma_i dtau_k + s^w_k         thrust direction rate, d_k linearised (AscentCase.DirectionJacobian)
 ///              linearised insertion = s,  linearised prograde &gt;= 0     orbit, the plane turned by phi
 ///              trust box on x, u, sigma, phi;  sigma_min &lt;= sigma &lt;= sigma_max,  phi_min &lt;= phi &lt;= phi_max
 ///
@@ -38,7 +39,12 @@ internal sealed class AscentSubproblem
     private readonly AscentCase _c;
 
     // Variable layout.
-    private readonly int _oU, _oW, _oSig, _oTerm, _oSq, _oSqa, _oSpro, _oSg, _oPhi, _oPhiAbs, _oDR, _oSRec, _nVar;
+    private readonly int _oU, _oW, _oSig, _oTerm, _oSq, _oSqa, _oSpro, _oSg, _oPhi, _oPhiAbs, _oDR, _oSRec, _oSw, _oSpm, _nVar;
+    /// <summary>The intervals the thrust direction's rate limit is imposed on (AscentSettings.AttitudeRateActive), a slack each.</summary>
+    private readonly int[] _rateAct;
+    /// <summary>Nodes under QActive that get the thrust-against-the-airflow row all the same, a slack each, priced at the merit's weight there (AscentScvx.ProgradeWeight).</summary>
+    private readonly int[] _proMargin;
+    private readonly double[] _proMarginWeight;
     /// <summary>A booster is brought home (AscentCase.RecStage): its reserve change and the recovery slack are variables.</summary>
     private readonly bool _recovery;
     /// <summary>The plane turn is a variable: its bounds are not equal.</summary>
@@ -46,10 +52,14 @@ internal sealed class AscentSubproblem
     private readonly int _nA;
     private readonly int[] _act;
 
-    public AscentSubproblem(AscentCase c, int[] activeNodes)
+    public AscentSubproblem(AscentCase c, int[] activeNodes, int[]? rateIntervals = null,
+                            int[]? progradeMargin = null, double[]? progradeMarginWeight = null)
     {
         _c = c;
         _act = activeNodes;
+        _rateAct = rateIntervals ?? [];
+        _proMargin = progradeMargin ?? [];
+        _proMarginWeight = progradeMarginWeight ?? [];
         // The script sizes its path buffers max(len(act), 1): keep that, an unconstrained buffer is simply priced to zero.
         _nA = Math.Max(activeNodes.Length, 1);
         _oU = c.N * NX;
@@ -67,6 +77,10 @@ internal sealed class AscentSubproblem
         _recovery = c.RecStage >= 0;
         _oSRec = _oDR + 1;
         _nVar = _recovery ? _oSRec + 1 : _oDR;
+        _oSw = _nVar;
+        _nVar += _rateAct.Length;
+        _oSpm = _nVar;
+        _nVar += _proMargin.Length;
     }
 
     public int VariableCount => _nVar;
@@ -84,6 +98,8 @@ internal sealed class AscentSubproblem
     private int IPhiAbs => _oPhiAbs;
     private int IDR => _oDR;
     private int ISRec => _oSRec;
+    private int ISw(int a) => _oSw + a;
+    private int ISpm(int a) => _oSpm + a;
 
     /// <summary>A growable block of rows: triplets and a right-hand side.</summary>
     private sealed class Rows
@@ -107,7 +123,8 @@ internal sealed class AscentSubproblem
 
     public sealed record Solved(bool Ok, string Status, double[] X, double[] U, double[] Wv,
                                 double[] Sigma, double[] STerm, double[] Sq, double[] Sqa, double[] Spro, double[] Sg,
-                                int SolverIterations, double SolveMs, double Phi = 0.0, double DR = 0.0, double SRec = 0.0);
+                                int SolverIterations, double SolveMs, double Phi = 0.0, double DR = 0.0, double SRec = 0.0,
+                                double[]? Sw = null, double[]? SproMargin = null);
 
     /// <param name="drBar">The reference's reserve change, canonical (AscentCase.R0C), when a booster is brought home.</param>
     /// <param name="need">The booster's need at the reference's separation, which the recovery row linearises; not Ok leaves the row out for this iteration, holding the reserve where it is.</param>
@@ -291,15 +308,12 @@ internal sealed class AscentSubproblem
             socDims.Add(4);
 
             // Thrust within 90 deg of the air-relative velocity, as a halfspace on the reference's airflow direction, slacked: -v_rel_hat . u <= s_pro. q-alpha is measured by sin(alpha), which is back to zero at 180 deg, so without this a stack whose thrust it cannot throttle meets the q limit by firing against the airflow to bleed off speed - a trajectory no speed-indexed profile can fly (#73). It never binds on a sane ascent.
-            double[] air = c.AirVelocity(xbar.AsSpan(k * NX, NX));
-            double an = AscentCase.Norm3(air);
-            if (an > 1e-12)
-            {
-                int pro = ineq.NewRow(0.0);
-                for (int j = 0; j < NU; j++)
-                    ineq.Add(pro, IU(k, j), -air[j] / an);
-                ineq.Add(pro, ISpro(a), -1.0);
-            }
+            ProgradeRow(ineq, xbar, k, ISpro(a));
+        }
+        for (int a = 0; a < _proMargin.Length; a++)
+        {
+            ProgradeRow(ineq, xbar, _proMargin[a], ISpm(a));
+            ineq.Add(ineq.NewRow(0.0), ISpm(a), -1.0);
         }
         for (int a = 0; a < _nA; a++)
         {
@@ -332,6 +346,36 @@ internal sealed class AscentSubproblem
             for (int j = 0; j < NU; j++)
                 soc.Add(soc.NewRow(0.0), IU(k, j), -1.0);
             socDims.Add(4);
+        }
+
+        // ---- thrust direction rate ||d_k+1 - d_k|| <= omega sigma_i dtau_k + s^w_k, a cone per interval the reference already turns near the limit on (AscentSettings.AttitudeRateActive), with d_k the thrust's unit direction linearised about the reference (AscentCase.DirectionJacobian). sigma sits in the head as the variable it is, so the limit is on seconds, not on tau. A staging link is left free: its two nodes are the same instant in the plan, but the vehicle coasts for seconds between them and can turn then, and holding the direction across it made prisma_sat's first stage end pointing off the airflow to meet its second. Slacked and priced as the other path limits are: the seed's kick is instant, and a hard row would leave its first subproblems infeasible. Node 0's reference is straight up, as the lift-off rows have it (LiftoffReference).
+        if (_rateAct.Length > 0)
+        {
+            Span<double> ha = stackalloc double[3], hb = stackalloc double[3];
+            Span<double> ja = stackalloc double[9], jb = stackalloc double[9];
+            double w = c.AttitudeRateC;
+            for (int a = 0; a < _rateAct.Length; a++)
+            {
+                int k = _rateAct[a];
+                ReadOnlySpan<double> ua = k == 0 ? u0Ref : ubar.AsSpan(k * NU, NU);
+                if (!AscentCase.DirectionJacobian(ua, ha, ja) || !AscentCase.DirectionJacobian(ubar.AsSpan((k + 1) * NU, NU), hb, jb))
+                    continue;
+                int top = soc.NewRow(0.0);
+                soc.Add(top, ISig(c.NodeStage[k]), -w * c.Dtau[k]);
+                soc.Add(top, ISw(a), -1.0);
+                for (int r = 0; r < 3; r++)
+                {
+                    int row = soc.NewRow(hb[r] - ha[r]);
+                    for (int j = 0; j < NU; j++)
+                    {
+                        soc.Add(row, IU(k + 1, j), -jb[r * 3 + j]);
+                        soc.Add(row, IU(k, j), ja[r * 3 + j]);
+                    }
+                }
+                socDims.Add(4);
+            }
+            for (int a = 0; a < _rateAct.Length; a++)
+                ineq.Add(ineq.NewRow(0.0), ISw(a), -1.0);
         }
 
         // ---- insertion, linearised about the last node, with slacks; and prograde.
@@ -480,6 +524,10 @@ internal sealed class AscentSubproblem
             cvec[IPhiAbs] = st.PlaneTurnPrice;
         if (_recovery)
             cvec[ISRec] = st.RhoRecovery;
+        for (int a = 0; a < _rateAct.Length; a++)
+            cvec[ISw(a)] = st.RhoPath;
+        for (int a = 0; a < _proMargin.Length; a++)
+            cvec[ISpm(a)] = st.RhoPath * _proMarginWeight[a];
 
         var p = new SparseCcs(_nVar, _nVar);
         double wdt = st.SmoothingWeight;
@@ -510,7 +558,7 @@ internal sealed class AscentSubproblem
         ineq.Rhs.CopyTo(h, 0);
         soc.Rhs.CopyTo(h, ineq.Count);
 
-        // The thrust cones were emitted after the q-alpha cones and the acceleration cones after them, so the dimension list is in row order already.
+        // The thrust cones were emitted after the q-alpha cones, the acceleration cones after them and the rate cones last, so the dimension list is in row order already.
         var problem = new ConicProblem
         {
             C = cvec,
@@ -533,7 +581,21 @@ internal sealed class AscentSubproblem
             x[..(n * NX)], x[_oU..(_oU + n * NU)], x[_oW..(_oW + c.Coll.Length * NX)],
             x[_oSig..(_oSig + c.S)], x[_oTerm..(_oTerm + 5)], x[_oSq..(_oSq + _nA)], x[_oSqa..(_oSqa + _nA)], x[_oSpro..(_oSpro + _nA)],
             x[_oSg..(_oSg + limited.Length)], res.Iterations, info.TotalMs, _turnFree ? x[_oPhi] : c.PlaneTurn0,
-            _recovery ? x[_oDR] : 0.0, _recovery ? x[_oSRec] : 0.0);
+            _recovery ? x[_oDR] : 0.0, _recovery ? x[_oSRec] : 0.0,
+            x[_oSw..(_oSw + _rateAct.Length)], x[_oSpm..(_oSpm + _proMargin.Length)]);
+    }
+
+    /// <summary>-v_rel_bar_hat . u_k &lt;= slack: the thrust within 90 deg of the reference's airflow at node k.</summary>
+    private void ProgradeRow(Rows ineq, double[] xbar, int k, int slack)
+    {
+        double[] air = _c.AirVelocity(xbar.AsSpan(k * NX, NX));
+        double an = AscentCase.Norm3(air);
+        if (!(an > 1e-12))
+            return;
+        int pro = ineq.NewRow(0.0);
+        for (int j = 0; j < NU; j++)
+            ineq.Add(pro, IU(k, j), -air[j] / an);
+        ineq.Add(pro, slack, -1.0);
     }
 
     /// <summary>
