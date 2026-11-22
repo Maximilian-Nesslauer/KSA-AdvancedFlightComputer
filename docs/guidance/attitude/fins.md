@@ -185,8 +185,8 @@ Without it, the RCS's flutter about a held attitude swung the flaps 10° every h
 
 Each step, in order:
 
-1. The programme above gives each fin its best deflection $\delta^*_i$, inside its rate reach.
-2. Each fin moves only part of the way there from its last command $\delta_{\text{prev},i}$ (its measured deflection on the first step), and stays inside its reach (below).
+1. The programme above gives each fin its best deflection $\delta^*_i$, over the fin's **whole range** rather than one step's reach: the lag sets how fast the fin gets there, and the rate clamp how fast it can.
+2. A lagged target $\bar\delta_i$, kept as its own state, moves part of the way towards $\delta^*_i$, and the fin is sent that target as far as its rate reaches this step (below).
 3. The torque the fins give is read off their curves at those deflections, $\boldsymbol\tau_{\text{fins}} = \sum_i \boldsymbol\tau_i(\delta_{\text{cmd},i})$ (`AeroTorqueAllocator.Evaluate`).
 4. The RCS is fired for the rest, $\boldsymbol\tau_{\text{rcs}} = \boldsymbol\tau - \boldsymbol\tau_{\text{gimbals}} - \boldsymbol\tau_{\text{fins}}$.
 
@@ -195,14 +195,21 @@ Step 2 in full:
 $$
 \begin{aligned}
 k &= \frac{\Delta t}{T + \Delta t} \
-\delta_{\text{cmd},i} &= \delta_{\text{prev},i} + k\,\big(\delta^*_i - \delta_{\text{prev},i}\big) \
-\delta_{\text{cmd},i} &\leftarrow \operatorname{clamp}\big(\delta_{\text{cmd},i},\ \delta_{\text{now},i} - r_i\,\Delta t,\ \delta_{\text{now},i} + r_i\,\Delta t\big)
+\bar\delta_{i,k} &= \bar\delta_{i,k-1} + k\,\big(\delta^*_i - \bar\delta_{i,k-1}\big) \
+\delta_{\text{cmd},i} &= \operatorname{clamp}\big(\bar\delta_{i,k},\ \delta_{\text{now},i} - r_i\,\Delta t,\ \delta_{\text{now},i} + r_i\,\Delta t\big)
 \end{aligned}
 $$
 
-At 60 frames a second, $\Delta t \approx 0.017$ s and $k \approx 0.032$: each step a fin closes about 3 % of the gap to its target.
+$\bar\delta$ starts at the fin's measured deflection, and again whenever the fins are sent home.
+The clamp does not feed back into $\bar\delta$, so a fin held back by its rate still chases a target that keeps its own 0.5 s pace.
 
-**It is a first-order lag.** Step 2 is the backward-Euler step of $T\,\dot\delta = \delta^* - \delta$:
+Why the answer must be over the whole range: the first version lagged the reach-limited answer, a target never more than one step's travel ahead.
+Each step it then closed only $k$ of one step's travel, so a fin moved at $k\,r$ at most, about 1°/s for 30°/s flaps at 60 frames a second (2026-11-21: flap rates in flight fell to a 99th percentile of 4°/s from 29°/s).
+Now a 30° move runs at the fin's full 30°/s at first, as the lag alone would ask for 60°/s, and slows as it arrives: 15° in 0.5 s, 26° in 1 s.
+
+At 60 frames a second, $\Delta t \approx 0.017$ s and $k \approx 0.032$: each step the lagged target closes about 3 % of its gap to the programme's answer.
+
+**It is a first-order lag.** The lag in step 2 is the backward-Euler step of $T\,\dot{\bar\delta} = \delta^* - \bar\delta$:
 
 $$
 \frac{\delta_k - \delta_{k-1}}{\Delta t} = \frac{\delta^*_k - \delta_k}{T}
@@ -210,12 +217,12 @@ $$
 \delta_k = \delta_{k-1} + \frac{\Delta t}{T + \Delta t}\,\big(\delta^*_k - \delta_{k-1}\big)
 $$
 
-**It prices the fins' rate, not their deflection.** Step 2 is also the deflection that minimises, fin by fin,
+**It prices the fins' rate, not their deflection.** The lag in step 2, before the clamp, is also the target that minimises, fin by fin,
 
 $$
-J(\delta) = (\delta - \delta^*)^2 + \frac{T}{\Delta t}\,(\delta - \delta_{\text{prev}})^2
-= (\delta - \delta^*)^2 + T\,\Delta t\,\dot\delta^{\,2},
-\qquad \dot\delta = \frac{\delta - \delta_{\text{prev}}}{\Delta t}
+J(\bar\delta) = (\bar\delta - \delta^*)^2 + \frac{T}{\Delta t}\,(\bar\delta - \bar\delta_{\text{prev}})^2
+= (\bar\delta - \delta^*)^2 + T\,\Delta t\,\dot{\bar\delta}^{\,2},
+\qquad \dot{\bar\delta} = \frac{\bar\delta - \bar\delta_{\text{prev}}}{\Delta t}
 $$
 
 since $J'(\delta) = 0$ gives exactly the update above.
