@@ -186,6 +186,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
 
         BEHAVIOUR - properties the guidance depends on
           --path          path constraints bind, and stay solvable when violated
+          --catch         the catch corridor (funnel, upright window, keep-out boxes, envelope, mass floor) on the 2026-11-28 Starship hand-overs
           --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
           --defect        defect gate vs range and node count
@@ -350,6 +351,11 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--catch"))
+{
+    return CatchCorridorCheck.Run(verbose);
 }
 
 if (args.Contains("--problem-hash"))

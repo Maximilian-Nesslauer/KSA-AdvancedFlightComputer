@@ -319,6 +319,19 @@ public sealed class Scvx6DofConfig
 
     public bool TerminalAccelEnabled => TerminalAccelMax > 0.0 && TerminalAccelNodes > 0;
 
+    /// <summary>
+    /// A catch's corridor (CatchCorridor.cs): which of the funnel, upright window, speed envelope, keep-out boxes and mass floor the subproblem carries, and how many boxes. The pattern only, fixed for the solver's life; the numbers come with each dispatch (Ksa6DofInputs.Catch, Scvx6DofSolver.CatchValues). Null for a landing that is not a catch, which then assembles exactly the problem it did before (Scvx --problem-hash).
+    /// </summary>
+    public CatchCorridorLayout? CatchLayout { get; init; }
+
+    /// <summary>Whether the subproblem carries a catch corridor.</summary>
+    public bool HasCatch => CatchLayout is { Any: true };
+
+    /// <summary>
+    /// With a catch's mass floor (CatchCorridorLayout.MassFloor), mass's virtual control is priced on this share of the craft's mass rather than on XScale (the whole mass), once a plan is refined (VirtualControlScale). On XScale the plan met a floor 2 t over what it had by booking 75 kg of phantom propellant an interval, under the defect gate's 0.1 % (--catch, 2026-11-28): virtual control was cheaper than the floor's slack. At 0.5 % (about 475 kg on a Starship) the same phantom costs eight times the slack.
+    /// </summary>
+    public const double CatchMassVirtualControlShare = 0.005;
+
     /// <summary>The first node with an acceleration row in a plan of <paramref name="nodes"/> nodes: 0 with the global limit, the start of the terminal window without it, and <paramref name="nodes"/> (no rows) with neither.</summary>
     public int AccelFirstNode(int nodes)
         => AccelLimitEnabled ? 0 : TerminalAccelEnabled ? Math.Max(0, nodes - TerminalAccelNodes) : nodes;
