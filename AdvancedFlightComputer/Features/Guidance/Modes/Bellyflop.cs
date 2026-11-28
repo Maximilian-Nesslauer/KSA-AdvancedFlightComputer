@@ -20,14 +20,14 @@ using KSA;
 /// </summary>
 public static partial class GuidanceWindow
 {
-    private static BellyflopConfig BellyflopConfigNow() => new()
+    private static BellyflopConfig BellyflopConfigNow() => BellyflopExperiment.Apply(new()
     {
         AngleMaxDeg = _s.OrbitalEntryBellyflopAngleMaxDeg,
         PitchUpMaxDeg = _s.OrbitalEntryBellyflopPitchUpDeg,
         BankMaxDeg = _s.OrbitalEntryBellyflopBankMaxDeg,
         AngleRateDegS = Math.Max(_s.OrbitalEntryRollRateDegS, 1.0),
         YawRateDegS = Math.Max(_s.OrbitalEntryRollRateDegS, 1.0),
-    };
+    });
 
     /// <summary>The landing-site frame at the site's ground, and the site's distance from the body's centre.</summary>
     private static KsaFrameBridge.SiteFrame BellyflopSiteFrame(IParentBody parent, out double siteRadius)
@@ -225,6 +225,8 @@ public static partial class GuidanceWindow
         {
             st.Phase = OrbitalEntryPhase.Bellyflop;
             st.Tracker.Reset();
+            if (BellyflopExperiment.Text.Length > 0)
+                GuidanceLog.Info(vehicle, "Bellyflop experiment: " + BellyflopExperiment.Text + ".");
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"BELLYFLOP TAKES OVER at Mach {mach:F2}, {st.AltitudeM / 1000:F1} km: {Math.Sqrt(x[0] * x[0] + x[1] * x[1]) / 1000:F1} km from the site, the plan landing {bf.Plan.MissM:F0} m from it after {bf.Plan.EndTime - now:F0} s; pitch {bf.PitchDeg:F0}, bank {bf.BankDeg:F0}, yaw {bf.YawDeg:F0} deg."));
         }
@@ -315,7 +317,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private const double BellyflopHandoverPlanAgeS = 2.5;
 
-    /// <summary>The flip's share of touchdown's burn-time seed, s: 90 deg at about 15 deg/s.</summary>
+    /// <summary>The flip's share of touchdown's burn-time seed, s: 90 deg at the gimbal's few deg/s^2 at the landing burn's throttle, rest to rest (a Starship's 8 deg/s^2 takes 6.7 s). Only a seed; the plan chooses its own.</summary>
     private const double BellyflopFlipSeedS = 6.0;
 
     /// <summary>
@@ -451,14 +453,17 @@ public static partial class GuidanceWindow
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
-        // DUE BEFORE TOUCHDOWN'S PLAN TURNS AWAY from the attitude bellyflop flies (SixDofTurnAwayDue: 1 s before it is 5 deg off), or at the latest THREE-DOF TAKEOVER BEFORE IGNITION before touchdown's ignition or THREE-DOF TAKEOVER BEFORE IMPACT before bellyflop's ground. With the craft's whole-sphere aero, touchdown's plans turn the craft for the flip early, on the air and the flaps; held to the ignition rule alone, its re-solves from the craft bellyflop held belly first drifted off and were refused from 750 m, and it never took the craft (harness, Starship, 2026-11-24). Before that, handed the craft at its first plan with no air moment in its model, it lost the belly-first attitude in the coast (harness, 2026-11-24).
+        // DUE BEFORE TOUCHDOWN'S PLAN TURNS AWAY from the attitude bellyflop flies (SixDofTurnAwayDue: 1 s before it is 15 deg off), or at the latest THREE-DOF TAKEOVER BEFORE IGNITION before touchdown's ignition or THREE-DOF TAKEOVER BEFORE IMPACT before bellyflop's ground. With the craft's whole-sphere aero, touchdown's plans turn the craft for the flip early, on the air and the flaps; held to the ignition rule alone, its re-solves from the craft bellyflop held belly first drifted off and were refused from 750 m, and it never took the craft (harness, Starship, 2026-11-24). Before that, handed the craft at its first plan with no air moment in its model, it lost the belly-first attitude in the coast (harness, 2026-11-24).
         if (bf.TouchdownHandoff == null && SixDofStandbyReady(now, BellyflopHandoverPlanAgeS) && _s.Guidance?.Published is { } td)
         {
             double ignition = td.HasCoast ? td.IgnitionTime : now;
             double turnAway = SixDofTurnAwayDue(x14, now);
             // NO FIXED GATE FOR A CATCH: its standby plans inside the corridor (tightened), so its ignition, and with it this rule, comes as early as the corridor needs; and it is due at once when the plans use up the corridor's margin while bellyflop flies on (CatchMarginTracker).
+            // The two leads can be overridden for an experiment (BellyflopExperiment, AFC_XBF_ variables); unset, they are the settings.
+            double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
+            double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
             bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
-            (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, _s.ThreeDofTakeoverBeforeIgnitionS, plan.EndTime, _s.ThreeDofTakeoverBeforeImpactS, turnAway,
+            (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway,
                 _s.Catch != null, marginLow);
             if (now >= due)
                 bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")

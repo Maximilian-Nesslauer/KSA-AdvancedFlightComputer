@@ -119,6 +119,8 @@ nav:
           - Runtime: guidance/runtime.md
           - UPFG and ascent hand-over: guidance/upfg.md
           - Boostback and reserve: guidance/boostback.md
+          - Orbital entry and bellyflop: guidance/orbital-entry.md
+          - Bellyflop design: guidance/bellyflop-design.md
           - G-FOLD: guidance/gfold.md
           - Impact steering: guidance/reference-material/impact-steering.md
       - Successive convexification:
@@ -126,6 +128,7 @@ nav:
           - Convex ascent: guidance/scvx/ascent.md
           - Entry (3-DOF): guidance/scvx/entry.md
           - Touchdown (6-DOF): guidance/scvx/touchdown.md
+          - Touchdown terminal phase (design): guidance/touchdown-terminal-design.md
           - Touchdown on the craft: guidance/scvx-bridge.md
           - Dev notes: guidance/scvx-bridge-devnotes.md
       - Attitude control:
@@ -138,6 +141,7 @@ nav:
           - Releasing: releasing.md
       - History:
           - Guidance changelog: guidance/CHANGELOG.md
+          - "Orbital entry branch (PR #304)": guidance/orbital-entry-branch.md
 
 validation:
   links:
