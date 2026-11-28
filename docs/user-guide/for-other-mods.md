@@ -117,3 +117,17 @@ A catch is declared in `AfcCatchPoints.toml` (see [Landing sites for mod authors
 - follows the catch point as it moves, such as on a carriage subpart.
 
 The published plan's origin is the catch point, so its samples read directly as heights above the catch.
+
+### The catch approach
+
+A catch may also declare how a craft comes in, in the same `[[catch]]` table, and the structure it must keep clear of, in `[[keepOut]]` tables (keys: [Landing sites for mod authors](landing-sites.md)). With them the touchdown plan keeps to a **corridor** as well:
+
+- a **funnel** about the catch's vertical, narrow where the hull meets the structure and flaring above it (`funnel*`), narrowed if need be so the catch point stays inside the catcher's **capture box** (`capture*`) while the hull is beside it;
+- an **upright window** (`uprightTiltDeg`) wherever the hull can reach a box;
+- the **keep-out boxes**, grown by the craft's own size (measured from its colliders) and a margin, but never into the funnel, so the gap the craft is caught in stays open;
+- an approach **speed envelope** (`approachDecelMs2`), the sink allowed at each height, which is what lights the burn early enough;
+- a propellant floor, so a corridor the craft cannot pay for shows as such rather than as a plan that flies dry.
+
+There is **no fixed hand-over gate** for a catch. Touchdown guidance's standby plans with the corridor (tightened a little), so its ignition comes as early as the corridor needs, and the hand-over comes the usual lead before that ignition; it also comes at once when the standby's plans use up half their margin while bellyflop flies on. Bellyflop aims a catch's fall `overflyM` past the catch point on its open side, so a fall with no ignition lands away from the structure and the flip and burn come back from the open side.
+
+A **WaveOff** for a catch with an open side climbs first when it is late (the burn lit, or the craft under `waveOffLateM` above the catch point): to rest `waveOffHoverUpM` above and `waveOffHoverOutM` out from the catch point, as high as the propellant allows after the divert. It then lands on the first of these clear of the structure: `waveOffM` out on the open side (and `waveOffAcrossM` across), measured from the catch point as it stands; `divertSite`; the nearest pad; the ground under the catch point.

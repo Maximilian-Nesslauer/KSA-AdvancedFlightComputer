@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+- **Catch approach: a corridor, no fixed gate, overfly, wave-off climb** (2026-11-28). Built and checked offline only; not flown, not run in the harness. On 2026-11-28 the catch's touchdown flipped and burned at 174 m, 224 m off, flew a diagonal into the tower's side, was waved off and crashed on an apron 17 m from the actual mount.
+  - **BELLYFLOP AIM SHORT defaults to 0 m** (was 200).
+  - **The catch corridor** (`CatchCorridor.cs`): a funnel narrow at the arms and flaring above, an upright window, keep-out boxes grown by the craft's measured hull and capped so they never close the gap, an approach speed envelope and a propellant floor, all from new optional `[[catch]]` keys and a new `[[keepOut]]` table. Each row is conservative and exact at its own reference, so it is priced like the exact rows in both merits. Without a catch the 6-DOF problem is bit-identical (`--problem-hash`). Offline (`--catch`, Starship-like model): from the 21:13 hand-over the plan lights 1.8 s earlier and 87 m higher, meets the corridor sampled every 0.25 s, for 310 kg more propellant.
+  - **No fixed hand-over gate for a catch**: the standby plans with the corridor tightened, the hand-over comes the usual lead before its ignition, and also once its plans use up the corridor's margin while bellyflop flies on (`CatchMarginTracker`). Landings keep today's rule.
+  - **Overfly**: bellyflop aims a catch's fall `overflyM` past the catch point on its open side and turns its nose toward the catch over its last seconds.
+  - **Wave-off**: a late one climbs to a hover off the structure first (climb cut and plan-end rules suspended), then lands on the apron declared from the catch point as it stands, or the divert site, the nearest pad, the ground under the catch.
+  - A catch keeps 25 nodes to the end under Clarabel, and 0.7 s spacing under SCS.
+
 - **Catch landings: aim a touchdown at a catch point, and two hooks for other mods** (2026-11-28). Built and checked offline only; not flown, not run in the harness.
   - **`AdvancedFlightComputer.Api.PlannedTrajectories.Get(Vehicle)`**: the plan AFC's landing guidance flies, as one read-only `ReadOnlyMemory<double>` per plan (a 32-value header, then 17 values per sample: time, position, surface velocity, acceleration, nose, body +Y, mass; east-north-up at the site, axes given in CCF, absolute sim times). Published for the touchdown plan (6-DOF) and G-FOLD; it lapses 0.5 s after AFC stops confirming it. Layout constants and packing in `Api.PlannedTrajectoryLayout`.
   - **`AdvancedFlightComputer.Api.ExternalContact.Report(Vehicle, int kind, double validForS)`**: another mod says a craft is **Held** (AFC treats it as touchdown: engine cut on the same step, steering let go, landing ended) or **WaveOff** (a landing aimed at a catch gives it up and diverts). Reports lapse unless renewed.

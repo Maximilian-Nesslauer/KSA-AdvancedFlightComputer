@@ -75,3 +75,51 @@ lineZ = 0.0
 An entry with a missing or invalid value is skipped with one line in the game log. A part template can have more than one entry, one per catch point. Tables of other names are left for other readers of the file.
 
 **SET on a CATCHES row** aims the craft's landing at the catch point, for a craft that has a fitting. The touchdown plan ends with the fitting 0.3 m above the point, lined up with the catch's line, and brakes near hover over its last seconds. A mod that catches the craft reports it to AFC with `ExternalContact`, and a wave-off diverts the craft to `divertSite` or the nearest pad: see [For other mods](for-other-mods.md).
+
+### The approach and the structure
+
+All of these are optional; a catch without them flies as before. Funnel heights are the craft's fitting's height above the catch point; the upright height is the craft's centre of mass above its plan's end.
+
+```toml
+[[catch]]
+# ... the keys above, then:
+openX = 0.0                  # the open side, part frame: from the structure toward where a craft comes in and leaves
+openY = 1.0                  #   (projected normal to up; needed by overflyM and waveOff*)
+openZ = 0.0
+overflyM = 150               # bellyflop aims a fall this far past the catch point on the open side
+waveOffM = 38                # a waved-off craft lands this far out on the open side...
+waveOffAcrossM = 0           # ...and this far across it (up x open), from the catch point as it stands
+waveOffLateM = 80            # a wave-off with the burn lit or the CoM under this (above the catch point) climbs first...
+waveOffHoverUpM = 40         # ...to rest this high above the catch point...
+waveOffHoverOutM = 30        # ...this far out on the open side
+funnelRadiusM = 0.5          # the funnel: the CoM's distance from the catch's vertical at the bottom, m
+funnelSlope = 0.02           #   its widening there
+funnelNeckM = 40             #   narrow up to here, then flaring
+funnelTopM = 300             #   to here, straight above at its slope there
+funnelRadiusTopM = 90        #   the radius at funnelTopM; the wall must flare
+captureAlongM = 3            # the catcher's tolerance on the catch point along the open side...
+captureAcrossM = 5           # ...and across it...
+captureBandBottomM = -2.5    # ...while any of the hull is in this band above the catch point (four keys or none)
+captureBandTopM = 2.5
+uprightTiltDeg = 3           # the tilt allowed wherever the hull can reach a keep-out box, deg
+uprightAboveM = 0            # that height; 0 to take it from the boxes
+uprightRampM = 30            # the limit opens to the craft's own over this far above it
+approachDecelMs2 = 5         # the sink allowed is sqrt(v^2 + 2 a h) over the plan's floor; 0 = off
+approachEndSpeedMs = 1       # v, the sink allowed at the floor
+
+[[keepOut]]
+part = "SomeMod_Tower"       # a part or subpart on ANY vehicle within 2 km of the catch point; the box moves with it
+catch = "Tower A"            # optional: only for the catch of this name
+name = "tower lattice"       # optional, for the log
+centerX = 60.0               # the box's centre, part frame, m
+centerY = 0.0
+centerZ = 0.0
+upX = 1.0                    # its up axis (default +X) and a second axis (default +Y, made normal to up)
+alongY = 1.0
+halfAlongM = 7.0             # half sizes, m
+halfAcrossM = 7.0
+halfUpM = 72.0
+marginM = 5.0                # clearance kept on top of the craft's own size (default 3)
+```
+
+A bad group of approach keys is left out with one line in the game log and the rest of the catch kept. Leave the gap the craft is caught in out of every box: AFC grows the boxes by the craft's size, but never into the funnel. SET refuses a catch point whose plan end would sit inside a grown box ("THE CATCH POINT IS TOO LOW FOR THIS CRAFT").
