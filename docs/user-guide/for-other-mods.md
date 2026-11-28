@@ -125,7 +125,7 @@ A catch may also declare how a craft comes in, in the same `[[catch]]` table, an
 - a **funnel** about the catch's vertical, narrow where the hull meets the structure and flaring above it (`funnel*`), narrowed if need be so the catch point stays inside the catcher's **capture box** (`capture*`) while the hull is beside it;
 - an **upright window** (`uprightTiltDeg`) wherever the hull can reach a box;
 - the **keep-out boxes**, grown by the craft's own size (measured from its colliders) and a margin, but never into the funnel, so the gap the craft is caught in stays open;
-- an approach **speed envelope** (`approachDecelMs2`), the sink allowed at each height, which is what lights the burn early enough;
+- an approach **speed envelope** (`approachDecelMs2`), the sink allowed at each height, which is what lights the burn early enough (for a craft whose engines at their floor brake harder than that, AFC raises it to 1.25 times what they brake, since it could never be met);
 - a propellant floor, so a corridor the craft cannot pay for shows as such rather than as a plan that flies dry.
 
 There is **no fixed hand-over gate** for a catch. Touchdown guidance's standby plans with the corridor (tightened a little), so its ignition comes as early as the corridor needs, and the hand-over comes the usual lead before that ignition; it also comes at once when the standby's plans use up half their margin while bellyflop flies on. Bellyflop aims a catch's fall `overflyM` past the catch point on its open side, so a fall with no ignition lands away from the structure and the flip and burn come back from the open side.

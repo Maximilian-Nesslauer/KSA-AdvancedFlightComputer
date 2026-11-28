@@ -857,7 +857,7 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // Seed node 0 with the MEASURED state, and carry the rest of the reference with it: position by the offset plus the velocity offset times time, velocity and mass by their offsets - the same re-anchoring the spread cold solve does between its iterations (ColdReferenceShift). It is what the equality will force at node 0 anyway, and starting the reference there means even a cycle that accepts no step still hands back a plan anchored at the vehicle.
         // REPLACING NODE 0 ALONE put the whole difference between the vehicle and its plan into the first interval's defect. No vehicle flies a plan exactly, and once it was a few m/s off, the first interval asked for a velocity jump far outside the trust region: every warm re-solve was refused, the next started from the same seed, and 6-DOF flew its first plan open loop to the ground (headless, 2026-10-08: 0 of 123 re-solves accepted, refused on vx 6-9 m/s at interval 0).
-        ColdReferenceShift.Apply(xs, _n, sigmaNew, x0, _cfg.CoastIntervals, coastNew);
+        ColdReferenceShift.Apply(xs, _n, sigmaNew, x0, _cfg.CoastIntervals, coastNew, keepEnd: _cfg.HasCatch);
 
         // Put the resampled plan on the MEASUREMENT quaternion branch. Without this a sign flip in the measured attitude - a no-op physically - lands as ~1.5 of quaternion defect at interval 0 and gets the plan refused every cycle until the circuit breaker throws it away. See AlignQuaternionBranch.
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
@@ -973,7 +973,7 @@ public sealed class Ksa6DofGuidance : IDisposable
             var us = new double[_n * NU];
             ResamplePlan(_solver.ReferenceX, _solver.ReferenceU, _n, _cfg.CoastIntervals, sigma, coastWas, elapsed,
                          _n, _cfg.CoastIntervals, burn, coast, xs, us);
-            ColdReferenceShift.Apply(xs, _n, burn, x0, _cfg.CoastIntervals, coast);
+            ColdReferenceShift.Apply(xs, _n, burn, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
             LastBranchFlips = AlignQuaternionBranch(xs, _n);
             _solver.Reseed(x0, xs, us, burn, trustRegion: _solver.TrustRegion, coastSigma: coast);
             _spreadAnchorTime = simNow;
@@ -982,7 +982,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             double[] xs = (double[])_solver.ReferenceX.Clone();
             double[] us = (double[])_solver.ReferenceU.Clone();
-            ColdReferenceShift.Apply(xs, _n, _solver.Sigma, x0);
+            ColdReferenceShift.Apply(xs, _n, _solver.Sigma, x0, 0, 0.0, keepEnd: _cfg.HasCatch);
             LastBranchFlips = AlignQuaternionBranch(xs, _n);
             _solver.Reseed(x0, xs, us, _solver.Sigma, trustRegion: _solver.TrustRegion);
         }
@@ -1287,7 +1287,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                      _n, _cfg.CoastIntervals, sigma, coast, xs, us);
 
         // Node 0 is the measured state exactly, for the same reason as in Plan: the equality and the trust region leave no slack there at all. The rest moves with it, as in BuildShiftedSeed, so the resampled plan is not refused for the jump from the vehicle to where the old plan thought it would be.
-        ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast);
+        ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
 
         _xf = (double[])prev._xf.Clone();
@@ -1557,7 +1557,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                      _n, _cfg.CoastIntervals, sigma, coast, xs, us);
         // A standby with a coast follows the craft through the glide: the reference moves with the measured state, as the flying loop's does. Without a coast, node 0 alone, as before.
         if (_cfg.HasCoast)
-            ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast);
+            ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
         else
             Array.Copy(x0, 0, xs, 0, NX);
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
