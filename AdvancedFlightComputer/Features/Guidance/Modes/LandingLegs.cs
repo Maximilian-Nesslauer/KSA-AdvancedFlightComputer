@@ -46,7 +46,7 @@ public static partial class GuidanceWindow
             legsS = KsaLandingLegs.DeploySeconds(vehicle);
             deployAt = LegsRules.DeployAtS(legsS, state.LegsDeployBufferS);
         }
-        switch (LegsRules.Decide(state.LegsAutoDeploy, flies, holds, state.LegsFired, vehicle.Situation.HasAnyContact(), toGo, deployAt))
+        switch (LegsRules.Decide(state.LegsAutoDeploy, flies, holds, state.LegsFired, HasTouchedDown(vehicle), toGo, deployAt))
         {
             case LegsStep.Deploy:
                 int legs = KsaLandingLegs.Count(vehicle);

@@ -178,6 +178,8 @@ internal static class GuidanceFeature
             // A stop the console asked for on a craft that is not on screen is applied here, before the modes step.
             GuidanceWindow.DrainRequests(vehicle);
             GuidanceWindow.ApplyAutopilot(vehicle);
+            // Confirms or withdraws what other mods read of the plan flown (Api.PlannedTrajectories). It catches its own faults, which never count as a failed step.
+            GuidanceWindow.PublishTrajectory(vehicle);
             GuidanceWindow.StepSucceeded(vehicle);
             // HAND FLYING after the modes, so a mode that took the craft this step has it, and the keys are read before stock copies them to the worker.
             HandFlying.Step(vehicle);

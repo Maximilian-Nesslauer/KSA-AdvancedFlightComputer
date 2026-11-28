@@ -1267,7 +1267,7 @@ public static partial class GuidanceWindow
         if (!_s.Active || _s.Guidance == null)
             return false;
 
-        bool contact = vehicle.Situation.HasAnyContact();
+        bool contact = HasTouchedDown(vehicle);
         if (x[5] < -SixDofDescendingMs)
             _s.SixDofSeenDescending = true;
         if (_s.SixDofSeenDescending && !contact && ManualInputs(vehicle).EngineOn)
@@ -1297,7 +1297,8 @@ public static partial class GuidanceWindow
         }
 
         bool noPlan = _s.SixDofLastPublishedPlan == null ? _s.SixDofTookBurn : lastPlanExpired;
-        if (noPlan && x[2] - _s.VehicleHeightM <= SixDofLostPlanGateM
+        // Not on contact: the touchdown check after this ends the landing there, and a craft held by something else must not be handed to a hover.
+        if (noPlan && !contact && x[2] - _s.VehicleHeightM <= SixDofLostPlanGateM
             && !(TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu) > SixDofHoverMaxMinTwr)
             && TerminalHoverAvailable(vehicle, out _))
         {
@@ -1355,7 +1356,7 @@ public static partial class GuidanceWindow
     private static void StepSixDofToContact(Vehicle vehicle, IParentBody parent, double3 siteCci, double now, double[] x)
     {
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
-        if (vehicle.Situation.HasAnyContact())
+        if (HasTouchedDown(vehicle))
         {
             manual.EngineOn = false;
             manual.EngineThrottle = 0f;
@@ -1583,12 +1584,16 @@ public static partial class GuidanceWindow
         // This MUST live in the step, not the draw: the draw only runs when the tab is open, and writes from it are erased by the sim copy-back a frame later.
         if (_s.Active && _s.Guidance != null)
         {
-            if (!vehicle.Situation.HasAnyContact())
+            // Held by something else (Api.ExternalContact) counts as contact, and it ends the landing whether or not the craft was seen off the ground: whatever holds it said so.
+            bool held = Api.ExternalContact.IsHeld(vehicle);
+            if (!HasTouchedDown(vehicle))
             {
                 _s.TouchdownArmed = true;
             }
-            else if (_s.TouchdownArmed)
+            else if (_s.TouchdownArmed || held)
             {
+                if (held)
+                    CutEngineNow(vehicle, "HELD");
                 SixDofLog.Event(_s, now, $"TOUCHDOWN at alt {x[2]:F1} m (plan end {_s.SixDofTargetComAltM:F1} m), vz {x[5]:F2} m/s, " +
                                      $"lateral {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from target");
                 // In the game log too: without it a landing reads the same there as an abort.
@@ -1675,7 +1680,7 @@ public static partial class GuidanceWindow
             // A solve that has no plan for a craft in the air after SixDofGfoldAfterS hands the craft to G-FOLD when G-FOLD can fly it, while there is still height for its plan. The count of solver steps below does not bound that time, because one step can take a second. A craft G-FOLD cannot fly is asked again after the same time.
             if (!double.IsFinite(_s.SixDofConvergingSince))
                 _s.SixDofConvergingSince = now;
-            if (now - _s.SixDofConvergingSince > SixDofGfoldAfterS && !vehicle.Situation.HasAnyContact())
+            if (now - _s.SixDofConvergingSince > SixDofGfoldAfterS && !HasTouchedDown(vehicle))
             {
                 if (FallBackToGfold(vehicle, now, FormattableString.Invariant($"no plan after {SixDofGfoldAfterS:F0} s")))
                     return;
@@ -2317,7 +2322,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool KeepFlyingWithoutPlan(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, string why)
     {
-        if (vehicle.Situation.HasAnyContact() || _s.Guidance == null)
+        if (HasTouchedDown(vehicle) || _s.Guidance == null)
             return false;
         if (FallBackToGfold(vehicle, now, why))
             return true;
@@ -2346,7 +2351,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool RestartAfterFault(Vehicle vehicle, string what, string error)
     {
-        if (vehicle.Situation.HasAnyContact())
+        if (HasTouchedDown(vehicle))
             return false;
         double now = SimNow();
         if (FallBackToGfold(vehicle, now, error))

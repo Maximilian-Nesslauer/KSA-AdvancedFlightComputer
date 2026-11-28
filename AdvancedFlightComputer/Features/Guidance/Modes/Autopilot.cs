@@ -1588,7 +1588,7 @@ public static partial class GuidanceWindow
         // Clear the commanded rotation rate before restoring attitude settings.
         KsaAttitudeRate.Clear(vehicle);
         // A craft on the ground with its engine off or about to be cut has landed, see AttitudeOwnership.Release.
-        bool landed = vehicle.Situation.HasAnyContact() && (_s.LandingCutPending || !ManualInputs(vehicle).EngineOn);
+        bool landed = HasTouchedDown(vehicle) && (_s.LandingCutPending || !ManualInputs(vehicle).EngineOn);
         _s.AttitudeOwnership.Release(vehicle.FlightComputer, leaveManual: landed);
         _s.WasEngaged = false;
     }
@@ -1906,7 +1906,7 @@ public static partial class GuidanceWindow
             if (cutEngine)
                 Attempt(() => vehicle.SetEnum(VehicleEngine.MainShutdown));
             // A craft out of control keeps Manual, because the flight computer steers in Auto whether or not the craft is controllable.
-            bool leaveManual = (cutEngine && vehicle.Situation.HasAnyContact()) || !vehicle.IsControllable;
+            bool leaveManual = (cutEngine && HasTouchedDown(vehicle)) || !vehicle.IsControllable;
             Attempt(() => _s.AttitudeOwnership.Release(vehicle.FlightComputer, leaveManual: leaveManual));
         }
         Attempt(() =>

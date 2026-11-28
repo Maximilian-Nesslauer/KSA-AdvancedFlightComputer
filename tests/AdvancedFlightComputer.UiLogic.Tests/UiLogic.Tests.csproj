@@ -24,5 +24,7 @@
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CustomTargetFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Api/PlannedTrajectoryLayout.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Api/ContactBook.cs" LinkBase="Logic" />
   </ItemGroup>
 </Project>

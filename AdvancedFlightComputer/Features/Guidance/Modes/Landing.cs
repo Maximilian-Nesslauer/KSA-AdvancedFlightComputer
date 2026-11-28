@@ -149,7 +149,20 @@ public static partial class GuidanceWindow
     //
     // This replaces trusting the altitude estimate to notice touchdown.
     // That estimate is terrain-height sampling minus an assumed vehicle height, and when it reads low the hover controller keeps flying a vehicle that is already on the ground.
-    private static bool HasTouchedDown(Vehicle vehicle) => vehicle.Situation.HasAnyContact();
+    //
+    // A craft that another mod reports held (Api.ExternalContact.Held: a cradle, a clamp, the arms of a tower) has touched down as well. KSA raises no contact flag for a craft resting on another vehicle, so without the report the landing would fly on in the arms.
+    private static bool HasTouchedDown(Vehicle vehicle) => vehicle.Situation.HasAnyContact() || Api.ExternalContact.IsHeld(vehicle);
+
+    /// <summary>Cuts the engine on this step rather than through the queued cut of the release, for a craft whose holder needs the thrust gone at once.</summary>
+    private static void CutEngineNow(Vehicle vehicle, string why)
+    {
+        ref ManualControlInputs manual = ref ManualInputs(vehicle);
+        if (manual.EngineOn || manual.EngineThrottle > 0f)
+            GuidanceLog.Info(vehicle, $"engine cut at once: {why}.");
+        manual.EngineOn = false;
+        manual.EngineThrottle = 0f;
+        _s.LastThrottle = 0.0;
+    }
 
 
     // Per-frame landing state machine, run for this vehicle from ApplyAutopilot (the PrepareWorker prefix) whether or not it is the one on screen.
