@@ -490,6 +490,9 @@ public static partial class GuidanceWindow
         // A catch's "ground" is the catch point, wherever it stands this step (StepCatchAim).
         if (_s.Catch is { } aim && ReferenceEquals(parent, aim.Body) && double.IsFinite(aim.AltitudeM))
             return aim.AltitudeM;
+        // A wave-off's climb: its "ground" is the catch point as it stood at the wave-off, and the plan ends HoverUpM above it (CatchApproach.cs).
+        if (_s.CatchWaveOff is { Phase: CatchWaveOffPhase.Climb } climb && ReferenceEquals(parent, climb.Body) && double.IsFinite(climb.CatchAltitudeM))
+            return climb.CatchAltitudeM;
         if (_s.SiteLatDeg != _s.SiteTerrainCacheLat || _s.SiteLonDeg != _s.SiteTerrainCacheLon
             || !ReferenceEquals(parent, _s.SiteTerrainCacheBody))
         {

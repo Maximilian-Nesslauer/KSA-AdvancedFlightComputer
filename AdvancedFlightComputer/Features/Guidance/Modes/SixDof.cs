@@ -127,13 +127,22 @@ public static partial class GuidanceWindow
     private static int ColdNodesFor(double sigmaSeed)
     {
         if (ScvxUsesClarabel)
-            return _s.SixDofCoastPending ? TwoGridCoastNodes : TwoGridBurnNodes;
-        int ideal = (int)Math.Ceiling(sigmaSeed / Math.Max(_s.SixDofNodeDtTarget, 0.05)) + 1;
+            return _s.SixDofCoastPending || CatchHoldsNodes ? TwoGridCoastNodes : TwoGridBurnNodes;
+        int ideal = (int)Math.Ceiling(sigmaSeed / Math.Max(NodeDtTargetNow, 0.05)) + 1;
         int nodes = MaxNodes;
         for (int i = NodeRungs.Length - 1; i >= 0; i--)
             if (NodeRungs[i] >= ideal) { nodes = NodeRungs[i]; break; }
         return Math.Clamp(nodes, MinNodes, MaxNodes);
     }
+
+    /// <summary>A catch with a corridor keeps its plans fine to the end: no step to the coarse burn grid under Clarabel, and under SCS node spacing to CatchNodeDtTargetS at most.</summary>
+    private static bool CatchHoldsNodes => _s.Catch != null;
+
+    /// <summary>The node spacing a catch holds under SCS at most, s: the ladder steps down as the burn shortens rather than at ignition.</summary>
+    private const double CatchNodeDtTargetS = 0.7;
+
+    /// <summary>The node spacing the SCS ladder holds now: the setting, or a catch's CatchNodeDtTargetS when that is finer.</summary>
+    private static double NodeDtTargetNow => CatchHoldsNodes ? Math.Min(_s.SixDofNodeDtTarget, CatchNodeDtTargetS) : _s.SixDofNodeDtTarget;
 
     private static double SixDofProximalForBackend()
         => ScvxUsesClarabel ? _s.SixDofProximal : (_s.SixDofProximal > 0.0 ? _s.SixDofProximal : 0.05);
@@ -387,12 +396,12 @@ public static partial class GuidanceWindow
         int want0;
         if (clarabel)
         {
-            // Under Clarabel, burn-only descent stays on TwoGridBurnNodes (15) because StepNodeGates runs only after ignition.
-            want0 = 1;
+            // Under Clarabel, burn-only descent stays on TwoGridBurnNodes (15) because StepNodeGates runs only after ignition. A catch stays on TwoGridCoastNodes (25): at 15 the intervals of the final approach are 40-50 m long, against a corridor a few metres wide between the arms (CatchHoldsNodes).
+            want0 = CatchHoldsNodes ? 0 : 1;
         }
         else
         {
-            int ideal = (int)Math.Ceiling(sigma / Math.Max(_s.SixDofNodeDtTarget, 0.05)) + 1;
+            int ideal = (int)Math.Ceiling(sigma / Math.Max(NodeDtTargetNow, 0.05)) + 1;
             int snapped = MaxNodes;
             for (int i = rungs.Length - 1; i >= 0; i--)
                 if (rungs[i] >= ideal) { snapped = rungs[i]; break; }
@@ -427,7 +436,8 @@ public static partial class GuidanceWindow
         if (want <= _s.GateIndex)
             return;
         int nodes = rungs[want];
-        if (nodes >= _s.Guidance.Nodes)
+        // A catch rebuilds at the same count once lit, so the coast's intervals (pinned at zero from ignition) come back to the burn: its 25 nodes, not 14 burn intervals.
+        if (nodes >= _s.Guidance.Nodes && !(CatchHoldsNodes && nodes == _s.Guidance.Nodes && _s.Guidance.HasCoast && _s.Guidance.EngineLit))
         {
             _s.GateIndex = want;   // already at or below this count, nothing to do
             return;
@@ -570,7 +580,7 @@ public static partial class GuidanceWindow
                                    _s.SixDofThrottleFloor, sigmaSeed,
                                    _s.SixDofRateDampShare, _s.SixDofControlSmooth,
                                    SixDofProximalForBackend(),
-                                   _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled ? _s.SixDofVzMaxMs : -1.0,
+                                   _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled && !CatchWaveOffClimbing ? _s.SixDofVzMaxMs : -1.0,
                                    x, xf,
                                    out Scvx6DofConfig cfg,
                                    out Dynamics6Dof.Params dyn, out _, LandingAccelLimitMs2,
@@ -582,7 +592,8 @@ public static partial class GuidanceWindow
                                    momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
                                    momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
                                    momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
-                                   terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes))
+                                   terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes,
+                                   catchLayout: CatchLayoutNow(vehicle, parent)))
         {
             SixDofLog.Event(_s, now, $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
             return null;
@@ -590,7 +601,7 @@ public static partial class GuidanceWindow
 
         Ksa6DofSetup.Inertia(vehicle, out double ixx, out double iyy, out double izz);
         return new RebuildRequest(nodes, cfg, dyn,
-                                  new Ksa6DofInputs(_s.Guidance.AccelBias, ixx, iyy, izz), xf,
+                                  new Ksa6DofInputs(_s.Guidance.AccelBias, ixx, iyy, izz).WithCatch(CatchCorridorNow(vehicle, parent, _s.SixDofStandby ? 1.0 : 0.0)), xf,
                                   _s.SixDofFixedTime);
     }
 
@@ -1288,7 +1299,7 @@ public static partial class GuidanceWindow
         {
             double minTwr = TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu);
             bool hasLivePlan = !lastPlanExpired && _s.SixDofLastPublishedPlan != null;
-            if (Ui.Logic.GuidanceModeGuards.ShouldCutSixDofOnClimb(x[5], minTwr, hasLivePlan, SixDofClimbCutMs, SixDofHoverMaxMinTwr))
+            if (Ui.Logic.GuidanceModeGuards.ShouldCutSixDofOnClimb(x[5], minTwr, hasLivePlan, SixDofClimbCutMs, SixDofHoverMaxMinTwr, climbIntended: CatchWaveOffClimbing))
             {
                 CutSixDofEngine(vehicle, parent, siteCci, now, x, minTwr);
                 return true;
@@ -1296,7 +1307,8 @@ public static partial class GuidanceWindow
         }
 
         double aboveEnd = x[2] - _s.SixDofTargetComAltM;
-        if (_s.SixDofLastPublishedPlan != null && _s.SixDofSeenDescending && !contact && aboveEnd <= SixDofArrivedM
+        // Not in a wave-off's climb: the craft starts under its plan's end there, and flying it to contact would bring it down onto the structure.
+        if (_s.SixDofLastPublishedPlan != null && _s.SixDofSeenDescending && !contact && aboveEnd <= SixDofArrivedM && !CatchWaveOffClimbing
             && (lastPlanExpired || aboveEnd <= 0.0 || Math.Abs(x[5]) <= SixDofArrivedMs))
         {
             string why = FormattableString.Invariant($"TOUCHDOWN AT PLAN END WITHOUT CONTACT, {aboveEnd:F1} m OVER IT, {x[5]:F1} m/s. FLYING TO CONTACT.");
@@ -1312,7 +1324,7 @@ public static partial class GuidanceWindow
 
         bool noPlan = _s.SixDofLastPublishedPlan == null ? _s.SixDofTookBurn : lastPlanExpired;
         // Not on contact: the touchdown check after this ends the landing there, and a craft held by something else must not be handed to a hover.
-        if (noPlan && !contact && x[2] - _s.VehicleHeightM <= SixDofLostPlanGateM
+        if (noPlan && !contact && !CatchWaveOffClimbing && x[2] - _s.VehicleHeightM <= SixDofLostPlanGateM
             && !(TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu) > SixDofHoverMaxMinTwr)
             && TerminalHoverAvailable(vehicle, out _))
         {
@@ -1895,7 +1907,9 @@ public static partial class GuidanceWindow
         UpdateMomentLimiter(vehicle, now);
         _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz)
             .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
-            .WithMomentBias(UpdateMomentBias(vehicle, x, now));
+            .WithMomentBias(UpdateMomentBias(vehicle, x, now))
+            // The catch corridor as flown (CatchCorridorNow): the standby's tightening is let go once touchdown guidance flies.
+            .WithCatch(CatchCorridorNow(vehicle, parent, 0.0));
         LogAeroCheck(vehicle, x, now, "flying");
 
         // The first command after braking handover uses the plan the braking mode checked.
@@ -2318,7 +2332,7 @@ public static partial class GuidanceWindow
                                       _s.SixDofThrottleFloor, _s.SixDofEntrySigmaSeed,
                                      _s.SixDofRateDampShare, _s.SixDofControlSmooth,
                                      SixDofProximalForBackend(),
-                                     _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled ? _s.SixDofVzMaxMs : -1.0,
+                                     _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled && !CatchWaveOffClimbing ? _s.SixDofVzMaxMs : -1.0,
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
                                      floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
                                      gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
@@ -2327,7 +2341,8 @@ public static partial class GuidanceWindow
                                      momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
                                      momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
                                      momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
-                                     terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes);
+                                     terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes,
+                                     catchLayout: CatchLayoutNow(vehicle, parent));
     }
 
     /// <summary>
@@ -2341,7 +2356,7 @@ public static partial class GuidanceWindow
     private static bool FallBackToGfold(Vehicle vehicle, double now, string refusal)
     {
         // G-FOLD knows nothing of a catch: no end heading, no final braking limit, and an aim some twenty metres under its site. Touchdown guidance keeps a catch.
-        if (_s.Catch != null)
+        if (_s.Catch != null || CatchWaveOffClimbing)
             return false;
         if (!CraftOnWayDown(vehicle) || !GfoldCanFly(vehicle, vehicle.Orbit.Parent, out _))
             return false;
@@ -2430,7 +2445,8 @@ public static partial class GuidanceWindow
 
         _s.Guidance = new Ksa6DofGuidance(cfg, dyn, Ksa6DofSetup.LateralTorqueLead(vehicle))
         {
-            FixedTime = _s.SixDofFixedTime
+            FixedTime = _s.SixDofFixedTime,
+            Inputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 0.0)),
         };
 
         // SEED FROM G-FOLD.

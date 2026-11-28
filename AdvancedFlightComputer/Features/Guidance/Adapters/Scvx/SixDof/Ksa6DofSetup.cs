@@ -525,7 +525,8 @@ public static class Ksa6DofSetup
                                 double rateMaxDegS = 0.0, int coastIntervals = 0, double[] scaleFrom = null,
                                 double momentLimiterPerPa = 0.0, double torqueMargin = 0.0, bool fins = true, double surfaceShare = PlanSurfaceShare,
                                 double momentLimiterStiffnessPerPa = 0.0, double momentLimiterDampingPerPaMs = 0.0,
-                                double terminalAccelMaxMs2 = 0.0, int terminalAccelNodes = 0)
+                                double terminalAccelMaxMs2 = 0.0, int terminalAccelNodes = 0,
+                                AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorLayout catchLayout = null)
     {
         cfg = null!;
         dyn = null!;
@@ -789,6 +790,8 @@ public static class Ksa6DofSetup
             // The final braking's own limit (Scvx6DofConfig.TerminalAccelMax), never under the minimum throttle either.
             TerminalAccelMax = terminalAccelMaxMs2 > 0.0 && terminalAccelNodes > 0 ? Math.Max(terminalAccelMaxMs2, 1.05 * throttleFloor * thrust / vehicle.TotalMass) : 0.0,
             TerminalAccelNodes = terminalAccelMaxMs2 > 0.0 ? Math.Clamp(terminalAccelNodes, 0, nodes) : 0,
+            // A catch's corridor (CatchCorridor.cs): the pattern here, its numbers with each dispatch (Ksa6DofInputs.Catch). With its mass floor, mass's virtual control is priced on its own scale (Scvx6DofConfig.CatchMassVirtualControlShare), so phantom propellant cannot meet the floor.
+            CatchLayout = catchLayout,
             // Velocity's virtual control priced on its own scale, the rest on XScale; see VirtualControlVelocityScaleMs.
             VirtualControlScale =
             [
@@ -796,7 +799,7 @@ public static class Ksa6DofSetup
                 VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs,
                 0, 0, 0, 0,
                 0, 0, 0,
-                0,
+                catchLayout is { MassFloor: true } ? AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.CatchMassVirtualControlShare * Math.Max(mass, 1.0) : 0,
             ],
 
             // Generous bounds. These only need to BRACKET the answer - sigma is a free variable and the solver picks it - but a bound that binds silently dictates the trajectory instead of the physics: sigma pinned at the max forces the vehicle to spend that long in the air, and if it cannot hover it loops to burn the time. Widening costs nothing, because conditioning comes from SigmaScale (the seed), not from the bounds.

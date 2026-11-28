@@ -82,7 +82,7 @@ public static partial class GuidanceWindow
         _s.SixDofStandbyRetryAt = now + SixDofStandbyRetryS;
         if (nodes <= 0)
             nodes = ScvxUsesClarabel
-                ? (_s.SixDofCoastPending ? TwoGridCoastNodes : TwoGridBurnNodes)
+                ? (_s.SixDofCoastPending || CatchHoldsNodes ? TwoGridCoastNodes : TwoGridBurnNodes)
                 : MaxNodes;
 
         // The standby runs the spread cold solve; the two options that replace it plan synchronously on engage instead.
@@ -140,6 +140,8 @@ public static partial class GuidanceWindow
             $"Touchdown guidance thrust moment {dyn.ThrustMomentX:F3} {dyn.ThrustMomentY:F3} {dyn.ThrustMomentZ:F3} m (N m per N): gimbal cone centred on a {Math.Atan(cfg.GimbalTrim) * rad:F2} deg trim, {cfg.GimbalMaxDeg:F2} deg around it."));
         GuidanceLog.Debug(vehicle, FormattableString.Invariant($"Touchdown guidance model: air moment limiter {_s.MomentLimiterPerPa * 1e3:F3} per kPa (divides by {_s.MomentLimiterDivisor:F2} now), Tmax {cfg.Tmax:F0} N, floor {cfg.ThrottleFloor:F3}, gimbal {cfg.GimbalMaxDeg:F2} deg, roll torque {cfg.TauRollMax:F0} N m{(cfg.TerminalRollFree ? " (roll left free)" : "")}, engine arm {dyn.LArm:F2} m, inertia {dyn.Ixx:F0} {dyn.Iyy:F0} {dyn.Izz:F0} kg m2, Isp {dyn.Isp:F0} s, tilt limit {cfg.TiltMaxDeg:F0} deg, scales {cfg.XScale[0]:F0} m {cfg.XScale[3]:F0} m/s, plan ends {_s.SixDofTargetComAltM:F2} m over the site of which {_s.SiteEarlyContactM:F2} m for the ground under the footprint, which rises {(_s.SiteGround?.Within(_s.SiteGround.ReachM) ?? 0.0):F2} m within {(_s.SiteGround?.ReachM ?? 0.0):F0} m of the site."));
 
+        // The catch corridor's numbers for the cold solve, read here on the game thread (tightened: this is the standby).
+        Ksa6DofInputs coldInputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         // Dispatch after all cfg/dyn log reads complete so only the worker accesses them during cold init.
         worker.TryDispatchInitCold((sx, st) =>
         {
@@ -150,6 +152,7 @@ public static partial class GuidanceWindow
                 BrakingSeed = braking,
                 LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
                 ColdSeedPath = seedPath,
+                Inputs = coldInputs,
             };
             g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
             return g;
@@ -375,7 +378,9 @@ public static partial class GuidanceWindow
         UpdateMomentLimiter(vehicle, now);
         _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz)
             .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
-            .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now));
+            .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now))
+            // The catch corridor TIGHTENED (CatchCorridorBuilder.Tighten*): the standby plans inside a margin, so a hand-over that comes as the margin runs low still has the flown corridor to meet.
+            .WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         if (!_s.SixDofStandbyPredicted)
             LogAeroCheck(vehicle, x, now, "standby");
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.

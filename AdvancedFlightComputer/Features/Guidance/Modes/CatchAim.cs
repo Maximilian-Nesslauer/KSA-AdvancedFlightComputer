@@ -44,6 +44,23 @@ internal sealed class CatchAim
 
     /// <summary>The warning that the plan cannot hold the catch's heading (no roll authority) has been given.</summary>
     public bool RollFreeWarned;
+
+    /// <summary>The catch point where it last stood, with its open side and the keep-out boxes round it (CatchPointRegistry.TryLocate), refreshed every step.</summary>
+    public CatchTarget Target;
+
+    /// <summary>The craft's hull for the corridor (GuidanceWindow.RefreshCatchHull), measured twice a second.</summary>
+    public AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchHull Hull;
+    public bool HullMeasured;
+    public long HullNextMs;
+
+    /// <summary>The corridor notes said for this aim, each once.</summary>
+    public System.Collections.Generic.HashSet<string> NotesSaid = new(StringComparer.Ordinal);
+
+    /// <summary>The corridor margin through the standby, for the hand-over (CatchMarginTracker).</summary>
+    public CatchMarginTracker Margin = new();
+
+    /// <summary>The standby plan last noted into Margin, so each counts once.</summary>
+    public object MarginPlan;
 }
 
 // Landing on a catch point (AFC menu > TARGETS > CATCHES): the touchdown flown to a catch, and the wave-off (Api.ExternalContact.WaveOff).
@@ -67,7 +84,7 @@ public static partial class GuidanceWindow
             return "A CRAFT CANNOT CATCH ITSELF";
         if (vehicle.Orbit?.Parent is not IParentBody parent || !ReferenceEquals(parent, target.Body))
             return "CRAFT IS NOT AT " + target.Body.Id.ToUpperInvariant();
-        if (!CatchPointRegistry.FittingOf(vehicle, out _, out _))
+        if (!CatchPointRegistry.FittingOf(vehicle, out Part fittingPart, out CatchFittingSpec fittingSpec))
             return "THIS CRAFT HAS NO CATCH FITTING (" + CatchPointFile.FileName + ")";
         VehicleAutopilotState previous = _s;
         try
@@ -75,6 +92,17 @@ public static partial class GuidanceWindow
             _s = VehicleAutopilotState.For(vehicle);
             if (DeorbitTargetLocked)
                 return Ui.Logic.PageText.SiteLockedByDeorbit;
+            // The catch point must leave the craft's plan end clear of the structure round it: a catch point too low for this craft over its launch mount is refused here.
+            if (CatchPointRegistry.TryLocate(target.Vehicle, target.PartId, target.Spec, out CatchTarget located))
+            {
+                (double3 fittingPoint, _) = CatchPointRegistry.FittingInVehicle(fittingPart, fittingSpec);
+                float3 comNow = vehicle.CenterOfMassAsmbF;
+                KsaFrameBridge.BodyAxes(vehicle, out _, out _, out double3 mzNow);
+                string tooLow = CatchSetCheck(vehicle, located, double3.Dot(fittingPoint - new double3(comNow.X, comNow.Y, comNow.Z), mzNow));
+                if (tooLow.Length > 0)
+                    return tooLow;
+                target = located;
+            }
             CatchAim kept = _s.Catch;
             var aim = new CatchAim
             {
@@ -89,7 +117,9 @@ public static partial class GuidanceWindow
                 KeptVehicleHeightM = kept?.KeptVehicleHeightM ?? _s.VehicleHeightM,
                 KeptEarlyContactM = kept?.KeptEarlyContactM ?? _s.SiteEarlyContactM,
             };
+            aim.Target = target;
             _s.Catch = aim;
+            _s.CatchWaveOff = null;
             RetargetVehicleSite(target.LatDeg, target.LonDeg);
             aim.SetLatDeg = _s.SiteLatDeg;
             aim.SetLonDeg = _s.SiteLonDeg;
@@ -121,6 +151,8 @@ public static partial class GuidanceWindow
             // A wave-off with nothing aimed at a catch asks nothing of this craft.
             if (ExternalContact.IsWaveOff(vehicle))
                 ExternalContact.ConsumeWaveOff(vehicle);
+            // The legs of a wave-off already begun.
+            StepCatchWaveOff(vehicle, parent);
             return;
         }
         if (Math.Abs(_s.SiteLatDeg - aim.SetLatDeg) > 1e-9 || Math.Abs(LandingSiteFile.NormalizeLonDeg(_s.SiteLonDeg - aim.SetLonDeg)) > 1e-9)
@@ -158,6 +190,8 @@ public static partial class GuidanceWindow
             return;
         }
 
+        // Where the catch stands now, with its open side and the boxes round it: the corridor is built from this at every dispatch (CatchCorridorNow), so a carriage that moves changes only its numbers.
+        aim.Target = target;
         double movedM = LandingSiteRules.DistanceM(aim.LatDeg, aim.LonDeg, target.LatDeg, target.LonDeg, parent.MeanRadius);
         double raisedM = Math.Abs(target.AltitudeM - aim.AltitudeM);
         aim.AltitudeM = target.AltitudeM;
@@ -179,6 +213,7 @@ public static partial class GuidanceWindow
             DivertFromCatch(vehicle, parent, aim, "THE CRAFT LOST ITS CATCH FITTING");
             return;
         }
+        RefreshCatchHull(vehicle, aim);
 
         // The catch's line in the landing frame, against the fitting's in the craft's model axes: the heading the plan ends at.
         aim.YawBase = double.NaN;
@@ -225,6 +260,9 @@ public static partial class GuidanceWindow
     /// </summary>
     private static void DivertFromCatch(Vehicle vehicle, IParentBody parent, CatchAim aim, string why)
     {
+        // A catch that declares its open side: a late wave-off climbs off the structure first, and the divert lands from the catch point as it stands (BeginWaveOff).
+        if (BeginWaveOff(vehicle, parent, aim, why))
+            return;
         LandingSite pad = CatchAimRules.DivertSite(LandingSiteRegistry.On(parent), aim.Spec?.DivertSiteId ?? "", site => !LandingSiteRegistry.IsCustom(site),
             aim.LatDeg, aim.LonDeg, parent.MeanRadius);
         double lat = pad?.LatDeg ?? aim.LatDeg, lon = pad?.LonDeg ?? aim.LonDeg;

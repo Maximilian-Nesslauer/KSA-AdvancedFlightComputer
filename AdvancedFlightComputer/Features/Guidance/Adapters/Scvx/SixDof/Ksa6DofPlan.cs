@@ -20,6 +20,9 @@ public sealed record Ksa6DofPlan(double[] X, double[] U, double Sigma, double So
     /// <summary>The plan's control count per node: the base controls and one per fin (Scvx6DofConfig.NU).</summary>
     public int NU => Nodes > 0 ? U.Length / Nodes : 0;
 
+    /// <summary>How much of a catch's corridor margin this plan uses (Scvx6DofSolver.CatchExcessOf, against the corridor it was solved with): what the hand-over's margin rule reads. CatchExcess.None without a catch.</summary>
+    public AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchExcess CatchExcess { get; init; } = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchExcess.None;
+
     /// <summary>The whole plan's duration, s: the coast and the burn.</summary>
     public double Duration => Coast + Sigma;
 

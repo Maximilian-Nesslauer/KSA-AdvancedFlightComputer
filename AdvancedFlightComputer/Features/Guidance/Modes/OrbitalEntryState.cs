@@ -215,6 +215,8 @@ public sealed class BellyflopState
     public string LastRefusal = "";
     /// <summary>The yaw reference, horizontal in the site frame: the bearing to the site, followed until bellyflop takes over and held from then.</summary>
     public double3 BearingLocal;
+    /// <summary>The offset the planner's state takes from the craft's, site frame (GuidanceWindow.BellyflopAimOffset): its aim point's, BELLYFLOP AIM SHORT along the bearing, or a catch's overfly past the catch point. Set with each solve, read by touchdown's seed (BellyflopSeedPath).</summary>
+    public double3 AimOffsetLocal;
     /// <summary>The range to go the entry leaves for bellyflop at the hand-over, m: the predicted belly-first fall (EntryConfig.TerminalRangeM).</summary>
     public double TerminalRangeM;
     /// <summary>Bellyflop's reach from the entry plan's hand-over, m of range to go there: its fall held at the reserve's share of the pitch limits nose down and nose up (EntryConfig's reach band). NaN until predicted.</summary>

@@ -240,6 +240,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         }
         if (inputs.Iyy > 0.0) _dyn.Iyy = inputs.Iyy;
         if (inputs.Izz > 0.0) _dyn.Izz = inputs.Izz;
+        // The catch corridor's numbers for this solve (null leaves the rows inactive); the reference's merit is re-priced under them.
+        _solver.SetCatchValues(inputs.Catch);
 
         double3 accelBias = inputs.AccelBias;
         _dyn.Gx = _baseGravity.X + accelBias.X;
@@ -1410,7 +1412,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         _planX = bestX;
         _planU = bestU;
         _planSigma = bestSigma;
-        _published = new Ksa6DofPlan(bestX, bestU, bestSigma, simNow, _n);
+        _published = new Ksa6DofPlan(bestX, bestU, bestSigma, simNow, _n) { CatchExcess = _solver.CatchExcessOf(bestX) };
         _solveTime = simNow;
         PinSigma(bestSigma);
         Error = "";
@@ -1725,7 +1727,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         if (_cfg.HasCoast)
             _ignitionAt = simNow + _planCoast;
         // LAST, after every array is fully built. The reference assignment is what makes the new plan visible to the sim thread, so nothing may still be half-written when it happens.
-        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals);
+        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals) { CatchExcess = _solver.CatchExcessOf(_planX) };
         Error = "";
         return true;
     }

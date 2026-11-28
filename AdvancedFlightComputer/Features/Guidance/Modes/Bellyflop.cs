@@ -4,6 +4,7 @@ namespace AdvancedFlightComputer.Features.Guidance;
 
 using System;
 using System.Threading;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Guidance.Scvx.Bellyflop;
 using AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
 using AdvancedFlightComputer.Guidance.Numerics.Flight;
@@ -57,7 +58,7 @@ public static partial class GuidanceWindow
         BellyflopConfig bcfg = BellyflopConfigNow();
         double range = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, BellyflopAimPitchDeg * Math.PI / 180.0);
         // The fall ends BELLYFLOP AIM SHORT before the site, so the entry leaves that much more.
-        double aimShort = BellyflopAimShortM();
+        double aimShort = BellyflopAimAlongM(parent, frame);
         if (double.IsFinite(range) && range > 0)
             bf.TerminalRangeM = range + aimShort;
         // The reach band: the fall held at the reserve's share of the pitch limits each way, nose down (short) and nose up (long). Turns and sideslip reach a little shorter still, so the short edge is a safe one.
@@ -72,12 +73,12 @@ public static partial class GuidanceWindow
     private static double BellyflopAimShortM() => Math.Max(_s.OrbitalEntryBellyflopAimUprangeM, 0.0);
 
     /// <summary>
-    /// The state as the planner sees it: from the aim point, BELLYFLOP AIM SHORT short of the site along the bearing, rather than from the site. The plan's miss, cone and crossrange are all about the aim point; the status still reads the distance to the site.
+    /// The state as the planner sees it: from the aim point (BellyflopAimOffset: BELLYFLOP AIM SHORT short of the site along the bearing, or a catch's overfly past the catch point on its open side), rather than from the site. The plan's miss, cone and crossrange are all about the aim point; the status still reads the distance to the site.
     /// </summary>
-    private static double[] BellyflopAimState(double[] x, double3 bearing)
+    private static double[] BellyflopAimState(double[] x, double3 offset)
     {
-        double d = BellyflopAimShortM();
-        return [x[0] + d * bearing.X, x[1] + d * bearing.Y, x[2], x[3], x[4], x[5]];
+        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
+        return [x[0] + offset.X, x[1] + offset.Y, x[2], x[3], x[4], x[5]];
     }
 
     /// <summary>The pitch the entry's aim assumes bellyflop holds after the hand-over, deg: a fall a little longer than flat, so the site sits inside bellyflop's reach with room to go short.</summary>
@@ -142,6 +143,8 @@ public static partial class GuidanceWindow
             if (toSite.Length() > 0.5)
                 bf.BearingLocal = toSite;
         }
+        else
+            StepCatchFlipBearing(parent, frame, bf, now, dt);
         BellyflopModel model = KsaBellyflopSetup.Build(vehicle, parent, frame, siteRadius, st.Aero, bf.BearingLocal, 1.0, out string why);
         if (model == null)
             return;
@@ -202,7 +205,8 @@ public static partial class GuidanceWindow
                 bf.Warm = null;
             }
             BellyflopModel solveModel = model;
-            double[] xAim = BellyflopAimState(x, bf.BearingLocal);
+            bf.AimOffsetLocal = BellyflopAimOffset(parent, frame, bf.BearingLocal);
+            double[] xAim = BellyflopAimState(x, bf.AimOffsetLocal);
             BellyflopPlan flownPlan = flying ? bf.Plan : null;
             double a0 = aNow, b0 = bNow, p0 = pNow;
             bf.NextSolveAt = now + Math.Max(_s.OrbitalEntryBellyflopResolveS, 0.25);
@@ -327,15 +331,15 @@ public static partial class GuidanceWindow
             return null;
         double coast = Math.Max(_s.SixDofCoastSeedS, 0.0);
         double burn = Math.Max(_s.SixDofEntrySigmaSeed, SixDofStandbyMinSeedS);
-        double d = BellyflopAimShortM();
-        double3 bearing = bf.BearingLocal;
+        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
+        double3 offset = bf.AimOffsetLocal;
         double ignitionTime = Math.Min(now + coast, plan.EndTime);
-        // The plan's states are about its aim point, BELLYFLOP AIM SHORT short of the site along the bearing: back to the site.
+        // The plan's states are about its aim point (BellyflopAimOffset): back to the site.
         void Sample(double t, Span<double> x)
         {
             plan.StateAt(Math.Clamp(t, plan.StartTime, plan.EndTime), x);
-            x[0] -= d * bearing.X;
-            x[1] -= d * bearing.Y;
+            x[0] -= offset.X;
+            x[1] -= offset.Y;
         }
         var xi = new double[6];
         Sample(ignitionTime, xi);
@@ -429,6 +433,9 @@ public static partial class GuidanceWindow
         double decel = Math.Max(BellyflopBurnSeedThrottle * accel - gravity, 0.3 * (accel - gravity));
         // The burn has the flip in it: the coast's seed holds the craft belly first, so the burn must turn it 90 deg as well as stop it. Seeded with the stop alone (2 s for the Starship at 51 m/s), every cold solve had to turn the craft in the burn's last intervals at 2 rad/s, lengthened the burn 0.2 s an iteration, and was restarted as stalled before it got there (2026-11-24).
         double burn = Math.Max(speed / decel, SixDofStandbyMinSeedS) + BellyflopFlipSeedS;
+        // A catch with a speed envelope brakes at the envelope's rate from the fall to the floor's speed, so the cold seed already lights near the height the corridor asks for: the coast's duration moves only a little each iteration, and a seed lit at the minimum-fuel height left the burn too late to bring back (CatchCorridor.cs).
+        if (_s.Catch?.Spec is { ApproachDecelMs2: > 0.0 } catchSpec)
+            burn = Math.Max(Math.Max(speed - catchSpec.ApproachEndSpeedMs, 0.0) / catchSpec.ApproachDecelMs2, SixDofStandbyMinSeedS) + BellyflopFlipSeedS;
         double sink = Math.Max(-x14[5], 1.0);
         double coast = Math.Max((x14[2] - sink * BellyflopFlipSeedS - 0.5 * speed * (burn - BellyflopFlipSeedS)) / sink, 0.0);
         if (!bf.TouchdownStandby)
@@ -440,6 +447,7 @@ public static partial class GuidanceWindow
             _s.SixDofStandbyPredicted = false;
             _s.SixDofCoastPending = true;
             bf.TouchdownStandby = true;
+            _s.Catch?.Margin.Reset();
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
@@ -448,9 +456,13 @@ public static partial class GuidanceWindow
         {
             double ignition = td.HasCoast ? td.IgnitionTime : now;
             double turnAway = SixDofTurnAwayDue(x14, now);
-            double due = Math.Min(Math.Min(ignition - Math.Max(_s.ThreeDofTakeoverBeforeIgnitionS, 0.0), plan.EndTime - Math.Max(_s.ThreeDofTakeoverBeforeImpactS, 0.0)), turnAway);
+            // NO FIXED GATE FOR A CATCH: its standby plans inside the corridor (tightened), so its ignition, and with it this rule, comes as early as the corridor needs; and it is due at once when the plans use up the corridor's margin while bellyflop flies on (CatchMarginTracker).
+            bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
+            (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, _s.ThreeDofTakeoverBeforeIgnitionS, plan.EndTime, _s.ThreeDofTakeoverBeforeImpactS, turnAway,
+                _s.Catch != null, marginLow);
             if (now >= due)
-                bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ") + (now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
+                bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")
+                    + (reason == HandoverReason.CatchMargin ? CatchMarginText(td) : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
         }
     }
 
@@ -470,6 +482,8 @@ public static partial class GuidanceWindow
             StopSixDofStandby();
             _s.SixDofCoastPending = false;
             st.Bellyflop.TouchdownStandby = false;
+            // The margin history goes with the standby, so the retry cannot hand over on a stale one.
+            _s.Catch?.Margin.Reset();
             st.Bellyflop.TouchdownHandoffRetryAt = SimNow() + 5.0;
             return;
         }

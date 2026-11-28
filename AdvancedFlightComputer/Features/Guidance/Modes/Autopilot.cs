@@ -1552,7 +1552,7 @@ public static partial class GuidanceWindow
     private static void RefreshVehicleHeight(Vehicle vehicle)
     {
         // A catch sets the heights from the craft's fitting every step (StepCatchAimHeights), auto or not.
-        if (_s.Catch != null)
+        if (_s.Catch != null || CatchWaveOffClimbing)
             return;
         if (!_s.VehicleHeightAuto)
         {
