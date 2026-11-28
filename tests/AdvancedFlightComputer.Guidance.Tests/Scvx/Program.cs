@@ -186,6 +186,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
 
         BEHAVIOUR - properties the guidance depends on
           --path          path constraints bind, and stay solvable when violated
+          --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
           --defect        defect gate vs range and node count
           --spiral        reproduce a logged engage state offline
@@ -349,6 +350,11 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--problem-hash"))
+{
+    return ProblemHashCheck.Run(FindFile("loop_ref.csv"), args.Contains("--print"));
 }
 
 if (args.Contains("--path"))
