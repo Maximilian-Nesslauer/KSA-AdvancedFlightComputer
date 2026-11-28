@@ -39,20 +39,39 @@ usableRadius = 30.0                # metres, default 20 (> 0 and <= 500)
 
 ## Catch points for mod authors
 
-A mod can declare a catch point on one of its parts, such as the arms of a launch tower, by placing an `AfcCatchPoints.toml` file in its mod folder. AFC reads this file from every enabled mod at load. A vehicle has a catch point while it carries a part of the declared template, and it then appears under **CATCHES** in the TARGETS window. Neither mod needs a dependency on the other.
+A mod can declare a catch point on one of its parts, such as the arms of a launch tower, by placing an `AfcCatchPoints.toml` file in its mod folder. AFC reads this file from every enabled mod at load. A vehicle has a catch point while it carries a part of the declared template, a subpart included, and it then appears under **CATCHES** in the TARGETS window. Neither mod needs a dependency on the other.
+
+The same file declares the **fitting** a craft is caught by, such as a pair of pins: the point of the craft that arrives at the catch point, and the line the pins lie along.
 
 ```toml
+format = 1                   # optional
+
 [[catch]]
-part = "ExampleMod_TowerA"   # part template id, required
+part = "ExampleMod_Carriage" # part template id, required; on a subpart the point moves with it
 name = "Tower A"             # optional, name in the list (default: the vehicle's name)
-pointX = 0.0                 # the catch axis at grade, in the part's assembly frame, m, required
+pointX = 0.0                 # where the caught craft's fitting arrives, part's assembly frame, m, required
 pointY = 0.0                 #   (KSA: +X up, +Y east, +Z north for an upright part)
 pointZ = 0.0
-upX = 1.0                    # optional up direction along the catch axis, part frame, default +X
+upX = 1.0                    # optional up direction, part frame, default +X
 upY = 0.0
 upZ = 0.0
-heightMin = 35.0             # optional catch height range above the point along up, m; give both or neither
+lineX = 0.0                  # optional: the craft's fitting line lies along this, either way round
+lineY = 0.0
+lineZ = 1.0
+divertSite = "ExampleMod.LZ.A" # optional: the AfcLandingSites.toml site a wave-off lands on
+heightMin = 35.0             # optional catch height range above grade, m, for the list; give both or neither
 heightMax = 129.0
+
+[[fitting]]
+part = "ExampleMod_Nose"     # part template id on the caught craft, required
+pointX = 2.9                 # the point that arrives at the catch point, part frame, m, required
+pointY = 0.0
+pointZ = 0.0
+lineX = 0.0                  # optional: the line the pins lie along
+lineY = 1.0
+lineZ = 0.0
 ```
 
-An entry with a missing or invalid value is skipped with one line in the game log. A part template can have more than one entry, one per catch point.
+An entry with a missing or invalid value is skipped with one line in the game log. A part template can have more than one entry, one per catch point. Tables of other names are left for other readers of the file.
+
+**SET on a CATCHES row** aims the craft's landing at the catch point, for a craft that has a fitting. The touchdown plan ends with the fitting 0.3 m above the point, lined up with the catch's line, and brakes near hover over its last seconds. A mod that catches the craft reports it to AFC with `ExternalContact`, and a wave-off diverts the craft to `divertSite` or the nearest pad: see [For other mods](for-other-mods.md).

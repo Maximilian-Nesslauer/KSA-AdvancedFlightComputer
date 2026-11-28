@@ -1,0 +1,261 @@
+#nullable disable
+
+namespace AdvancedFlightComputer.Features.Guidance;
+
+using System;
+using AdvancedFlightComputer.Api;
+using AdvancedFlightComputer.Features.LandingSites;
+using Brutal.Numerics;
+using KSA;
+
+/// <summary>
+/// A landing aimed at a catch point: the catcher (a vehicle and the part that carries the point), where the point stands now, and what the craft's own fitting
+/// gives the touchdown. Set by SET on a CATCHES row of the TARGETS window, kept by StepCatchAim every guidance step, dropped when the LAND AT site is moved,
+/// the catcher is gone, or a wave-off diverts the craft.
+/// </summary>
+internal sealed class CatchAim
+{
+    public Vehicle Catcher;
+    public uint PartId;
+    public CatchPointSpec Spec;
+    public IParentBody Body;
+    public string Name = "";
+
+    /// <summary>Where the catch point stands, refreshed every step: the site's latitude and longitude and its height above the mean radius.</summary>
+    public double LatDeg, LonDeg, AltitudeM;
+
+    /// <summary>The site this aim last wrote to the craft's LAND AT, to tell a site the player moved from one it moved itself.</summary>
+    public double SetLatDeg, SetLonDeg;
+
+    /// <summary>The fitting's height above the centre of mass along the thrust axis, m, NaN until measured.</summary>
+    public double FittingAboveComM = double.NaN;
+
+    /// <summary>The heading that lays the fitting line along the catch's line, modulo pi (CatchAimRules.LineBaseYaw), NaN when the catch takes any heading.</summary>
+    public double YawBase = double.NaN;
+
+    /// <summary>The heading the plan ends at, once one was chosen, so the plans of a descent keep the same one of the two (CatchAimRules.NearestLineYaw).</summary>
+    public double YawTarget = double.NaN;
+
+    /// <summary>The craft's own height settings from before the catch, given back when it ends.</summary>
+    public double KeptVehicleHeightM, KeptEarlyContactM;
+}
+
+// Landing on a catch point (AFC menu > TARGETS > CATCHES): the touchdown flown to a catch, and the wave-off (Api.ExternalContact.WaveOff).
+public static partial class GuidanceWindow
+{
+    // The site follows the catch point when it moves this far sideways, m, and a flying plan is solved again past the second figure, or when the point's height moves by the third.
+    private const double CatchFollowM = 0.05;
+    private const double CatchReplanM = 1.0;
+    private const double CatchReplanHeightM = 0.5;
+
+    /// <summary>
+    /// SET on a CATCHES row of the TARGETS window: makes the catch point the LAND AT site of <paramref name="vehicle"/>, and flies the landing as a catch: the
+    /// plan ends with the craft's fitting just above the point, along the catch's line, braking gently at the end. Returns empty when set, else why not: the craft
+    /// is not at the catch's body, has no fitting a mod declares, or a committed deorbit holds the site.
+    /// </summary>
+    internal static string SetCatchFromTargets(Vehicle vehicle, CatchTarget target)
+    {
+        if (vehicle == null)
+            return "NO CRAFT";
+        if (target == null || ReferenceEquals(target.Vehicle, vehicle))
+            return "A CRAFT CANNOT CATCH ITSELF";
+        if (vehicle.Orbit?.Parent is not IParentBody parent || !ReferenceEquals(parent, target.Body))
+            return "CRAFT IS NOT AT " + target.Body.Id.ToUpperInvariant();
+        if (!CatchPointRegistry.FittingOf(vehicle, out _, out _))
+            return "THIS CRAFT HAS NO CATCH FITTING (" + CatchPointFile.FileName + ")";
+        VehicleAutopilotState previous = _s;
+        try
+        {
+            _s = VehicleAutopilotState.For(vehicle);
+            if (DeorbitTargetLocked)
+                return Ui.Logic.PageText.SiteLockedByDeorbit;
+            CatchAim kept = _s.Catch;
+            var aim = new CatchAim
+            {
+                Catcher = target.Vehicle,
+                PartId = target.PartId,
+                Spec = target.Spec,
+                Body = target.Body,
+                Name = target.Name,
+                LatDeg = target.LatDeg,
+                LonDeg = target.LonDeg,
+                AltitudeM = target.AltitudeM,
+                KeptVehicleHeightM = kept?.KeptVehicleHeightM ?? _s.VehicleHeightM,
+                KeptEarlyContactM = kept?.KeptEarlyContactM ?? _s.SiteEarlyContactM,
+            };
+            _s.Catch = aim;
+            RetargetVehicleSite(target.LatDeg, target.LonDeg);
+            aim.SetLatDeg = _s.SiteLatDeg;
+            aim.SetLonDeg = _s.SiteLonDeg;
+            StepCatchAimHeights(vehicle, parent, aim);
+            _s.LandingStatus = "CATCH SET: " + aim.Name.ToUpperInvariant();
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"LAND AT set to the catch point '{aim.Name}' on '{target.Vehicle.Id}' ({target.LatDeg:F6}, {target.LonDeg:F6}, {target.AltitudeM:F1} m)."));
+            return "";
+        }
+        finally
+        {
+            _s = previous;
+        }
+    }
+
+    /// <summary>Whether <paramref name="vehicle"/>'s landing is aimed at a catch point.</summary>
+    internal static bool AimsAtCatch(Vehicle vehicle)
+        => vehicle != null && VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState state) && state.Catch != null;
+
+    /// <summary>
+    /// Every guidance step, before the modes: keeps the LAND AT site on the catch point as it stands, the touchdown's heights on the craft's fitting, and acts on a
+    /// wave-off. The aim ends when the player moves the site, the catcher or the fitting is gone, or the craft is on another body.
+    /// </summary>
+    private static void StepCatchAim(Vehicle vehicle, IParentBody parent)
+    {
+        CatchAim aim = _s.Catch;
+        if (aim == null)
+        {
+            // A wave-off with nothing aimed at a catch asks nothing of this craft.
+            if (ExternalContact.IsWaveOff(vehicle))
+                ExternalContact.ConsumeWaveOff(vehicle);
+            return;
+        }
+        if (Math.Abs(_s.SiteLatDeg - aim.SetLatDeg) > 1e-9 || Math.Abs(LandingSiteFile.NormalizeLonDeg(_s.SiteLonDeg - aim.SetLonDeg)) > 1e-9)
+        {
+            EndCatchAim(vehicle, "LAND AT WAS MOVED");
+            return;
+        }
+        if (!ReferenceEquals(parent, aim.Body))
+        {
+            EndCatchAim(vehicle, "THE CRAFT LEFT THE CATCH'S BODY");
+            return;
+        }
+        // Held: the landing ends on this step (HasTouchedDown); the aim stays, so nothing about the site moves under it.
+        if (ExternalContact.IsHeld(vehicle))
+            return;
+        if (ExternalContact.IsWaveOff(vehicle))
+        {
+            ExternalContact.ConsumeWaveOff(vehicle);
+            DivertFromCatch(vehicle, parent, aim, "WAVE-OFF");
+            return;
+        }
+        if (!CatchPointRegistry.TryLocate(aim.Catcher, aim.PartId, aim.Spec, out CatchTarget target))
+        {
+            // A catcher that is gone cannot catch: the craft diverts as from a wave-off.
+            DivertFromCatch(vehicle, parent, aim, "THE CATCH POINT IS GONE");
+            return;
+        }
+
+        double movedM = LandingSiteRules.DistanceM(aim.LatDeg, aim.LonDeg, target.LatDeg, target.LonDeg, parent.MeanRadius);
+        double raisedM = Math.Abs(target.AltitudeM - aim.AltitudeM);
+        aim.AltitudeM = target.AltitudeM;
+        if (movedM > CatchFollowM)
+        {
+            aim.LatDeg = target.LatDeg;
+            aim.LonDeg = target.LonDeg;
+            _s.SiteLatDeg = aim.SetLatDeg = target.LatDeg;
+            _s.SiteLonDeg = aim.SetLonDeg = target.LonDeg;
+        }
+        if (_s.Active && (movedM > CatchReplanM || raisedM > CatchReplanHeightM))
+        {
+            _s.LastReplan = double.NegativeInfinity;
+            _s.RefusalRun = 0;
+        }
+
+        if (!StepCatchAimHeights(vehicle, parent, aim))
+        {
+            DivertFromCatch(vehicle, parent, aim, "THE CRAFT LOST ITS CATCH FITTING");
+            return;
+        }
+
+        // The catch's line in the landing frame, against the fitting's in the craft's model axes: the heading the plan ends at.
+        aim.YawBase = double.NaN;
+        if (target.Spec.HasLine && CatchPointRegistry.FittingOf(vehicle, out Part part, out CatchFittingSpec fitting) && fitting.HasLine)
+        {
+            (_, double3 lineVehicle) = CatchPointRegistry.FittingInVehicle(part, fitting);
+            KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out _);
+            double3 siteCci = SiteDirCciAt(parent, 0) * (parent.MeanRadius + aim.AltitudeM);
+            KsaFrameBridge.SiteFrame frame = KsaFrameBridge.BuildSiteFrame(siteCci);
+            double3 catchLine = frame.VecToLocal(target.LineCcf.Transform(parent.GetCcf2Cci()));
+            if (CatchAimRules.LineBaseYaw(double3.Dot(lineVehicle, mx), double3.Dot(lineVehicle, my), catchLine.X, catchLine.Y, out double baseYaw))
+                aim.YawBase = baseYaw;
+        }
+    }
+
+    // The touchdown's heights for a catch: the centre of mass at the plan's end is the fitting's height under it, plus the clearance, and nothing of the ground counts. False when the craft has no fitting any more.
+    private static bool StepCatchAimHeights(Vehicle vehicle, IParentBody parent, CatchAim aim)
+    {
+        if (!CatchPointRegistry.FittingOf(vehicle, out Part part, out CatchFittingSpec fitting))
+            return false;
+        (double3 point, _) = CatchPointRegistry.FittingInVehicle(part, fitting);
+        float3 comF = vehicle.CenterOfMassAsmbF;
+        KsaFrameBridge.BodyAxes(vehicle, out _, out _, out double3 mz);
+        aim.FittingAboveComM = double3.Dot(point - new double3(comF.X, comF.Y, comF.Z), mz);
+        _s.VehicleHeightM = CatchAimRules.VehicleHeightM(aim.FittingAboveComM);
+        _s.SiteEarlyContactM = 0.0;
+        _s.VehicleHeightStatus = FormattableString.Invariant($"CATCH: FITTING {aim.FittingAboveComM:F1} m ABOVE COM");
+        return true;
+    }
+
+    /// <summary>
+    /// A wave-off: the catch is given up and the craft lands on the catch's divert site, else the nearest pad within CatchAimRules.MaxDivertM, else the ground
+    /// under the catch point. The craft's own heights come back, and whichever solver flies takes the new site as a pick from the LAND AT list does.
+    /// </summary>
+    private static void DivertFromCatch(Vehicle vehicle, IParentBody parent, CatchAim aim, string why)
+    {
+        LandingSite pad = CatchAimRules.DivertSite(LandingSiteRegistry.On(parent), aim.Spec?.DivertSiteId ?? "", site => !LandingSiteRegistry.IsCustom(site),
+            aim.LatDeg, aim.LonDeg, parent.MeanRadius);
+        double lat = pad?.LatDeg ?? aim.LatDeg, lon = pad?.LonDeg ?? aim.LonDeg;
+        string where = pad != null ? pad.Name.ToUpperInvariant() : "THE GROUND UNDER THE CATCH";
+        EndCatchAim(vehicle, why);
+        // A wave-off is not a choice of site the deorbit lock is there to stop: it moves the site whatever holds it.
+        if (DeorbitTargetLocked)
+        {
+            _s.SiteLatDeg = lat;
+            _s.SiteLonDeg = lon;
+        }
+        else
+            RetargetVehicleSite(lat, lon);
+        string text = $"CATCH {why}: DIVERTING TO {where}";
+        _s.WarnLanding(text);
+        GuidanceLog.Info(vehicle, FormattableString.Invariant($"{text} ({lat:F6}, {lon:F6})."));
+        if (_s.SixDofLogging && _s.Active)
+            SixDofLog.Event(_s, SimNow(), text);
+    }
+
+    // Ends the aim and gives the craft its own heights back: measured on the next refresh, or the typed ones.
+    private static void EndCatchAim(Vehicle vehicle, string why)
+    {
+        CatchAim aim = _s.Catch;
+        if (aim == null)
+            return;
+        _s.Catch = null;
+        if (!_s.VehicleHeightAuto)
+        {
+            _s.VehicleHeightM = aim.KeptVehicleHeightM;
+            _s.SiteEarlyContactM = aim.KeptEarlyContactM;
+        }
+        _s.VehicleHeightNextMs = 0;
+        GuidanceLog.Info(vehicle, $"the landing is no longer aimed at the catch point '{aim.Name}': {why.ToLowerInvariant()}.");
+    }
+
+    /// <summary>The heading the plan ends at for a catch, chosen once nearest the craft's heading and kept: true and the yaw when the catch takes the fitting line along a direction.</summary>
+    private static bool CatchTerminalYaw(double[] x, out double yaw)
+    {
+        yaw = double.NaN;
+        CatchAim aim = _s.Catch;
+        if (aim == null || !double.IsFinite(aim.YawBase))
+            return false;
+        double current = double.IsFinite(aim.YawTarget) ? aim.YawTarget : 2.0 * Math.Atan2(x[9], x[6]);
+        yaw = CatchAimRules.NearestLineYaw(current, aim.YawBase);
+        aim.YawTarget = yaw;
+        return double.IsFinite(yaw);
+    }
+
+    /// <summary>The final braking limit of a catch's touchdown plan: the thrust acceleration (gravity plus CatchAimRules.FinalDecelMs2) and how many of the last nodes it holds; 0 and 0 without a catch.</summary>
+    private static (double AccelMs2, int Nodes) CatchFinalBraking(IParentBody parent, double3 siteCci, int nodes, int coastIntervals, double burnS)
+    {
+        if (_s.Catch == null || parent == null)
+            return (0.0, 0);
+        double gravity = parent.Mu / Math.Max(siteCci.LengthSquared(), 1.0);
+        int count = CatchAimRules.FinalWindowNodes(nodes, coastIntervals, burnS);
+        return count > 0 ? (CatchAimRules.FinalThrustAccelMs2(gravity), count) : (0.0, 0);
+    }
+}

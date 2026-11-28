@@ -73,8 +73,10 @@ internal static partial class Program
         LandingSiteListRules();
         CustomTargetRoundTrip();
         CatchPointParseRules();
+        CatchFittingParseRules();
         PlannedTrajectoryLayoutRules();
         ExternalContactRules();
+        CatchAimRuleChecks();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"

@@ -1240,6 +1240,9 @@ public static partial class GuidanceWindow
         if (parent == null)
             return;
 
+        // A landing aimed at a catch point follows the point and the craft's fitting, and acts on a wave-off, before any mode reads the site this step.
+        StepCatchAim(vehicle, parent);
+
         // HOUSEKEEPING FIRST, ahead of the 6-DOF dispatch on purpose - that dispatch returns, so anything below it is skipped for a craft flying 6-DOF.
         //
         // Both commit handlers need a stage list the instant they are pressed, and this is the only point in the frame where it can be built without racing the game's recompute on the vehicle worker thread. Runs at about 4 Hz per vehicle on the wall clock.
@@ -1548,6 +1551,9 @@ public static partial class GuidanceWindow
     // Keep VehicleHeightM on the measured touchdown height while auto is on. It moves as the propellant drains (the CoM climbs) and changes at every staging, so it is re-read twice a second on the wall clock rather than captured once; the measurement is one bounds query per collider.
     private static void RefreshVehicleHeight(Vehicle vehicle)
     {
+        // A catch sets the heights from the craft's fitting every step (StepCatchAimHeights), auto or not.
+        if (_s.Catch != null)
+            return;
         if (!_s.VehicleHeightAuto)
         {
             _s.VehicleHeightStatus = "MANUAL";

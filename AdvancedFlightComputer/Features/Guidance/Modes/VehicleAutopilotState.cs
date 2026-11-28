@@ -676,6 +676,9 @@ public sealed class VehicleAutopilotState
     public double SiteLatDeg = 0.67408;
     public double SiteLonDeg = 23.47297;
 
+    /// <summary>The catch point the landing is aimed at (TARGETS > CATCHES), or null for a landing on the ground; see GuidanceWindow.StepCatchAim.</summary>
+    internal CatchAim Catch;
+
     public double DownrangeFactor = 1.2;   // light the burn this x predicted distance out
     public double AimAltKm = 0.1;          // high-gate altitude above the site
     public double DescentRate = 20.0;      // sink rate at the gate

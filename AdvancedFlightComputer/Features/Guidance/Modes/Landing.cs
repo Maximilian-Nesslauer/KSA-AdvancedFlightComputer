@@ -487,6 +487,9 @@ public static partial class GuidanceWindow
 
     private static double SiteTerrainHeight(IParentBody parent)
     {
+        // A catch's "ground" is the catch point, wherever it stands this step (StepCatchAim).
+        if (_s.Catch is { } aim && ReferenceEquals(parent, aim.Body) && double.IsFinite(aim.AltitudeM))
+            return aim.AltitudeM;
         if (_s.SiteLatDeg != _s.SiteTerrainCacheLat || _s.SiteLonDeg != _s.SiteTerrainCacheLon
             || !ReferenceEquals(parent, _s.SiteTerrainCacheBody))
         {

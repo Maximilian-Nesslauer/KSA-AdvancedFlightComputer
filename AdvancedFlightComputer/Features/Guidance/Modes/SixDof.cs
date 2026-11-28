@@ -562,6 +562,10 @@ public static partial class GuidanceWindow
 
         double sigmaSeed = _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
         EnsureBoostbackAero(vehicle, parent);
+        int coast = _s.SixDofCoastPending ? CoastIntervalsFor(nodes) : 0;
+        // The catch's final window is sized on the burn left, which a plan in hand knows better than the seed.
+        (double catchAccel, int catchNodes) = CatchFinalBraking(parent, siteCci, nodes, coast,
+            _s.Guidance.HasPlan && _s.Guidance.Sigma > 0.0 ? _s.Guidance.Sigma : sigmaSeed);
         if (!Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, nodes, _s.SixDofTiltDeg,
                                    _s.SixDofThrottleFloor, sigmaSeed,
                                    _s.SixDofRateDampShare, _s.SixDofControlSmooth,
@@ -573,11 +577,12 @@ public static partial class GuidanceWindow
                                    floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero,
                                    keptRollFree: _s.Guidance.TerminalRollFree, bodyAero: _s.SixDofBodyAero,
                                    gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
-                                   coastIntervals: _s.SixDofCoastPending ? CoastIntervalsFor(nodes) : 0,
+                                   coastIntervals: coast,
                                    scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
                                    momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
                                    momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
-                                   momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs))
+                                   momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
+                                   terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes))
         {
             SixDofLog.Event(_s, now, $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
             return null;
@@ -915,6 +920,15 @@ public static partial class GuidanceWindow
     /// </summary>
     private static void TerminalAttitude(double[] x, double[] xf)
     {
+        // A CATCH lays the craft's fitting line along the catch's line: upright at that heading, rather than at the craft's own (CatchTerminalYaw).
+        if (CatchTerminalYaw(x, out double catchYaw))
+        {
+            double cw = Math.Cos(0.5 * catchYaw), cz = Math.Sin(0.5 * catchYaw);
+            // The same hemisphere as the present attitude, so the plan does not take the long way round.
+            double side = cw * x[6] + cz * x[9] < 0.0 ? -1.0 : 1.0;
+            xf[6] = side * cw; xf[7] = 0.0; xf[8] = 0.0; xf[9] = side * cz;
+            return;
+        }
         // THE GLIDE'S ROLL. A returning booster that rolled to its least rolling moment in the glide (UpdateGlideRoll) lands with its wings there, rather than wherever it happens to be when each plan is made: upright, model x (the body's y, the held wing axis) along the wing direction's horizontal part.
         if (_s.ThreeDofLeastRollMoment && _s.GlideWingSite.Length() > 0.5)
         {
@@ -2279,6 +2293,8 @@ public static partial class GuidanceWindow
 
         // The aerodynamics the 3-DOF flies with, sampled now if nothing has yet.
         EnsureBoostbackAero(vehicle, parent);
+        int coast = _s.SixDofCoastPending ? CoastIntervalsFor(engageNodes) : 0;
+        (double catchAccel, int catchNodes) = CatchFinalBraking(parent, siteCci, engageNodes, coast, _s.SixDofEntrySigmaSeed);
         return Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, engageNodes, _s.SixDofTiltDeg,
                                       _s.SixDofThrottleFloor, _s.SixDofEntrySigmaSeed,
                                      _s.SixDofRateDampShare, _s.SixDofControlSmooth,
@@ -2287,11 +2303,12 @@ public static partial class GuidanceWindow
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
                                      floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
                                      gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
-                                     coastIntervals: _s.SixDofCoastPending ? CoastIntervalsFor(engageNodes) : 0,
+                                     coastIntervals: coast,
                                      scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
                                      momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
                                      momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
-                                     momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs);
+                                     momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
+                                     terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes);
     }
 
     /// <summary>

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- **Catch landings: aim a touchdown at a catch point, and two hooks for other mods** (2026-11-28). Built and checked offline only; not flown, not run in the harness.
+  - **`AdvancedFlightComputer.Api.PlannedTrajectories.Get(Vehicle)`**: the plan AFC's landing guidance flies, as one read-only `ReadOnlyMemory<double>` per plan (a 32-value header, then 17 values per sample: time, position, surface velocity, acceleration, nose, body +Y, mass; east-north-up at the site, axes given in CCF, absolute sim times). Published for the touchdown plan (6-DOF) and G-FOLD; it lapses 0.5 s after AFC stops confirming it. Layout constants and packing in `Api.PlannedTrajectoryLayout`.
+  - **`AdvancedFlightComputer.Api.ExternalContact.Report(Vehicle, int kind, double validForS)`**: another mod says a craft is **Held** (AFC treats it as touchdown: engine cut on the same step, steering let go, landing ended) or **WaveOff** (a landing aimed at a catch gives it up and diverts). Reports lapse unless renewed.
+  - **SET on a CATCHES row aims the landing at the catch point** for a craft with a catch fitting (`[[fitting]]` in `AfcCatchPoints.toml`, new). The touchdown plan ends with the fitting 0.3 m above the point, upright with the fitting's line along the catch's (`lineX/Y/Z`, new), and holds its thrust acceleration to gravity + 5 m/s² over the last 4 s of the burn (`Scvx6DofConfig.TerminalAccelMax`, new; offline `--path` checks it binds). The site follows the catch point, which may sit on a subpart. Landing legs are not deployed for a catch.
+  - **Wave-off** diverts to the catch's `divertSite`, else the nearest pad within 3 km, else the ground under the catch point; the craft's own heights come back. A craft already flying to contact after its plan sinks straight down to the new site's height.
+
 - **AFC menu > TARGETS: an overview of the targets on each body** (2026-11-28). Only bodies with targets are listed, the craft's body first. Each body has three lists:
   - **PADS:** the mods' `AfcLandingSites.toml` sites, built in.
   - **CATCHES:** every vehicle in the session that carries a catch point a mod declares in the new `AfcCatchPoints.toml`, keyed by part template.

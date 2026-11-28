@@ -34,7 +34,8 @@ public static partial class GuidanceWindow
 
     internal static void StepLandingLegs(Vehicle vehicle, VehicleAutopilotState state)
     {
-        bool flies = LegsLandingFlies(state);
+        // A catch lands on the craft's fitting, not its legs, and nothing below the craft is ground to deploy them for.
+        bool flies = LegsLandingFlies(state) && state.Catch == null;
         bool holds = VehicleControlOwnership.Holds(vehicle, ControlClaimant.Guidance);
         // The clocks are read only where they can matter, so a craft that flies no landing pays nothing.
         double toGo = double.NaN, height = double.NaN, legsS = double.NaN, deployAt = double.NaN;

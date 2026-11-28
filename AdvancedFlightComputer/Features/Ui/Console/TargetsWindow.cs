@@ -154,7 +154,7 @@ internal static class TargetsWindow
                         ? FormattableString.Invariant($"{target.Vehicle.Id}, catch {target.Spec.HeightMinM:F0}-{target.Spec.HeightMaxM:F0} m up")
                         : target.Vehicle.Id;
                     DrawRow($"catch{target.Vehicle.Id}.{target.PartId}.{target.Spec.PointX},{target.Spec.PointY},{target.Spec.PointZ}", target.Name, detail,
-                        target.LatDeg, target.LonDeg, body, craft, here, fromLat, fromLon, null);
+                        target.LatDeg, target.LonDeg, body, craft, here, fromLat, fromLon, null, target);
                 }
                 ImGui.TreePop();
             }
@@ -176,20 +176,24 @@ internal static class TargetsWindow
         }
     }
 
-    // One target: SET (and DELETE for a custom one), its name, and where it is. The row the craft lands at is marked.
+    // One target: SET (and DELETE for a custom one), its name, and where it is. The row the craft lands at is marked. SET on a catch aims the landing at the catch point (GuidanceWindow.SetCatchFromTargets).
     private static void DrawRow(string id, string name, string detail, double latDeg, double lonDeg, IParentBody body, Vehicle craft,
-        bool here, double fromLat, double fromLon, LandingSite custom)
+        bool here, double fromLat, double fromLon, LandingSite custom, CatchTarget catchTarget = null)
     {
         ImGui.PushID(id);
         try
         {
             ImGui.BeginDisabled(!here || craft == null);
             if (ImGui.SmallButton("SET"))
-                Report(body, GuidanceWindow.SetLandSiteFromTargets(craft, body, latDeg, lonDeg) is { Length: > 0 } why ? why
-                    : $"LAND AT SET: {name.ToUpperInvariant()}");
+            {
+                string why = catchTarget != null ? GuidanceWindow.SetCatchFromTargets(craft, catchTarget) : GuidanceWindow.SetLandSiteFromTargets(craft, body, latDeg, lonDeg);
+                Report(body, why.Length > 0 ? why : $"{(catchTarget != null ? "CATCH" : "LAND AT")} SET: {name.ToUpperInvariant()}");
+            }
             ImGui.EndDisabled();
             if (!here && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ImGui.SetTooltip(ConsoleUi.EscapeFormat("The craft is not at " + body.Id + ", so its LAND AT cannot be here."));
+            else if (here && catchTarget != null && ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
+                ImGui.SetTooltip("Lands the craft on this catch point by its catch fitting: the plan ends with the fitting just above the point, lined up with the catch, braking gently at the end.");
             if (custom != null)
             {
                 ImGui.SameLine();
@@ -198,7 +202,7 @@ internal static class TargetsWindow
             }
             ImGui.SameLine();
             bool set = here && GuidanceWindow.LandSiteIs(craft, latDeg, lonDeg);
-            string label = name + (set ? "  (LAND AT)" : "");
+            string label = name + (set ? (catchTarget != null && GuidanceWindow.AimsAtCatch(craft) ? "  (CATCH)" : "  (LAND AT)") : "");
             if (set)
                 ImGui.TextColored(in ConsoleStyle.Positive, ConsoleUi.EscapeFormat(label));
             else
