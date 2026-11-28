@@ -29,7 +29,17 @@ internal sealed record CatchTarget(
 
     /// <summary>The catch's line in CCF, a unit vector, or NaN for none (<see cref="CatchPointSpec.HasLine"/>).</summary>
     public double3 LineCcf { get; init; } = new(double.NaN, double.NaN, double.NaN);
+
+    /// <summary>The catch's open side in CCF, a unit vector normal to its up, or NaN for none (<see cref="CatchPointSpec.HasOpen"/>).</summary>
+    public double3 OpenCcf { get; init; } = new(double.NaN, double.NaN, double.NaN);
+
+    /// <summary>The keep-out boxes round the catch where they stand now (TryLocate only; empty from InSession).</summary>
+    public IReadOnlyList<LocatedBox> KeepOuts { get; init; } = [];
 }
+
+/// <summary>A keep-out box where it stands now: its centre and three unit axes (up, along, across = up x along) in CCF, its raw half sizes and its margin, m.</summary>
+internal sealed record LocatedBox(string Name, double3 CenterCcf, double3 UpCcf, double3 AlongCcf, double3 AcrossCcf,
+                                  double HalfAlongM, double HalfAcrossM, double HalfUpM, double MarginM);
 
 /// <summary>
 /// The catch points that enabled mods declare in their <see cref="CatchPointFile.FileName"/>, read once at load, and the
@@ -42,6 +52,10 @@ internal static class CatchPointRegistry
     private static readonly object _gate = new();
     private static Dictionary<string, CatchPointSpec[]> _byPart = new(StringComparer.Ordinal);
     private static Dictionary<string, CatchFittingSpec[]> _fittingsByPart = new(StringComparer.Ordinal);
+    private static Dictionary<string, KeepOutSpec[]> _keepOutsByPart = new(StringComparer.Ordinal);
+
+    /// <summary>How far from a catch point a vehicle's keep-out boxes count, m: the structure round a catch is often several vehicles (a tower, its launch mount).</summary>
+    internal const double KeepOutRangeM = 2000.0;
 
     // Subparts nest a few levels at most; the bound keeps a malformed tree from running away.
     private const int MaxSubpartDepth = 8;
@@ -71,6 +85,7 @@ internal static class CatchPointRegistry
     {
         var specs = new List<CatchPointSpec>();
         var fittings = new List<CatchFittingSpec>();
+        var keepOuts = new List<KeepOutSpec>();
         var notes = new List<string>();
         int files = 0;
         foreach ((string modId, string folder) in folders)
@@ -81,7 +96,7 @@ internal static class CatchPointRegistry
             files++;
             try
             {
-                CatchPointFile.Parse(File.ReadAllLines(path), $"{modId}/{CatchPointFile.FileName}", specs, fittings, notes);
+                CatchPointFile.Parse(File.ReadAllLines(path), $"{modId}/{CatchPointFile.FileName}", specs, fittings, keepOuts, notes);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -91,11 +106,12 @@ internal static class CatchPointRegistry
         foreach (string note in notes)
             DefaultCategory.Log.Warning("[AFC] Catch points: " + note);
         if (files > 0)
-            DefaultCategory.Log.Info($"[AFC] Catch points: {specs.Count} catch point(s) and {fittings.Count} fitting(s) read from {files} mod file(s).");
+            DefaultCategory.Log.Info($"[AFC] Catch points: {specs.Count} catch point(s), {fittings.Count} fitting(s) and {keepOuts.Count} keep-out box(es) read from {files} mod file(s).");
         lock (_gate)
         {
             _byPart = specs.GroupBy(s => s.PartId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
             _fittingsByPart = fittings.GroupBy(s => s.PartId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
+            _keepOutsByPart = keepOuts.GroupBy(s => s.PartId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.Ordinal);
         }
     }
 
@@ -105,6 +121,7 @@ internal static class CatchPointRegistry
         {
             _byPart = new Dictionary<string, CatchPointSpec[]>(StringComparer.Ordinal);
             _fittingsByPart = new Dictionary<string, CatchFittingSpec[]>(StringComparer.Ordinal);
+            _keepOutsByPart = new Dictionary<string, KeepOutSpec[]>(StringComparer.Ordinal);
         }
     }
 
@@ -147,9 +164,50 @@ internal static class CatchPointRegistry
             if (part.InstanceId != partId || part.Template == null || part.Template.Id != spec.PartId)
                 continue;
             target = Where(vehicle, body, part, spec);
+            target = target with { KeepOuts = KeepOutsNear(body, target) };
             return true;
         }
         return false;
+    }
+
+    /// <summary>
+    /// The keep-out boxes round a catch where they stand now: every declared box on a part (or subpart) of any vehicle of the same body within <see cref="KeepOutRangeM"/>
+    /// of the catch point, the catcher's own included, whose catch name is "" or the catch's. The structure a craft must keep clear of is often more than the catcher.
+    /// </summary>
+    private static IReadOnlyList<LocatedBox> KeepOutsNear(IParentBody body, CatchTarget target)
+    {
+        Dictionary<string, KeepOutSpec[]> byPart;
+        lock (_gate)
+            byPart = _keepOutsByPart;
+        if (byPart.Count == 0)
+            return [];
+        var found = new List<LocatedBox>();
+        foreach (Astronomical astronomical in LoadedVehicles.All)
+        {
+            if (astronomical is not Vehicle vehicle || vehicle is KittenEva || vehicle.IsDisposed || !ReferenceEquals(vehicle.Orbit?.Parent, body))
+                continue;
+            double3 at = vehicle.Orbit.StateVectors.PositionCci.Transform(body.GetCci2Ccf());
+            if ((at - target.PointCcf).Length() > KeepOutRangeM)
+                continue;
+            foreach (Part part in AllParts(vehicle))
+            {
+                if (part.Template == null || !byPart.TryGetValue(part.Template.Id, out KeepOutSpec[]? specs))
+                    continue;
+                foreach (KeepOutSpec k in specs)
+                {
+                    if (k.CatchName.Length > 0 && !string.Equals(k.CatchName, target.Spec.Name, StringComparison.Ordinal))
+                        continue;
+                    double3 center = PointCcf(vehicle, body, part, new double3(k.CenterX, k.CenterY, k.CenterZ));
+                    double3 up = DirectionCcf(vehicle, body, part, new double3(k.UpX, k.UpY, k.UpZ));
+                    double3 along = DirectionCcf(vehicle, body, part, new double3(k.AlongX, k.AlongY, k.AlongZ));
+                    double3 across = double3.Cross(up, along);
+                    if (!double.IsFinite(center.X) || !double.IsFinite(up.X) || !double.IsFinite(along.X) || across.Length() < 0.5)
+                        continue;
+                    found.Add(new LocatedBox(k.Label, center, up, along, double3.Normalize(across), k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM));
+                }
+            }
+        }
+        return found;
     }
 
     /// <summary>The fitting <paramref name="vehicle"/> is caught by: the first part of its tree, subparts included, whose template a file declares a fitting for. False for none.</summary>
@@ -215,6 +273,7 @@ internal static class CatchPointRegistry
             PointCcf = ccf,
             UpCcf = up,
             LineCcf = line,
+            OpenCcf = spec.HasOpen ? DirectionCcf(vehicle, body, part, new double3(spec.OpenX, spec.OpenY, spec.OpenZ)) : new double3(double.NaN, double.NaN, double.NaN),
         };
     }
 
@@ -228,8 +287,10 @@ internal static class CatchPointRegistry
 
     // The point in the part's assembly frame, carried into the vehicle's assembly frame, measured from the centre of mass the orbit's position is of, and turned into the body-fixed frame.
     private static double3 PointCcf(Vehicle vehicle, IParentBody body, Part part, CatchPointSpec spec)
+        => PointCcf(vehicle, body, part, new double3(spec.PointX, spec.PointY, spec.PointZ));
+
+    private static double3 PointCcf(Vehicle vehicle, IParentBody body, Part part, double3 local)
     {
-        var local = new double3(spec.PointX, spec.PointY, spec.PointZ);
         double3 inVehicle = part.PositionVehicleAsmb + local.Transform(part.Asmb2VehicleAsmb);
         float3 comF = vehicle.CenterOfMassAsmbF;
         double3 fromCom = inVehicle - new double3(comF.X, comF.Y, comF.Z);

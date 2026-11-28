@@ -25,6 +25,8 @@
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CustomTargetFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchAimRules.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchApproachRules.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/SixDof/CatchCorridor.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Api/PlannedTrajectoryLayout.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Api/ContactBook.cs" LinkBase="Logic" />
   </ItemGroup>

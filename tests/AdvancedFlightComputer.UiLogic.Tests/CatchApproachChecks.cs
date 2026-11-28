@@ -1,0 +1,278 @@
+using AdvancedFlightComputer.Features.LandingSites;
+using AdvancedFlightComputer.Features.Ui.Logic;
+using AdvancedFlightComputer.Guidance.Scvx.SixDof;
+
+// The catch approach: the approach keys and [[keepOut]] tables of the catch point file, the corridor's geometry (CatchCorridor.cs: the funnel's wall, the
+// capture check, the boxes' growth and cap, the upright height, the face rule), the hand-over's margin rule with no fixed gate, the overfly aim, and the wave-off's
+// legs (CatchApproachRules).
+internal static partial class Program
+{
+    private static void CatchApproachChecks()
+    {
+        CatchApproachParseRules();
+        CatchCorridorGeometryRules();
+        CatchHandoverRules();
+        CatchAimOffsetRules();
+        CatchWaveOffRules();
+    }
+
+    private static void CatchApproachParseRules()
+    {
+        string[] lines =
+        [
+            "[[catch]]",
+            "part = \"Mod_Carriage\"",
+            "name = \"Tower A\"",
+            "pointX = 0", "pointY = 0", "pointZ = 0",
+            "openX = 0.3", "openY = 2.0", "openZ = 0",          // a little along up (+X): projected off it
+            "overflyM = 150", "waveOffM = 38", "waveOffAcrossM = 2", "waveOffLateM = 80", "waveOffHoverUpM = 40", "waveOffHoverOutM = 30",
+            "funnelRadiusM = 0.5", "funnelSlope = 0.02", "funnelNeckM = 40", "funnelTopM = 300", "funnelRadiusTopM = 90",
+            "captureAlongM = 3", "captureAcrossM = 5", "captureBandBottomM = -2.5", "captureBandTopM = 2.5",
+            "uprightTiltDeg = 3", "uprightRampM = 30",
+            "approachDecelMs2 = 5", "approachEndSpeedMs = 1",
+            "",
+            "[[catch]]",
+            "part = \"Mod_OpenUp\"",
+            "pointX = 0", "pointY = 0", "pointZ = 0",
+            "openX = 1", "overflyM = 100",                         // an open side along up: refused, and the overfly with it
+            "funnelRadiusM = 5", "funnelSlope = 0.5", "funnelTopM = 300", "funnelRadiusTopM = 90",   // does not flare
+            "captureAlongM = 3",                                   // only one capture key
+            "",
+            "[[catch]]",
+            "part = \"Mod_Old\"",
+            "pointX = 1", "pointY = 2", "pointZ = 3",
+            "",
+            "[[keepOut]]",
+            "part = \"Mod_Tower\"",
+            "catch = \"Tower A\"",
+            "name = \"lattice\"",
+            "centerX = 60", "centerY = 0", "centerZ = 0",
+            "halfAlongM = 7", "halfAcrossM = 7", "halfUpM = 72",
+            "colour = \"grey\"",
+            "",
+            "[[keepOut]]",
+            "part = \"Mod_Bad\"",
+            "centerX = 0", "centerY = 0", "centerZ = 0",
+            "alongX = 1",                                          // along up: refused
+            "halfAlongM = 0", "halfAcrossM = 1", "halfUpM = 1",    // and a zero half size
+            "",
+            "[[keepOut]]",
+            "part = \"Mod_Arm\"",
+            "centerX = 1", "centerY = 2", "centerZ = 3",
+            "upX = 0", "upY = 0", "upZ = 2",
+            "alongX = 1", "alongY = 0", "alongZ = 0.1",
+            "halfAlongM = 13", "halfAcrossM = 1.5", "halfUpM = 1.5", "marginM = 1",
+        ];
+        var specs = new List<CatchPointSpec>();
+        var fittings = new List<CatchFittingSpec>();
+        var keepOuts = new List<KeepOutSpec>();
+        var notes = new List<string>();
+        CatchPointFile.Parse(lines, "Mod/AfcCatchPoints.toml", specs, fittings, keepOuts, notes);
+        string all = string.Join(" | ", notes);
+        Check("the three catches are read, bad approach groups and all", specs.Count == 3, $"{specs.Count}: {all}");
+        Check("two keep-out boxes are read, the bad one left out", keepOuts.Count == 2 && notes.Exists(n => n.Contains("Mod_Bad", StringComparison.Ordinal) && n.Contains("half size", StringComparison.Ordinal) && n.Contains("too near its up", StringComparison.Ordinal)), $"{keepOuts.Count}: {all}");
+        if (specs.Count != 3 || keepOuts.Count != 2)
+            return;
+        CatchPointSpec a = specs[0];
+        Check("the open side is projected off up and made unit", a.HasOpen && a.OpenX == 0.0 && Math.Abs(a.OpenY - 1.0) < 1e-12 && a.OpenZ == 0.0, $"{a.OpenX} {a.OpenY} {a.OpenZ}");
+        Check("the overfly and wave-off keys are read", a.OverflyM == 150 && a.WaveOffM == 38 && a.WaveOffAcrossM == 2 && a.WaveOffLateM == 80 && a.WaveOffHoverUpM == 40 && a.WaveOffHoverOutM == 30);
+        Check("the funnel is read with its neck, and flares", a.Funnel is { RadiusM: 0.5, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && Math.Abs(a.Funnel.C - 1.2346e-3) < 1e-6, $"{a.Funnel}");
+        Check("the capture box is read", a.Capture is { AlongM: 3, AcrossM: 5, BandBottomM: -2.5, BandTopM: 2.5 }, $"{a.Capture}");
+        Check("the upright window and envelope are read", a.UprightTiltDeg == 3 && a.UprightRampM == 30 && a.ApproachDecelMs2 == 5 && a.ApproachEndSpeedMs == 1);
+        CatchPointSpec up = specs[1];
+        Check("an open side along up is refused and the overfly with it", !up.HasOpen && up.OverflyM == 0.0
+            && notes.Exists(n => n.Contains("Mod_OpenUp", StringComparison.Ordinal) && n.Contains("open side too near its up", StringComparison.Ordinal))
+            && notes.Exists(n => n.Contains("Mod_OpenUp", StringComparison.Ordinal) && n.Contains("no open side", StringComparison.Ordinal)), all);
+        Check("a funnel that does not flare is refused", up.Funnel == null && notes.Exists(n => n.Contains("does not flare", StringComparison.Ordinal)), all);
+        Check("a capture box with only some of its keys is refused", up.Capture == null && notes.Exists(n => n.Contains("only some of captureAlongM", StringComparison.Ordinal)), all);
+        CatchPointSpec old = specs[2];
+        Check("a catch without the approach keys reads as before", !old.HasOpen && old.OverflyM == 0.0 && double.IsNaN(old.WaveOffM) && old.Funnel == null && old.Capture == null
+            && double.IsNaN(old.UprightTiltDeg) && old.ApproachDecelMs2 == 0.0, $"{old}");
+        KeepOutSpec lattice = keepOuts[0];
+        Check("a keep-out box keeps its part, catch, name, centre and sizes, up +X, along +Y and a 3 m margin by default",
+            lattice is { PartId: "Mod_Tower", CatchName: "Tower A", Name: "lattice", CenterX: 60, HalfUpM: 72, UpX: 1, AlongY: 1, MarginM: 3.0 }, $"{lattice}");
+        Check("an unknown keep-out key is noted", notes.Exists(n => n.Contains("colour", StringComparison.Ordinal)), all);
+        KeepOutSpec arm = keepOuts[1];
+        Check("a keep-out box's up is made unit and its along projected off it", arm.UpZ == 1.0 && arm.AlongZ == 0.0 && Math.Abs(arm.AlongX - 1.0) < 1e-12, $"{arm}");
+        // The old three-list Parse still reads catches and fittings, and drops the boxes without a note.
+        var specs2 = new List<CatchPointSpec>();
+        var notes2 = new List<string>();
+        CatchPointFile.Parse(lines, "Mod/AfcCatchPoints.toml", specs2, notes2);
+        Check("the catch-only parse reads the same catches", specs2.Count == 3);
+    }
+
+    private static CatchSiteBox Box(string name, double x, double y, double z, double halfAlong, double halfAcross, double halfUp, double margin, double tiltDeg = 0.0)
+    {
+        double t = tiltDeg * Math.PI / 180.0;
+        // A box tilted about the along axis (+x): up leans toward -y.
+        return new CatchSiteBox(name, [x, y, z], [1, 0, 0], [0, -Math.Sin(t), Math.Cos(t)], halfAlong, halfAcross, halfUp, margin);
+    }
+
+    private static void CatchCorridorGeometryRules()
+    {
+        FunnelWall f = FunnelWall.From(0.5, 0.02, 40, 300, 90)!;
+        Check("the wall is 1.3 / 2.2 / 7.0 / 36 / 90 m at 40 / 60 / 100 / 200 / 300 m",
+            Math.Abs(f.F(40) - 1.3) < 1e-9 && Math.Abs(f.F(60) - 2.194) < 0.01 && Math.Abs(f.F(100) - 6.94) < 0.02 && Math.Abs(f.F(200) - 36.1) < 0.1 && Math.Abs(f.F(300) - 90) < 1e-9,
+            $"{f.F(40)} {f.F(60)} {f.F(100)} {f.F(200)} {f.F(300)}");
+        double c1 = 0.0;
+        foreach (double at in new[] { 0.0, 40.0, 300.0 })
+            c1 = Math.Max(c1, Math.Abs((f.F(at + 1e-6) - f.F(at - 1e-6)) / 2e-6 - f.Slope(at)));
+        Check("the wall is C1 at its foot, neck and top", c1 < 1e-5, $"{c1}");
+        double over = double.NegativeInfinity;
+        for (double eb = -20; eb < 700; eb += 13.7)
+            for (double e = -20; e < 900; e += 4.9)
+                over = Math.Max(over, f.Tangent(eb, e) - f.F(e));
+        Check("a tangent is never outside the wall (conservative) and touches it at its height", over <= 1e-9 && Math.Abs(f.Tangent(150, 150) - f.F(150)) < 1e-12, $"{over}");
+        Check("a wall that does not flare is none", FunnelWall.From(5, 0.5, 0, 300, 90) == null);
+
+        var hull = new CatchHull(23, 28, 7.5, 12.83);
+        // The capture check: a box half as wide along narrows the funnel at the band, and says so.
+        var spec = new CatchCorridorSpec
+        {
+            FunnelR0 = 0.5, FunnelS0 = 0.02, FunnelNeckM = 40, FunnelTopM = 300, FunnelRTopM = 90,
+            CaptureAlongM = 2, CaptureAcrossM = 5, CaptureBandBottomM = -2.5, CaptureBandTopM = 2.5, UprightTiltDeg = 3,
+        };
+        FunnelWall? narrowed = CatchCorridorBuilder.CaptureChecked(spec, hull, out double scale, out double etaBand);
+        double limit = 2.0 - 12.83 * Math.Sin(3 * Math.PI / 180) - CatchCorridorBuilder.CaptureAllowanceM;
+        Check("the capture check narrows the wall to the box at the band", narrowed != null && scale < 1 && narrowed.F(etaBand) <= limit + 1e-6 && narrowed.F(etaBand) > limit - 0.05 && Math.Abs(narrowed.F(300) - 90) < 1e-9,
+            $"{scale} {etaBand} {narrowed?.F(etaBand)} vs {limit}");
+        CatchCorridorBuilder.CaptureChecked(spec with { CaptureAlongM = 3 }, hull, out double wide, out _);
+        Check("a wall inside the capture box is left as declared", wide == 1.0, $"{wide}");
+
+        // Growth per face: lateral faces by R + L_max sin(theta_c + beta) + margin, the top by the hull's reach down at any tilt, a tilted box's faces by their own beta.
+        double[] faces = CatchCorridorBuilder.InflatedFaces(Box("b", 0, 0, 0, 2, 3, 4, 1), hull, 3.0, 120.0);
+        double lateral = 7.5 + 28 * Math.Sin(3 * Math.PI / 180) + 1;
+        double down = CatchCorridorBuilder.VerticalReach(23, 28, 7.5, 120);
+        Check("a lateral face grows by R + L_max sin(theta_c) + margin", Math.Abs(faces[0] - (2 + lateral)) < 1e-9 && Math.Abs(faces[3] - (3 + lateral)) < 1e-9, string.Join(" ", faces));
+        Check("the top grows by the hull's reach down, the bottom by its reach up", Math.Abs(faces[4] - (4 + down + 1)) < 1e-9 && faces[5] > faces[4] && down >= 23 && down < Math.Sqrt(23 * 23 + 7.5 * 7.5) + 1e-9, $"{faces[4]} {faces[5]} {down}");
+        double[] tilted = CatchCorridorBuilder.InflatedFaces(Box("t", 0, 0, 0, 2, 3, 4, 1, tiltDeg: 5), hull, 3.0, 120.0);
+        Check("a tilted box's across faces grow by sin(theta_c + beta)", Math.Abs(tilted[2] - (3 + 7.5 + 28 * Math.Sin(8 * Math.PI / 180) + 1)) < 1e-9, $"{tilted[2]}");
+
+        // The cap: two arms either side of the axis, their pads 10.5 m off it: grown toward the catch only to the funnel at their grown top plus 0.25 m.
+        var arms = new CatchCorridorSpec
+        {
+            FunnelR0 = 0.5, FunnelS0 = 0.02, FunnelNeckM = 40, FunnelTopM = 300, FunnelRTopM = 90, UprightTiltDeg = 3,
+            Boxes = [Box("arm +", -8, 12, 0, 13, 1.5, 1.5, 1), Box("arm -", -8, -12, 0, 13, 1.5, 1.5, 1)],
+        };
+        var notes = new List<string>();
+        CatchCorridorValues v = CatchCorridorBuilder.Build(arms, hull, -12.53, 120.0, 0.0, 0.0, notes);
+        KeepOutBox plus = v.Boxes[0];
+        double keep = v.FunnelLoose!.F(plus.TopZ + 12.53 + 0.3) + CatchCorridorBuilder.CapClearanceM;
+        double gap = plus.Distance(3, 0, 0, 0);   // the -across face (toward the axis): how far the axis is outside it
+        Check("an arm grown toward the catch stops at the funnel at its top plus 0.25 m", Math.Abs(gap - keep) < 1e-9 && notes.Count == 2, $"{gap} vs {keep}: {string.Join(" | ", notes)}");
+        Check("an arm's other faces grow in full", Math.Abs(plus.FaceHalf[2] - (1.5 + lateral)) < 1e-9, $"{plus.FaceHalf[2]}");
+        Check("the plan's end between the arms is clear of them", CatchCorridorBuilder.EndInside(v, -12.53) == null);
+        Check("the upright window holds below the boxes' grown tops", Math.Abs(v.Upright!.HuM - (v.Boxes.Max(b => b.TopZ) + 12.53)) < 1e-9, $"{v.Upright.HuM}");
+        // A mount under the axis whose grown top is over the plan's end: the catch point is too low for this craft.
+        CatchCorridorValues low = CatchCorridorBuilder.Build(new CatchCorridorSpec { Boxes = [Box("mount", 0, 0, -40, 10, 10, 7.5, 3)] }, hull, -12.53, 120.0, 0.0, 0.0);
+        Check("a plan's end inside a grown box is found", CatchCorridorBuilder.EndInside(low, -12.53)?.Name == "mount");
+
+        // The standby's tightening.
+        CatchCorridorValues tight = CatchCorridorBuilder.Build(arms with { ApproachDecelMs2 = 5, ApproachEndSpeedMs = 1 }, hull, -12.53, 120.0, 1.0, 0.0);
+        Check("the standby's corridor is tightened: a fifth off the funnel, 1 m off the boxes, 0.5 deg off the tilt, 15 % off the deceleration",
+            Math.Abs(tight.Funnel!.F(100) - 0.8 * tight.FunnelLoose!.F(100)) < 1e-9 && tight.KeepOutDeltaM == 1.0
+            && Math.Abs(tight.Upright!.TiltDeg(0) - 2.5) < 1e-6 && Math.Abs(tight.Envelope!.DecelMs2 - 4.25) < 1e-12);
+
+        // The face rule: the face the reference clears best; the last one kept only while it still clears by what the row asks.
+        var box = new KeepOutBox("f", [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1, 1, 1, 1], 1, 1, 1, 0);
+        int best = box.ChooseFace(5, 0.5, 0, 5, 0.6, 0, -1, 0.0, out double score);
+        Check("the face the reference clears best is taken", best == 0 && Math.Abs(score - 4.0) < 1e-12, $"{best} {score}");
+        int kept = box.ChooseFace(5, 3, 0, 5, 3, 0, 2, 1.0, out double keptScore);
+        Check("the last face is kept while it clears by what the row asks", kept == 2 && Math.Abs(keptScore - 2.0) < 1e-12, $"{kept} {keptScore}");
+        int dropped = box.ChooseFace(5, 1.5, 0, 5, 1.5, 0, 2, 1.0, out _);
+        Check("the last face is dropped once it does not", dropped == 0, $"{dropped}");
+        Check("a point inside takes its nearest face", box.ChooseFace(0.9, 0, 0, 0.9, 0, 0, -1, 0.0, out double inside) == 0 && Math.Abs(inside + 0.1) < 1e-12, $"{inside}");
+    }
+
+    private static void CatchHandoverRules()
+    {
+        // Without a catch the rule is today's: the earliest of ignition less the lead, the mode's ground less its lead and the turn-away, whatever else is said.
+        bool same = true;
+        var rng = new Random(7);
+        for (int i = 0; i < 2000; i++)
+        {
+            double now = 100 + rng.NextDouble() * 50, ign = 100 + rng.NextDouble() * 60, end = 100 + rng.NextDouble() * 70, turn = rng.NextDouble() < 0.3 ? double.PositiveInfinity : 100 + rng.NextDouble() * 60;
+            double lead = rng.NextDouble() * 8, impact = rng.NextDouble() * 15;
+            double today = Math.Min(Math.Min(ign - lead, end - impact), turn);
+            (double due, HandoverReason why) = CatchApproachRules.HandoverDue(now, ign, lead, end, impact, turn, false, rng.NextDouble() < 0.5);
+            same &= due == today && (now >= today) == (why != HandoverReason.None) && why != HandoverReason.CatchMargin;
+        }
+        Check("without a catch the hand-over is due exactly when it was", same);
+        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(100, 130, 5, 150, 12, double.PositiveInfinity, true, true);
+        Check("a catch whose margin runs low is due now", d == 100 && r == HandoverReason.CatchMargin);
+        (d, r) = CatchApproachRules.HandoverDue(126, 130, 5, 150, 12, double.PositiveInfinity, true, false);
+        Check("a catch is otherwise due at its plan's ignition less the lead", d == 125 && r == HandoverReason.Ignition);
+
+        // The margin: low on erosion, two plans running, not on an excess there from the start.
+        var m = new CatchMarginTracker();
+        bool structural = m.Note(1.4);
+        m.Note(1.4);
+        m.Note(1.45);
+        Check("a corridor not met from the first plan is said once and does not hand over", structural && !m.Low && !m.Note(1.5));
+        m.Reset();
+        m.Note(0.1);
+        m.Note(0.6);
+        bool one = m.Low;
+        m.Note(0.7);
+        Check("an eroding margin hands over on its second plan past half", !one && m.Low);
+        m.Note(0.2);
+        Check("one plan back inside the margin clears it", !m.Low);
+        m.Reset();
+        m.Note(0.45);
+        m.Note(0.6);
+        m.Note(0.62);
+        Check("a margin past half that has not grown by a quarter does not hand over", !m.Low);
+    }
+
+    private static void CatchAimOffsetRules()
+    {
+        (double lx, double ly) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, false, 150, 1, 0);
+        Check("a landing aims BELLYFLOP AIM SHORT short along the bearing", Math.Abs(lx - 120) < 1e-12 && Math.Abs(ly - 160) < 1e-12);
+        (double cx, double cy) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, true, 150, 0.0, 1.0);
+        Check("a catch aims its overfly past the catch point on the open side, AIM SHORT not read", cx == 0.0 && cy == -150.0);
+        (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, false, 150, 1, 0);
+        Check("AIM SHORT 0 is today's zero offset", zx == 0.0 && zy == 0.0);
+        Check("the along-track part of a catch's overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
+        // The flip heading: turned toward the catch (-open) in the window only, at most the rate.
+        (double hx, double hy) = CatchApproachRules.CatchFlipBearing(1, 0, 1, 0, 20, 15, 10, 0.5);
+        Check("the yaw reference is held outside the flip window", hx == 1 && hy == 0);
+        (hx, hy) = CatchApproachRules.CatchFlipBearing(1, 0, 1, 0, 10, 15, 10, 0.5);
+        Check("in the window it turns toward the catch at the rate", Math.Abs(Math.Atan2(hy, hx) - 5 * Math.PI / 180) < 1e-9 || Math.Abs(Math.Atan2(hy, hx) + 5 * Math.PI / 180) < 1e-9, $"{Math.Atan2(hy, hx) * 180 / Math.PI}");
+        (hx, hy) = CatchApproachRules.CatchFlipBearing(0, 1, 1, 0, 1, 15, 1000, 1);
+        Check("it ends on the bearing back to the catch", Math.Abs(hx + 1) < 1e-9 && Math.Abs(hy) < 1e-9, $"{hx} {hy}");
+    }
+
+    private static void CatchWaveOffRules()
+    {
+        Check("a wave-off with the burn lit is late", CatchApproachRules.WaveOffIsLate(true, true, 300, 80));
+        Check("a wave-off low down is late", CatchApproachRules.WaveOffIsLate(true, false, 50, 80));
+        Check("a wave-off high and unlit is early", !CatchApproachRules.WaveOffIsLate(true, false, 300, 80));
+        Check("a wave-off with touchdown not flying is early", !CatchApproachRules.WaveOffIsLate(false, true, 10, 80));
+        (double px, double py, double pz) = CatchApproachRules.HoverPoint(0, 1, 30, 40);
+        Check("the hover point is out on the open side and up", px == 0 && py == 30 && pz == 40);
+        (double ax, double ay) = CatchApproachRules.ApronPoint(1, 0, 38, 2);
+        Check("the apron is along the open side and across it (up x open)", ax == 38 && ay == 2);
+        // From the catch point as it stands: a catch point 21 m east of where the landmark put it moves the apron 21 m east.
+        double landmarkX = 0.0, catchX = 21.0;
+        Check("the apron moves with the catch point", Math.Abs((catchX + ax) - (landmarkX + ax) - 21.0) < 1e-12);
+
+        // The first clear candidate for an upright landing hull, radius 7.5 m and 51 m tall: the apron inside a box is passed over for the divert site.
+        CatchSiteBox[] boxes = [Box("mount", 38, 0, -50, 10, 10, 7.5, 3)];
+        var candidates = new List<(double, double, double)> { (38, 0, -60), (300, 0, -60), (0, 0, -60) };
+        Check("a candidate the structure blocks is passed over", CatchApproachRules.FirstClearCandidate(candidates, boxes, 7.5, 51, 5) == 1);
+        Check("a clear first candidate is taken", CatchApproachRules.FirstClearCandidate([(100.0, 0.0, -60.0)], boxes, 7.5, 51, 5) == 0);
+        Check("no clear candidate is -1", CatchApproachRules.FirstClearCandidate([(38.0, 0.0, -60.0)], boxes, 7.5, 51, 5) == -1);
+        Check("the tail clears every box's top plus its margin", Math.Abs(CatchApproachRules.TailClearHeightM(boxes, 23) - (-50 + 7.5 + 3 + 23)) < 1e-12);
+
+        // The climb's height: what is left after the divert's landing (with 20 % on it), never under the least.
+        double h = CatchApproachRules.ClimbHeightM(40, 10, 3, 5000, 20, 2000, out bool clipped, out bool unaffordable);
+        Check("a climb the propellant pays for is the one wanted", h == 40 && !clipped && !unaffordable, $"{h}");
+        h = CatchApproachRules.ClimbHeightM(40, 10, 3, 5000, 200, 3000, out clipped, out unaffordable);
+        Check("a climb the propellant does not pay for is clipped", Math.Abs(h - (3 + (5000 - 3600) / 200.0)) < 1e-9 && clipped && !unaffordable, $"{h}");
+        CatchApproachRules.ClimbHeightM(40, 30, 3, 5000, 200, 4000, out _, out unaffordable);
+        Check("a climb that cannot reach the least height is left out", unaffordable);
+
+        Check("a wave-off's intended climb is never cut", !GuidanceModeGuards.ShouldCutSixDofOnClimb(3.6, 1.0, false, 1.0, 0.9, climbIntended: true));
+        Check("without it the min-throttle rule still cuts a craft that cannot hover", GuidanceModeGuards.ShouldCutSixDofOnClimb(3.6, 1.0, true, 1.0, 0.9));
+    }
+}

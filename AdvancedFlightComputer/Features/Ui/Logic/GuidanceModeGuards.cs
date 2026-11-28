@@ -24,11 +24,13 @@ public static class GuidanceModeGuards
 
     /// <summary>
     /// Decides whether touchdown guidance cuts a lit engine on a positive vertical speed.
-    /// Non-hoverable vehicles cut as soon as descent stops. Hoverable vehicles only cut when no live plan is active.
+    /// Non-hoverable vehicles cut as soon as descent stops. Hoverable vehicles only cut when no live plan is active. Never while a climb is intended (a catch wave-off's climb leg, CatchWaveOff): the 2026-11-28 20:56 wave-off was cut 80 m under its new plan end.
     /// </summary>
     public static bool ShouldCutSixDofOnClimb(double verticalSpeedMs, double minTwr, bool hasLivePlan,
-                                              double climbCutMs, double hoverMaxMinTwr)
+                                              double climbCutMs, double hoverMaxMinTwr, bool climbIntended = false)
     {
+        if (climbIntended)
+            return false;
         if (minTwr > hoverMaxMinTwr && verticalSpeedMs >= 0.0)
             return true;
         return !hasLivePlan && verticalSpeedMs > climbCutMs;

@@ -77,6 +77,7 @@ internal static partial class Program
         PlannedTrajectoryLayoutRules();
         ExternalContactRules();
         CatchAimRuleChecks();
+        CatchApproachChecks();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"
