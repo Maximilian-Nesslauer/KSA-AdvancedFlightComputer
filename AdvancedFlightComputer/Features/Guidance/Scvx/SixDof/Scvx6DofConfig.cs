@@ -50,7 +50,8 @@ public sealed class Scvx6DofConfig
     /// </summary>
     public bool TerminalRollFree { get; init; }
     public double TiltMaxDeg { get; init; } = 30.0;
-    public double GroundFloor { get; init; } = -1.0;            // X[n,2] >= this
+    /// <summary>X[n,2] >= this at every node, m. Set at build (GroundFloorFor the end) and only ever lowered after, by Scvx6DofSolver.SetTargetHeight when a warm re-solve's end moves down.</summary>
+    public double GroundFloor { get; set; } = -1.0;
 
     /// <summary>
     /// The ground floor for a plan that ends with the centre of mass <paramref name="endHeightM"/> over the site origin: a metre under the origin, or a metre under the

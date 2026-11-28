@@ -366,10 +366,14 @@ public sealed class Scvx6DofSolver : IDisposable
     /// interval of vehicle motion barely changes the problem.
     /// </summary>
     /// <summary>The terminal height the plan ends on, m (the end state's z), for a warm re-solve whose target moved: the craft's centre of mass comes nearer its legs as the propellant drains.</summary>
+    ///  The ground floor goes down with an end that falls under it (Scvx6DofConfig.GroundFloorFor), never up. A catch ends some twenty metres under its catch point and its floor was set a metre under that end at build; the end follows the fitting as the header tank drains, 1.1-1.4 m over a Starship burn, and a Clarabel catch keeps its 25 nodes with no rebuild after ignition, so a floor left where it was would hold the last node up to 0.4 m over its end. A landing's end is above its site and its floor stays at -1 m. Only b moves, so the pattern is unchanged.
     public void SetTargetHeight(double z)
     {
         if (_xf.Length > Dynamics6Dof.IR + 2 && double.IsFinite(z))
+        {
             _xf[Dynamics6Dof.IR + 2] = z;
+            _cfg.GroundFloor = Math.Min(_cfg.GroundFloor, Scvx6DofConfig.GroundFloorFor(z));
+        }
     }
 
     public void Reseed(ReadOnlySpan<double> x0, double[] xShifted, double[] uShifted,

@@ -57,7 +57,7 @@ public static partial class GuidanceWindow
         double3 vSrf = orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
         double vUp = double3.Dot(vSrf, up);
         double legs = LegsHeightM(vehicle, s);
-        bool contact = vehicle.Situation.HasAnyContact();
+        bool contact = HasTouchedDown(vehicle);
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
 
