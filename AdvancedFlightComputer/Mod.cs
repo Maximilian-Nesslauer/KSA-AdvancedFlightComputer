@@ -127,13 +127,17 @@ public sealed class Mod
         _patches.TryApply("PlannerRoute", PlannerRoute.ApplyPatch);
 
         if (guidanceMenu)
+        {
             ConsoleMenu.Register();
+            TargetsWindow.Register();
+        }
         ModSettingsPage.Register(ConsoleMenu.DrawModsSettingsLine);
         AfcAlerts.History = ConsoleMessages.RecordAlert;
         // The reader already skips a bad file, so this only keeps an unexpected failure from costing the rest of the load.
         try
         {
             LandingSiteRegistry.Load();
+            CatchPointRegistry.Load();
         }
         catch (Exception ex)
         {
@@ -271,6 +275,8 @@ public sealed class Mod
         HyperbolicTargets.ResetAlerts();
         UiConfig.Reset();
         LandingSiteRegistry.Reset();
+        CatchPointRegistry.Reset();
+        TargetsWindow.Shown = false;
         LogHelper.Reset();
 #if DEBUG
         PerfTracker.Reset();

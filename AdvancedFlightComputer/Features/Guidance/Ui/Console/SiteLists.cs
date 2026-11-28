@@ -38,6 +38,43 @@ public static partial class GuidanceWindow
             inReach: m => LandingSiteRules.InReachOfFall(m, impactS, surfaceSpeedMs));
     }
 
+    /// <summary>
+    /// SET in the TARGETS window: makes the point the LAND AT site of <paramref name="vehicle"/>, as a pick from the LAND AT list does (RetargetVehicleSite).
+    /// Returns empty when the site was set. Otherwise it says why not: the point is on a body the craft is not at, or a committed deorbit holds the site.
+    /// </summary>
+    internal static string SetLandSiteFromTargets(Vehicle vehicle, IParentBody body, double latDeg, double lonDeg)
+    {
+        if (vehicle == null)
+            return "NO CRAFT";
+        if (vehicle.Orbit?.Parent is not IParentBody parent || !ReferenceEquals(parent, body))
+            return "CRAFT IS NOT AT " + body.Id.ToUpperInvariant();
+        VehicleAutopilotState previous = _s;
+        try
+        {
+            _s = VehicleAutopilotState.For(vehicle);
+            if (DeorbitTargetLocked)
+                return PageText.SiteLockedByDeorbit;
+            RetargetVehicleSite(latDeg, lonDeg);
+            return "";
+        }
+        finally
+        {
+            _s = previous;
+        }
+    }
+
+    /// <summary>Whether the LAND AT site of <paramref name="vehicle"/> is this point, to mark the row the craft is set to.</summary>
+    internal static bool LandSiteIs(Vehicle vehicle, double latDeg, double lonDeg)
+        => vehicle != null && VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState state)
+           && Math.Abs(state.SiteLatDeg - latDeg) < 1e-7 && Math.Abs(LandingSiteFile.NormalizeLonDeg(state.SiteLonDeg - lonDeg)) < 1e-7;
+
+    /// <summary>The point under <paramref name="vehicle"/> on its body, for HERE in the TARGETS window.</summary>
+    internal static (double LatDeg, double LonDeg) CraftLatLon(Vehicle vehicle)
+    {
+        double3 lla = vehicle.Orbit.Parent.GetLlaFromCcf(CraftCcf(vehicle));
+        return (lla.X, LandingSiteFile.NormalizeLonDeg(lla.Y));
+    }
+
     internal static string StageIdText(VehicleAutopilotState state, uint rootId)
     {
         var list = state.ReturnableStages;

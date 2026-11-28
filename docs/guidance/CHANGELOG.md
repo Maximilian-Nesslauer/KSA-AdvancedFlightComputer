@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+- **AFC menu > TARGETS: an overview of the targets on each body** (2026-11-28). Only bodies with targets are listed, the craft's body first. Each body has three lists:
+  - **PADS:** the mods' `AfcLandingSites.toml` sites, built in.
+  - **CATCHES:** every vehicle in the session that carries a catch point a mod declares in the new `AfcCatchPoints.toml`, keyed by part template.
+  - **CUSTOM:** your own targets, added by name and lat/lon or with HERE, and saved at once to `afc-custom-targets.toml` in the AFC mod folder.
+
+  SET on a row makes that point the craft's LAND AT site, as a pick on LAND does. Custom targets also join the LAND AT and RETURN TO lists. Not flown yet: built and unit-checked offline only.
+
 - **Orbital entry flies 55 deg angle of attack for every craft, with TRIM AoA off by default** (2026-11-25, for now). The trim schedule and its re-trim with the flaps' reach (`RetrimWithFlaps`) run only with TRIM AoA on; ENTRY AOA's default is 55 deg (was 60).
 
 - **AFC MANUAL INTERVENTION: hand flying through AFC's attitude controller.** A thin PILOT [STOCK] [AFC MANUAL INTERVENTION] strip above the stock Autopilot Settings panel, with RATE 30 / 50 / 80 %. While on, it overrides the flight computer and any running program (`Autopilot.StopForManualIntervention`): the roll, pitch and yaw keys turn a commanded attitude at a rate each axis can reach in 3 s at that share of its authority (`AttitudeController.Report.SpareTotalRadS2`), at once on a press and to zero at once on a release. The command goes through bellyflop's critically damped command filter (omega 2, read 2/omega ahead), and is flown with orbital entry's controller settings (authority-aware capture, phase-plane RCS on ENTRY RCS DEAD BAND). The keys are hidden from stock while it flies. Each stretch is logged (`navbox-logs\<time>-hand-flying.csv`). Flown on a Starship, 2026-11-25.

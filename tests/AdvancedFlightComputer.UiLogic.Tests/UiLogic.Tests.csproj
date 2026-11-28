@@ -22,5 +22,7 @@
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/AeroControl/AeroTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CustomTargetFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" LinkBase="Logic" />
   </ItemGroup>
 </Project>

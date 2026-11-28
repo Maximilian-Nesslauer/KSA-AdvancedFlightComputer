@@ -71,6 +71,8 @@ internal static partial class Program
         PrintfTexts();
         LandingSiteParseRules();
         LandingSiteListRules();
+        CustomTargetRoundTrip();
+        CatchPointParseRules();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"
