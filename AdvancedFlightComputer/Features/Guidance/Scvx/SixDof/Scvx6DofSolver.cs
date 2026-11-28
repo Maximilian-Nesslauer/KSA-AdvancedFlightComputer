@@ -714,17 +714,18 @@ public sealed class Scvx6DofSolver : IDisposable
 
     private double AccelerationViolationCost(double[] x, double[] u)
     {
-        if (!_cfg.AccelLimitEnabled)
+        if (!_cfg.AccelLimitEnabled && !_cfg.TerminalAccelEnabled)
             return 0.0;
 
-        double violation = 0.0;
-        for (int k = 0; k < _n; k++)
+        // Each node's excess at its own bound and price (Scvx6DofConfig.AccelBoundAt, AccelWeightAt), as the subproblem's slacks pay it.
+        double cost = 0.0;
+        for (int k = _cfg.AccelFirstNode(_n); k < _n; k++)
         {
             double thrust = u[k * NU + Dynamics6Dof.IT];
             double mass = x[k * NX + Dynamics6Dof.IM];
-            violation += Math.Max(0.0, thrust - _cfg.AccelMax * mass);
+            cost += _cfg.AccelWeightAt(k, _n) * Math.Max(0.0, thrust - _cfg.AccelBoundAt(k, _n) * mass);
         }
-        return _cfg.AccelWeight * violation / _us[Dynamics6Dof.IT];
+        return cost / _us[Dynamics6Dof.IT];
     }
 
     /// <summary>

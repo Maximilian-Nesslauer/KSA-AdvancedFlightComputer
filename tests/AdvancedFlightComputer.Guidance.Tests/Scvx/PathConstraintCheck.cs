@@ -13,7 +13,7 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// really enforcing. So this checks the corridor is respected when it should be,
 /// AND that a vehicle starting outside it still gets a plan.
 ///
-/// And the thrust acceleration limit: that it binds on a plan that would otherwise exceed it, and that the plan it gives still lands.
+/// And the thrust acceleration limit: that it binds on a plan that would otherwise exceed it, and that the plan it gives still lands. Likewise the terminal window of it, on the last nodes alone.
 /// </summary>
 internal static class PathConstraintCheck
 {
@@ -120,6 +120,30 @@ internal static class PathConstraintCheck
                           $"({sLim}, peak {peakLim:F2} m/s^2 against {limit:F2}, burn {sigLim:F1} s)");
         Console.WriteLine($"  limited plan lands     {(limLands ? "PASS" : "FAIL")}  (terminal miss {miss:F2} m)");
         ok &= limBinds && limLands;
+
+        // TERMINAL ACCELERATION WINDOW (Scvx6DofConfig.TerminalAccelMax): a tighter limit on the last nodes alone, at its own default price, on top of the global limit above. The globally limited plan brakes at its limit to the end, so a window just under that binds; the free plan ends near hover and would not.
+        Console.WriteLine();
+        int window = n / 3;
+        double peakEndLim = PeakAccel(xLim, uLim, n, n - window);
+        double endLimit = Math.Max(0.9 * peakEndLim, 1.12 * 9.81);
+        if (peakEndLim <= endLimit * 1.02)
+        {
+            Console.WriteLine($"  terminal window        SKIP  (the limited plan's last {window} nodes peak at {peakEndLim:F1} m/s^2, nothing to bind)");
+        }
+        else
+        {
+            (double[] xEnd, double[] uEnd, double sigEnd, ScvxStatus sEnd, bool okEnd) =
+                SolveFull(n, x0, xf, 0.0, -1.0, limit, accelerationWeight: 10_000.0, terminalAccel: (endLimit, window));
+            double peakEnd = PeakAccel(xEnd, uEnd, n, n - window);
+            double peakAll = PeakAccel(xEnd, uEnd, n);
+            double missEnd = Math.Sqrt(Enumerable.Range(0, 3).Sum(i => Math.Pow(xEnd[(n - 1) * NX + i] - xf[i], 2)));
+            bool endBinds = Usable(sEnd) && okEnd && peakEnd <= endLimit * 1.01 && peakAll <= limit * 1.01;
+            bool endLands = Usable(sEnd) && okEnd && missEnd <= 1.0;
+            Console.WriteLine($"  limited plan's last {window} nodes peak at {peakEndLim:F1} m/s^2 -> limiting them to {endLimit:F1}");
+            Console.WriteLine($"  terminal window binds  {(endBinds ? "PASS" : "FAIL")}  ({sEnd}, window peak {peakEnd:F2} against {endLimit:F2}, whole plan {peakAll:F2} against {limit:F2}, burn {sigEnd:F1} s against {sigLim:F1})");
+            Console.WriteLine($"  windowed plan lands    {(endLands ? "PASS" : "FAIL")}  (terminal miss {missEnd:F2} m)");
+            ok &= endBinds && endLands;
+        }
 
         Console.WriteLine();
         Console.WriteLine(ok
@@ -278,10 +302,10 @@ internal static class PathConstraintCheck
     }
 
     /// <summary>The largest thrust acceleration, T / m, over a plan's nodes.</summary>
-    private static double PeakAccel(double[] x, double[] u, int n)
+    private static double PeakAccel(double[] x, double[] u, int n, int from = 0)
     {
         double peak = 0.0;
-        for (int k = 0; k < n; k++)
+        for (int k = Math.Max(from, 0); k < n; k++)
             peak = Math.Max(peak, u[k * NU + Dynamics6Dof.IT] / x[k * NX + Dynamics6Dof.IM]);
         return peak;
     }
@@ -289,13 +313,13 @@ internal static class PathConstraintCheck
     /// <summary>A solve with its controls and burn time, for the acceleration limit.</summary>
     private static (double[] x, double[] u, double sigma, ScvxStatus status, bool accepted) SolveFull(
         int n, double[] x0, double[] xf, double glideDeg, double vzMax, double accelMax,
-        double? accelerationWeight = null)
+        double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null)
     {
         var prev = Console.Out;
         Console.SetOut(System.IO.TextWriter.Null);
         try
         {
-            Scvx6DofSolver solver = Build(n, x0, xf, glideDeg, vzMax, accelMax, accelerationWeight);
+            Scvx6DofSolver solver = Build(n, x0, xf, glideDeg, vzMax, accelMax, accelerationWeight, terminalAccel);
             ScvxStatus status = solver.Solve(maxIterations: 150);
             return (solver.ReferenceX, solver.ReferenceU, solver.Sigma, status, solver.Trace.Any(step => step.Accepted));
         }
@@ -314,7 +338,7 @@ internal static class PathConstraintCheck
     }
 
     private static Scvx6DofSolver Build(int n, double[] x0, double[] xf, double glideDeg, double vzMax, double accelMax,
-                                      double? accelerationWeight = null)
+                                      double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null)
     {
         var cfg = new Scvx6DofConfig
         {
@@ -324,6 +348,8 @@ internal static class PathConstraintCheck
             ProximalWeight = 0.05,
             AccelMax = accelMax,
             AccelWeight = accelerationWeight ?? new Scvx6DofConfig().AccelWeight,
+            TerminalAccelMax = terminalAccel?.Max ?? 0.0,
+            TerminalAccelNodes = terminalAccel?.Nodes ?? 0,
         };
 
         double m0 = x0[Dynamics6Dof.IM];

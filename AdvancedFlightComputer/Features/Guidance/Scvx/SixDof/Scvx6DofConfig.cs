@@ -298,6 +298,36 @@ public sealed class Scvx6DofConfig
     public bool AccelLimitEnabled => AccelMax > 0.0;
 
     /// <summary>
+    /// A tighter THRUST acceleration limit on the plan's last <see cref="TerminalAccelNodes"/> nodes, m/s^2, or 0 for none: T &lt;= TerminalAccelMax * m there, and the lower of it and <see cref="AccelMax"/> where both apply. Soft like AccelMax, with its own price <see cref="TerminalAccelWeight"/>.
+    ///  For an arrival that something else has to meet in time, such as a catch: the final braking is held near hover, rather than planned as the last seconds at full thrust that a fuel optimum prefers. The final deceleration is about TerminalAccelMax - g.
+    /// </summary>
+    public double TerminalAccelMax { get; init; }
+
+    /// <summary>How many of the plan's last nodes <see cref="TerminalAccelMax"/> holds, the last node included; 0 for none.</summary>
+    public int TerminalAccelNodes { get; init; }
+
+    /// <summary>The terminal acceleration slack's price, as <see cref="AccelWeight"/>. High, because the limit is there to be met: at 1e4 --path's case held the global limit exactly where 300 did not.</summary>
+    public double TerminalAccelWeight { get; init; } = 1e4;
+
+    public bool TerminalAccelEnabled => TerminalAccelMax > 0.0 && TerminalAccelNodes > 0;
+
+    /// <summary>The first node with an acceleration row in a plan of <paramref name="nodes"/> nodes: 0 with the global limit, the start of the terminal window without it, and <paramref name="nodes"/> (no rows) with neither.</summary>
+    public int AccelFirstNode(int nodes)
+        => AccelLimitEnabled ? 0 : TerminalAccelEnabled ? Math.Max(0, nodes - TerminalAccelNodes) : nodes;
+
+    /// <summary>Whether node <paramref name="k"/> of <paramref name="nodes"/> is in the terminal acceleration window.</summary>
+    public bool InTerminalAccelWindow(int k, int nodes) => TerminalAccelEnabled && k >= nodes - TerminalAccelNodes;
+
+    /// <summary>The thrust acceleration bound at node <paramref name="k"/> of <paramref name="nodes"/>, m/s^2; only read at nodes from <see cref="AccelFirstNode"/> on.</summary>
+    public double AccelBoundAt(int k, int nodes)
+        => !InTerminalAccelWindow(k, nodes) ? AccelMax
+           : AccelLimitEnabled ? Math.Min(AccelMax, TerminalAccelMax) : TerminalAccelMax;
+
+    /// <summary>The acceleration slack's price at node <paramref name="k"/> of <paramref name="nodes"/>.</summary>
+    public double AccelWeightAt(int k, int nodes)
+        => InTerminalAccelWindow(k, nodes) ? Math.Max(AccelWeight, TerminalAccelWeight) : AccelWeight;
+
+    /// <summary>
     /// THE TURN-RATE LIMIT, rad/s, or 0 for none: |w_k| &lt;= RateMaxRadS at every node from node 1 on, the body rate's whole magnitude, roll included. An exact second-order cone, soft like the glideslope with an L1 slack at <see cref="RateWeight"/>, so a craft handed over turning faster than this is brought back under it rather than given no plan.
     ///  WHY. Before the RCS, the gimbals' small authority kept the plan's turns gentle. With the RCS the craft can turn hard, nothing in the objective objects (the rate penalty WW is tuned small in flight), and the cheapest plan used it: on 2026-11-20 the booster swung out to 23 deg of tilt and 25 deg/s of roll with the RCS slammed between its limits.
     /// </summary>

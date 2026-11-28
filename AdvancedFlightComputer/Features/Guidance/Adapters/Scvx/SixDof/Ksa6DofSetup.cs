@@ -409,6 +409,8 @@ public static class Ksa6DofSetup
     /// <param name="x0">Initial model state - needed to SIZE THE PROBLEM, see XScale below.</param>
     /// <param name="xf">Terminal model state, same reason.</param>
     /// <param name="accelMaxMs2">Largest thrust acceleration the plan may use, m/s^2, or 0 for none; see Scvx6DofConfig.AccelMax.</param>
+    /// <param name="terminalAccelMaxMs2">Largest thrust acceleration on the plan's last <paramref name="terminalAccelNodes"/> nodes, m/s^2, or 0 for none; see Scvx6DofConfig.TerminalAccelMax.</param>
+    /// <param name="terminalAccelNodes">How many of the last nodes <paramref name="terminalAccelMaxMs2"/> holds.</param>
     /// <param name="keptRollFree">The Scvx6DofConfig.TerminalRollFree of the plan this one replaces, or null for the first plan of a landing; see RollModel.</param>
     /// <param name="bodyAero">Plan with the body-axis force and moment (BodyAeroFor), or only the roll-averaged force on the thrust axis.</param>
     /// <param name="gimbalRateLimit">Hold the plan's lateral thrust to the gimbal's slew rate (GimbalSlewPerS).</param>
@@ -522,7 +524,8 @@ public static class Ksa6DofSetup
                                 bool gimbalRateLimit = true, Dynamics6Dof.RcsModel rcs = null, double rcsWeight = 0.0,
                                 double rateMaxDegS = 0.0, int coastIntervals = 0, double[] scaleFrom = null,
                                 double momentLimiterPerPa = 0.0, double torqueMargin = 0.0, bool fins = true, double surfaceShare = PlanSurfaceShare,
-                                double momentLimiterStiffnessPerPa = 0.0, double momentLimiterDampingPerPaMs = 0.0)
+                                double momentLimiterStiffnessPerPa = 0.0, double momentLimiterDampingPerPaMs = 0.0,
+                                double terminalAccelMaxMs2 = 0.0, int terminalAccelNodes = 0)
     {
         cfg = null!;
         dyn = null!;
@@ -782,6 +785,9 @@ public static class Ksa6DofSetup
             GroundFloor = -1.0,
             // Never under what the minimum throttle already gives at this mass: a limit below it could only ever be met through its slack.
             AccelMax = accelMaxMs2 > 0.0 ? Math.Max(accelMaxMs2, 1.05 * throttleFloor * thrust / vehicle.TotalMass) : 0.0,
+            // The final braking's own limit (Scvx6DofConfig.TerminalAccelMax), never under the minimum throttle either.
+            TerminalAccelMax = terminalAccelMaxMs2 > 0.0 && terminalAccelNodes > 0 ? Math.Max(terminalAccelMaxMs2, 1.05 * throttleFloor * thrust / vehicle.TotalMass) : 0.0,
+            TerminalAccelNodes = terminalAccelMaxMs2 > 0.0 ? Math.Clamp(terminalAccelNodes, 0, nodes) : 0,
             // Velocity's virtual control priced on its own scale, the rest on XScale; see VirtualControlVelocityScaleMs.
             VirtualControlScale =
             [

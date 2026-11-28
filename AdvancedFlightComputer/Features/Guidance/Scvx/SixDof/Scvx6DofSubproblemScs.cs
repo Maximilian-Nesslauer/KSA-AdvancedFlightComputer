@@ -45,6 +45,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly int _nCoast;
     private readonly double _dtauC, _dtauB;
     private readonly int _nGs, _nVz, _nTm, _nTmPos, _nTmVel, _nAc, _nRr;
+    // The first node with an acceleration row: the rows run over nodes _acFirst.._n-1 (Scvx6DofConfig.AccelFirstNode).
+    private readonly int _acFirst;
     private readonly int _nEq, _lDim, _nCone;   // _nCone = total rows = nEq + lDim + sum(soc)
     private readonly int[] _socDims;
 
@@ -120,8 +122,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nTmPos = cfg.TerminalMissWeight > 0.0 ? 6 : 0;
         _nTmVel = cfg.TerminalSpeedWeight > 0.0 ? 6 : 0;
         _nTm = _nTmPos + _nTmVel;
-        // The acceleration limit's slacks, one per node and LAST, so every earlier block keeps its offset.
-        _nAc = cfg.AccelLimitEnabled ? _n : 0;
+        // The acceleration limit's slacks, one per limited node and LAST, so every earlier block keeps its offset. Every node with the global limit; the terminal window's nodes alone with only the terminal limit (Scvx6DofConfig.TerminalAccelMax).
+        _acFirst = cfg.AccelFirstNode(_n);
+        _nAc = _n - _acFirst;
         _oAc = _oTm + _nTm;
         // The turn-rate limit's slacks, one per node from node 1, LAST again (Scvx6DofConfig.RateMaxRadS).
         _nRr = cfg.RateLimitEnabled ? _n - 1 : 0;
@@ -458,7 +461,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _c[_oTm + _nTmPos + i] +=
                 _cfg.TerminalSpeedWeight * _colScale[_oTm + _nTmPos + i] / _cfg.TerminalSpeedPriceScale;
         for (int k = 0; k < _nAc; k++)
-            _c[_oAc + k] += _cfg.AccelWeight * _colScale[_oAc + k] / _us[Dynamics6Dof.IT];
+            _c[_oAc + k] += _cfg.AccelWeightAt(_acFirst + k, _n) * _colScale[_oAc + k] / _us[Dynamics6Dof.IT];
         for (int k = 0; k < _nRr; k++)
             _c[_oRr + k] += _cfg.RateWeight * _colScale[_oRr + k] / _xs[Dynamics6Dof.IW];
     }
@@ -645,11 +648,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = 0.0;
         }
 
-        // ACCELERATION LIMIT at every node: T_k - AccelMax m_k - s_k <= 0, s_k >= 0. Node 0 included - its thrust is free even though its mass is pinned, and the slack keeps it feasible whatever the mass.
+        // ACCELERATION LIMIT at every limited node: T_k - a_k m_k - s_k <= 0, s_k >= 0, with a_k the node's bound (Scvx6DofConfig.AccelBoundAt). Node 0 included when the global limit is on - its thrust is free even though its mass is pinned, and the slack keeps it feasible whatever the mass.
         for (int k = 0; k < _nAc; k++)
         {
-            AddA(row, IU(k, Dynamics6Dof.IT), 1.0);
-            AddA(row, IX(k, Dynamics6Dof.IM), -_cfg.AccelMax);
+            int node = _acFirst + k;
+            AddA(row, IU(node, Dynamics6Dof.IT), 1.0);
+            AddA(row, IX(node, Dynamics6Dof.IM), -_cfg.AccelBoundAt(node, _n));
             AddA(row, _oAc + k, -1.0);
             _b[row++] = 0.0;
             AddA(row, _oAc + k, -1.0);
