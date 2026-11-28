@@ -14,6 +14,83 @@ internal static partial class Program
         CatchHandoverRules();
         CatchAimOffsetRules();
         CatchWaveOffRules();
+        KsaStarshipCatchFileRules();
+    }
+
+    // The catch point file KSAStarship's Bundle writes (a copy in tests/fixtures/ksastarship) read by AFC's parser: every key and table read, no notes, and the
+    // boxes placed as the tower stood (KsaStarshipCatchFixture) leave the catch's axis open, the plan's end clear (SET), and the funnel inside the capture box.
+    private static void KsaStarshipCatchFileRules()
+    {
+        KsaStarshipCatchFixture.Loaded f = KsaStarshipCatchFixture.Load();
+        string all = string.Join(" | ", f.Notes);
+        Check("KSAStarship's catch file reads with no notes: one catch, one fitting, eight keep-out boxes", f.Notes.Count == 0 && f.Catches.Count == 1 && f.Fittings.Count == 1 && f.KeepOuts.Count == 8,
+            $"{f.Catches.Count} catch(es), {f.Fittings.Count} fitting(s), {f.KeepOuts.Count} box(es): {all}");
+        if (f.Catches.Count != 1)
+            return;
+        CatchPointSpec s = f.Catches[0];
+        Check("KSAStarship's catch has every approach group: open side, overfly, wave-off, funnel, capture box (band below the catch point), upright window, envelope",
+            s.HasOpen && s.OverflyM == 150 && s.WaveOffM == 38 && s.WaveOffAcrossM == 0 && s.WaveOffLateM == 80 && s.WaveOffHoverUpM == 40 && s.WaveOffHoverOutM == 30
+            && s.Funnel is { RadiusM: 0.5, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && s.Funnel.C >= 0.0
+            && s.Capture is { AlongM: 3, AcrossM: 5, BandBottomM: -8.5, BandTopM: 1 }
+            && s.UprightTiltDeg == 3 && s.UprightRampM == 30 && s.ApproachDecelMs2 == 5 && s.ApproachEndSpeedMs == 1, $"{s}");
+        KsaStarshipCatchFixture.Placed p = KsaStarshipCatchFixture.Place(f);
+        bool atRest = Math.Abs(p.CatchTower[0] - 120.0) < 1e-3 && Math.Abs(p.CatchTower[1] - 32.0) < 1e-3 && Math.Abs(p.CatchTower[2]) < 1e-3;
+        Check("the carriage's frame puts the catch point at the tower's catch axis at rest (120, 32, 0), its up up, its open side east (tower +Y), its pins along north",
+            atRest && Math.Abs(p.UpSite[2] - 1.0) < 1e-4 && Math.Abs(p.Open[0] - 1.0) < 1e-4 && Math.Abs(Math.Abs(p.LineSite[1]) - 1.0) < 1e-4,
+            $"catch {string.Join(" ", p.CatchTower.Select(v => v.ToString("F3")))}, up {string.Join(" ", p.UpSite.Select(v => v.ToString("F3")))}, open {string.Join(" ", p.Open.Select(v => v.ToString("F3")))}, line {string.Join(" ", p.LineSite.Select(v => v.ToString("F3")))}");
+        Check("every KSAStarship keep-out box is on a placed part", p.Unplaced.Count == 0 && p.Spec.Boxes.Length == 8, string.Join(", ", p.Unplaced));
+        // The craft the 2026-11-28 flights flew: the Starship hull AFC measured (23 m under the CoM, 28 above, 7.5 m round with the flaps, pins 12.83 m above the CoM).
+        var hull = new CatchHull(23.0, 28.0, 7.5, 12.83);
+        const double zf = -12.53;
+        var notes = new List<string>();
+        CatchCorridorValues v = CatchCorridorBuilder.Build(p.Spec, hull, zf, 120.0, 0.0, 0.0, notes);
+        string endInside = CatchCorridorBuilder.EndInside(v, zf)?.Name ?? "";
+        Check("SET takes KSAStarship's catch for the Starship: the plan's end is in no grown box", endInside.Length == 0, endInside + " | " + string.Join(" | ", notes));
+        // Straight down the axis, upright, from 300 m to the plan's end: the CoM clear of every grown box (so the funnel's centre is always open).
+        double worst = double.PositiveInfinity;
+        string worstBox = "";
+        for (double z = zf; z <= 300.0; z += 0.5)
+            foreach (KeepOutBox b in v.Boxes)
+                if (b.Clearance(0.0, 0.0, z) < worst)
+                {
+                    worst = b.Clearance(0.0, 0.0, z);
+                    worstBox = $"{b.Name} at {z:F1} m";
+                }
+        Check("down the catch's axis the CoM clears every grown KSAStarship box", worst > 0.0, $"{worst:F2} m ({worstBox})");
+        // The funnel as built (after the capture check) at the arms' band is inside the capture box less the pins' lean.
+        FunnelWall? wall = v.FunnelLoose;
+        double etaBand = s.Capture!.BandTopM + hull.LDownM + hull.FittingAboveComM;
+        double lean = hull.FittingAboveComM * Math.Sin(3.0 * Math.PI / 180.0);
+        Check("KSAStarship's funnel meets its capture box at the arms without narrowing", wall != null && wall.F(etaBand) + lean <= Math.Min(s.Capture.AlongM, s.Capture.AcrossM) && !notes.Exists(n => n.StartsWith("FUNNEL NARROWED", StringComparison.Ordinal)),
+            $"{wall?.F(etaBand):F2} m + {lean:F2} m lean at {etaBand:F1} m | {string.Join(" | ", notes)}");
+        Console.WriteLine($"  KSAStarship catch: {v.Boxes.Length} boxes; the CoM's least clearance down the axis {worst:F2} m ({worstBox}); notes: {string.Join(" | ", notes)}");
+
+        // The lowest carriage SET takes for this ship: the mount's box grown by the hull's reach under the CoM (24.2 m) and its margin has to stay under the plan's
+        // end. Bundle's own check, on an upright hull, puts it at 63.5 m (its NOTE); the tower declares heightMin 35, which this ship cannot use.
+        double lowest = double.NaN;
+        for (double h = 35.0; h <= 129.0; h += 0.5)
+        {
+            KsaStarshipCatchFixture.Placed ph = KsaStarshipCatchFixture.Place(f, carriageM: h - 120.0);
+            if (CatchCorridorBuilder.EndInside(CatchCorridorBuilder.Build(ph.Spec, hull, zf, 120.0, 0.0, 0.0), zf) == null)
+            {
+                lowest = h;
+                break;
+            }
+        }
+        Check("SET takes KSAStarship's catch for the Starship from a catch height near Bundle's 63.5 m up (the mount under it below that)", lowest >= 60.0 && lowest <= 70.0, $"{lowest} m");
+        Console.WriteLine($"  KSAStarship catch: SET takes the Starship from a catch point {lowest:F1} m above the tower's foot up");
+
+        // The envelope for the engines that fly it (CatchCorridorBuilder.ForBraking): one sea-level Raptor at its floor brakes the dry Starship 0.55 m/s^2, under
+        // the 5 m/s^2 asked, so the envelope stands; three brake it 21 m/s^2 and could never meet it, so it is raised to 1.25 times that, both versions together.
+        CatchCorridorValues tight = CatchCorridorBuilder.Build(p.Spec, hull, zf, 120.0, 1.0, 86_290.0);
+        CatchCorridorValues one = CatchCorridorBuilder.ForBraking(tight, 0.367 * 2.4357e6, 86_290.0, 9.81);
+        CatchCorridorValues three = CatchCorridorBuilder.ForBraking(tight, 0.367 * 3 * 2.4357e6, 86_290.0, 9.81);
+        double least = 0.367 * 3 * 2.4357e6 / 86_290.0 - 9.81;
+        Check("one engine's floor keeps the declared envelope", ReferenceEquals(one, tight));
+        Check("three engines' floor raises the envelope to 1.25 times their least braking, the loose one with it, the rest kept",
+            three.Envelope is { } e3 && Math.Abs(e3.DecelMs2 - 1.25 * least) < 1e-9 && three.EnvelopeLoose is { } l3 && Math.Abs(l3.DecelMs2 / e3.DecelMs2 - tight.EnvelopeLoose!.DecelMs2 / tight.Envelope!.DecelMs2) < 1e-12
+            && ReferenceEquals(three.Funnel, tight.Funnel) && ReferenceEquals(three.Boxes, tight.Boxes) && three.MassFloorKg == tight.MassFloorKg && three.Tighten == tight.Tighten,
+            $"{three.Envelope?.DecelMs2} against {1.25 * least}");
     }
 
     private static void CatchApproachParseRules()
