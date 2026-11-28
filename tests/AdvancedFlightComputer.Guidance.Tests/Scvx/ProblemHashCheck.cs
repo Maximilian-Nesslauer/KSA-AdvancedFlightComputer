@@ -7,22 +7,23 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// A landing that is not a catch must assemble EXACTLY the problem it did before the catch corridor existed: the same matrices, pattern, vectors and
 /// cone dimensions, bit for bit. The catch rows and columns (Scvx6DofConfig.CatchLayout) have a count of zero without a layout, and this pins that.
 /// Each case builds the solver on the loop_ref scenario with a family of options turned on, assembles one subproblem (the first iteration) and hashes
-/// A (values, column pointers, row indices), P, b, c, the zero and orthant counts and the SOC dimensions. The pins were taken on 458de92, the commit
-/// before any catch change to the solver. A pin that moves means a ground landing's problem changed.
+/// A (values, column pointers, row indices), P, b, c, the zero and orthant counts and the SOC dimensions. The pins were first taken on 458de92, the commit
+/// before any catch change to the solver, and re-taken on the merge of main 328b43b (PR #336's touchdown rows and columns): five equal 328b43b's own assembly,
+/// and path+accel does too with its TerminalAccelMax/TerminalAccelNodes (the catch branch's terminal window, not on main) taken out. A pin that moves means a ground landing's problem changed.
 /// </summary>
 internal static class ProblemHashCheck
 {
     private const int NX = Dynamics6Dof.NX;
 
-    // FNV-1a 64 of each case's assembled problem, taken on 458de92 (Clarabel and SCS assemble the same data; the hash is of the data, before either runs).
+    // FNV-1a 64 of each case's assembled problem, taken on the merge of main 328b43b (Clarabel and SCS assemble the same data; the hash is of the data, before either runs).
     private static readonly Dictionary<string, string> Pins = new(StringComparer.Ordinal)
     {
-        ["plain"] = "f1b6019970fcb22b",
-        ["path+accel"] = "bcc61aaf6824fd28",
-        ["soft+rate+slew+rcs"] = "fd15164134dbefed",
-        ["coast"] = "3fc35963c28f3287",
+        ["plain"] = "7bc669f260daf88d",
+        ["path+accel"] = "475eb06f4e450ded",
+        ["soft+rate+slew+rcs"] = "2f5bcd7c21ec0284",
+        ["coast"] = "41b518726b60d85d",
         ["torque-demand"] = "27b31a85036d4973",
-        ["roll-free"] = "9973124399941f72",
+        ["roll-free"] = "655f17cab1018970",
     };
 
     internal static int Run(string? path, bool print)
