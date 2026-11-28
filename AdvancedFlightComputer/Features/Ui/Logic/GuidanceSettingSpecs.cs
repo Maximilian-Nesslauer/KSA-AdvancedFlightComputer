@@ -299,7 +299,7 @@ internal static class GuidanceSettingSpecs
         "Airspeed over the sea-level speed of sound at the hand-over, as the aero tables measure Mach: where orbital entry guidance's plan ends. BELLYFLOP takes over at its first plan that reaches the site, from BELLYFLOP FROM MACH on, and the entry holds its attitude here until one comes.");
     public static readonly SettingSpec OrbitalEntryBellyflopArmMach = new("OrbitalEntryBellyflopArmMach", "BELLYFLOP FROM MACH", "", P, 10.0, 0.5, 20.0, "%.1f",
         "Bellyflop starts solving in the background from this Mach and takes over at its first plan that reaches the site. Its belly-first tables reach Mach 8; above it, it plans with their Mach 8 values.");
-    public static readonly SettingSpec OrbitalEntryBellyflopAimUprangeM = new("OrbitalEntryBellyflopAimUprangeM", "BELLYFLOP AIM SHORT", "m", P, 200.0, 0.0, 5000.0, "%.0f",
+    public static readonly SettingSpec OrbitalEntryBellyflopAimUprangeM = new("OrbitalEntryBellyflopAimUprangeM", "BELLYFLOP AIM SHORT", "m", P, 0.0, 0.0, 5000.0, "%.0f",
         "How far short of the site, along the bearing to it, bellyflop aims its fall: the ground the flip and landing burn cover after it, so they end on the site rather than past it. A fixed distance for now; the entry's aim takes it into account.");
     public static readonly SettingSpec OrbitalEntryRetroAimShortKm = new("OrbitalEntryRetroAimShortKm", "RETRO AIM SHORT", "km", P, 30.0, 0.0, 300.0, "%.0f",
         "How far short of the site the entry aims its hand-over when RETRO BURN follows it: the ground the retro burn's glide covers from the hand-over, engine first, to its landing burn. A fixed distance, an estimate not yet flown; the retro burn's own plan takes the rest.");
