@@ -426,6 +426,14 @@ public static partial class GuidanceWindow
         else
             _s.VehicleHeightNextMs = 0;
         _s.SixDofSeenDescending = false;
+        // A standby built for the catch (its layout, its end under the catch point) starts again for the new end, as after a refused hand-over.
+        if (!_s.Active && _s.SixDofStandby)
+        {
+            StopSixDofStandby();
+            _s.SixDofCoastPending = false;
+            if (_s.OrbitalEntry?.Bellyflop is { } bf)
+                bf.TouchdownStandby = false;
+        }
         if (!_s.Active || HasTouchedDown(vehicle))
             return;
         bool took = _s.SixDofTookBurn || ManualInputs(vehicle).EngineOn;
