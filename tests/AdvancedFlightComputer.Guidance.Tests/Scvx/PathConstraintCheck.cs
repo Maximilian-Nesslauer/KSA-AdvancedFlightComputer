@@ -14,6 +14,7 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// AND that a vehicle starting outside it still gets a plan.
 ///
 /// And the thrust acceleration limit: that it binds on a plan that would otherwise exceed it, and that the plan it gives still lands. Likewise the terminal window of it, on the last nodes alone.
+/// And the ground floor of a plan that ends under its site, as a catch's does: the end is reached.
 /// </summary>
 internal static class PathConstraintCheck
 {
@@ -145,11 +146,40 @@ internal static class PathConstraintCheck
             ok &= endBinds && endLands;
         }
 
+        // A CATCH ENDS BELOW ITS SITE (Scvx6DofConfig.GroundFloorFor): the site origin is the catch point and the plan ends with the centre of mass about 21 m under it.
+        // The floor that was fixed at -1 m held the last node above the origin, so the plan paid the whole 20 m as terminal miss.
+        Console.WriteLine();
+        ok &= CheckEndBelowSite(n, x0, xf);
+
         Console.WriteLine();
         Console.WriteLine(ok
             ? "PASS - path constraints bind when they should and stay solvable when violated"
             : "FAIL - see above");
         return ok ? 0 : 1;
+    }
+
+    private static bool CheckEndBelowSite(int n, double[] x0, double[] xf)
+    {
+        const double catchEnd = -21.0;
+        double shift = xf[2] - catchEnd;
+        var x0c = (double[])x0.Clone();
+        var xfc = (double[])xf.Clone();
+        x0c[2] -= shift;
+        xfc[2] -= shift;
+        double Miss(double[] x) => Math.Sqrt(Enumerable.Range(0, 3).Sum(i => Math.Pow(x[(n - 1) * NX + i] - xfc[i], 2)));
+        double Lowest(double[] x) => Enumerable.Range(0, n).Min(k => x[k * NX + 2]);
+        (double[] xOld, _, _, ScvxStatus sOld, _) = SolveFull(n, x0c, xfc, 0.0, -1.0, 0.0, groundFloor: -1.0);
+        double floor = Scvx6DofConfig.GroundFloorFor(xfc[2]);
+        (double[] xNew, _, _, ScvxStatus sNew, bool okNew) = SolveFull(n, x0c, xfc, 0.0, -1.0, 0.0, groundFloor: floor);
+        double missOld = Miss(xOld), missNew = Miss(xNew);
+        bool lands = Usable(sNew) && okNew && missNew <= 0.1 && Lowest(xNew) >= floor - 0.05;
+        // The old floor either refuses the problem outright (the end is under it) or pays the difference as terminal miss.
+        bool showed = !Usable(sOld) || missOld > 5.0;
+        Console.WriteLine($"  end {-xfc[2]:F1} m under the site (a catch): floor {floor:F1} m");
+        Console.WriteLine($"  catch end reached      {(lands ? "PASS" : "FAIL")}  ({sNew}, terminal miss {missNew:F3} m, lowest node {Lowest(xNew):F1} m)");
+        Console.WriteLine($"  fixed -1 m floor fails {(showed ? "PASS" : "FAIL")}  ({sOld}{(Usable(sOld) ? FormattableString.Invariant($", terminal miss {missOld:F1} m") : ", no plan")}: what the floor at -1 m did to a catch)");
+        Console.WriteLine($"  a landing keeps -1 m   {(Scvx6DofConfig.GroundFloorFor(xf[2]) == -1.0 && Scvx6DofConfig.GroundFloorFor(0.0) == -1.0 ? "PASS" : "FAIL")}");
+        return lands && showed && Scvx6DofConfig.GroundFloorFor(xf[2]) == -1.0 && Scvx6DofConfig.GroundFloorFor(0.0) == -1.0;
     }
 
     private static bool CheckAccelerationMerit()
@@ -313,13 +343,13 @@ internal static class PathConstraintCheck
     /// <summary>A solve with its controls and burn time, for the acceleration limit.</summary>
     private static (double[] x, double[] u, double sigma, ScvxStatus status, bool accepted) SolveFull(
         int n, double[] x0, double[] xf, double glideDeg, double vzMax, double accelMax,
-        double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null)
+        double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null, double groundFloor = -1.0)
     {
         var prev = Console.Out;
         Console.SetOut(System.IO.TextWriter.Null);
         try
         {
-            Scvx6DofSolver solver = Build(n, x0, xf, glideDeg, vzMax, accelMax, accelerationWeight, terminalAccel);
+            Scvx6DofSolver solver = Build(n, x0, xf, glideDeg, vzMax, accelMax, accelerationWeight, terminalAccel, groundFloor);
             ScvxStatus status = solver.Solve(maxIterations: 150);
             return (solver.ReferenceX, solver.ReferenceU, solver.Sigma, status, solver.Trace.Any(step => step.Accepted));
         }
@@ -338,7 +368,7 @@ internal static class PathConstraintCheck
     }
 
     private static Scvx6DofSolver Build(int n, double[] x0, double[] xf, double glideDeg, double vzMax, double accelMax,
-                                      double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null)
+                                      double? accelerationWeight = null, (double Max, int Nodes)? terminalAccel = null, double groundFloor = -1.0)
     {
         var cfg = new Scvx6DofConfig
         {
@@ -350,6 +380,7 @@ internal static class PathConstraintCheck
             AccelWeight = accelerationWeight ?? new Scvx6DofConfig().AccelWeight,
             TerminalAccelMax = terminalAccel?.Max ?? 0.0,
             TerminalAccelNodes = terminalAccel?.Nodes ?? 0,
+            GroundFloor = groundFloor,
         };
 
         double m0 = x0[Dynamics6Dof.IM];

@@ -38,6 +38,12 @@ internal sealed class CatchAim
 
     /// <summary>The craft's own height settings from before the catch, given back when it ends.</summary>
     public double KeptVehicleHeightM, KeptEarlyContactM;
+
+    /// <summary>The catcher has reported the craft held at least once; the aim ends when that lapses (the craft released, or caught on a path that did not end it).</summary>
+    public bool HeldSeen;
+
+    /// <summary>The warning that the plan cannot hold the catch's heading (no roll authority) has been given.</summary>
+    public bool RollFreeWarned;
 }
 
 // Landing on a catch point (AFC menu > TARGETS > CATCHES): the touchdown flown to a catch, and the wave-off (Api.ExternalContact.WaveOff).
@@ -127,9 +133,18 @@ public static partial class GuidanceWindow
             EndCatchAim(vehicle, "THE CRAFT LEFT THE CATCH'S BODY");
             return;
         }
-        // Held: the landing ends on this step (HasTouchedDown); the aim stays, so nothing about the site moves under it.
+        // Held: the landing ends on this step (HasTouchedDown); the aim stays, so nothing about the site moves under it. Touchdown guidance ends the aim with the landing;
+        // whatever else was flying, the aim ends once the hold lapses.
         if (ExternalContact.IsHeld(vehicle))
+        {
+            aim.HeldSeen = true;
             return;
+        }
+        if (aim.HeldSeen)
+        {
+            EndCatchAim(vehicle, "CAUGHT AND LET GO");
+            return;
+        }
         if (ExternalContact.IsWaveOff(vehicle))
         {
             ExternalContact.ConsumeWaveOff(vehicle);
@@ -177,6 +192,16 @@ public static partial class GuidanceWindow
             if (CatchAimRules.LineBaseYaw(double3.Dot(lineVehicle, mx), double3.Dot(lineVehicle, my), catchLine.X, catchLine.Y, out double baseYaw))
                 aim.YawBase = baseYaw;
         }
+
+        // A plan that leaves the roll free (Scvx6DofConfig.TerminalRollFree: too little roll torque to hold one) ends at whatever heading the roll leaves it, not the
+        // catch's: the catcher may refuse the roll. Said once, in the status and the log.
+        if (double.IsFinite(aim.YawBase) && !aim.RollFreeWarned && _s.Active && _s.Guidance?.TerminalRollFree == true)
+        {
+            aim.RollFreeWarned = true;
+            const string text = "CATCH HEADING NOT HELD: NO ROLL AUTHORITY. THE CATCH MAY WAVE OFF.";
+            _s.WarnLanding(text);
+            GuidanceLog.Info(vehicle, "the touchdown plan leaves the roll free (too little roll torque to hold a heading), so it cannot end along the catch's line; the catcher may wave the craft off.");
+        }
     }
 
     // The touchdown's heights for a catch: the centre of mass at the plan's end is the fitting's height under it, plus the clearance, and nothing of the ground counts. False when the craft has no fitting any more.
@@ -213,6 +238,9 @@ public static partial class GuidanceWindow
         }
         else
             RetargetVehicleSite(lat, lon);
+        // In the sink to contact after the plan's end nothing solves again by itself, and the sink comes straight down: the next 6-DOF step leaves it (Step6DofCore).
+        if (_s.Active && _s.SixDofToContact)
+            _s.SixDofDivertPending = true;
         string text = $"CATCH {why}: DIVERTING TO {where}";
         _s.WarnLanding(text);
         GuidanceLog.Info(vehicle, FormattableString.Invariant($"{text} ({lat:F6}, {lon:F6})."));
@@ -220,7 +248,7 @@ public static partial class GuidanceWindow
             SixDofLog.Event(_s, SimNow(), text);
     }
 
-    // Ends the aim and gives the craft its own heights back: measured on the next refresh, or the typed ones.
+    // Ends the aim and gives the craft its own heights back: measured on the next refresh, or the typed ones. The site stays on the catch point, so a repeat catch is one SET away.
     private static void EndCatchAim(Vehicle vehicle, string why)
     {
         CatchAim aim = _s.Catch;

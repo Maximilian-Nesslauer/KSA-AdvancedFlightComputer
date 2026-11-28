@@ -12,7 +12,8 @@ namespace AdvancedFlightComputer.Api;
 /// </para>
 /// <para>
 /// <b><see cref="WaveOff"/></b>: the capture the craft was flying to was abandoned. While the craft's LAND AT is a catch point (AFC menu > TARGETS > CATCHES), AFC
-/// gives the catch up and diverts to the nearest pad of the body, the way it would after a pick from the LAND AT list. Without a catch it changes nothing.
+/// gives the catch up and diverts to the catch's own divert site (its <c>divertSite</c> in AfcCatchPoints.toml), else the nearest pad within 3 km of the catch point,
+/// else the ground under the catch point, the way it would after a pick from the LAND AT list. Without a catch it changes nothing.
 /// </para>
 /// Main thread only: call from a game-loop hook, such as a Universe.ApplyVehicleSolvers postfix, which runs ahead of AFC's step in the same frame.
 /// </summary>

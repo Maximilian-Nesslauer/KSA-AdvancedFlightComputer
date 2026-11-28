@@ -46,6 +46,14 @@ public sealed class Scvx6DofConfig
     public double TiltMaxDeg { get; init; } = 30.0;
     public double GroundFloor { get; init; } = -1.0;            // X[n,2] >= this
 
+    /// <summary>
+    /// The ground floor for a plan that ends with the centre of mass <paramref name="endHeightM"/> over the site origin: a metre under the origin, or a metre under the
+    /// plan's end when that is lower. A landing ends above its site (the floor is the -1 m it always was); a catch's site is the catch point and its plan ends some
+    /// twenty metres under it, which a floor fixed at -1 m would hold the last node above, so the plan could never reach its end.
+    /// </summary>
+    public static double GroundFloorFor(double endHeightM)
+        => double.IsFinite(endHeightM) ? Math.Min(-1.0, endHeightM - 1.0) : -1.0;
+
     public double RhoVc { get; init; } = 1e5;                   // virtual-control penalty
 
     /// <summary>

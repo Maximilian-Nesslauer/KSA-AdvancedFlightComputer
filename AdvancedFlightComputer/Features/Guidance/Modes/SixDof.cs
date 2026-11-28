@@ -1497,6 +1497,22 @@ public static partial class GuidanceWindow
             RecordGfoldTrace(Math.Sqrt(sdLocal.X * sdLocal.X + sdLocal.Y * sdLocal.Y), sdLocal.Z);
         }
 
+        // A catch wave-off in the post-plan sink: the sink only ever comes straight down, which here is onto the launch mount under the catch, so it is left for a
+        // cold solve to the divert site, the engine kept as it is and the no-plan law holding the craft until the plan lands (KeepFlyingWithoutPlan).
+        if (_s.SixDofDivertPending)
+        {
+            _s.SixDofDivertPending = false;
+            if (_s.Active && _s.SixDofToContact && !HasTouchedDown(vehicle))
+            {
+                _s.SixDofToContact = false;
+                _s.SixDofSeenDescending = false;
+                SixDofLog.Event(_s, now, "CATCH WAVE-OFF IN THE SINK TO CONTACT: SOLVING AGAIN FOR THE DIVERT SITE.");
+                GuidanceLog.Info(vehicle, "Touchdown guidance: the catch waved the craft off after the plan's end, so it leaves the sink to contact and solves for the divert site.");
+                if (KeepFlyingWithoutPlan(vehicle, parent, siteCci, x, now, "CATCH WAVE-OFF"))
+                    return;
+            }
+        }
+
         if (_s.Active && _s.SixDofToContact)
         {
             StepSixDofToContact(vehicle, parent, siteCci, now, x);
@@ -1616,6 +1632,9 @@ public static partial class GuidanceWindow
                 ReportLogStop(SixDofLog.Stop(_s));
                 Disengage6Dof(vehicle);
                 _s.Error = "TOUCHDOWN. ENGINE CUT. GUIDANCE ENDED.";
+                // Caught: the landing is over, and so is the catch aim; the craft's own heights, legs and ground come back for whatever it flies next.
+                if (held)
+                    EndCatchAim(vehicle, "CAUGHT");
                 return;
             }
         }
@@ -2321,6 +2340,9 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool FallBackToGfold(Vehicle vehicle, double now, string refusal)
     {
+        // G-FOLD knows nothing of a catch: no end heading, no final braking limit, and an aim some twenty metres under its site. Touchdown guidance keeps a catch.
+        if (_s.Catch != null)
+            return false;
         if (!CraftOnWayDown(vehicle) || !GfoldCanFly(vehicle, vehicle.Orbit.Parent, out _))
             return false;
         bool lit = ManualInputs(vehicle).EngineOn;

@@ -942,6 +942,9 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public bool SixDofSeenDescending, SixDofToContact, SixDofTookBurn;
 
+    /// <summary>A catch wave-off came while the craft was flying the rest of the way to contact: the next 6-DOF step leaves that and solves again for the new site (GuidanceWindow.DivertFromCatch).</summary>
+    public bool SixDofDivertPending;
+
     /// <summary>How many times the engine has been relit while flying to contact after the plan (GuidanceWindow.LimitContactRelights), and whether it was lit on the last step.</summary>
     internal int SixDofContactRelights;
     internal bool SixDofContactEngineLit;

@@ -102,7 +102,8 @@ public static class ExternalContact
 Report on every frame it is true, with a validity of a few frames (for example 0.25 s). A report that is not renewed lapses, so a sender that stops or faults never leaves a craft marked.
 
 - **Held**: AFC treats it as a touchdown. It cuts the engines on the same step, lets go of the gimbals, RCS and its attitude hold, and ends the landing, as it does on ground contact. KSA raises no contact flag for a craft resting on another vehicle, which is what this report stands in for.
-- **WaveOff**: while the craft's landing is aimed at a catch point (below), AFC gives the catch up and diverts: to the catch's `divertSite` if the body has that site, else to the nearest pad within 3 km, else to the ground under the catch point. Without a catch aim it changes nothing.
+- **WaveOff**: while the craft's landing is aimed at a catch point (below), AFC gives the catch up and diverts: to the catch's `divertSite` if the body has that site, else to the nearest pad within 3 km, else to the ground under the catch point. A craft already past its plan's end, sinking the last of the way to contact, leaves the sink and solves again for the new site. Without a catch aim it changes nothing.
+- When **Held** ends a landing, the catch aim ends with it: the craft's own heights and legs come back for its next flight, and LAND AT stays on the catch point.
 
 Bind it the same way, as an `Action<Vehicle, int, double>`.
 
