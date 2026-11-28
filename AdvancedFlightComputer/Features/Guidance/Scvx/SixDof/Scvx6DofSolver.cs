@@ -333,8 +333,10 @@ public sealed class Scvx6DofSolver : IDisposable
             return;
         CatchValues = _cfg.HasCatch ? values : null;
         if (_initialised)
+        {
             (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
             CatchMeritPart = CatchCorridorCost(_xbar);
+        }
     }
 
     /// <summary>
@@ -347,8 +349,10 @@ public sealed class Scvx6DofSolver : IDisposable
         _cfg.VirtualControlNearIntervals = nearScale != null ? Math.Max(nearIntervals, 0) : 0;
         for (int i = 0; i < NX; i++) _vcs[i] = _cfg.VirtualControlScaleOf(i);
         if (_initialised)
+        {
             (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
             CatchMeritPart = CatchCorridorCost(_xbar);
+        }
     }
 
     /// <summary>
