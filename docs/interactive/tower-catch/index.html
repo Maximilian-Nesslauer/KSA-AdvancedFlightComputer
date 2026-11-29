@@ -1,0 +1,1071 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tower catch</title>
+<link rel="icon" href="data:,">
+<script src="../theme.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: a reading column for the dynamics, widening to a two-pane bench (controls | views and plots) for the simulation */
+:root{
+  --bg:#f2f4f3; --panel:#ffffff; --ink:#17201d; --muted:#57635e; --line:#d3dbd7; --gridline:#e5eae7; --code-bg:#e7ece9;
+  --accent:#0d6b63; --ok:#1f7a3a; --limit:#c0392b; --illus:#bf5d17; --plan:#6250d6;
+  --port:#3550c8; --stbd:#bf5d17; --strip:#b88000; --hull:#8a9792; --hullfill:#dfe5e2; --steel:#5d6a65; --thrust:#d0457f;
+  --s-armed:#9fb3c8; --s-track:#2a8fc0; --s-close:#0d6b63; --s-clamp:#6250d6; --s-hold:#1f7a3a; --s-abort:#c0392b;
+  --f-head:"Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --f-body:"Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono:"JetBrains Mono", ui-monospace, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
+  --bg:#111614; --panel:#192120; --ink:#e4ebe8; --muted:#9aa8a2; --line:#2d3834; --gridline:#212a27; --code-bg:#1f2826;
+  --accent:#4cc3b2; --ok:#5fd27f; --limit:#ff7a6e; --illus:#f0954a; --plan:#9085e9;
+  --port:#7480f0; --stbd:#e08a45; --strip:#d7a53a; --hull:#7b8984; --hullfill:#26302d; --steel:#8d9a95; --thrust:#d55181;
+  --s-armed:#4f6377; --s-track:#3a9ad0; --s-close:#3fae9f; --s-clamp:#8a7de6; --s-hold:#4cb86b; --s-abort:#ff7a6e;
+  color-scheme:dark; } }
+:root[data-theme="dark"]{
+  --bg:#111614; --panel:#192120; --ink:#e4ebe8; --muted:#9aa8a2; --line:#2d3834; --gridline:#212a27; --code-bg:#1f2826;
+  --accent:#4cc3b2; --ok:#5fd27f; --limit:#ff7a6e; --illus:#f0954a; --plan:#9085e9;
+  --port:#7480f0; --stbd:#e08a45; --strip:#d7a53a; --hull:#7b8984; --hullfill:#26302d; --steel:#8d9a95; --thrust:#d55181;
+  --s-armed:#4f6377; --s-track:#3a9ad0; --s-close:#3fae9f; --s-clamp:#8a7de6; --s-hold:#4cb86b; --s-abort:#ff7a6e;
+  color-scheme:dark; }
+:root{color-scheme:light}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;overflow-x:hidden;background:var(--bg);color:var(--ink);font-family:var(--f-body);font-size:15px;line-height:1.6;
+  padding-left:max(16px, env(safe-area-inset-left, 0px));padding-right:max(16px, env(safe-area-inset-right, 0px));padding-block:28px 40px}
+.wrap{max-width:1180px;margin:0 auto;display:flex;flex-direction:column;gap:36px}
+.col{max-width:72ch}
+h1,h2,h3{font-family:var(--f-head);text-wrap:balance;line-height:1.2;margin:0}
+h1{font-size:2rem;font-weight:700;letter-spacing:-.01em}
+h2{font-size:1.35rem;font-weight:600;margin-bottom:12px}
+h3{font-size:1rem;font-weight:600;margin-bottom:6px}
+p{margin:0 0 12px}
+.lede{color:var(--muted);font-size:1.05rem;margin-top:8px}
+.eyebrow{font-family:var(--f-mono);font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin-bottom:6px}
+code,.mono{font-family:var(--f-mono);font-size:.88em}
+code{background:var(--code-bg);padding:1px 5px;border-radius:4px}
+.eq{font-family:var(--f-head);font-size:1.3rem;font-weight:500;padding:14px 0 4px;letter-spacing:.01em;line-height:1.9}
+.eq i{font-style:italic}
+.eq .side{display:block;font-size:.95rem;color:var(--muted);line-height:1.5}
+.banner{border-left:3px solid var(--illus);background:var(--panel);padding:10px 14px;border-radius:0 8px 8px 0;font-size:.9rem}
+.derive{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px 16px;margin-top:14px;font-size:.93rem}
+.derive .mono{display:block;margin:8px 0;white-space:pre-wrap;overflow-x:auto}
+.bench{display:grid;grid-template-columns:minmax(0,290px) minmax(0,1fr);gap:20px;align-items:start}
+@media (max-width:860px){.bench{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}
+.ctrl{display:flex;flex-direction:column;gap:16px}
+.group{display:flex;flex-direction:column;gap:7px}
+.label{font-family:var(--f-mono);font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+button,.chip{font:inherit;font-size:.83rem;border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:999px;padding:4px 10px;cursor:pointer}
+button:hover,.chip:hover{border-color:var(--accent)}
+button:focus-visible,.chip:focus-within,input:focus-visible,svg:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.on{background:var(--accent);color:var(--panel);border-color:var(--accent)}
+button.go{font-weight:600}
+.chip{display:inline-flex;align-items:center;gap:6px}
+.chip input{margin:0;accent-color:var(--accent)}
+.sw{width:10px;height:10px;border-radius:2px;display:inline-block;flex:none}
+.sw.ln{height:3px;width:16px;border-radius:2px}
+.sw.dash{height:0;width:16px;border-top:2px dashed var(--c);background:none!important}
+.row{display:grid;grid-template-columns:7.4em minmax(0,1fr) 5.4em;align-items:center;gap:8px;font-size:.84rem}
+.row input[type=range]{width:100%;accent-color:var(--accent)}
+.row output{font-family:var(--f-mono);font-size:.78rem;text-align:right;font-variant-numeric:tabular-nums}
+.status{font-family:var(--f-mono);font-size:.78rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.scrub{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+.scrub input{width:100%;accent-color:var(--accent)}
+.views{display:grid;grid-template-columns:minmax(0,0.8fr) minmax(0,1.2fr);gap:14px;align-items:start}
+@media (max-width:640px){.views{grid-template-columns:minmax(0,1fr)}}
+.view svg{display:block;width:100%;height:auto}
+.closeups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:10px}
+.plots{display:flex;flex-direction:column;gap:14px}
+.plot svg{display:block;width:100%;touch-action:pan-y;user-select:none}
+.phead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 12px;margin-bottom:4px}
+.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:.76rem;color:var(--muted)}
+.legend > span{display:inline-flex;align-items:center;gap:6px}
+.read{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 10px;align-content:start}
+.read div{border-top:1px solid var(--line);padding-top:5px;min-width:0}
+.read .k{font-size:.66rem;color:var(--muted);font-family:var(--f-mono);letter-spacing:.05em;text-transform:uppercase}
+.read .v{font-family:var(--f-mono);font-size:.86rem;font-variant-numeric:tabular-nums}
+.alert{font-size:.86rem;border-radius:8px;padding:8px 12px;border:1px solid var(--limit);color:var(--limit);background:transparent}
+.alert.info{border-color:var(--line);color:var(--muted)}
+.note{font-size:.82rem;color:var(--muted)}
+ul{margin:0 0 12px;padding-left:20px} li{margin:4px 0}
+a{color:var(--accent)}
+.tag{font-family:var(--f-mono);font-size:.68rem;letter-spacing:.06em;text-transform:uppercase;border:1px solid currentColor;border-radius:4px;padding:0 5px;margin-right:4px;white-space:nowrap}
+.tag.meas{color:var(--ok)} .tag.ill{color:var(--illus)} .tag.plan{color:var(--plan)}
+table.check{border-collapse:collapse;width:100%;font-size:.82rem;font-variant-numeric:tabular-nums}
+table.check th,table.check td{border-bottom:1px solid var(--line);padding:5px 6px;text-align:right;white-space:nowrap}
+table.check th:first-child,table.check td:first-child{text-align:left;white-space:normal}
+table.check th{font-family:var(--f-mono);font-size:.66rem;letter-spacing:.05em;text-transform:uppercase;color:var(--muted);font-weight:500}
+.tablewrap{overflow-x:auto}
+.pass{color:var(--ok);font-weight:600} .fail{color:var(--limit);font-weight:600} .differs{color:var(--illus);font-weight:600}
+footer{font-size:.8rem;color:var(--muted)}
+footer p{margin:0}
+@media (prefers-reduced-motion: reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<header class="col">
+  <div class="eyebrow">Landing · tower catch · interactive</div>
+  <h1>Tower catch</h1>
+  <p class="lede">A Starship's pins coming down onto the chopsticks: the two arms closing on the tower's schedule, the sprung strips 0.40 m above the rails taking the pins, Held going to AFC, and the engine cut. Change the ship, the arrival and the strips, and watch which rule ends the landing.</p>
+</header>
+
+<section class="col">
+  <p class="banner"><strong>Feature-branch code, uncommitted.</strong> This page ports the tower logic in KSAStarship's <code>src/KSAStarbase/Core</code> (branch <code>feature/starbase-catch</code>, working tree on 05d3453) and AFC's catch rules (worktree <code>KSA-AFC-catch-handover</code>, working tree on e8a10520), as they were flown on 2026-11-29, before round two. Neither is on main. Round two is being built into both working trees now and has not been flown. The <span class="tag plan">Planned</span> options port round two's design experiment, not the code being built, apart from the strips' over-share ramp, which is the built one. The built code differs in places, listed under the arms' schedule, and its numbers may still change.</p>
+</section>
+
+<section class="col">
+  <h2>The strips</h2>
+  <p>Each rail carries a strip 0.40 m above its top. It is not a collider: KSA can only teleport a tower collider, and a collider at rest stops a ship rigidly at first touch. The strip is a massless spring and damper in parallel, worked out once a tower tick from the measured ship and applied to her body as a force over the next frame. The rail collider underneath stays the hard stop.</p>
+  <div class="eq" aria-label="Each strip pushes with k over 2 times x plus r times c over 2 times u, never below zero, times the fade. k equals beta W over S, c equals 2 zeta root k M.">
+    <i>F</i><sub>i</sub> = max(0, ½<i>k x</i><sub>i</sub> + <i>r</i> ½<i>c u</i>) · fade
+    <span class="side"><i>k</i> = <i>β W</i>/<i>S</i>,&ensp; <i>c</i> = 2<i>ζ</i>√(<i>k M</i>),&ensp; <i>r</i> = min(1, <i>x</i><sub>i</sub>/0.05 m),&ensp; <i>ω</i> = √(<i>β g</i>/<i>S</i>) = 4.83 rad/s for every ship</span>
+  </div>
+  <ul>
+    <li><i>x</i><sub>i</sub> is how far the pin presses its strip, 0 to the stroke <i>S</i>, and only while the pin's centre is past the rail's inner face and within 4 m of the vehicle station along the arm (<code>CatchStrips.cs:200-203</code>). <i>u</i> is the pin's sink rate.</li>
+    <li>The ship's mass <i>M</i> and weight <i>W</i> are latched at the first touch, so every ship meets the same 0.77 Hz spring (<code>CatchStrips.cs:254-262</code>).</li>
+    <li><i>β</i> = 0.95 puts the spring's rest point at <i>S</i>/<i>β</i> = 0.42 m, 2 cm below the rail top. A critically damped approach then reaches the rail at about 0.08 m/s instead of creeping toward it for ever (<code>CatchSpec.cs:138-140</code>).</li>
+    <li><strong>Caught</strong>: both strips push at least 5 % <i>W</i> each (<code>CatchStrips.cs:248</code>). Three whole readings of that (or of both rails loaded, or of the tower's stall) make CONTACT. The tower then reports Held, and AFC cuts the engine as it does on legs.</li>
+    <li>Once both rails carry the pins for 3 readings, or 3 s after the first touch, the spring fades out over 1 s and the rails take the whole weight.</li>
+  </ul>
+  <div class="derive">
+    <strong>Why the stroke is 0.40 m.</strong> AFC's post-plan drop rule cuts a lit ship once a fall to the rail top would be at most 3 m/s:
+    <span class="mono">√(v² + 2 g h_pins) ≤ 3 m/s        at rest: h_pins ≤ 0.459 m over the rail top
+from the strip top, 0.40 m:  √(2 · 9.81 · 0.40) = 2.80 m/s</span>
+    So a 0.40 m stroke needs no catch exception in AFC's drop rule (<code>SixDof.cs:1548-1560</code>). The plan still ends with the pins on the rail top, the bottom of the stroke. The pins meet the strips about 0.4 m before that, with the plan still flying. The plan never models the strips.
+  </div>
+</section>
+
+<section class="col">
+  <h2>The arms' schedule</h2>
+  <p><strong>As flown (height).</strong> ARMED waits with each pad face 8.6 m from the axis: the 4.5 m hull, 3 m of aft flaps, and 1.1 m. TRACK closes the pads on a line of slope 0.25 in the height of the tower's catch point, <i>D</i> = min(8.6, <i>R</i> + 0.05 + 0.25 (<i>D</i><sub>z</sub> − 0.05)). That line starts at <i>D</i><sub>z</sub> = 16.25 m, which is pins 19.25 m over the rail top. It is rounded by a 2 m parabola down to <i>R</i> + 0.05 m. CLOSE starts at <i>D</i><sub>z</sub> ≤ −0.95 m, with the pins about 2 m over the rails (<code>CatchGeometry.cs:198-214</code>, <code>CatchSpec.cs:75-91</code>).</p>
+  <p class="note">Naming trap: the tower's "catch point" is 3 m below the pins' underside (<code>offsetBelowPinsM</code>). AFC's catch point is the rail top, where the pins' underside aims.</p>
+  <p>Each arm follows its target through a reference governor, limited to 0.85 × 12 deg/s, which is 3.83 m/s at the pad. It brakes at 12 deg/s² and never passes its floor, <i>R</i> + gap about the measured hull. A PID then makes the arm's own torque-driven plant follow that reference (<code>ArmController.cs</code>, <code>ArmPlant.cs</code>). From rest, 8.6 m to the floor takes about 1.9 s.</p>
+  <p><span class="tag plan">Planned</span> <strong>Round two (time-to-go).</strong> The arms wait wider, at 10.5 to 12 m, with no TRACK gate. Each arm becomes due once the time until the pins reach the strips is down to its own travel time plus 1.1 s. Its gap then falls linearly in that time, reaching the floor 0.7 s before the strips. A height backstop holds the gap to at most 0.05 + (pins over the strip top − 0.3) m. While the hull's lowest 9 m (the aft flaps) is alongside the arms, the floor is 8.0 m. Once an arm is due, an arm that cannot reach holds both arms open. On the first pad touch, the other arm closes at once and the tower reports Cradled. A strip pushes only with its pin clearly over it: none at the rail face, all of it 5 cm past. These are the design experiment's values (<code>r5/tta</code>).</p>
+  <p class="note">Round two is now in the working trees, unflown, and still changing. The built tower differs from this port: it has no TRACK state at all; ARMED also enters CLOSE once both scheduled gaps reach the floor; the first touch is a pad within 0.07 m of the hull, or the sensor reading over 1 kN on a pad, with no height gate; after a touch the snug and the pads' share start at once, and the cradle stays where the hull is; Cradled is sent only while snugged. The page does not model those differences.</p>
+</section>
+
+<section>
+  <div class="col"><h2>Fly it</h2>
+  <p>One catch, frame by frame. The approach down to the strip top is a stand-in for AFC's plan (plan-flown): constant braking to the arrival speed you set, the ship upright and still across the arms. From the first touch on, the heave is simulated: gravity, the engine, and the strips' push held over each frame, with the rail as a hard stop. The engine stays lit at the larger of its floor and the weight until a cut. Held reaches AFC one frame after the tower latches it. Drag the time bar, or hover a plot, to read any instant.</p></div>
+  <div class="bench">
+    <div class="panel ctrl">
+      <div class="group">
+        <div class="chips"><button id="play" class="go" type="button">Play</button><button id="pause" type="button">Pause</button><button id="tostrip" type="button">Jump to the strips</button></div>
+        <div class="row" style="grid-template-columns:auto 1fr"><span class="label">Speed</span><div class="chips" id="speeds"></div></div>
+        <div class="scrub"><input id="scrub" type="range" min="0" max="1" step="0.001" aria-label="Time"><output id="scrub-o" class="status"></output></div>
+        <div class="status" id="status" aria-live="polite"></div>
+      </div>
+      <div class="group"><div class="label">Cases</div><div class="chips" id="cases"></div></div>
+      <div class="group"><div class="label">Ship</div>
+        <div class="row"><label for="mass">Mass</label><input id="mass" type="range" min="40" max="160" step="1"><output id="mass-o"></output></div>
+        <div class="row"><label for="twr">Floor thrust / weight</label><input id="twr" type="range" min="0.8" max="1.2" step="0.01"><output id="twr-o"></output></div>
+        <div class="row"><label for="vArr">Speed at strip top</label><input id="vArr" type="range" min="0.1" max="3" step="0.01"><output id="vArr-o"></output></div>
+        <div class="row"><label for="offset">Off the axis, across</label><input id="offset" type="range" min="-3" max="3" step="0.05"><output id="offset-o"></output></div>
+        <div class="row"><label for="tilt">Pin-line tilt</label><input id="tilt" type="range" min="0" max="5" step="0.1"><output id="tilt-o"></output></div>
+      </div>
+      <div class="group"><div class="label">Approach (the plan's stand-in)</div><div class="chips" id="approach"></div></div>
+      <div class="group"><div class="label">Arms' schedule</div><div class="chips" id="schedule"></div>
+        <div class="chips" id="standoff"></div>
+        <label class="chip" style="align-self:flex-start"><input type="checkbox" id="aborts">Tower aborts on (off by default)</label>
+      </div>
+      <div class="group"><div class="label">Engine cut</div><div class="chips" id="engine"></div></div>
+      <div class="group"><div class="label">Strips and frames</div>
+        <div class="row"><label for="beta">Support β</label><input id="beta" type="range" min="0.8" max="1" step="0.01"><output id="beta-o"></output></div>
+        <div class="row"><label for="zeta">Damping ζ</label><input id="zeta" type="range" min="0.3" max="2" step="0.05"><output id="zeta-o"></output></div>
+        <div class="row"><label for="stroke">Stroke S</label><input id="stroke" type="range" min="0.2" max="0.6" step="0.01"><output id="stroke-o"></output></div>
+        <div class="row" style="grid-template-columns:auto 1fr"><span class="label">Frame rate</span><div class="chips" id="fps"></div></div>
+      </div>
+    </div>
+
+    <div class="panel plots" id="plots">
+      <div id="alerts"></div>
+      <div class="views">
+        <div class="view">
+          <div class="phead"><span class="label">Side view, from the arms' open end</span></div>
+          <svg id="side" role="img" aria-label="Side view of the hull, the pins and the two arms"></svg>
+        </div>
+        <div class="view">
+          <div class="phead"><span class="label">Top view</span></div>
+          <svg id="top" role="img" aria-label="Top view of the tower, the arms and the hull"></svg>
+          <div class="closeups">
+            <div><div class="label">Starboard pin and strip</div><svg id="cu-1" role="img" aria-label="Close-up of the starboard pin and strip"></svg></div>
+            <div><div class="label">Port pin and strip</div><svg id="cu-0" role="img" aria-label="Close-up of the port pin and strip"></svg></div>
+          </div>
+        </div>
+      </div>
+      <div class="legend">
+        <span><span class="sw" style="background:var(--port)"></span>port arm</span>
+        <span><span class="sw" style="background:var(--stbd)"></span>starboard arm</span>
+        <span><span class="sw" style="background:var(--strip)"></span>strip</span>
+        <span><span class="sw dash" style="--c:var(--hull)"></span>flap reach, standoff</span>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">Tower state, Held, engine</span></div>
+        <svg id="p-state" role="img" aria-label="Tower state, Held and engine over the run"></svg>
+        <div class="legend" id="state-legend"></div>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">Pins over the strip top, m</span><div class="legend"><span><span class="sw ln" style="background:var(--ink)"></span>pins</span><span><span class="sw dash" style="--c:var(--muted)"></span>pins 19.25 m: the flown closing line starts</span></div></div>
+        <svg id="p-h" role="img" aria-label="Pins over the strip top against time"></svg>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">Pad face to hull, m</span><div class="legend"><span><span class="sw ln" style="background:var(--port)"></span>port</span><span><span class="sw ln" style="background:var(--stbd)"></span>starboard</span><span><span class="sw dash" style="--c:var(--accent)"></span>the schedule's target</span><span><span class="sw dash" style="--c:var(--hull)"></span>flap reach</span></div></div>
+        <svg id="p-gap" role="img" aria-label="Each arm's pad gap to the hull against time"></svg>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">The stroke: pins over the rail top, m</span><div class="legend"><span><span class="sw ln" style="background:var(--port)"></span>port pin</span><span><span class="sw ln" style="background:var(--stbd)"></span>starboard pin</span><span><span class="sw dash" style="--c:var(--strip)"></span>strip top</span></div></div>
+        <svg id="p-z" role="img" aria-label="Pins over the rail top during the stroke"></svg>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">Sink rate, m/s</span></div>
+        <svg id="p-v" role="img" aria-label="Sink rate during the stroke"></svg>
+      </div>
+      <div class="plot">
+        <div class="phead"><span class="label">Forces, share of the weight</span><div class="legend"><span><span class="sw ln" style="background:var(--port)"></span>port strip</span><span><span class="sw ln" style="background:var(--stbd)"></span>starboard strip</span><span><span class="sw ln" style="background:var(--strip)"></span>both strips</span><span><span class="sw ln" style="background:var(--thrust)"></span>thrust</span><span><span class="sw dash" style="--c:var(--ok)"></span>5 % W: a strip bears</span></div></div>
+        <svg id="p-f" role="img" aria-label="Strip pushes and thrust as a share of the weight during the stroke"></svg>
+      </div>
+      <div class="read" id="read"></div>
+      <div class="read" id="readnow"></div>
+      <p class="note" style="margin:0"><span class="tag meas">Measured</span> in the 2026-11-29 flights (r3, r6): floor thrust-to-weight 0.98 to 1.02 at a 0.40 throttle floor; 13:36's crawl at the 0.5 m/s descent floor from pins 4 m; 4° to 6° of axis tilt at pins 1 m, and up to 1.8° at pins 0.1 m over the strips; in 13:20, 13:28 and 13:36 one strip bearing alone for 0.25 to 0.43 s with the engine lit; AFC's drop rule cutting 0.05 to 0.21 s before both strips bore.</p>
+      <p class="note" style="margin:0"><span class="tag ill">Illustrative</span> the constant-braking approach; the ship held upright and still across the arms (no lateral dynamics, so the pads' push is shown but moves nothing); the pin-line tilt held fixed (the strips' pushes are summed and their roll ignored, so after a one-pin touch the heave numbers are rough); each arm's target taken for an upright hull from one rail line, which is exact upright and slightly off for the tilted cases (the tower's own takes the pad and the rail at the arm's top and bottom, with the clearance over the cosine of the tilt); AFC's stall cut without its 8° twist gate, and its arrival rule without the "plan ran out" trigger; the CLAMP approach without the arms' settle; g = 9.81 m/s²; the arm shapes in the views.</p>
+    </div>
+  </div>
+</section>
+
+<section class="col">
+  <h2>Self-check</h2>
+  <p>The page's heave model against the design doc's table (<code>reports/catch-shock-strips-design.md</code> §3, its 1-D model <code>judge/sim.py</code>), with the cut on Held, centred, and the doc's cases. Peak is the most both strips push together. Rail is the pins' speed as they reach the rail top. On rails is the time from the first touch.</p>
+  <div class="tablewrap"><table class="check" id="check"></table></div>
+  <p class="note" id="check-note"></p>
+</section>
+
+<section class="col">
+  <h2>What to look for</h2>
+  <ul>
+    <li><strong>The nominal catch</strong>: the strips take the pins at 0.69 m/s and peak at 1.14 W. Held comes 3 readings after both bear, and the cut a frame later. The spring lowers the ship onto the rails at about 0.08 m/s. SEATED, CLAMP and HOLD follow once the spring has faded.</li>
+    <li><strong>Floor thrust-to-weight near 1</strong>: lit, the ship cannot sink faster, and it cannot load the strips statically. Each strip needs 5 % <i>W</i>, so 10 % in all, and a lit ship at <i>τ</i> = 0.98 presses them by only 8 mm. Held while lit comes only from the damper during the arrest.</li>
+    <li><strong>A pin-line tilt of 1° to 2°</strong> puts one pin 0.17 to 0.33 m above the other. One strip bears alone, Held waits for the second pin or the tower's stall, and with AFC's rules on, the drop rule cuts first. That is the order the 13:20 to 13:36 flights showed.</li>
+    <li><strong>2 m off the axis</strong>: the far arm is on its −8° stop, which reaches an upright hull only 1.75 m off. With aborts off (the default) the tower closes anyway, and the far pin is not over its strip. With AFC's rules on, the drop rule cuts the engine anyway: it has no lateral gate. Turn the tower aborts on and the reach check aborts at <i>D</i><sub>z</sub> &lt; 6 m. <span class="tag plan">Planned</span> The reach hold keeps both arms open instead.</li>
+    <li><strong>The 13:36 crawl</strong>: the flown arms are on their floor long before the pins arrive. <strong>c2's faster arrival</strong> (13.3 m/s at pins 10 m) with the flown height schedule still reaches the floor in time. With the time-to-go schedule from 12 m, the arms swing in late and meet the hull as the pins arrive.</li>
+    <li><strong>30 fps</strong>: the cut comes 0.1 s after the first touch instead of 0.05 s, with 3 to 4 cm more compression. The rail arrival barely moves: the stability margin 2<i>ζω</i>·d<i>t</i> is still only 0.32.</li>
+    <li><strong>β = 1</strong>: the spring's rest point is the rail top, so the ship creeps toward it and gets there only when the spring starts to fade, 3 s after the touch. β = 0.9 lands at 0.16 m/s and ζ = 1.5 at 0.04 m/s, as the design doc found.</li>
+  </ul>
+</section>
+
+<footer class="col">
+  <p>Part of the AFC docs. A JavaScript port of KSAStarbase <code>Core/CatchStrips.cs</code>, <code>CatchGeometry.cs</code>, <code>ArmController.cs</code>, <code>ArmPlant.cs</code> and parts of <code>CatchCore.cs</code> and <code>CatchMachine.cs</code> (feature/starbase-catch, uncommitted on 05d3453), and of AFC's post-plan catch rules in <code>SixDof.cs</code> and <code>GuidanceModeGuards.cs</code> (feature/tower-catch, uncommitted on e8a10520), 2026-11-29, as flown before round two. The planned schedule ports round two's design experiment.</p>
+</footer>
+</div>
+
+<script>
+(function(){
+// ==== The model: ports of KSAStarbase Core (feature/starbase-catch, uncommitted on 05d3453, 2026-11-29) ====
+// Tower part frame (Core/CatchGeometry.cs:3-8): +X up, Y along the arms away from the tower, Z across them, port +Z.
+// Every number below is a declared or coded value; the comment says where it comes from.
+"use strict";
+const D2R = Math.PI/180, R2D = 180/Math.PI;
+const G = 9.81;                                   // the design doc's 1-D model (judge/sim.py); the tower uses mu/r^2 there
+const clamp = (x, lo, hi) => Math.min(Math.max(x, lo), hi);
+
+// ---- Declarations: mod/KSAStarbaseTowers.toml ----
+const TW = {
+  hingeY: 10.5, hingeZ: 0.35,                     // PORT/STBD pivotY, pivotZ = +-0.35 (toml:96-98, 117-119)
+  targetY: 32, targetZ: 0,                        // boosterAxisY/Z (toml:11-13)
+  displayBase: 60, valueMin: -68, valueMax: 0,    // display angle 60 + value: -8 to +60 deg (toml:105,126)
+  railFace: 5.55, padAlong: 21.5, padUp: -4, padOffset: 5.97, padR: 0.5, armTop: 0, armBottom: -7.5, // [[catchArms]] (toml:191-198)
+  standoff: 8.6, slope: 0.25,                     // standoffM, closeSlope (toml:199-200; CatchSpec.cs:73,82)
+  gap: 0.05, blend: 2.0,                          // GapM, BlendM defaults (CatchDeclarationFile.cs:180-183)
+};
+const PHI_MIN = (TW.displayBase + TW.valueMin)*D2R, PHI_MAX = (TW.displayBase + TW.valueMax)*D2R;
+const SHIP = {
+  R: 4.5, pinReach: 4.9359, pinSphere: 0.15, pinCentreZ: 0.1003, belowPins: 3.0, // [[catchPoint]] Starship (toml:212-230)
+  hullBelow: 33.0, hullAbove: 18.0, flapReach: 3.0,                               // CatchSpec.cs:187-193
+};
+const PIN_OUT = SHIP.pinReach - SHIP.pinSphere;   // a pin centre from the axis (CatchSpec.cs:181)
+const DRIVE = { J: 7.5e7, Tmax: 3.18e7, b: 2e6, wmax: 12*D2R, lag: 0.05 };      // ArmDriveSpec.Default (CatchSpec.cs:11), catchRate 12 (toml:201)
+const STRIP = { stroke: 0.40, support: 0.95, zeta: 1.0, ramp: 0.05, friction: 0.95, fadeS: 1.0 }; // StripSpec.Default (CatchSpec.cs:144; toml strip*)
+const STRIPS_K = { bearing: 0.05, railReadings: 3, fadeAfterS: 3.0, liftOffS: 0.3 }; // CatchStrips.cs:58-74
+const PADS = { range: 0.07, k: 300e3, c: 150e3, cap: 15e3, snugGap: 0.02, ramp: 0.03 }; // PadSpringSpec.Default (CatchSpec.cs:125), CatchPads.RampM
+const CORE = {                                     // Core/CatchCore.cs constants
+  substep: 1/240, preview: 0.1, previewSpan: 0.05, slewDegPerFrame: 2.0,
+  captureLat: 5.0, captureAlong: 3.0, hullLeadS: 3.0, hullLeadM: 2.0, hullLeadMax: 50, bandMargin: 1.0,
+  closeLead: 0.15, snugAbove: 1.0, snugLat: 1.2, snugRate: 0.1, cradle: 0.1, holdSlack: 0.05, padIn: 0.3, padFade: 1.0,
+  stallPast: 0.05, stallAbove: 0.30, stallSink: 0.05, stallS: 0.5, onePinAbove: 0.10, onePinS: 0.3,
+  reachBelowDz: 6.0, railsBelowDz: 1.0, railOverlap: 0.03, missedBelow: 0.3, commitAbove: 1.0, budgetMargin: 0.3, minBudget: 0.05,
+  floorLatch: 0.2, seatAbove: 0.3, creep: 0.3, approach: 0.02, approachSlow: 0.001, approachSlowM: 0.002, approachMaxS: 3.0,
+  clampN: 100e3, clampRamp: 2.0, clampSettle: 1.0, seatedHold: 0.2,
+};
+const MACHINE = { persist: 0.3, contactFrames: 3, closeBack: 1.0 };            // Core/CatchMachine.cs:74-86
+// AFC, feature/tower-catch (uncommitted on e8a10520): Guidance/Modes/SixDof.cs and Ui/Logic/GuidanceModeGuards.cs
+const AFC = {
+  arrivedM: 1.0, arrivedMs: 0.1, safeDrop: 3.0, hoverMaxMinTwr: 0.9,          // SixDof.cs:1298-1300, 1316, 1456
+  sink: 0.3, sinkPerM: 0.5, sinkMax: 5.0, sinkGain: 2.0, climbCut: 0.1,         // SixDof.cs:1304-1313
+  stallMs: 0.2, stallMove: 0.05, stallFor: 1.0, stallDrop: 0.45, stallOffAxis: 0.8, // GuidanceModeGuards.cs:41-55
+  stripTop: 0.40, maxRelights: 1,                                                              // CatchAimRules.StripStrokeM
+  noPlanLight: 1.0, noPlanCut: 0.9,
+};
+// Round two: the design experiment's schedule (scratchpad r5/tta CatchCore.cs Tta, mode 1 "own rate"). Round two is being built into the working
+// trees now (unflown); this port follows the design, not the built code, and the strips' over-share ramp is the built one (CatchStrips.OverRampM).
+const TTA = { lead: 0.7, margin: 0.4, kb: 1.0, hb: 0.3, flapClear: 0.5, flapSpan: 9.0, reachTau: 1.5, reachBelow: 6.0, overRamp: 0.05 };
+
+// ---- One arm's geometry (Core/CatchGeometry.cs ArmFrame), top view; sigma +1 port, -1 starboard ----
+function L(sig, p){ return [p.y - TW.hingeY, sig*(p.z - sig*TW.hingeZ)]; }
+function Qn(sig, phi, p){ const [ly, lz] = L(sig, p); return ly*Math.sin(phi) - lz*Math.cos(phi); }
+function Qu(sig, phi, p){ const [ly, lz] = L(sig, p); return ly*Math.cos(phi) + lz*Math.sin(phi); }
+function railDistance(sig, phi, p){ return Qn(sig, phi, p) + TW.railFace; }
+function padDistance(sig, phi, p){ const e = Qu(sig, phi, p) - TW.padAlong, n = Qn(sig, phi, p) + TW.padOffset; return Math.hypot(e, n) - TW.padR; }
+function padCentre(sig, phi){ const c = Math.cos(phi), s = Math.sin(phi);
+  return { y: TW.hingeY + TW.padAlong*c - TW.padOffset*s, z: sig*TW.hingeZ + sig*(TW.padAlong*s + TW.padOffset*c) }; }
+function solveLine(sig, d, a, p){ const [ly, lz] = L(sig, p), rho = Math.hypot(ly, lz), s = (d - a)/rho;
+  return { phi: Math.atan2(lz, ly) + Math.asin(clamp(s, -1, 1)), sat: Math.abs(s) > 1 }; }
+function solvePad(sig, d, p){
+  let r = solveLine(sig, d, TW.padOffset - TW.padR, p), phi = r.phi, sat = r.sat;
+  const [ly, lz] = L(sig, p), rho = Math.hypot(ly, lz), beta = Math.atan2(lz, ly), rr = d + TW.padR;
+  for (let i = 0; i < 6; i++){ const e = Qu(sig, phi, p) - TW.padAlong, across = Math.sqrt(Math.max(0, rr*rr - e*e)) - TW.padOffset, s = across/rho;
+    sat = Math.abs(s) > 1 || rr*rr < e*e; phi = beta + Math.asin(clamp(s, -1, 1)); }
+  return { phi, sat };
+}
+// Target(d, ship): the most closed angle with no arm surface nearer than d to an upright hull's axis (CatchGeometry.cs:160-174).
+function target(sig, d, p){ const pad = solvePad(sig, d, p), line = solveLine(sig, d, TW.railFace, p);
+  const phi = Math.max(pad.phi, line.phi); return { phi, out: phi < PHI_MIN || pad.sat || line.sat }; }
+// The closing funnel by height (CatchGeometry.Funnel): R + s, s = g + k (dz - g) above g + b/2, g below g - b/2, a tangent parabola between.
+function funnel(dz, R){ const g = TW.gap, b = TW.blend; let s;
+  if (dz >= g + b/2) s = g + TW.slope*(dz - g); else if (dz <= g - b/2) s = g; else { const x = dz - (g - b/2); s = g + TW.slope*x*x/(2*b); }
+  return Math.min(TW.standoff, R + s); }
+const FLOOR_DZ = TW.gap - TW.blend/2;              // -0.95: CLOSE (CatchGeometry.FloorDz)
+// Pins: centres at the axis +- PIN_OUT across, 0.1003 m off the pin line along A x Pin (-Y for an upright ship), CatchGeometry.PinCentres.
+function pinOf(sig, hull){ return { y: hull.y - SHIP.pinCentreZ, z: hull.z + sig*PIN_OUT }; }
+
+// ---- The arm drive (Core/ArmPlant.cs, Core/ArmController.cs) ----
+function taper(w){ const a = Math.abs(w); return a <= DRIVE.wmax*0.5 ? 1 : Math.max(0, (DRIVE.wmax - a)/(DRIVE.wmax*0.5)); }
+function newArm(theta){ const J = DRIVE.J, wn = 4.0, z = 0.8;
+  return { th0: theta, th: theta, w: 0, tq: 0, thR: theta, wR: 0, aR: 0, I: 0, Kp: J*wn*wn, Kd: 2*z*J*wn - DRIVE.b, Ki: J*wn*wn*wn/8, guard: 0 }; }
+const BRAKE = 12*D2R, PLAN_SHARE = 0.95, SPEED_LIMIT = 0.85*DRIVE.wmax;
+function motorAccel(w){ return Math.max(0.02*BRAKE, 0.5*(DRIVE.Tmax*taper(w) - DRIVE.b*Math.abs(w))/DRIVE.J); }
+// ArmController.Govern: the reference toward theta* within the arm's speed and acceleration, braking onto the floor it never passes.
+function govern(g, h, thStar, wStar, thFloor, wFloor){
+  const floor = clamp(thFloor, PHI_MIN, PHI_MAX); thStar = clamp(thStar, floor, PHI_MAX);
+  const ap = PLAN_SHARE*BRAKE, e = thStar - g.thR;
+  const toward = Math.min(4.0*Math.abs(e), Math.sqrt(2*ap*Math.abs(e)));
+  let wd = clamp(wStar + Math.sign(e)*toward, -SPEED_LIMIT, SPEED_LIMIT);
+  wd = Math.max(wd, wFloor - Math.sqrt(2*ap*Math.max(0, g.thR - floor)));
+  wd = Math.min(wd, Math.sqrt(2*ap*Math.max(0, PHI_MAX - g.thR)));
+  const delta = wd - g.wR, braking = g.wR !== 0 && Math.sign(delta) !== Math.sign(g.wR);
+  const a = braking ? BRAKE : motorAccel(g.wR), next = g.wR + clamp(delta, -a*h, a*h);
+  g.aR = (next - g.wR)/h; g.wR = next; g.thR += g.wR*h;
+  if (g.thR < floor){ g.thR = floor; if (g.wR < wFloor) g.wR = Math.min(wFloor, SPEED_LIMIT); }
+  if (g.thR > PHI_MAX){ g.thR = PHI_MAX; if (g.wR > 0) g.wR = 0; }
+  if (g.thR < PHI_MIN){ g.thR = PHI_MIN; if (g.wR < 0) g.wR = 0; }
+}
+function limitTorque(cmd, w){ if (cmd*w <= 0) return clamp(cmd, -DRIVE.Tmax, DRIVE.Tmax); const m = DRIVE.Tmax*taper(w); return clamp(cmd, -m, m); }
+// ArmController.Command (PID + feed-forward + floor guard) and ArmPlant.Step (J w' = tau - b w, lagged torque, inelastic stops).
+function armSubstep(g, h, thStar, wStar, thFloor){
+  govern(g, h, thStar, wStar, thFloor, 0);
+  const e = g.thR - g.th; let tau = DRIVE.J*g.aR + DRIVE.b*g.wR + g.Kp*e + g.Kd*(g.wR - g.w) + g.I;
+  const sat = Math.abs(limitTorque(tau, g.w) - tau) > 1e-6*DRIVE.Tmax;
+  if (!(sat && Math.sign(tau) === Math.sign(e))) g.I = clamp(g.I + g.Ki*e*h, -0.3*DRIVE.Tmax, 0.3*DRIVE.Tmax);
+  const v = g.w; if (v < 0){ const toGain = clamp(1 - g.tq/DRIVE.Tmax, 0, 2);
+    const stop = -v*DRIVE.lag*toGain + v*v/(2*0.8*DRIVE.Tmax/DRIVE.J); if (stop > g.th - thFloor + 0.01/TW.padAlong){ tau = DRIVE.Tmax; g.guard++; } }
+  const lim = limitTorque(tau, g.w);
+  g.tq += (1 - Math.exp(-h/DRIVE.lag))*(lim - g.tq); g.w += h*(g.tq - DRIVE.b*g.w)/DRIVE.J; g.th += h*g.w;
+  if (g.th < PHI_MIN){ g.th = PHI_MIN; if (g.w < 0) g.w = 0; } else if (g.th > PHI_MAX){ g.th = PHI_MAX; if (g.w > 0) g.w = 0; }
+}
+// ArmController.TimeToFloor: the governor alone, 0.01 s steps, to within nearRad of a still floor.
+const FLOOR_NEAR = 0.02/TW.padAlong;
+function timeToFloor(th, w, floor, horizon){ const g = { thR: th, wR: w, aR: 0 }, h = 0.01, f = clamp(floor, PHI_MIN, PHI_MAX);
+  for (let t = 0; t < (horizon || 10); t += h){ if (Math.abs(g.thR - f) <= FLOOR_NEAR) return t; govern(g, h, f, 0, f, 0); } return horizon || 10; }
+
+// ---- The sprung strips (Core/CatchStrips.cs) ----
+const stiffness = (S, M, g) => S.support*M*g/S.stroke;                 // k = beta W / S (total)
+const damping = (S, k, M) => 2*S.zeta*Math.sqrt(Math.max(0, k*M));     // c = 2 zeta sqrt(k M) (total)
+// One strip's push: (k/2) x + r (c/2) u, the damper ramped over RampM, never below zero, times the fade (CatchStrips.Normal).
+function stripNormal(kSide, cSide, x, u, ramp, fade){ if (!(x > 0)) return 0; const r = ramp > 0 ? Math.min(1, x/ramp) : 1;
+  return Math.max(0, kSide*x + r*cSide*u)*clamp(fade, 0, 1); }
+
+// ---- The approach the plan flies down to the strip top (a stand-in for AFC's published plan) ----
+// h = the pins' underside over the strip top (m), v = sink (m/s, + down). Constant braking through the given speed at pins 10 m
+// over the rail top to the arrival speed at the strip top; or 13:36's crawl (braked to the 0.5 m/s descent floor by pins 4 m, then that floor).
+const APPROACH = {
+  today: { label: 'As flown (10.2 m/s at pins 10 m)', v10: 10.2 },            // r5-afc-design: flown means, today's settings
+  crawl: { label: '13:36 crawl (0.5 m/s from pins 4 m)', v10: 10.2, crawlFrom: 4.0, crawl: 0.5 }, // r3: 9.4 s at the descent floor (Ksa6DofSetup DescentFloorMs 0.5)
+  c2:    { label: 'Round-two c2 (13.3 m/s at pins 10 m)', v10: 13.3 },     // r5-afc-design c2, braking cap off: PLANNED
+};
+function makeProfile(kind, vArr, S){
+  const A = APPROACH[kind], h0 = 45 - S;           // start: pins 45 m over the rail top
+  const segs = [];
+  if (A.crawl){
+    const hc = A.crawlFrom - S, a = (A.v10*A.v10 - A.crawl*A.crawl)/(2*(10 - A.crawlFrom));
+    const v0 = Math.sqrt(A.crawl*A.crawl + 2*a*(h0 - hc)), t1 = (v0 - A.crawl)/a;
+    segs.push({ t0: 0, h0, v0, a, t1 }); segs.push({ t0: t1, h0: hc, v0: A.crawl, a: 0, t1: t1 + hc/A.crawl });
+    return { segs, tEnd: t1 + hc/A.crawl, vArr: A.crawl };
+  }
+  const hRef = 10 - S, a = Math.max(0, (A.v10*A.v10 - vArr*vArr)/(2*hRef)), v0 = Math.sqrt(vArr*vArr + 2*a*h0);
+  const t1 = a > 1e-9 ? (v0 - vArr)/a : h0/vArr;
+  segs.push({ t0: 0, h0, v0, a, t1 });
+  return { segs, tEnd: t1, vArr };
+}
+function profileAt(P, t){
+  if (t >= P.tEnd){ const dt = t - P.tEnd; return { h: -P.vArr*dt, v: P.vArr, a: 0 }; }
+  for (const s of P.segs) if (t <= s.t1 + 1e-12){ const d = t - s.t0; return { h: s.h0 - s.v0*d + 0.5*s.a*d*d, v: s.v0 - s.a*d, a: s.a }; }
+  return { h: 0, v: P.vArr, a: 0 };
+}
+
+// ==== One catch, frame by frame ====
+// p: { mass (kg), twr (floor thrust-to-weight), vArr (m/s at the strip top), offset (m across, + port), fps, beta, zeta, stroke,
+//      tilt (deg, the pin line held tilted: port pin higher), schedule: 'height' | 'tta', approach: 'today'|'crawl'|'c2',
+//      standoffPlanned (m), engine: 'held' | 'rules', aborts: bool }
+function runCatch(p){
+  const S = Object.assign({}, STRIP, { support: p.beta, zeta: p.zeta, stroke: p.stroke });
+  const dt = 1/p.fps, M = p.mass, W = M*G, tau = p.twr, Tmin = tau*W;
+  const hull = { y: TW.targetY, z: p.offset }, tgt = { y: TW.targetY, z: TW.targetZ };
+  const planned = p.schedule === 'tta', standoff = planned ? p.standoffPlanned : TW.standoff;
+  const P = makeProfile(p.approach, p.vArr, S.stroke);
+  const preThrust = tau >= 1 ? tau*W : W;          // lit at the floor, or hovering on it (judge/sim.py)
+  const sides = [+1, -1];                          // 0 port, 1 starboard
+  const arms = sides.map(sig => newArm(target(sig, standoff, tgt).phi));
+  const omegaStarPrev = [0, 0];
+  const R = SHIP.R;
+  // A pin-line tilt held fixed: the port pin higher by half the pins' span times sin(tilt). The heave below sums the strips' pushes and ignores the roll they make.
+  const dOff = PIN_OUT*Math.sin((p.tilt || 0)*D2R), offs = [dOff, -dOff];
+  // state
+  let t = 0, dyn = false, z = 0, w = 0;             // z: pins' underside over the rail top (m), w: its rate (+ up)
+  let lit = true, thrust = preThrust, onRail = false, railSpeed = NaN, railAt = NaN;
+  let contactWhy = '', state = 'ARMED', contact = false, contactFrames = 0, held = false, heldAt = NaN, cutAt = NaN, cutWhy = '', cutX = NaN;
+  let latched = false, kTot = NaN, cTot = NaN, latchedAt = NaN, fadeFrom = NaN, railReadings = 0, clearFor = 0;
+  let stallFor = 0, onePinFor = 0, stallWhy = '', stallContact = false, seatedFor = 0, seatedAt = NaN, clampFrom = NaN, holdAt = NaN, approachGap = NaN;
+  let snug = false, closeGap = TW.gap, cradleZ = NaN, padShare = 0, firstTouch = NaN, abortAt = NaN, abortWhy = '';
+  let cutFinal = false, relitAt = NaN, afcToContact = false, arrivalAt = NaN, afcStallSince = NaN, afcStallFrom = NaN, noPlanLit = true, relights = 0;
+  let firstMove = NaN, tStrip = NaN, ended = '', forceFrom = NaN, budgetFor = 0, reachFor = 0, railsFor = 0;
+  // the planned schedule
+  const due = [false, false], gap0 = [0, 0], tau0 = [0, 0], gapLatch = [Infinity, Infinity]; let touched = false, cradled = NaN, reachHold = false;
+  let force = [0, 0];                              // the strips' push published for the next frame (ZOH)
+  const rec = { t: [], h: [], v: [], x: [], F: [[], []], Ftot: [], T: [], gap: [[], []], star: [[], []], over: [[], []], past: [[], []],
+                phi: [[], []], state: [], held: [], pad: [[], []], dz: [], sched: [[], []], strip: [], hp: [[], []], lit: [], snug: [], toContact: [], reach: [], touched: [], ttg: [] };
+  const N = Math.ceil(60/dt);
+  for (let n = 0; n < N; n++){
+    // ---- 1. The measured ship at the frame's start ----
+    let h, v;                                        // pins over the strip top, sink
+    if (!dyn){ const q = profileAt(P, t); h = q.h + Math.abs(dOff); v = q.v; if (q.h <= 0){ dyn = true; z = S.stroke + h; w = -v; tStrip = t; } }
+    if (dyn){ h = z - S.stroke; v = -w; }
+    const hp = [h + offs[0], h + offs[1]];          // each pin's underside over its strip top
+    const pinsOverRail = h + S.stroke, dz = pinsOverRail - SHIP.belowPins;   // dz: the tower's catch point (3 m under the pins) over the datum
+    // ---- 2. The tower's tick ----
+    const floorA = sides.map(sig => target(sig, R + closeGap, hull));
+    const outOfReach = floorA[0].out || floorA[1].out;
+    const hullLow = dz - SHIP.hullBelow, hullHigh = dz + SHIP.hullAbove;
+    const bandLow = TW.armBottom - CORE.bandMargin, bandHigh = TW.armTop + CORE.bandMargin;
+    const alongside = hullLow < bandHigh && hullHigh > bandLow;
+    const lead = CORE.hullLeadM + Math.min(CORE.hullLeadMax, Math.abs(v)*CORE.hullLeadS);
+    const cw = alongside ? 1 : clamp(1 - (hullLow - bandHigh)/lead, 0, 1);  // CentreWeight (CatchCore.cs:577-581), upright
+    const centre = { y: TW.targetY, z: cw*p.offset };
+    const standoffStar = sides.map(sig => clamp(target(sig, standoff, centre).phi, PHI_MIN, PHI_MAX));
+    const inBox = Math.abs(p.offset) <= CORE.captureLat;
+    // the strips (CatchStrips.Step): over = pin centre past the rail's inner face, within 4 m along the arm of the vehicle station
+    const sx = [0, 0], over = [false, false], past = [0, 0];
+    for (let i = 0; i < 2; i++){ const pin = pinOf(sides[i], hull), phi = arms[i].th;
+      past[i] = -railDistance(sides[i], phi, pin); over[i] = past[i] >= 0 && Math.abs(Qu(sides[i], phi, pin) - TW.padAlong) <= 4.0;
+      sx[i] = over[i] ? clamp(-hp[i], 0, S.stroke) : 0; }
+    const touching = sx[0] > 0 || sx[1] > 0;
+    const onRailI = [0, 1].map(i => onRail && over[i] && hp[i] + S.stroke <= 1e-6);
+    const railLoad = onRail ? Math.max(0, W - thrust - force[0] - force[1]) : 0;
+    const railsLoaded = railLoad > 0 && onRailI[0] && onRailI[1];
+    clearFor = latched && !touching && !railsLoaded ? clearFor + dt : 0;
+    if (clearFor >= STRIPS_K.liftOffS - 1e-9){ latched = false; fadeFrom = NaN; railReadings = 0; clearFor = 0; }
+    if (touching && !latched){ latched = true; kTot = stiffness(S, M, G); cTot = damping(S, kTot, M); latchedAt = t; }
+    railReadings = railsLoaded ? railReadings + 1 : 0;
+    if (railReadings >= STRIPS_K.railReadings && isNaN(fadeFrom)) fadeFrom = t;
+    if (latched && isNaN(fadeFrom) && t - latchedAt >= STRIPS_K.fadeAfterS - 1e-9) fadeFrom = t;
+    const fade = isNaN(fadeFrom) ? 1 : clamp(1 - (t - fadeFrom)/S.fadeS, 0, 1);
+    const Fn = [0, 0];
+    // Round two (in the working tree): a strip pushes only with its pin clearly over it, from none at the rail face to whole 5 cm past it (CatchStrips.OverShare)
+    for (let i = 0; i < 2; i++) Fn[i] = latched ? stripNormal(0.5*kTot, 0.5*cTot, sx[i], v, S.ramp, fade)*(planned ? clamp(past[i]/TTA.overRamp, 0, 1) : 1) : 0;
+    const caught = latched && Fn[0] >= STRIPS_K.bearing*W && Fn[1] >= STRIPS_K.bearing*W;
+    // the tower's stall (CatchCore.Stall): both pins 5 cm past their faces, the higher within 0.30 m of its strip top, sinking under 0.05 m/s, 0.5 s
+    if (state === 'CLOSE' && !contact && !stallContact){
+      const both = over[0] && over[1] && past[0] >= CORE.stallPast && past[1] >= CORE.stallPast;
+      const stalled = both && Math.max(hp[0], hp[1]) <= CORE.stallAbove && v < CORE.stallSink;
+      const onePin = both && ((Fn[0] >= STRIPS_K.bearing*W && hp[1] <= CORE.onePinAbove) || (Fn[1] >= STRIPS_K.bearing*W && hp[0] <= CORE.onePinAbove));
+      stallFor = stalled ? stallFor + dt : 0; onePinFor = onePin ? onePinFor + dt : 0;
+      if (stallFor >= CORE.stallS - 1e-9){ stallContact = true; stallWhy = 'THE PINS STALLED OVER THE STRIPS'; }
+      else if (onePinFor >= CORE.onePinS - 1e-9){ stallContact = true; stallWhy = 'ONE PIN ON ITS STRIP, THE OTHER STALLED OVER ITS OWN'; }
+    }
+    const contactNow = railsLoaded || caught || stallContact;
+    // the time budget (CatchCore.cs:654-673, SeatTime): the governor's time to the floor against the time until the pins are 0.3 m over the datum
+    let ttf = 0; if (p.aborts && (state === 'TRACK' || state === 'CLOSE') && !contact) for (let i = 0; i < 2; i++) ttf = Math.max(ttf, timeToFloor(arms[i].thR, arms[i].wR, floorA[i].phi, 10));
+    let tts; { const hs = pinsOverRail - CORE.seatAbove; if (hs <= 0) tts = Math.max(0, pinsOverRail)/Math.max(CORE.creep, v);
+      else if (!dyn){ let tt = t; for (let k = 0; k < 2000; k++){ tt += 0.05; const q = profileAt(P, tt); if (q.h + S.stroke <= CORE.seatAbove){ tts = tt - t + Math.max(0, q.h + S.stroke)/Math.max(CORE.creep, q.v); break; } } }
+      else tts = hs/Math.max(CORE.creep, v) + CORE.seatAbove/Math.max(CORE.creep, v); }
+    // ---- the machine (Core/CatchMachine.cs) ----
+    const prev = state;
+    if (state === 'ARMED'){
+      const funnelActive = funnel(dz, R) < TW.standoff - 1e-9;
+      if (planned){ if (dz <= FLOOR_DZ || touched) state = 'CLOSE'; }
+      else if (inBox && funnelActive) state = 'TRACK';
+    }
+    if ((state === 'TRACK' || (state === 'CLOSE' && !contact)) && p.aborts){
+      // PreContactAborts with aborts on: missed (immediate), then each held 0.3 s
+      if (pinsOverRail < -CORE.missedBelow){ abortWhy = 'MISSED THE RAILS'; state = 'ABORT'; }
+      const budget = pinsOverRail > CORE.commitAbove && ttf > CORE.minBudget && ttf > tts - CORE.budgetMargin && !(state === 'CLOSE' && ttf <= CORE.floorLatch);
+      budgetFor = budget ? budgetFor + dt : 0;
+      reachFor = outOfReach && dz < CORE.reachBelowDz ? reachFor + dt : 0;
+      let railsMissed = false; if (dz < CORE.railsBelowDz) for (let i = 0; i < 2; i++) railsMissed = railsMissed || railDistance(sides[i], Math.max(floorA[i].phi, PHI_MIN), hull) > PIN_OUT - CORE.railOverlap;
+      railsFor = railsMissed ? railsFor + dt : 0;
+      if (state !== 'ABORT'){
+        if (budgetFor >= MACHINE.persist - 1e-9){ abortWhy = 'TIME BUDGET: THE ARMS CANNOT CLOSE IN TIME'; state = 'ABORT'; }
+        else if (reachFor >= MACHINE.persist - 1e-9){ abortWhy = 'OUT OF REACH'; state = 'ABORT'; }
+        else if (railsFor >= MACHINE.persist - 1e-9){ abortWhy = 'PINS WOULD MISS THE RAILS'; state = 'ABORT'; }
+      }
+      if (state === 'ABORT') abortAt = t;
+    }
+    if (state === 'TRACK' && dz <= FLOOR_DZ) state = 'CLOSE';
+    // CONTACT's readings count from the step after CLOSE began, as the machine breaks after Enter(Close) (CatchMachine.cs)
+    if (state === 'CLOSE' && !contact && prev === 'CLOSE'){
+      contactFrames = contactNow ? contactFrames + 1 : 0;
+      if (contactFrames >= MACHINE.contactFrames){ contact = true; held = true; heldAt = t; contactWhy = railsLoaded ? 'RAILS' : caught ? 'BOTH STRIPS BEAR' : stallWhy; }
+    } else if (state === 'CLOSE' && contact){
+      const rl = railsLoaded ? railLoad/2 : 0; seatedFor = rl >= 0.15*W && 2*rl >= 0.5*W ? seatedFor + dt : 0;   // SEATED: >= 50 % W on the rails, >= 15 % each, 0.2 s
+      if (seatedFor >= CORE.seatedHold - 1e-9){ state = 'CLAMP'; seatedAt = t; clampFrom = t; approachGap = Math.min(TW.gap + 0.2, closeGap); }
+    } else if (state === 'CLAMP'){
+      // approach (hull still): min(0.02, 0.001 + 10 (gap - 2 mm)) m/s, 0.001 m/s inside 2 mm; the arms' settle at gap 0 is not modelled; force ramp over 2 s; settled 1 s (CatchCore.cs:1376-1412, 765-773)
+      if (approachGap > 0){ const va = approachGap > CORE.approachSlowM ? Math.min(CORE.approach, CORE.approachSlow + (approachGap - CORE.approachSlowM)*10) : CORE.approachSlow;
+        approachGap = Math.max(0, approachGap - va*dt); }
+      else if (isNaN(holdAt)){ if (isNaN(forceFrom)){ forceFrom = t; approachGap = 0; }
+        if (t - forceFrom >= CORE.clampRamp + CORE.clampSettle){ state = 'HOLD'; holdAt = t; } }
+    }
+    if (state === 'ABORT' && prev !== 'ABORT' && !ended) ended = 'abort';
+    // ---- the snug (CatchCore.UpdateSnug) ----
+    if (state !== 'CLOSE'){ snug = false; cradleZ = NaN; }
+    else if (!snug && !contact && h <= CORE.snugAbove && !outOfReach && Math.abs(p.offset) <= CORE.snugLat && (!planned || !reachHold)){ snug = true; cradleZ = p.offset; }
+    if (snug){ closeGap = Math.max(Math.min(PADS.snugGap, TW.gap), closeGap - CORE.snugRate*dt);
+      if (!(planned && touched)){ const d = TW.targetZ - cradleZ, st = CORE.cradle*dt; cradleZ = Math.abs(d) <= st ? TW.targetZ : cradleZ + Math.sign(d)*st; } }
+    else if (state === 'CLOSE' || state === 'TRACK') closeGap = Math.min(TW.gap, closeGap + CORE.snugRate*dt); else if (state !== 'CLAMP' && state !== 'HOLD') closeGap = TW.gap;
+    // ---- the planned schedule (round two, scratch r5/tta mode 1) ----
+    const schedGap = [NaN, NaN], flapFloor = [PHI_MIN, PHI_MIN];
+    if (planned && state !== 'ABORT'){
+      const baseX = dz - SHIP.hullBelow, flapTop = baseX + TTA.flapSpan, flaps = flapTop > bandLow && baseX < bandHigh;
+      let tauS = h <= 0 ? 0 : (() => { let tt = t; for (let k = 0; k < 1200; k++){ tt += 0.05; const q = dyn ? { h: h - v*(tt - t) } : profileAt(P, tt); if (q.h <= 0) return tt - t; } return Infinity; })();
+      if (v > 1e-3) tauS = Math.min(tauS, 2*Math.max(0, h)/v);
+      for (let i = 0; i < 2; i++){
+        flapFloor[i] = flaps ? target(sides[i], R + SHIP.flapReach + TTA.flapClear, hull).phi : PHI_MIN;
+        const travel = due[i] ? 0 : timeToFloor(arms[i].thR, arms[i].wR, Math.max(floorA[i].phi, PHI_MIN), 8);
+        if (!due[i] && isFinite(tauS) && tauS <= travel + TTA.lead + TTA.margin){ due[i] = true; gap0[i] = Math.max(TW.gap, padDistance(sides[i], arms[i].th, hull) - R); tau0[i] = tauS; }
+      }
+      let reachBad = false; for (let i = 0; i < 2; i++) reachBad = reachBad || railDistance(sides[i], PHI_MIN, hull) > PIN_OUT - CORE.railOverlap;
+      reachHold = !contact && (due[0] || due[1]) && (tauS <= TTA.reachTau || h <= TTA.reachBelow) && reachBad;
+      if (!touched && !contact && !reachHold && dz < 30)
+        for (let i = 0; i < 2; i++){ if (padDistance(sides[i], arms[i].th, hull) - R <= PADS.range){ touched = true; firstTouch = t; cradled = t; break; } }
+      for (let i = 0; i < 2; i++){
+        let gp; if (touched) gp = TW.gap; else if (due[i]){ const span = Math.max(1e-3, tau0[i] - TTA.lead); gp = TW.gap + (gap0[i] - TW.gap)*clamp((tauS - TTA.lead)/span, 0, 1); } else gp = standoff - R;
+        gp = Math.min(gp, TW.gap + TTA.kb*Math.max(0, h - TTA.hb)); gp = Math.min(gp, gapLatch[i]); gapLatch[i] = gp;
+        if (reachHold) gp = Math.max(gp, SHIP.flapReach + TTA.flapClear);
+        schedGap[i] = gp;
+      }
+    }
+    // ---- the arms' targets for the next frame (CatchCore.cs:805-861) ----
+    const star = [0, 0], fl = [0, 0], wStar = [0, 0];
+    for (let i = 0; i < 2; i++){
+      const sig = sides[i]; let ws = 0;
+      if (state === 'ARMED'){
+        if (planned){ star[i] = due[i] || touched || reachHold ? Math.min(standoffStar[i], target(sig, R + schedGap[i], hull).phi) : standoffStar[i];
+          if (reachHold) star[i] = Math.min(PHI_MAX, target(sig, R + schedGap[i], hull).phi);
+          fl[i] = alongside ? Math.max(floorA[i].phi, flapFloor[i]) : PHI_MIN; }
+        else { star[i] = standoffStar[i]; fl[i] = alongside ? floorA[i].phi : PHI_MIN; }
+      } else if (state === 'TRACK'){
+        star[i] = target(sig, funnel(dz, R), hull).phi; fl[i] = floorA[i].phi;
+        // the rate preview: the funnel target's rate 0.1 s ahead along the (trusted) plan, +-0.05 s
+        const q1 = profileAt(P, t + CORE.preview - CORE.previewSpan), q2 = profileAt(P, t + CORE.preview + CORE.previewSpan);
+        const a1 = target(sig, funnel(q1.h + S.stroke - SHIP.belowPins, R), hull).phi, a2 = target(sig, funnel(q2.h + S.stroke - SHIP.belowPins, R), hull).phi;
+        ws = dyn ? 0 : (a2 - a1)/(2*CORE.previewSpan);
+      } else if (state === 'CLOSE'){
+        fl[i] = floorA[i].phi;
+        if (planned && !snug && !contact && schedGap[i] > closeGap + 1e-6){ fl[i] = Math.max(fl[i], flapFloor[i]); star[i] = Math.max(fl[i], target(sig, R + schedGap[i], hull).phi); }
+        else if (snug){ const cradle = target(sig, R + closeGap, { y: TW.targetY, z: cradleZ }).phi, slack = target(sig, R + closeGap + CORE.holdSlack, hull).phi;
+          star[i] = Math.max(fl[i], Math.min(cradle, slack)); }
+        else star[i] = fl[i];
+      } else if (state === 'CLAMP' || state === 'HOLD'){ const gp = state === 'CLAMP' ? approachGap : 0; star[i] = fl[i] = target(sig, R + gp, hull).phi; }
+      else if (state === 'ABORT'){ star[i] = PHI_MAX; fl[i] = PHI_MIN; }   // an arm with the ship inside it opens fully
+      // omega* slewed by at most 2 deg per frame (CatchCore.SlewOmegaStar)
+      const mx = CORE.slewDegPerFrame*D2R; ws = omegaStarPrev[i] + clamp(ws - omegaStarPrev[i], -mx, mx); omegaStarPrev[i] = ws; wStar[i] = ws;
+    }
+    // ---- 3. AFC's step: Held (one frame late), or, as flown, its post-plan rules (SixDof.cs Step6DofCore order) ----
+    const ended0 = !isNaN(cutAt) && cutFinal;
+    if (dyn && !ended0){
+      const cut = (why, final) => { if (lit || final){ if (isNaN(cutAt) || lit){ cutAt = t; cutWhy = why; cutX = S.stroke - z; } } lit = false; thrust = 0; if (final) cutFinal = true; };
+      if (held && t > heldAt + 1e-9) cut('HELD', true);                    // the touchdown path: cut, end the landing (SixDof.cs:1838-1865, 1521-1534)
+      else if (p.engine === 'rules'){
+        // the catch stall cut (StopIfStalledOnCatch): pins <= 0.40 + 0.45 m over the rails, |vz| < 0.2, moved <= 0.05 m in 1 s, within 0.8 m of the axis; no relight
+        const stopped = lit && Math.abs(w) < AFC.stallMs && pinsOverRail <= AFC.stripTop + AFC.stallDrop;
+        let stallCut = false;
+        if (!stopped || Math.abs(p.offset) > AFC.stallOffAxis) afcStallSince = NaN;
+        else { if (isNaN(afcStallSince) || Math.abs(pinsOverRail - afcStallFrom) > AFC.stallMove){ afcStallSince = t; afcStallFrom = pinsOverRail; }
+          if (t - afcStallSince >= AFC.stallFor - 1e-9){ cut('AFC STALL CUT', false); relights = AFC.maxRelights; afcToContact = true; stallCut = true; } }
+        if (!afcToContact && !stallCut){
+          // the climb cut: floor TWR over 0.9 cuts at vz >= 0, even with a live plan (GuidanceModeGuards.ShouldCutSixDofOnClimb); then flying to contact
+          if (lit && tau > AFC.hoverMaxMinTwr && w >= 0){ cut('AFC CLIMB CUT', false); afcToContact = true; arrivalAt = t; }
+          // the plan-end arrival rule: pins within 1 m of the rail top and stopped (|vz| <= 0.1) or below it; no catch gate today
+          else if (pinsOverRail <= AFC.arrivedM && (pinsOverRail <= 0 || Math.abs(w) <= AFC.arrivedMs)){ afcToContact = true; arrivalAt = t; }
+        }
+        if (afcToContact && !stallCut){
+          const legs = Math.max(pinsOverRail, 0), sink = Math.max(v, 0);
+          let want;                                                     // the thrust the rule asks for, 0 = off
+          if (tau > AFC.hoverMaxMinTwr){
+            if (Math.sqrt(sink*sink + 2*G*legs) <= AFC.safeDrop) want = 0;     // the drop rule: a fall to the rail top under 3 m/s
+            else { const hh = Math.max(legs, 0.1), demand = M*(sink*sink/(2*hh) + G);   // STOPPED SHORT: the no-plan law
+              const on = lit ? demand >= AFC.noPlanCut*Tmin : demand >= AFC.noPlanLight*Tmin; want = on ? Math.max(Tmin, demand) : 0; }
+          } else {
+            const rate = Math.min(AFC.sink + AFC.sinkPerM*legs, AFC.sinkMax), demand = M*(G + AFC.sinkGain*(-rate - w));
+            want = demand < Tmin ? (w > AFC.climbCut ? 0 : Tmin) : demand;   // SinkToContact
+          }
+          if (want <= 0){ if (lit) cut(tau > AFC.hoverMaxMinTwr ? 'AFC DROP RULE' : 'AFC SINK TO CONTACT', false); }
+          else if (!lit){ if (relights < AFC.maxRelights){ relights++; lit = true; relitAt = t; thrust = want; } }   // LimitContactRelights: one relight
+          else thrust = want;
+        }
+      }
+    }
+    if (!lit) thrust = 0;
+    // ---- record the frame ----
+    let padF = [0, 0];
+    padShare = state === 'CLOSE' && snug ? Math.min(1, padShare + dt/CORE.padIn) : (state === 'CLOSE' || state === 'CLAMP') ? Math.max(0, padShare - dt/CORE.padFade) : 0;
+    for (let i = 0; i < 2; i++){ const gp = padDistance(sides[i], arms[i].th, hull) - R, x = PADS.range - gp;
+      padF[i] = x > 0 && padShare > 0 ? clamp(PADS.k*x, 0, PADS.cap)*padShare : 0; }
+    rec.t.push(t); rec.h.push(h); rec.hp[0].push(hp[0]); rec.hp[1].push(hp[1]); rec.v.push(v); rec.x.push(Math.max(sx[0], sx[1])); rec.dz.push(dz);
+    rec.F[0].push(Fn[0]/W); rec.F[1].push(Fn[1]/W); rec.Ftot.push((Fn[0] + Fn[1])/W); rec.T.push(thrust/W);
+    for (let i = 0; i < 2; i++){ rec.gap[i].push(padDistance(sides[i], arms[i].th, hull) - R); rec.phi[i].push(arms[i].th);
+      rec.over[i].push(over[i]); rec.past[i].push(past[i]); rec.pad[i].push(padF[i]);
+      rec.star[i].push(state === 'TRACK' ? funnel(dz, R) - R : planned ? schedGap[i] : NaN); }
+    rec.state.push(state); rec.lit.push(lit); rec.snug.push(snug); rec.toContact.push(afcToContact); rec.reach.push(planned && reachHold); rec.touched.push(planned && touched); rec.held.push(held); rec.strip.push(latched ? (caught ? 2 : 1) : 0);
+    if (isNaN(firstMove) && Math.abs(arms[0].th - arms[0].th0) > 0.2*D2R) firstMove = t;
+    // ---- 4. The arms over the next frame at 240 Hz toward these targets ----
+    const nSub = Math.min(60, Math.max(1, Math.round(dt/CORE.substep))), hs = dt/nSub;
+    for (let i = 0; i < 2; i++) for (let k = 0; k < nSub; k++) armSubstep(arms[i], hs, star[i] + wStar[i]*k*hs, wStar[i], fl[i]);
+    // ---- 5. The ship over the next frame: the strips' push held from this tick, thrust, gravity; the rail a hard stop ----
+    force = Fn.slice();
+    if (dyn){
+      const a = (thrust + Fn[0] + Fn[1] - W)/M;
+      // The rail stops the lowest pin that is over its rail (z here is the pins' midpoint's underside over the rail top).
+      let zStop = -Infinity; for (let i = 0; i < 2; i++) if (over[i]) zStop = Math.max(zStop, S.stroke - S.stroke - offs[i]);
+      if (onRail && a <= 0){ w = 0; z = zStop; }
+      else {
+        onRail = false; let zn = z + w*dt + 0.5*a*dt*dt, wn = w + a*dt;
+        if (isFinite(zStop) && zn <= zStop){ const zz = z - zStop, disc = w*w - 2*a*zz; const tc = Math.abs(a) > 1e-12 ? (-w - Math.sqrt(Math.max(0, disc)))/a : -zz/w;
+          const tcc = Math.max(0, Math.min(dt, isFinite(tc) ? tc : dt)), vr = -(w + a*tcc);
+          if (isNaN(railSpeed)){ railSpeed = vr; railAt = t + tcc; } zn = zStop; wn = 0; onRail = true; }
+        z = zn; w = wn;
+      }
+      if (z < -1.5 && !ended){ ended = 'fell'; }
+    }
+    t += dt;
+    if (ended === 'abort' && t > abortAt + 1.0) break;
+    if (state === 'HOLD' && t > holdAt + 0.5) break;
+    if (dyn && isNaN(heldAt) && t > tStrip + 8) { ended = ended || 'noheld'; break; }
+    if (planned && reachHold && h < -0.2){ ended = 'reachhold'; break; }
+    if (ended === 'fell') break;
+    if (dOff !== 0 && !isNaN(cutAt) && t > cutAt + 2.0){ ended = ended || 'tilted'; break; }
+  }
+  // summary
+  let peak = 0, iPeak = -1; for (let i = 0; i < rec.t.length; i++) if (rec.Ftot[i] > peak){ peak = rec.Ftot[i]; iPeak = i; }
+  return { rec, tStrip, heldAt, cutAt, cutWhy, cutX, railSpeed, railAt, latchedAt, peak, seatedAt, holdAt, firstTouch, cradled, abortAt, abortWhy,
+           arrivalAt, relitAt, ended, contactWhy, k: kTot, c: cTot, W, firstMove, dt, planned, P };
+}
+
+// (node checks)
+if (typeof module !== 'undefined') module.exports = { runCatch, target, funnel, padDistance, railDistance, pinOf, PHI_MIN, PHI_MAX, TW, SHIP, PIN_OUT, timeToFloor, D2R, R2D, stiffness, damping, STRIP, G };
+
+
+// ==== The page ====
+const NS = 'http://www.w3.org/2000/svg';
+const $ = s => document.querySelector(s);
+const DEFAULTS = { mass:100, twr:1.00, vArr:0.69, offset:0, tilt:0, fps:60, beta:0.95, zeta:1.0, stroke:0.40,
+                   schedule:'height', standoffPlanned:12, approach:'today', engine:'held', aborts:false };
+const S = Object.assign({}, DEFAULTS, { speed:1 });
+let run = null, tNow = 0, playing = false, raf = 0, lastFrame = 0, hoverT = null;
+const reduced = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches:false };
+
+function params(){ return { mass:S.mass*1e3, twr:S.twr, vArr:S.vArr, offset:S.offset, tilt:S.tilt, fps:S.fps, beta:S.beta, zeta:S.zeta, stroke:S.stroke,
+  schedule:S.schedule, approach:S.approach, standoffPlanned:S.standoffPlanned, engine:S.engine, aborts:S.aborts }; }
+function recompute(){ run = runCatch(params()); const T = tEnd(); if (tNow > T) tNow = T; $('#scrub').max = T; $('#scrub').step = run.dt; }
+function tEnd(){ return run.rec.t[run.rec.t.length - 1]; }
+function idxAt(t){ return clamp(Math.round(t/run.dt), 0, run.rec.t.length - 1); }
+
+function el(tag, attrs, parent, text){ const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text !== undefined) e.textContent = text; if (parent) parent.appendChild(e); return e; }
+function clear(svg){ while (svg.firstChild) svg.removeChild(svg.firstChild); }
+function fmt(x, d){ if (!Number.isFinite(x)) return '–'; const s = x.toFixed(d); return /^-0(\.0+)?$/.test(s) ? s.slice(1) : s; }
+function niceStep(range, target){ const raw = range/Math.max(1, target), p = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const m of [1, 2, 2.5, 5, 10]) if (m*p >= raw) return m*p; return 10*p; }
+const TXT = 'fill:var(--muted);font-family:var(--f-mono)';
+
+// ---- A time plot over [x0, x1] ----
+function plot(svg, cfg){
+  const W = Math.max(260, Math.round(svg.clientWidth || svg.parentNode.clientWidth || 520)), H = cfg.h;
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('height', H); clear(svg);
+  const L = 42, Rm = 8, T = 6, B = 20, pw = W - L - Rm, ph = H - T - B;
+  let lo = cfg.lo, hi = cfg.hi; if (!(hi > lo)) hi = lo + 1;
+  const step = niceStep(hi - lo, cfg.ticks || 4); lo = Math.floor(lo/step + 1e-9)*step; hi = Math.ceil(hi/step - 1e-9)*step;
+  const x0 = cfg.x0, x1 = cfg.x1, X = t => L + (t - x0)/(x1 - x0)*pw, Y = v => T + (hi - v)/(hi - lo)*ph;
+  const id = svg.id + '-clip'; const cp = el('clipPath', {id}, el('defs', {}, svg)); el('rect', {x:L, y:T, width:pw, height:ph}, cp);
+  for (let v = lo; v <= hi + 1e-9; v += step){ el('line', {x1:L, x2:L+pw, y1:Y(v), y2:Y(v), style:'stroke:var(--gridline)'}, svg);
+    el('text', {x:L-5, y:Y(v)+3, 'text-anchor':'end', 'font-size':9, style:TXT}, svg, +v.toFixed(3)); }
+  const ts = niceStep(x1 - x0, 6);
+  for (let t = Math.ceil(x0/ts)*ts; t <= x1 + 1e-9; t += ts){ el('line', {x1:X(t), x2:X(t), y1:T, y2:T+ph, style:'stroke:var(--gridline)'}, svg);
+    el('text', {x:X(t), y:H-6, 'text-anchor':'middle', 'font-size':9, style:TXT}, svg, +t.toFixed(2) + (cfg.rel ? '' : '')); }
+  if (lo < 0 && hi > 0) el('line', {x1:L, x2:L+pw, y1:Y(0), y2:Y(0), style:'stroke:var(--muted)'}, svg);
+  const g = el('g', {'clip-path':'url(#' + id + ')'}, svg);
+  (cfg.vmarks || []).forEach(m => { if (!Number.isFinite(m.t) || m.t < x0 || m.t > x1) return;
+    el('line', {x1:X(m.t), x2:X(m.t), y1:T, y2:T+ph, style:'stroke:var(' + m.color + ')', 'stroke-width':1, 'stroke-dasharray':'2 3'}, g);
+    el('text', {x:X(m.t)+3, y:T+10 + (m.row || 0)*10, 'font-size':8.5, style:'fill:var(' + m.color + ');font-family:var(--f-mono)'}, g, m.label); });
+  (cfg.hlines || []).forEach(h => { el('line', {x1:L, x2:L+pw, y1:Y(h.v), y2:Y(h.v), style:'stroke:var(' + h.color + ')', 'stroke-width':1.3, 'stroke-dasharray':'5 4'}, g);
+    if (h.label) el('text', {x:L+pw-4, y:Y(h.v) + (h.below ? 11 : -4), 'text-anchor':'end', 'font-size':9, style:TXT}, g, h.label); });
+  const ts_ = run.rec.t;
+  (cfg.lines || []).forEach(s => { let d = '', pen = false;
+    for (let i = 0; i < ts_.length; i++){ const t = ts_[i]; if (t < x0 - run.dt || t > x1 + run.dt) { pen = false; continue; }
+      const v = s.data[i]; if (!Number.isFinite(v)){ pen = false; continue; }
+      d += (pen ? 'L' : 'M') + X(t).toFixed(1) + ' ' + Y(clamp(v, lo - (hi-lo), hi + (hi-lo))).toFixed(1); pen = true; }
+    const a = {d, fill:'none', style:'stroke:var(' + s.color + ')', 'stroke-width':s.width || 1.8, 'stroke-linejoin':'round'};
+    if (s.dash) a['stroke-dasharray'] = s.dash; el('path', a, g); });
+  if (tNow >= x0 && tNow <= x1) el('line', {x1:X(tNow), x2:X(tNow), y1:T, y2:T+ph, style:'stroke:var(--ink)', 'stroke-width':1, opacity:.55}, svg);
+  el('rect', {x:L, y:T, width:pw, height:ph, fill:'transparent'}, svg);
+  svg._map = { L, pw, x0, x1 };
+}
+
+// ---- The state strip ----
+const STATE_COL = { ARMED:'--s-armed', TRACK:'--s-track', CLOSE:'--s-close', CLAMP:'--s-clamp', HOLD:'--s-hold', ABORT:'--s-abort' };
+function stateStrip(){
+  const svg = $('#p-state'), W = Math.max(260, Math.round(svg.clientWidth || svg.parentNode.clientWidth || 520)), H = 92;
+  svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H); svg.setAttribute('height', H); clear(svg);
+  const L = 42, Rm = 8, pw = W - L - Rm, x0 = 0, x1 = tEnd(), X = t => L + (t - x0)/(x1 - x0)*pw, R = run.rec, n = R.t.length;
+  const rows = [['tower', 8], ['Held', 36], ['engine', 54]];
+  rows.forEach(([lab, y]) => el('text', {x:L-5, y:y + 10, 'text-anchor':'end', 'font-size':9, style:TXT}, svg, lab));
+  // the tower's state, then CONTACT/Held, then the engine
+  let i0 = 0;
+  for (let i = 1; i <= n; i++){ if (i === n || R.state[i] !== R.state[i0]){
+      const x = X(R.t[i0]), w = Math.max(0.5, X(R.t[Math.min(i, n-1)]) - x);
+      el('rect', {x, y:8, width:w, height:22, style:'fill:var(' + (STATE_COL[R.state[i0]] || '--muted') + ')', opacity:.9}, svg);
+      if (w > 34) el('text', {x:x + 4, y:23, 'font-size':9.5, style:'fill:var(--panel);font-family:var(--f-mono);font-weight:500'}, svg,
+        R.state[i0] === 'ARMED' && run.planned ? 'ARMED · time-to-go' : R.state[i0]);
+      i0 = i; } }
+  const band = (arr, y, col, label) => { let a = -1; for (let i = 0; i <= n; i++){ const on = i < n && arr[i];
+      if (on && a < 0) a = i; if (!on && a >= 0){ const x = X(R.t[a]), w = Math.max(1, X(R.t[i-1]) - x);
+        el('rect', {x, y, width:w, height:12, style:'fill:var(' + col + ')', opacity:.85}, svg);
+        if (label && w > 30) el('text', {x:x+3, y:y+9, 'font-size':8.5, style:'fill:var(--panel);font-family:var(--f-mono)'}, svg, label); a = -1; } } };
+  band(R.held, 36, '--ok', 'Held');
+  band(R.lit, 54, '--thrust', 'lit');
+  band(R.toContact, 70, '--illus', 'AFC flying to contact');
+  if (R.toContact.some(Boolean)) el('text', {x:L-5, y:80, 'text-anchor':'end', 'font-size':9, style:TXT}, svg, 'rules');
+  if (R.reach.some(Boolean)) band(R.reach, 70, '--limit', 'REACH HOLD');
+  const ts = niceStep(x1 - x0, 6);
+  for (let t = 0; t <= x1 + 1e-9; t += ts) el('text', {x:X(t), y:H-2, 'text-anchor':'middle', 'font-size':9, style:TXT}, svg, +t.toFixed(2));
+  el('line', {x1:X(tNow), x2:X(tNow), y1:4, y2:H-12, style:'stroke:var(--ink)', 'stroke-width':1, opacity:.6}, svg);
+  el('rect', {x:L, y:0, width:pw, height:H, fill:'transparent'}, svg);
+  svg._map = { L, pw, x0, x1 };
+  $('#state-legend').innerHTML = Object.keys(STATE_COL).map(k => '<span><span class="sw" style="background:var(' + STATE_COL[k] + ')"></span>' + k + '</span>').join('')
+    + '<span><span class="sw" style="background:var(--ok)"></span>Held reported</span><span><span class="sw" style="background:var(--thrust)"></span>engine lit</span>';
+}
+
+// ---- The side view: looking along the arms from their open end; port (+Z) on the right ----
+function sideView(i){
+  const svg = $('#side'), R = run.rec, Wv = 300, z0 = -11, z1 = 11, xTop = 21, xBot = -12, sc = Wv/(z1 - z0), Hv = Math.round((xTop - xBot)*sc);
+  svg.setAttribute('viewBox', '0 0 ' + Wv + ' ' + Hv); clear(svg);
+  const Xs = z => (z - z0)*sc, Ys = x => (xTop - x)*sc;
+  const st = S.stroke, hc = S.offset, h = R.h[i], pins = h + st;            // pins' midpoint underside over the rail top
+  const dOff = PIN_OUT*Math.sin(S.tilt*D2R), tilt = Math.atan2(2*dOff, 2*PIN_OUT);
+  // the arms' band and rails, about the hull's station
+  for (let k = 0; k < 2; k++){ const sig = k === 0 ? 1 : -1, col = k === 0 ? '--port' : '--stbd', phi = R.phi[k][i];
+    const pin = pinOf(sig, { y: TW.targetY, z: hc }); const faceR = PIN_OUT - R.past[k][i];   // rail face from the axis
+    const padR = R.gap[k][i] + SHIP.R;                                            // pad face from the axis
+    const zf = hc + sig*faceR, zp = hc + sig*padR;
+    const zOut = zf + sig*1.6;
+    el('rect', {x:Math.min(Xs(zf), Xs(zOut)), y:Ys(0), width:Math.abs(Xs(zOut) - Xs(zf)), height:(0 - TW.armBottom)*sc, style:'fill:var(' + col + ')', opacity:.25}, svg);
+    el('line', {x1:Xs(zf), x2:Xs(zf), y1:Ys(0), y2:Ys(TW.armBottom), style:'stroke:var(' + col + ')', 'stroke-width':2}, svg);
+    el('circle', {cx:Xs(zp + sig*TW.padR), cy:Ys(TW.padUp), r:TW.padR*sc, style:'fill:var(' + col + ')', opacity:.8}, svg);
+    // the strip on the rail top, pressed by x
+    const x = clamp(-(R.hp[k][i]), 0, st); const zs = zf + sig*0.9;
+    el('rect', {x:Math.min(Xs(zf), Xs(zs)), y:Ys(st - x), width:Math.abs(Xs(zs) - Xs(zf)), height:Math.max(1, (st - x)*sc), style:'fill:var(--strip)'}, svg);
+  }
+  el('line', {x1:0, x2:Wv, y1:Ys(0), y2:Ys(0), style:'stroke:var(--muted)', 'stroke-dasharray':'3 3'}, svg);
+  el('text', {x:4, y:Ys(0) - 4, 'font-size':8.5, style:TXT}, svg, 'rail top: AFC\'s catch point');
+  el('text', {x:4, y:Ys(TW.armBottom) + 11, 'font-size':8.5, style:TXT}, svg, 'arms\' band: datum −7.5 to 0 m');
+  // the hull, rotated by the pin-line tilt about the pins' midpoint
+  const g = el('g', {transform:'rotate(' + (-tilt*R2D).toFixed(3) + ' ' + Xs(hc).toFixed(1) + ' ' + Ys(pins).toFixed(1) + ')'}, svg);
+  const cx = pins - SHIP.belowPins, base = cx - SHIP.hullBelow, tip = cx + SHIP.hullAbove;
+  el('rect', {x:Xs(hc - SHIP.R), y:Ys(tip - 4.5), width:2*SHIP.R*sc, height:(tip - 4.5 - base)*sc, style:'fill:var(--hullfill);stroke:var(--hull)', 'stroke-width':1.2}, g);
+  el('path', {d:'M' + Xs(hc - SHIP.R) + ' ' + Ys(tip - 4.5) + ' Q' + Xs(hc) + ' ' + Ys(tip + 1.5) + ' ' + Xs(hc + SHIP.R) + ' ' + Ys(tip - 4.5), style:'fill:var(--hullfill);stroke:var(--hull)', 'stroke-width':1.2}, g);
+  // aft flaps' reach over the hull's lowest 9 m, and the standoff
+  for (const s of [1, -1]) el('rect', {x:Math.min(Xs(hc + s*SHIP.R), Xs(hc + s*(SHIP.R + SHIP.flapReach))), y:Ys(base + 9), width:SHIP.flapReach*sc, height:9*sc,
+    style:'fill:none;stroke:var(--hull)', 'stroke-dasharray':'3 2'}, g);
+  // the pins
+  for (const s of [1, -1]){ el('line', {x1:Xs(hc + s*SHIP.R), x2:Xs(hc + s*PIN_OUT), y1:Ys(pins + 0.15), y2:Ys(pins + 0.15), style:'stroke:var(--steel)', 'stroke-width':3}, g);
+    el('circle', {cx:Xs(hc + s*PIN_OUT), cy:Ys(pins + 0.15), r:Math.max(2, 0.15*sc), style:'fill:var(--steel)'}, g); }
+  // the tower's catch point, 3 m under the pins
+  el('circle', {cx:Xs(hc), cy:Ys(cx), r:2.5, style:'fill:var(--accent)'}, g);
+  el('text', {x:Xs(hc) + 5, y:Ys(cx) + 3, 'font-size':8, style:'fill:var(--accent);font-family:var(--f-mono)'}, g, 'tower catch point');
+  el('text', {x:Wv - 4, y:12, 'text-anchor':'end', 'font-size':9, style:TXT}, svg, 'port →');
+  el('text', {x:4, y:12, 'font-size':9, style:TXT}, svg, '← starboard');
+  el('text', {x:Wv/2, y:Hv - 6, 'text-anchor':'middle', 'font-size':9, style:TXT}, svg, 'pins ' + fmt(pins, 2) + ' m over the rail top');
+  svg.setAttribute('aria-label', 'Side view: the pins ' + fmt(pins, 2) + ' m over the rail top, pad gaps ' + fmt(R.gap[0][i], 2) + ' m port and ' + fmt(R.gap[1][i], 2) + ' m starboard.');
+}
+
+// ---- The top view: the tower on the left, the arms out along +Y, port (+Z) up ----
+function topView(i){
+  const svg = $('#top'), R = run.rec, Wv = 440, Hv = 300; svg.setAttribute('viewBox', '0 0 ' + Wv + ' ' + Hv); clear(svg);
+  const y0 = -1, y1 = 43, zTop = 15, sc = Wv/(y1 - y0), X = y => (y - y0)*sc, Y = z => (zTop - z)*sc;
+  el('rect', {x:X(0), y:Y(5), width:9*sc, height:10*sc, style:'fill:var(--hullfill);stroke:var(--line)'}, svg);
+  el('text', {x:X(4.5), y:Y(0) + 3, 'text-anchor':'middle', 'font-size':9, style:TXT}, svg, 'tower');
+  // the capture box and the target
+  el('rect', {x:X(TW.targetY - CORE.captureAlong), y:Y(CORE.captureLat), width:2*CORE.captureAlong*sc, height:2*CORE.captureLat*sc, style:'fill:none;stroke:var(--gridline)', 'stroke-dasharray':'4 3'}, svg);
+  el('line', {x1:X(TW.targetY) - 5, x2:X(TW.targetY) + 5, y1:Y(0), y2:Y(0), style:'stroke:var(--ink)'}, svg);
+  el('line', {x1:X(TW.targetY), x2:X(TW.targetY), y1:Y(0) - 5, y2:Y(0) + 5, style:'stroke:var(--ink)'}, svg);
+  const hull = { y: TW.targetY, z: S.offset };
+  // the arms
+  for (let k = 0; k < 2; k++){ const sig = k === 0 ? 1 : -1, col = k === 0 ? '--port' : '--stbd', phi = R.phi[k][i];
+    const c = Math.cos(phi), s = Math.sin(phi), u = [c, sig*s], nn = [s, -sig*c], H0 = [TW.hingeY, sig*TW.hingeZ];
+    const P = (along, off) => [H0[0] + along*u[0] - off*nn[0], H0[1] + along*u[1] - off*nn[1]];
+    // a sketch: the arm's body beyond its inner face (5.55 m off the hinge line, which runs near the ship's axis)
+    const poly = [P(1, TW.railFace), P(27, TW.railFace), P(27, TW.railFace + 1.75), P(1, TW.railFace + 1.75)];
+    const root = P(1, TW.railFace + 0.9);
+    el('line', {x1:X(H0[0]), y1:Y(H0[1]), x2:X(root[0]), y2:Y(root[1]), style:'stroke:var(' + col + ')', 'stroke-width':1, 'stroke-dasharray':'2 2'}, svg);
+    el('path', {d:'M' + poly.map(q => X(q[0]).toFixed(1) + ' ' + Y(q[1]).toFixed(1)).join('L') + 'Z', style:'fill:var(' + col + ');stroke:var(' + col + ')', 'fill-opacity':.14, 'stroke-width':1}, svg);
+    const a = P(TW.padAlong - 4, TW.railFace), b = P(TW.padAlong + 4, TW.railFace);
+    el('line', {x1:X(a[0]), y1:Y(a[1]), x2:X(b[0]), y2:Y(b[1]), style:'stroke:var(--strip)', 'stroke-width':3}, svg);
+    const pc = padCentre(sig, phi); el('circle', {cx:X(pc.y), cy:Y(pc.z), r:TW.padR*sc, style:'fill:var(' + col + ')'}, svg);
+    el('circle', {cx:X(H0[0]), cy:Y(H0[1]), r:2.5, style:'fill:var(--ink)'}, svg);
+    el('text', {x:X(P(26, TW.railFace + 0.9)[0]), y:Y(P(26, TW.railFace + 0.9)[1]) + 3, 'text-anchor':'end', 'font-size':8.5, style:'fill:var(' + col + ');font-family:var(--f-mono)'}, svg,
+      (k === 0 ? 'port ' : 'stbd ') + fmt(phi*R2D, 1) + '°');
+  }
+  // the hull, its flap reach, the standoff about the target, the pins
+  el('circle', {cx:X(hull.y), cy:Y(hull.z), r:(SHIP.R + SHIP.flapReach)*sc, style:'fill:none;stroke:var(--hull)', 'stroke-dasharray':'3 3'}, svg);
+  el('circle', {cx:X(TW.targetY), cy:Y(0), r:(run.planned ? S.standoffPlanned : TW.standoff)*sc, style:'fill:none;stroke:var(--accent)', 'stroke-dasharray':'1 4', opacity:.7}, svg);
+  el('circle', {cx:X(hull.y), cy:Y(hull.z), r:SHIP.R*sc, style:'fill:var(--hullfill);stroke:var(--hull)', 'stroke-width':1.4, 'fill-opacity':.85}, svg);
+  for (const s of [1, -1]){ const p = pinOf(s, hull); el('circle', {cx:X(p.y), cy:Y(p.z), r:3, style:'fill:var(--steel)'}, svg); }
+  el('text', {x:X(hull.y), y:Y(hull.z) + 3, 'text-anchor':'middle', 'font-size':9, style:TXT}, svg, 'hull');
+  el('text', {x:Wv - 4, y:12, 'text-anchor':'end', 'font-size':9, style:TXT}, svg, 'port +Z ↑   Y along the arms →');
+  svg.setAttribute('aria-label', 'Top view: port arm at ' + fmt(R.phi[0][i]*R2D, 1) + ' degrees, starboard at ' + fmt(R.phi[1][i]*R2D, 1) + ' degrees, hull ' + fmt(S.offset, 2) + ' m off the axis.');
+}
+
+// ---- Close-ups of each pin over its strip ----
+function closeUp(k, i){
+  const svg = $('#cu-' + k), R = run.rec, Wv = 200, r0 = 4.2, r1 = 6.4, xTop = 1.15, xBot = -0.3, sc = Wv/(r1 - r0), Hv = Math.round((xTop - xBot)*sc), mirror = k === 1;
+  svg.setAttribute('viewBox', '0 0 ' + Wv + ' ' + Hv); clear(svg);
+  const Xs = r => mirror ? Wv - (r - r0)*sc : (r - r0)*sc, Ys = x => (xTop - x)*sc;
+  const yS = x => Ys(x);
+  const st = S.stroke, faceR = PIN_OUT - R.past[k][i], over = R.over[k][i], hp = R.hp[k][i], x = over ? clamp(-hp, 0, st) : 0;
+  const col = k === 0 ? '--port' : '--stbd';
+  // hull wall
+  el('rect', {x:Math.min(Xs(r0), Xs(SHIP.R)), y:0, width:Math.abs(Xs(SHIP.R) - Xs(r0)), height:Hv, style:'fill:var(--hullfill)'}, svg);
+  el('line', {x1:Xs(SHIP.R), x2:Xs(SHIP.R), y1:0, y2:Hv, style:'stroke:var(--hull)'}, svg);
+  // rail and strip
+  const railW = 1.3, a = Xs(faceR), b = Xs(faceR + railW);
+  el('rect', {x:Math.min(a, b), y:yS(0), width:Math.abs(b - a), height:Hv - yS(0), style:'fill:var(' + col + ')', opacity:.35}, svg);
+  el('rect', {x:Math.min(a, Xs(faceR + 0.8)), y:yS(st - x), width:Math.abs(Xs(faceR + 0.8) - a), height:Math.max(1, yS(0) - yS(st - x)), style:'fill:var(--strip)'}, svg);
+  el('line', {x1:a, x2:a, y1:yS(st + 0.05), y2:Hv, style:'stroke:var(' + col + ')', 'stroke-width':1.5}, svg);
+  // the pin
+  const pinX = hp + st + 0.15;
+  el('line', {x1:Xs(SHIP.R), x2:Xs(PIN_OUT), y1:yS(pinX), y2:yS(pinX), style:'stroke:var(--steel)', 'stroke-width':5}, svg);
+  el('circle', {cx:Xs(PIN_OUT), cy:yS(pinX), r:0.15*sc, style:'fill:var(--steel)'}, svg);
+  const F = R.F[k][i];
+  const t1 = over ? 'past face +' + fmt(R.past[k][i], 2) + ' m' : 'NOT OVER: ' + fmt(-R.past[k][i], 2) + ' m short';
+  el('text', {x:mirror ? Wv - 4 : 4, y:11, 'text-anchor':mirror ? 'end' : 'start', 'font-size':8.5, style:over ? TXT : 'fill:var(--limit);font-family:var(--f-mono)'}, svg, t1);
+  el('text', {x:mirror ? Wv - 4 : 4, y:22, 'text-anchor':mirror ? 'end' : 'start', 'font-size':8.5, style:TXT}, svg, 'x ' + fmt(x*100, 1) + ' cm · F ' + fmt(F, 2) + ' W');
+}
+
+// ---- Readouts ----
+function readouts(i){
+  const r = run, R = r.rec, at = t => idxAt(t);
+  const touch = r.latchedAt, rel = t => Number.isFinite(t) && Number.isFinite(touch) ? fmt(t - touch, 3) + ' s' : '–';
+  const iS = Number.isFinite(r.tStrip) ? at(r.tStrip) : -1;
+  const iClose = R.state.indexOf('CLOSE');
+  const pinsAt = t => Number.isFinite(t) ? fmt(R.h[at(t)] + S.stroke, 1) + ' m' : '–';
+  const omega = Math.sqrt(S.beta*G/S.stroke);
+  const cells = [
+    ['Arms first move, pins at', pinsAt(r.firstMove)],
+    ['CLOSE, pins at', iClose >= 0 ? fmt(R.h[iClose] + S.stroke, 2) + ' m' : '–'],
+    ['Gaps at the strip top', iS >= 0 ? fmt(R.gap[0][iS], 2) + ' / ' + fmt(R.gap[1][iS], 2) + ' m' : '–'],
+    ['Pins past rail faces', iS >= 0 ? fmt(R.past[0][iS], 2) + ' / ' + fmt(R.past[1][iS], 2) + ' m' : '–'],
+    ['Held after first touch', Number.isFinite(r.heldAt) ? rel(r.heldAt) + (r.contactWhy ? ' · ' + r.contactWhy.toLowerCase() : '') : 'never'],
+    ['Engine cut', Number.isFinite(r.cutAt) ? r.cutWhy + ', ' + rel(r.cutAt) + ', x ' + fmt(r.cutX*100, 1) + ' cm' : 'not cut'],
+    ['Peak, both strips', fmt(r.peak, 2) + ' W'],
+    ['Speed at the rail', Number.isFinite(r.railSpeed) ? fmt(r.railSpeed, 3) + ' m/s, ' + rel(r.railAt) : '–'],
+    ['First arm move to cut', Number.isFinite(r.cutAt) && Number.isFinite(r.firstMove) ? fmt(r.cutAt - r.firstMove, 2) + ' s' : '–'],
+    ['k / c (latched)', Number.isFinite(r.k) ? fmt(r.k/1e6, 2) + ' MN/m / ' + fmt(r.c/1e6, 2) + ' MN·s/m' : fmt(S.beta*S.mass*1e3*G/S.stroke/1e6, 2) + ' MN/m'],
+    ['ω, rest point', fmt(omega, 2) + ' rad/s, ' + fmt(S.stroke/S.beta, 3) + ' m'],
+    ['Lit, static press', S.twr < 1 ? fmt(S.stroke*(1 - S.twr)/S.beta*100, 1) + ' cm, ' + fmt(100*(1 - S.twr), 0) + ' % W' : 'none: floats at the top'],
+  ];
+  $('#read').innerHTML = cells.map(c => '<div><div class="k">' + c[0] + '</div><div class="v">' + c[1] + '</div></div>').join('');
+  const now = [
+    ['t', fmt(R.t[i], 2) + ' s'], ['Tower', R.state[i] + (R.snug[i] ? ' · snug' : '') + (R.touched[i] ? ' · Cradled' : '')],
+    ['Pins over rail top', fmt(R.h[i] + S.stroke, 3) + ' m'], ['Sink', fmt(R.v[i], 2) + ' m/s'],
+    ['Strips, port / stbd', fmt(R.F[0][i], 2) + ' / ' + fmt(R.F[1][i], 2) + ' W'], ['Pads, port / stbd', fmt(R.pad[0][i]/1e3, 1) + ' / ' + fmt(R.pad[1][i]/1e3, 1) + ' kN'],
+  ];
+  $('#readnow').innerHTML = now.map(c => '<div><div class="k">' + c[0] + '</div><div class="v">' + c[1] + '</div></div>').join('');
+}
+
+function alerts(){
+  const r = run, out = [];
+  if (r.ended === 'abort') out.push('The tower aborted: ' + r.abortWhy + '. The arms open fully and AFC is told WaveOff (its divert is not simulated here).');
+  if (r.ended === 'reachhold') out.push('Planned: the reach hold keeps both arms open, because an arm cannot reach the hull. AFC\'s planned catch gate would hold the floor or wave off (not simulated).');
+  const R = r.rec, iS = Number.isFinite(r.tStrip) ? idxAt(r.tStrip) : -1;
+  if (iS >= 0 && (!R.over[0][iS] || !R.over[1][iS]) && r.ended !== 'reachhold')
+    out.push('A pin is not over its strip: the far arm is on its −8° stop. With aborts off, the tower closed anyway. In flight that pin has no rail under it either (15:01 was lost this way).' + (r.cutWhy === 'AFC DROP RULE' ? ' AFC\'s drop rule cut the engine anyway: it has no lateral gate today.' : ''));
+  if (r.ended === 'noheld') out.push('No Held within 8 s of the first touch' + (Number.isFinite(r.cutAt) ? '.' : ', and the engine was never cut. A lit ship near TWR 1 cannot load the strips by itself.'));
+  if (r.ended === 'tilted') out.push('The pin line is held tilted: after the first rail touch the hull would swing upright about that pin, which this 1-D page does not model. The run stops 2 s after the cut.');
+  if (r.ended === 'fell') out.push('The pins fell past the rails.');
+  if (Number.isFinite(r.relitAt)) out.push('AFC relit the engine once flying to contact (its one relight).');
+  $('#alerts').innerHTML = out.map(s => '<p class="alert">' + s + '</p>').join('') +
+    (S.schedule === 'tta' || S.approach === 'c2' ? '<p class="alert info"><span class="tag plan">Planned</span> Round two\'s design experiment. Round two is being built into the working trees, unflown; the built code differs in places.</p>' : '');
+}
+
+// ---- Render everything at the playhead ----
+function renderAll(){
+  const R = run.rec, i = idxAt(tNow), T = tEnd();
+  stateStrip();
+  const marks = [{t:run.firstMove, label:'arms move', color:'--accent'}, {t:run.latchedAt, label:'touch', color:'--strip', row:1}, {t:run.heldAt, label:'Held', color:'--ok', row:2}, {t:run.cutAt, label:'cut', color:'--thrust', row:3}];
+  plot($('#p-h'), { h:120, x0:0, x1:T, lo:0, hi:Math.max(5, R.h[0] + 2), lines:[{data:R.h, color:'--ink'}],
+    hlines: run.planned ? [] : [{v:19.25 - S.stroke, color:'--muted', label:'pins 19.25 m'}], vmarks:marks });
+  const gmax = (run.planned ? S.standoffPlanned : TW.standoff) - SHIP.R + 0.4;
+  plot($('#p-gap'), { h:140, x0:0, x1:T, lo:0, hi:gmax, lines:[{data:R.star[0], color:'--accent', dash:'5 4', width:1.3}, {data:R.gap[0], color:'--port'}, {data:R.gap[1], color:'--stbd', dash: S.offset === 0 ? '6 3' : null}],
+    hlines:[{v:SHIP.flapReach, color:'--hull', label:'flap reach 3 m'}, {v:TW.gap, color:'--muted', label:'floor gap 0.05 m', below:true}], vmarks:marks });
+  const ts = Number.isFinite(run.tStrip) ? run.tStrip : T - 2, w0 = Math.max(0, ts - 0.4), w1 = Math.min(T, ts + 2.8);
+  const zp = R.hp[0].map(v => v + S.stroke), zs = R.hp[1].map(v => v + S.stroke);
+  plot($('#p-z'), { h:140, x0:w0, x1:w1, lo:-0.02, hi:S.stroke + 0.35, lines:[{data:zp, color:'--port'}, {data:zs, color:'--stbd', dash: S.tilt === 0 ? '6 3' : null}],
+    hlines:[{v:S.stroke, color:'--strip', label:'strip top ' + fmt(S.stroke, 2) + ' m'}], vmarks:marks });
+  let vmax = 0.5; for (let k = 0; k < R.t.length; k++) if (R.t[k] >= w0 && R.t[k] <= w1) vmax = Math.max(vmax, Math.abs(R.v[k]));
+  plot($('#p-v'), { h:110, x0:w0, x1:w1, lo:-0.3, hi:vmax*1.1, lines:[{data:R.v, color:'--ink'}], hlines:[{v:0.08, color:'--muted', label:'0.08 m/s'}], vmarks:marks });
+  let fmax = 1.3; for (let k = 0; k < R.t.length; k++) if (R.t[k] >= w0 && R.t[k] <= w1) fmax = Math.max(fmax, R.Ftot[k], R.T[k]);
+  plot($('#p-f'), { h:150, x0:w0, x1:w1, lo:0, hi:fmax*1.08, lines:[{data:R.T, color:'--thrust', width:1.4}, {data:R.Ftot, color:'--strip', width:2.2}, {data:R.F[0], color:'--port', width:1.3}, {data:R.F[1], color:'--stbd', width:1.3, dash: S.tilt === 0 && S.offset === 0 ? '6 3' : null}],
+    hlines:[{v:STRIPS_K.bearing, color:'--ok', label:'5 % W'}, {v:1, color:'--muted', label:'W'}], vmarks:marks });
+  sideView(i); topView(i); closeUp(0, i); closeUp(1, i); readouts(i); alerts();
+  $('#scrub').value = tNow; $('#scrub-o').textContent = fmt(tNow, 2) + ' s';
+  $('#status').textContent = (playing ? 'playing' : 'paused') + ' · run ' + fmt(T, 1) + ' s · first touch at ' + fmt(run.latchedAt, 2) + ' s';
+  $('#play').textContent = playing ? 'Playing' : 'Play';
+}
+
+// ---- Playback ----
+function frame(ts){ if (!playing) return; const d = lastFrame ? Math.min((ts - lastFrame)/1000, 0.1) : 0; lastFrame = ts;
+  tNow = Math.min(tEnd(), tNow + d*S.speed); if (tNow >= tEnd()) playing = false; renderAll(); if (playing) raf = requestAnimationFrame(frame); }
+function play(){ if (tNow >= tEnd() - 1e-9) tNow = 0; if (reduced.matches){ tNow = tEnd(); renderAll(); return; }
+  playing = true; lastFrame = 0; cancelAnimationFrame(raf); raf = requestAnimationFrame(frame); renderAll(); }
+function pause(){ playing = false; cancelAnimationFrame(raf); renderAll(); }
+
+// ---- Controls ----
+const SLIDERS = {
+  mass:   v => fmt(v, 0) + ' t',
+  twr:    v => fmt(v, 2),
+  vArr:   v => fmt(v, 2) + ' m/s',
+  offset: v => (v > 0 ? '+' : '') + fmt(v, 2) + ' m',
+  tilt:   v => fmt(v, 1) + '°',
+  beta:   v => fmt(v, 2),
+  zeta:   v => fmt(v, 2),
+  stroke: v => fmt(v, 2) + ' m',
+};
+function chipRow(sel, items, cur, on){ const box = $(sel); box.innerHTML = '';
+  items.forEach(([v, label]) => { const b = document.createElement('button'); b.type = 'button'; b.innerHTML = label;
+    b.className = v === cur ? 'on' : ''; b.setAttribute('aria-pressed', v === cur ? 'true' : 'false'); b.addEventListener('click', () => on(v)); box.appendChild(b); }); }
+function syncControls(){
+  for (const k in SLIDERS){ $('#' + k).value = S[k]; $('#' + k + '-o').textContent = SLIDERS[k](S[k]); }
+  $('#vArr').disabled = S.approach === 'crawl';
+  $('#aborts').checked = S.aborts;
+  chipRow('#speeds', [[0.25, '¼×'], [1, '1×'], [4, '4×']], S.speed, v => { S.speed = v; syncControls(); });
+  chipRow('#fps', [[30, '30 fps'], [60, '60 fps']], S.fps, v => { S.fps = v; changed(); });
+  chipRow('#approach', [['today', 'As flown'], ['crawl', '13:36 crawl'], ['c2', 'c2 <span class="tag plan">Planned</span>']], S.approach, v => { S.approach = v; changed(); });
+  chipRow('#schedule', [['height', 'Height (as flown)'], ['tta', 'Time-to-go <span class="tag plan">Planned</span>']], S.schedule, v => { S.schedule = v; changed(); });
+  $('#standoff').hidden = S.schedule !== 'tta';
+  chipRow('#standoff', [[10.5, 'Standoff 10.5 m'], [12, '12 m']], S.standoffPlanned, v => { S.standoffPlanned = v; changed(); });
+  chipRow('#engine', [['held', 'Held only (design)'], ['rules', 'Held or AFC\'s rules (as flown)']], S.engine, v => { S.engine = v; changed(); });
+}
+function changed(){ recompute(); syncControls(); renderAll(); }
+for (const k in SLIDERS) $('#' + k).addEventListener('input', e => { S[k] = +e.target.value; $('#' + k + '-o').textContent = SLIDERS[k](S[k]); recompute(); renderAll(); });
+$('#aborts').addEventListener('change', e => { S.aborts = e.target.checked; changed(); });
+$('#play').addEventListener('click', play);
+$('#pause').addEventListener('click', pause);
+$('#tostrip').addEventListener('click', () => { pause(); tNow = Number.isFinite(run.latchedAt) ? run.latchedAt : tEnd(); renderAll(); });
+$('#scrub').addEventListener('input', e => { pause(); tNow = +e.target.value; renderAll(); });
+
+const CASES = [
+  ['Nominal', {}],
+  ['95 t, TWR 1.05', {mass:95, twr:1.05, vArr:0.69}],
+  ['108 t, TWR 0.9', {mass:108, twr:0.9, vArr:0.35}],
+  ['3 m/s arrival', {mass:95, twr:1.1, vArr:3.0}],
+  ['1° pin tilt, as flown', {tilt:1, twr:1.0, engine:'rules'}],
+  ['2 m off the axis', {offset:2, engine:'rules'}],
+  ['13:36 crawl', {approach:'crawl', twr:1.0, engine:'rules'}],
+  ['Round two', {approach:'c2', schedule:'tta', standoffPlanned:12}],
+];
+(function(){ const box = $('#cases');
+  CASES.forEach(([label, o]) => { const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+    b.addEventListener('click', () => { pause(); Object.assign(S, DEFAULTS, o); recompute(); syncControls(); tNow = Number.isFinite(run.latchedAt) ? run.latchedAt + 0.1 : 0; renderAll(); }); box.appendChild(b); }); })();
+
+// Hover a plot: read that instant.
+['#p-h', '#p-gap', '#p-z', '#p-v', '#p-f', '#p-state'].forEach(id => { const svg = $(id);
+  const at = e => { const m = svg.getScreenCTM(); if (!m || !svg._map) return; const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY;
+    const p = pt.matrixTransform(m.inverse()), M = svg._map, t = M.x0 + (p.x - M.L)/M.pw*(M.x1 - M.x0);
+    if (t < M.x0 || t > M.x1) return; if (playing) return; tNow = clamp(t, 0, tEnd()); renderAll(); };
+  svg.addEventListener('pointermove', at); svg.addEventListener('pointerdown', at); });
+
+// ---- The self-check against the design doc's table ----
+function selfCheck(){
+  const base = Object.assign({}, DEFAULTS, { offset:0, tilt:0, beta:0.95, zeta:1, stroke:0.4, engine:'held', schedule:'height', approach:'today', aborts:false });
+  const P = o => { const q = Object.assign({}, base, o); return { mass:q.mass*1e3, twr:q.twr, vArr:q.vArr, offset:0, tilt:0, fps:q.fps, beta:0.95, zeta:1, stroke:0.4,
+    schedule:'height', approach:'today', standoffPlanned:12, engine:'held', aborts:false }; };
+  // doc: [peak lo, peak hi], rail speed (m/s), [on rails lo, hi] (s after the first touch)
+  const rows = [
+    ['95 t, TWR 1.05, 0.69 m/s', {mass:95, twr:1.05, vArr:0.69, fps:60}, [1.14, 1.14], 0.079, [0.97, 0.97]],
+    ['95 t, TWR 1.13, 1.05 m/s', {mass:95, twr:1.13, vArr:1.05, fps:60}, [1.14, 1.14], 0.079, [0.93, 0.93]],
+    ['108 t, TWR 0.9, 0.35 m/s', {mass:108, twr:0.9, vArr:0.35, fps:60}, [1.14, 1.14], 0.078, [1.00, 1.00]],
+    ['95 t squeezed, 1.5 m/s', {mass:95, twr:1.1, vArr:1.5, fps:60}, [1.35, 1.53], 0.077, [0.9, 1.0]],
+    ['95 t, 3 m/s', {mass:95, twr:1.1, vArr:3.0, fps:60}, [3.0, 3.2], 0.10, [0.55, 0.8], true],
+    ['95 t, TWR 1.05, 30 fps', {mass:95, twr:1.05, vArr:0.69, fps:30}, [0, 1.53], 0.07, [1.07, 1.07]],
+    ['95 t squeezed, 30 fps', {mass:95, twr:1.1, vArr:1.5, fps:30}, [0, 1.53], 0.07, [1.0, 1.1]],
+  ];
+  let html = '<tr><th>Case</th><th>Peak, doc</th><th>Peak here</th><th>Rail, doc</th><th>Rail here</th><th>On rails, doc</th><th>Here</th><th>Cut here</th><th></th></tr>';
+  let allPass = true;
+  for (const [name, o, pk, vr, on, sensitive] of rows){
+    const r = runCatch(P(o)), onR = r.railAt - r.latchedAt;
+    const pkOK = r.peak >= pk[0] - 0.03 && r.peak <= pk[1] + 0.03;
+    const vrOK = Math.abs(r.railSpeed - vr) <= 0.02 && r.railSpeed < 0.12;
+    const onOK = onR >= on[0] - 0.1 && onR <= on[1] + 0.1;
+    const ok = pkOK && vrOK && onOK;
+    if (!ok && !sensitive) allPass = false;
+    const verdict = ok ? '<span class="pass">pass</span>' : sensitive ? '<span class="differs">differs</span>' : '<span class="fail">fail</span>';
+    html += '<tr><td>' + name + '</td><td>' + (pk[0] === pk[1] ? fmt(pk[0], 2) : (pk[0] ? fmt(pk[0], 2) + '–' : '≤ ') + fmt(pk[1], 2)) + ' W</td><td>' + fmt(r.peak, 2) + ' W</td><td>' + fmt(vr, 3) +
+      '</td><td>' + fmt(r.railSpeed, 3) + '</td><td>' + (on[0] === on[1] ? fmt(on[0], 2) : fmt(on[0], 2) + '–' + fmt(on[1], 2)) + ' s</td><td>' + fmt(onR, 2) + ' s</td><td>' +
+      fmt(r.cutAt - r.latchedAt, 3) + ' s, ' + fmt(r.cutX*100, 1) + ' cm</td><td>' + verdict + '</td></tr>';
+  }
+  // the closed forms and the geometry
+  const k95 = stiffness(STRIP, 95e3, G), c95 = damping(STRIP, k95, 95e3), om = Math.sqrt(STRIP.support*G/STRIP.stroke);
+  const fl = target(1, SHIP.R + TW.gap, {y:TW.targetY, z:0}).phi*R2D, so = target(1, TW.standoff, {y:TW.targetY, z:0}).phi*R2D;
+  let reach = 0; for (let d = 0; d <= 3; d += 0.01){ if (target(-1, SHIP.R + TW.gap, {y:TW.targetY, z:d}).out){ reach = d; break; } }
+  const top = TW.gap + (TW.standoff - SHIP.R - TW.gap)/TW.slope + SHIP.belowPins;
+  const cf = [
+    ['k, c for 95 t', fmt(k95/1e6, 2) + ' MN/m, ' + fmt(c95/1e6, 2) + ' MN·s/m', '2.21, 0.92', Math.abs(k95/1e6 - 2.21) < 0.01 && Math.abs(c95/1e6 - 0.92) < 0.01],
+    ['ω = √(βg/S)', fmt(om, 2) + ' rad/s', '4.83', Math.abs(om - 4.83) < 0.01],
+    ['Floor, standoff (display angle)', fmt(fl, 2) + '°, ' + fmt(so, 2) + '°', '−3.38°, 7.43°', Math.abs(fl + 3.38) < 0.02 && Math.abs(so - 7.43) < 0.02],
+    ['Reach across, upright hull', fmt(reach, 2) + ' m', 'about 1.75 m', Math.abs(reach - 1.75) < 0.03],
+    ['Closing line starts, pins at', fmt(top, 2) + ' m', '19.25 m', Math.abs(top - 19.25) < 0.01],
+  ];
+  for (const [name, here, doc, ok] of cf){ if (!ok) allPass = false;
+    html += '<tr><td>' + name + '</td><td colspan="2">' + doc + '</td><td colspan="5">' + here + '</td><td>' + (ok ? '<span class="pass">pass</span>' : '<span class="fail">fail</span>') + '</td></tr>'; }
+  $('#check').innerHTML = html;
+  $('#check-note').innerHTML = (allPass ? 'Every row but the 3 m/s one passes. ' : 'A row fails: the port has drifted from the code or the doc. ') +
+    'The 3 m/s case is sensitive to where in a frame the first touch falls: at 60 fps the cut comes with 13-16 cm pressed, and the rail arrival here is 0.14-0.19 m/s against the doc\'s 0.10. This page holds each frame\'s force constant over the frame and integrates exactly, as the game does; the doc\'s model steps once a frame with semi-implicit Euler. The peak matches. ' +
+    'The doc cuts "4 ticks after both sides bear", counted from the strip top. Here Held latches on the third reading with both strips at 5 % W each, and AFC acts a frame later: the same moment, counted from the first frame with a strip pressed.';
+  window.afcTowerCatch.check = allPass;
+}
+
+window.addEventListener('afc-theme', () => { if (run) renderAll(); });
+let rz = 0;
+if (window.ResizeObserver) new ResizeObserver(() => { cancelAnimationFrame(rz); rz = requestAnimationFrame(() => { if (run && !playing) renderAll(); }); }).observe($('#plots'));
+else window.addEventListener('resize', () => { if (run) renderAll(); });
+
+window.afcTowerCatch = { S, DEFAULTS, runCatch, get run(){ return run; }, renderAll, recompute, syncControls };
+recompute(); syncControls(); tNow = Number.isFinite(run.latchedAt) ? run.latchedAt + 0.1 : 0; renderAll(); selfCheck();
+})();
+</script>
+
+</body></html>

@@ -1,6 +1,6 @@
 # Touchdown guidance (6-DOF)
 
-Touchdown guidance is AFC's six-degree-of-freedom SCvx planner. It plans the last part of a landing as a rigid body: position, velocity, attitude, body rates and mass, steered by the gimbals, the roll torque, the RCS and any control surfaces. It takes over in one of four ways. Entry guidance can hand it the craft in the glide, 5 s before entry's planned ignition or 12 s before entry's planned touchdown, whichever comes first. It then plans the rest of the coast and the ignition as well as the burn. It can also take a landing burn already under way, from entry guidance's burn or from the braking burn of DEORBIT + LAND, after a standby solve has converged in the background. Or it can be engaged directly. Each plan ends with the craft upright, at the height where its first foot meets the ground, sinking at 0.3 m/s. When the plan has run out, a set of fallback rules flies the rest: the sink to contact, the climb cut, the no-plan stopping law, and terminal hover if the plan is lost near the ground. These rules are not part of the 6-DOF plan. [Touchdown guidance on the craft](../scvx-bridge.md) covers how a plan becomes actuator commands.
+Touchdown guidance is AFC's six-degree-of-freedom SCvx planner. It plans the last part of a landing as a rigid body: position, velocity, attitude, body rates and mass, steered by the gimbals, the roll torque, the RCS and any control surfaces. It takes over in one of four ways. Entry guidance can hand it the craft in the glide, 5 s before entry's planned ignition or 12 s before entry's planned touchdown, whichever comes first. It then plans the rest of the coast and the ignition as well as the burn. It can also take a landing burn already under way, from entry guidance's burn or from the braking burn of DEORBIT + LAND, after a standby solve has converged in the background. Or it can be engaged directly. Each plan ends with the craft upright, at the height where its first foot meets the ground, sinking at 0.3 m/s. When the plan has run out, a set of fallback rules flies the rest: the sink to contact, the climb cut, the no-plan stopping law, and terminal hover if the plan is lost near the ground. These rules are not part of the 6-DOF plan. [Touchdown guidance on the craft](../scvx-bridge.md) covers how a plan becomes actuator commands. A landing on a tower's arms adds a corridor, a twist price and its own end; it is on [Tower catch](../catch/index.md) (branch code, not on `main`).
 
 This page states the problem in continuous form, then says how each part becomes convex. The machinery every SCvx planner shares is on [Successive convexification](index.md).
 
@@ -306,6 +306,8 @@ r_{z,k} \ge -1\ \text{m}.
 $$
 
 A hard linear row at every node (`GroundFloor`). It is only a guard: the target height $h_f$ and the soft limits keep the plan above the ground.
+
+A tower catch's plan ends some 14 to 15 m *under* its site, the catch point, so on the catch branch the floor is $\min(-1, h_f - 1)$ m, a metre under the plan's end (`GroundFloorFor`). See [Catch approach](../catch/approach.md#where-the-plan-ends).
 
 ### Glide slope
 
@@ -647,7 +649,7 @@ At the transition, the reference trajectory is resampled onto the new grid so th
 
 ### After the plan and safety guards
 
-There is no planned hand-off to a hover controller: the plan itself ends at first contact. Outside the plan, the mode enforces strict safety guards, and a cut supervisor watches the last metres.
+There is no planned hand-off to a hover controller: the plan itself ends at first contact. On a tower catch (catch branch only, not on `main`) it does not: the plan ends with the pins on the rail top, and the sprung strips are met 0.4 m before that (see [The last metres of a catch](../catch/contact.md)). Outside the plan, the mode enforces strict safety guards, and a cut supervisor watches the last metres.
 
 ### Cut supervisor
 
@@ -678,14 +680,14 @@ The legs' height above the ground is taken at the attitude flown, not upright. T
 
 ### Other guards
 
-- **Hover-aware climb cut.** Cuts the engine only when:
+- **Hover-aware climb cut.** Armed once the craft has sunk faster than 1 m/s (`SixDofDescendingMs`), or from the start when touchdown took over a burn already under way (`SixDofTookBurn`), with the engine lit and no contact, at any height (`GuidanceModeGuards.ShouldCutSixDofOnClimb`). It then cuts the engine only when:
 
     $$
     \text{cut} \iff \big(\text{minTwr} > \texttt{SixDofHoverMaxMinTwr} \land v_z \ge 0\big) \;\lor\; \big(\text{noLivePlan} \land v_z > \texttt{SixDofClimbCutMs}\big),
     $$
 
     with `SixDofHoverMaxMinTwr` = 0.9, `SixDofClimbCutMs` = 0.1 m/s, and `noLivePlan` true when the last published plan is absent or expired. Hoverable landers flying an active plan therefore absorb brief upward gusts via throttle modulation instead of cutting and relighting.
-- **Plan end without contact.** Within 1 m of the plan's end height with no contact, a craft that can hover sinks to contact on its engine. One that cannot drops with the engine off when the drop ends below 3 m/s, and otherwise flies the no-plan law. One relight is allowed. Both laws take the plan's vertical acceleration bias off gravity (held to ±2 m/s²), so they ask for the thrust the plan would have; the thrust-to-weight tests that choose between them stay on raw gravity (`AFC_X_SINK_RAW_G=1` for raw gravity throughout).
+- **Plan end without contact.** Within 1 m of the plan's end height with no contact, and either the plan has run out, the craft is at or below the end height, or its vertical speed is under 0.1 m/s, a craft that can hover sinks to contact on its engine. One that cannot drops with the engine off when the drop ends below 3 m/s, and otherwise flies the no-plan law. One relight is allowed. Both laws take the plan's vertical acceleration bias off gravity (held to ±2 m/s²), so they ask for the thrust the plan would have; the thrust-to-weight tests that choose between them stay on raw gravity (`AFC_X_SINK_RAW_G=1` for raw gravity throughout).
 - **Attitude to contact** (`SixDof.HoldPlanEndAttitude`). While these laws set the throttle, the last plan's command past its end is flown on the gimbals and the RCS through the plan's attitude feedback: the last node's attitude, zero rates, and the plan's trim against the engines' own moment, scaled to the thrust actually flown. With the engine off, the RCS takes the whole correction. With the engine off and no RCS in the plan, the stock flight computer holds the craft upright instead, as it did for every craft before (`AFC_X_STOCK_TO_CONTACT=1`). The stock hold let a Starship whose plan ended 0.5 m short pitch at 1.7 deg/s and slide from 0.1 to 0.8 m/s sideways before the cut. The cut supervisor's contact row carries the hold's torque.
 - **Lost plan.** Above `SixDofLostPlanGateM` (100 m of legs height) touchdown guidance with no live plan flies the no-plan law along a stopping curve while it re-solves. Below it a craft that can hover (min TWR at most 0.9) hands over to terminal hover; a burn taken with no plan yet flies the no-plan law.
 - **Entry guidance's emergency brake.** Before touchdown guidance has the craft, the 3-DOF glide with no live plan, engine propellant and more than 5 m/s of sink lights at once when its legs' height falls to $1.35\,v^2/(2a_{\text{net}}) + 0.5\ \text{s}\cdot v$, $a_{\text{net}} = T_{\max}/m - g$ (or $10\ \text{s}\cdot v$ when $a_{\text{net}} \le 0.5$ m/s²), steers against the airflow and brakes on a stopping curve (`GuidanceModeGuards.ShouldTriggerEmergencyBrake`, `ComputeEmergencyBrakeDemandN`), then hands over to touchdown.
