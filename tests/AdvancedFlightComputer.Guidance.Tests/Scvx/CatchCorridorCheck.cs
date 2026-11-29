@@ -178,7 +178,7 @@ internal static partial class CatchCorridorCheck
             Upright = f.Contains('u') ? v.Upright : null, UprightLoose = f.Contains('u') ? v.UprightLoose : null,
             Envelope = f.Contains('e') ? v.Envelope : null, EnvelopeLoose = f.Contains('e') ? v.EnvelopeLoose : null,
             Boxes = f.Contains('k') ? v.Boxes : [], KeepOutDeltaM = v.KeepOutDeltaM,
-            MassFloorKg = f.Contains('m') ? v.MassFloorKg : 0.0, Tighten = v.Tighten,
+            MassFloorKg = f.Contains('m') ? v.MassFloorKg : 0.0, Tighten = v.Tighten, Lean = v.Lean,
         };
     }
 
@@ -316,7 +316,7 @@ internal static partial class CatchCorridorCheck
     /// <param name="xScale">The state scales (Scvx6DofConfig.XScale) to build with in place of x0's: a problem sized like another (a catch probe's, on the guidance it may replace).</param>
     /// <param name="windowBurn">The burn the final braking window is sized on, s, in place of <paramref name="burn"/> (GuidanceWindow.CatchFinalBraking on the plan in hand).</param>
     private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN,
-                                         double[]? xScale = null, double windowBurn = double.NaN)
+                                         double[]? xScale = null, double windowBurn = double.NaN, double trimX = 0.0, double trimY = 0.0)
     {
         double throttleFloor = double.IsFinite(floor) ? floor : Floor;
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
@@ -335,6 +335,9 @@ internal static partial class CatchCorridorCheck
             Tmax = tmax,
             ThrottleFloor = throttleFloor,
             GimbalMaxDeg = GimbalDeg,
+            // The cone's centre, for a craft whose engines hold a trim (--catch-trim); zero, a balanced cluster, everywhere else.
+            GimbalTrimX = trimX,
+            GimbalTrimY = trimY,
             GimbalArm = Arm,
             TauRollMax = 1011.0,
             RollTorqueFollowsThrust = true,
