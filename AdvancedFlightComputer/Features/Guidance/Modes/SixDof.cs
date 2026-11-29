@@ -566,16 +566,18 @@ public static partial class GuidanceWindow
     /// change.
     /// </summary>
     private static RebuildRequest PrepareRebuild(Vehicle vehicle, IParentBody parent,
-                                                 double3 siteCci, double[] x, double now, int nodes)
+                                                 double3 siteCci, double[] x, double now, int nodes, double sigmaSeedOverride = double.NaN)
     {
         var xf = PlanEndState(x);
 
-        double sigmaSeed = _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
+        // A catch's cold probe (TryDispatchCatchProbe) builds its own seed's problem; a rebuild the plan's.
+        bool own = double.IsFinite(sigmaSeedOverride) && sigmaSeedOverride > 0.0;
+        double sigmaSeed = own ? sigmaSeedOverride : _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
         EnsureBoostbackAero(vehicle, parent);
         int coast = _s.SixDofCoastPending ? CoastIntervalsFor(nodes) : 0;
         // The catch's final window is sized on the burn left, which a plan in hand knows better than the seed.
         (double catchAccel, int catchNodes) = CatchFinalBraking(parent, siteCci, nodes, coast,
-            _s.Guidance.HasPlan && _s.Guidance.Sigma > 0.0 ? _s.Guidance.Sigma : sigmaSeed);
+            !own && _s.Guidance.HasPlan && _s.Guidance.Sigma > 0.0 ? _s.Guidance.Sigma : sigmaSeed);
         if (!Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, nodes, _s.SixDofTiltDeg,
                                    _s.SixDofThrottleFloor, sigmaSeed,
                                    _s.SixDofRateDampShare, _s.SixDofControlSmooth,
@@ -1050,6 +1052,7 @@ public static partial class GuidanceWindow
         _s.Converging = false;
         _s.SixDofConvergingSince = double.NaN;
         _s.PendingNodeRebuild = null;
+        _s.SixDofCatchProbePending = false;
         _s.SixDofEntryBlendStart = double.NaN;
         _s.SixDofRestartOpenLoop = false;
         _s.SixDofStandby = false;
@@ -1655,6 +1658,11 @@ public static partial class GuidanceWindow
             FinishNodeRebuild(result, now);
             result = null;
         }
+        else if (result is { Job: Ksa6DofJob.Probe })
+        {
+            FinishCatchProbe(vehicle, result, x, now);
+            result = null;
+        }
         if (result != null
             && (result.Matches(_s.Converging ? Ksa6DofJob.StepCold : Ksa6DofJob.Update, _s.Guidance)
                 || (!_s.Converging && result.Matches(Ksa6DofJob.Track, _s.Guidance))))
@@ -2004,7 +2012,11 @@ public static partial class GuidanceWindow
         // The first command after braking handover uses the plan the braking mode checked.
         if (!firstBrakingCommand && now - _s.LastReplan >= cadence)
         {
-            if (_s.Worker != null)
+            // A catch handed over in its coast: the cold probe, once, in place of this re-solve (TryDispatchCatchProbe).
+            if (_s.Worker != null && TryDispatchCatchProbe(vehicle, parent, siteCci, x, now))
+            {
+            }
+            else if (_s.Worker != null)
             {
                 // DELAY COMPENSATION (AFC_X_SOLVE_LEAD=1): the re-solve is posed where the craft will be when its answer is flown (SolveLeadS), not where it is now.
                 double lead = !_s.Worker.IsBusy ? SolveLeadS(now) : 0.0;

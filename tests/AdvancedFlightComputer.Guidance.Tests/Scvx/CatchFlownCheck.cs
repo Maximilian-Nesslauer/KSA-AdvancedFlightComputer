@@ -68,6 +68,16 @@ internal static partial class CatchCorridorCheck
         public bool ShortSeed;
         // --probe-burns a,b and --probe-coasts a,b: the probe's seeds (burn s; coast past the rule, s).
         public double[] ProbeBurns = [8.0, 10.0], ProbeCoastsPast = [0.0, 2.0];
+        public int ProbeRefine = 40;
+
+        /// <summary>
+        /// THIS BUILD, as the flight now flies a catch: the cold probe once in the flying loop at the hand-over (GuidanceWindow.TryDispatchCatchProbe: burns 8 and
+        /// 10 s on the coast rule, the cold solve then 15 iterations at the refined price, kept when physical over the whole plan and 100 kg heavier).
+        /// </summary>
+        public static FlownOptions ThisBuild() => new()
+        {
+            ProbePeriodS = 1e9, ProbeBurns = [8.0, 10.0], ProbeCoastsPast = [0.0], ProbeRefine = 15, ProbeMinCoastS = 3.0,
+        };
 
         public static FlownOptions FromArgs()
         {
@@ -85,6 +95,7 @@ internal static partial class CatchCorridorCheck
                 ProbeMinCoastS = Arg("--probe-min-coast", 3.0),
                 ProbeBurns = List("--probe-burns", [8.0, 10.0]),
                 ProbeCoastsPast = List("--probe-coasts", [0.0, 2.0]),
+                ProbeRefine = (int)Arg("--probe-refine", 40),
                 ShortSeed = Array.IndexOf(Environment.GetCommandLineArgs(), "--catch-seed") is int si && si >= 0 && si + 1 < Environment.GetCommandLineArgs().Length && Environment.GetCommandLineArgs()[si + 1] == "short",
             };
             return o;
@@ -475,7 +486,7 @@ internal static partial class CatchCorridorCheck
                 var usP = new double[flying.U.Length];
                 Resample(flying.X, flying.U, n, c, flying.Coast, flying.Sigma, e0, Math.Max(flying.Coast - e0, 0.0), flying.Sigma, xsP, usP);
                 ProbeIterations = 0;
-                FlownPlan? better = ColdProbe(dyn, xsP[..NX], now, flownValues, o.Floor, flying.EndMass, o.ProbeBurns, o.ProbeCoastsPast);
+                FlownPlan? better = ColdProbe(dyn, xsP[..NX], now, flownValues, o.Floor, flying.EndMass, o.ProbeBurns, o.ProbeCoastsPast, o.ProbeRefine);
                 r.ProbeIterations += ProbeIterations;
                 if (_verbose)
                     r.Steps.Add(string.Create(CultureInfo.InvariantCulture, $"probe at {xsP[2]:F0} m: {ProbeIterations} iterations, {(better != null ? $"kept: coast {better.Coast:F2} burn {better.Sigma:F2}, end {better.EndMass - flying.EndMass:+0;-0} kg on the plan flown" : "none better")}"));
@@ -579,13 +590,13 @@ internal static partial class CatchCorridorCheck
     }
 
     /// <summary>
-    /// THE COLD PROBE (a fix's A/B): from <paramref name="x0"/>, cold solves from burn 8 and 10 s with the coast rule and 2 s past it, each refined at the tight price to its
-    /// step tolerance; the heaviest whose whole plan is physical (no far slack) and through the gate, if it ends more than 100 kg heavier than <paramref name="incumbentEnd"/>.
+    /// THE COLD PROBE: from <paramref name="x0"/>, cold solves from each burn seed with the coast rule and each coast past it, each refined at the tight price (at most
+    /// <paramref name="refine"/> iterations, to its step tolerance); the heaviest whose whole plan is physical (no far slack), through the gate and inside the corridor as
+    /// flown, if it ends more than 100 kg heavier than <paramref name="incumbentEnd"/>. GuidanceWindow.TryDispatchCatchProbe and Ksa6DofGuidance.ProbeCold in flight.
     /// </summary>
     private static int ProbeIterations;
-    private static int ProbeRefineIterations => (int)Arg("--probe-refine", 40);
 
-    private static FlownPlan? ColdProbe(Dynamics6Dof.Params dyn, double[] x0, double t, CatchCorridorValues values, double floor, double incumbentEnd, double[] burns, double[] coastsPast)
+    private static FlownPlan? ColdProbe(Dynamics6Dof.Params dyn, double[] x0, double t, CatchCorridorValues values, double floor, double incumbentEnd, double[] burns, double[] coastsPast, int refine)
     {
         const int n = ReplayNodes, c = ReplayCoastIntervals;
         double sk = Math.Max(-x0[5], 1.0), sp = Math.Sqrt(x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]);
@@ -601,7 +612,7 @@ internal static partial class CatchCorridorCheck
                 cold.P.Stage = FlightPricing.Stages;
                 cold.P.ForceTight = true;
                 ProbeIterations += cold.Iterations;
-                for (int i = 0; i < ProbeRefineIterations; i++)
+                for (int i = 0; i < refine; i++)
                 {
                     cold.P.Apply(s, n, c, s.Sigma + s.CoastSigma, s.Sigma, s.CoastSigma);
                     ScvxIteration it = s.Iterate();
@@ -613,7 +624,10 @@ internal static partial class CatchCorridorCheck
                 if (st == null || !(gate <= 1.0) || !(s.WeightedDefect(st, GateTolerance(x0[13]), n - 2, 1.0, out _, out _, out _) <= 1.0))
                     continue;
                 FlownPlan p = Publish(s, t, st);
-                if (p.EndMass > Math.Max(incumbentEnd + 100.0, best?.EndMass ?? double.NegativeInfinity))
+                if (_verbose)
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        probe seed {burn:F0}/{dc:F0}: burn {p.Sigma:F2} coast {p.Coast:F2} end {p.EndMass - incumbentEnd:+0;-0}; excess {p.Excess.Family} {p.Excess.Worst:F2} at node {p.Excess.Node}: funnel {p.Excess.FunnelM:F2} m, boxes {p.Excess.KeepOutM:F2} m, tilt {p.Excess.UprightDeg:F2} deg, sink {p.Excess.EnvelopeMs:F2} m/s"));
+                // Kept only inside the corridor as flown: no family past its floor (Scvx6DofSolver.CatchExcessOf), as GuidanceWindow.TryDispatchCatchProbe.
+                if (p.Excess.Worst <= 0.0 && p.EndMass > Math.Max(incumbentEnd + 100.0, best?.EndMass ?? double.NegativeInfinity))
                     best = p;
             }
         return best;
@@ -719,29 +733,75 @@ internal static partial class CatchCorridorCheck
 
     // ------------------------------------------------------------------- the check
 
+    /// <summary>The knobs that make a run of --catch-flown a one-off A/B: with any of them it runs once, as flown with the knobs, and holds nothing.</summary>
+    private static readonly string[] FlownKnobs =
+    [
+        "--floor", "--bias-up", "--track-dt", "--track-its", "--from-m", "--overfly-shift", "--handover-rule", "--free-seed", "--probe-period", "--probe-burns",
+        "--probe-coasts", "--probe-refine", "--probe-min-coast", "--catch-seed", "--families", "--rcs-weight", "--probe-at-handover",
+    ];
+
     internal static int Flown(bool verbose)
     {
         _verbose = verbose;
-        FlownOptions o = FlownOptions.FromArgs();
+        string[] argv = Environment.GetCommandLineArgs();
         Console.WriteLine("CATCH FLOWN: the 2026-11-29 catch flights (00:21 p2, p3, p6) on the numbers they planned with");
         KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load();
         KsaStarshipCatchFixture.Placed placed = KsaStarshipCatchFixture.Place(file);
         CatchCorridorSpec spec = placed.Spec;
-        double[] open = placed.Open;
         var notes = new List<string>();
         FlownValues(spec, 0.0, 0.0, notes);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"  {spec.Boxes.Length} boxes from KSAStarship's file; plan floor {o.Floor:F4} ({o.Floor * FlownTmax / 1e3:F0} kN; as built {FlownFloorBuilt:F4}, the engine's {FlownFloorEngine:F4}), Isp {FlownIsp:F0} s + {FlownMdot0:F1} kg/s, bias up {o.BiasUp:F2} m/s^2, re-solve every {o.TrackDtS:F2} s x {o.TrackIterations} iterations"));
+            $"  {spec.Boxes.Length} boxes from KSAStarship's file; Tmax {FlownTmax / 1e3:F0} kN, the plans' floor {FlownFloorBuilt:F4} ({FlownFloorBuilt * FlownTmax / 1e3:F0} kN), the engine's {FlownFloorEngine:F4} ({FlownFloorEngine * FlownTmax / 1e3:F0} kN), Isp {FlownIsp:F0} s + {FlownMdot0:F1} kg/s"));
         foreach (string note in notes.Distinct())
             Console.WriteLine("    corridor note: " + note);
+        if (argv.Any(a => FlownKnobs.Contains(a)))
+        {
+            Console.WriteLine();
+            Console.WriteLine("AS FLOWN WITH THE KNOBS GIVEN (an A/B; nothing held)");
+            FlownRun(spec, placed.Open, FlownOptions.FromArgs(), out _, out _);
+            return 0;
+        }
 
-        bool ok = true;
+        Console.WriteLine();
+        Console.WriteLine("AS FLOWN on 2026-11-29 (no probe, the plans' floor)");
+        FlownRun(spec, placed.Open, new FlownOptions(), out List<FlownResult> asFlown, out double lateAsFlown);
+        bool reproduced = asFlown.Count > 0 && asFlown.All(r => double.IsFinite(r.HandoverT) && r.FlownIgnitionZ > 450.0 && r.FlownBurn > 20.0 && r.FlownSpare < 1000.0);
+        Console.WriteLine(reproduced
+            ? "      REPRODUCED: every flying loop lights above 450 m on a burn over 20 s with under 1 t over the mass floor, as the flights did"
+            : "      NOT REPRODUCED: a flying loop lit at or under 450 m, on a burn of 20 s or less, or with 1 t or more over the mass floor");
+        bool lateReproduced = lateAsFlown >= 0.5;
+        Console.WriteLine(lateReproduced
+            ? "      REPRODUCED: the late re-solve needs half its gate or more of phantom force, as the flight's refusals did"
+            : "      NOT REPRODUCED: the late re-solve needs under half its gate of phantom force");
+
+        Console.WriteLine();
+        Console.WriteLine("THIS BUILD (the catch probe in the flying loop)");
+        FlownRun(spec, placed.Open, FlownOptions.ThisBuild(), out List<FlownResult> now, out _);
+        // Held: every flying loop lights at or under 420 m, on a burn of 16 s or less, with 2 t or more over the mass floor, inside the funnel (1 m) and out of the boxes.
+        bool fixedBurn = now.Count > 0 && now.All(r => double.IsFinite(r.HandoverT) && r.FlownIgnitionZ <= 420.0 && r.FlownBurn <= 16.0 && r.FlownSpare >= 2000.0
+                                                       && r.FunnelOverM <= 1.0 && r.HullIntoBoxesM <= 0.0);
+        Console.WriteLine(fixedBurn
+            ? "      PASS every flying loop lights at or under 420 m on a burn of 16 s or less with 2 t or more over the mass floor, in the funnel and out of the boxes"
+            : "      FAIL a flying loop lit over 420 m, burned over 16 s, kept under 2 t over the mass floor, or left the funnel or entered a box");
+        Console.WriteLine();
+        bool ok = reproduced && lateReproduced && fixedBurn;
+        Console.WriteLine(ok ? "PASS - the 2026-11-29 catches' failures reproduced, and this build's fix holds on them" : "FAIL - see above");
+        return ok ? 0 : 1;
+    }
+
+    /// <summary>Both parts of --catch-flown with one set of options: the flying loops' results, and the late re-solve's gate.</summary>
+    private static void FlownRun(CatchCorridorSpec spec, double[] open, FlownOptions o, out List<FlownResult> results, out double lateGate)
+    {
+        string probe = o.ProbePeriodS > 0.0
+            ? string.Create(CultureInfo.InvariantCulture, $"; the cold probe from burns of {string.Join(", ", o.ProbeBurns)} s at the coast rule + {string.Join(", ", o.ProbeCoastsPast)} s, refined {o.ProbeRefine} iterations, {(o.ProbePeriodS >= 1e6 ? "once" : $"every {o.ProbePeriodS:F1} s")}")
+            : "";
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"  plan floor {o.Floor:F4}, bias up {o.BiasUp:F2} m/s^2, the standby re-solved every {o.TrackDtS:F2} s x {o.TrackIterations} iterations{probe}"));
         var tracks = new (string Name, double[][] Track)[] { ("p2 00:21", TrackP2), ("p3 00:21", TrackP3), ("p6 00:22", TrackP6) };
         string[] argv = Environment.GetCommandLineArgs();
         int only = Array.IndexOf(argv, "--case") is int ci && ci >= 0 && ci + 1 < argv.Length ? int.Parse(argv[ci + 1], CultureInfo.InvariantCulture) : -1;
-        Console.WriteLine();
         Console.WriteLine("  1. the standby, the hand-over and the flying loop to the ignition (the flights: hand-over at 698-750 m, lit at 532-548 m, burned 23.8 s, ran dry 34-78 m above the catch)");
-        var results = new List<FlownResult>();
+        results = [];
         for (int i = 0; i < tracks.Length; i++)
         {
             if (only >= 0 && i != only)
@@ -751,25 +811,10 @@ internal static partial class CatchCorridorCheck
             PrintFlown(r);
             results.Add(r);
         }
-        // Reproduced: every flying loop lights above 450 m on a burn over 20 s with under 1 t over the mass floor.
-        bool reproduced = results.Count > 0 && results.All(r => double.IsFinite(r.HandoverT) && r.FlownIgnitionZ > 450.0 && r.FlownBurn > 20.0 && r.FlownSpare < 1000.0);
-        Console.WriteLine(reproduced
-            ? "      REPRODUCED: every flying loop lights above 450 m on a burn over 20 s with under 1 t over the mass floor, as the flights did"
-            : "      NOT REPRODUCED: a flying loop lit at or under 450 m, on a burn of 20 s or less, or with 1 t or more over the mass floor");
-
-        Console.WriteLine();
         Console.WriteLine("  2. the late re-solve: p2's plan of 74200.19 (171 m) re-solved from its first refused state (74200.97, 157 m, 17.8 m/s down)");
         (double gate, string where, double spare, double planGate, double dvz) = LateResolve(spec, o.Floor, FlownBiasLate);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"      floor {o.Floor:F4}: the plan from 171 m ends {spare:+0;-0} kg over the mass floor (gate {planGate:F2}x); re-solved from the craft {dvz:+0.00;-0.00} m/s off it in vz: gate {gate:F2}x ({where}){(gate > 1.0 ? ": REFUSED" : ": through")}"));
-        // Reproduced: the slower craft's re-solve needs at least half the gate of phantom force on its first intervals (the flight's grew past it as the bias rose).
-        bool lateReproduced = gate >= 0.5;
-        Console.WriteLine(lateReproduced
-            ? "      REPRODUCED: the re-solve from a craft 0.6 m/s slower than its plan needs half its gate or more of phantom force, as the flight's refusals did"
-            : "      NOT REPRODUCED: the re-solve needs under half its gate of phantom force");
-        Console.WriteLine();
-        ok = reproduced && lateReproduced;
-        Console.WriteLine(ok ? "PASS - the 2026-11-29 catches' failures reproduced" : "FAIL - see above");
-        return ok ? 0 : 1;
+        lateGate = gate;
     }
 }

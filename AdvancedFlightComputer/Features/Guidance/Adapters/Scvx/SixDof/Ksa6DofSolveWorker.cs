@@ -12,6 +12,8 @@ public enum Ksa6DofJob
     StepCold,
     Rebuild,
     Track,
+    /// <summary>A catch's cold probe (GuidanceWindow.TryDispatchCatchProbe): a better plan from scratch, or none.</summary>
+    Probe,
 }
 
 public sealed record Ksa6DofSolveResult(
@@ -79,6 +81,11 @@ public sealed class Ksa6DofSolveWorker : IDisposable
     public bool TryDispatchRebuild(Func<Ksa6DofGuidance, double[], double, Ksa6DofGuidance> rebuild,
                                    Ksa6DofGuidance from, double[] x0, double now)
         => Dispatch(Ksa6DofJob.Rebuild, from, x0, now, 1, rebuild);
+
+    /// <summary>A catch's cold probe: <paramref name="probe"/> builds and solves guidances of its own and returns the one to fly instead of <paramref name="from"/>, or null. It must not change <paramref name="from"/>.</summary>
+    public bool TryDispatchProbe(Func<Ksa6DofGuidance, double[], double, Ksa6DofGuidance> probe,
+                                 Ksa6DofGuidance from, double[] x0, double now)
+        => Dispatch(Ksa6DofJob.Probe, from, x0, now, 1, probe);
 
     private bool Dispatch(Ksa6DofJob job, Ksa6DofGuidance guidance, double[] x0, double now,
                           int maxIterations,
@@ -181,6 +188,11 @@ public sealed class Ksa6DofSolveWorker : IDisposable
                             produced = request.Rebuild(request.Guidance, request.X0, request.Now);
                             ok = produced != null;
                             if (!ok) error = "reseed failed";
+                            break;
+                        case Ksa6DofJob.Probe:
+                            produced = request.Rebuild(request.Guidance, request.X0, request.Now);
+                            ok = produced != null;
+                            if (!ok) error = "no better plan";
                             break;
                     }
                 }

@@ -1180,6 +1180,50 @@ public sealed class Ksa6DofGuidance : IDisposable
     }
 
     /// <summary>
+    /// THE CATCH PROBE: a cold solve of this guidance from <paramref name="x0"/> with a burn of <paramref name="sigmaSeed"/> and a coast of <paramref name="coastSeed"/>, run
+    /// here to the warm gate (StepCold, at most <paramref name="coldIterations"/>), then refined at the config's own price over the whole horizon, whatever the time to go
+    /// (at most <paramref name="refineIterations"/>, to SCvx's step tolerance), and published through the warm gate. True only for a plan physical over ALL of it (every
+    /// interval within the warm gate's tolerances, no far slack): a plan through the gate alone may brake on phantom force in its far tail, and the warm re-solves take
+    /// that out as the horizon closes in, by lighting earlier.
+    ///  WHY (2026-11-29, --catch-flown). A catch's corridor has two plans a warm re-solve keeps, both physical: one lit high that burns at the floor most of the way
+    ///  down, one lit lower that brakes harder. From the hand-overs of the day's three catches, the flying loop's warm re-solves slid from the standby's plan to the
+    ///  first (lit at 485-511 m, 23 s, 0.5-0.7 t over the mass floor; the flights lit at 532-548 m, burned 23.8 s and ran the header tank dry); this probe from the
+    ///  hand-over state, seeded 8 and 10 s, finds the second inside the corridor as flown (14.0-14.6 s, lit at 353-364 m, 3.0-3.2 t over the floor), and the warm
+    ///  re-solves keep it to the ignition. Unrefined, at the cold solve's price, the probe's plans carried 7-9.5 m of phantom position in their far tail (--probe-at-handover).
+    /// </summary>
+    public bool ProbeCold(double[] x0, double[] xf, double sigmaSeed, double coastSeed, double simNow, int coldIterations, int refineIterations)
+    {
+        ColdIterationIntervalS = 0.0;
+        BeginCold(x0, xf, sigmaSeed, coastSeed, simNow);
+        bool ok = false;
+        for (int i = 0; i < Math.Max(coldIterations, 1) && !ok; i++)
+            ok = StepCold(x0, simNow);
+        if (!ok)
+            return false;
+        _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
+        // The refined price over the whole plan: the stage reached and no horizon to loosen it (ApplyPricing).
+        _pricingTimeToGo = 0.0;
+        _pricingNearIntervals = 0;
+        SetPricingStage(PricingStages);
+        for (int i = 0; i < refineIterations; i++)
+        {
+            ScvxIteration it = _solver.Iterate();
+            if (it.Accepted && it.Step < _solver.StepTolerance)
+                break;
+            if (!it.Solved && _solver.TrustRegion <= _solver.TrustRegionMin * 1.001)
+                break;
+        }
+        if (!Finish(x0, simNow, 0))
+            return false;
+        double whole = _solver.WeightedDefect(_planX, DefectTolerances(false), _n - 2, 1.0, out _, out _, out _);
+        ProbeWholeDefect = whole;
+        return whole <= 1.0;
+    }
+
+    /// <summary>The last ProbeCold's plan's worst defect over every interval as a multiple of the warm gate's tolerances, no far slack. For the log.</summary>
+    public double ProbeWholeDefect { get; private set; } = double.NaN;
+
+    /// <summary>
     /// Accept the current cold plan against the LOOSE gate. Last resort, for when there are no more nodes to add: an imperfect plan the loop may refuse still beats no plan at all on a vehicle that is already falling.
     /// </summary>
     public bool AcceptCold(double[] x0, double simNow) => Finish(x0, simNow, 0, cold: true);

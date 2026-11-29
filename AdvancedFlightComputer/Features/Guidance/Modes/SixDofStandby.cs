@@ -473,6 +473,8 @@ public static partial class GuidanceWindow
         if (!KeepStandbyBias && KsaGimbalControl.Diagnostics(vehicle) is { ThrustDirKnown: true })
             _s.Bias = new Brutal.Numerics.double3(0.0, 0.0, _s.Bias.Z);
         _s.RefusalRun = 0;
+        // A catch taken in its coast is probed cold once from the flying loop (TryDispatchCatchProbe).
+        _s.SixDofCatchProbePending = _s.Catch != null && !converging && plan != null && plan.HasCoast;
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;
         _s.SixDofToContact = false;

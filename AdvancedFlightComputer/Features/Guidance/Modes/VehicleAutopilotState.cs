@@ -1127,6 +1127,12 @@ public sealed class VehicleAutopilotState
     /// <summary>Touchdown guidance's plans open with a coast: set when its standby starts before ignition, cleared once it lights the engine or entry guidance does.</summary>
     internal bool SixDofCoastPending;
 
+    /// <summary>A catch handed to touchdown guidance in its coast: the cold probe (GuidanceWindow.TryDispatchCatchProbe) is still to run.</summary>
+    internal bool SixDofCatchProbePending;
+
+    /// <summary>What each of the running catch probe's seeds found, written by the solve worker, for the log when it lands.</summary>
+    internal string[] CatchProbeNotes;
+
     /// <summary>The time to ignition the coast's cold solve starts from, s: entry guidance's, as of the last standby step.</summary>
     internal double SixDofCoastSeedS;
 
