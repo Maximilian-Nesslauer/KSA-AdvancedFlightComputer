@@ -586,7 +586,7 @@ public static partial class GuidanceWindow
                                    x, xf,
                                    out Scvx6DofConfig cfg,
                                    out Dynamics6Dof.Params dyn, out _, LandingAccelLimitMs2,
-                                   floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero,
+                                   floorMargin: PlanFloorMarginNow, aero: _s.Aero,
                                    keptRollFree: _s.Guidance.TerminalRollFree, bodyAero: _s.SixDofBodyAero,
                                    gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                    coastIntervals: coast,
@@ -1195,6 +1195,19 @@ public static partial class GuidanceWindow
             // Diagnostics must never be the thing that breaks the step.
         }
     }
+
+    /// <summary>
+    /// The plan's floor margin (Ksa6DofSetup.TryBuild, KsaEnginePerf.LandingPlanFloorThrottle): LANDING PLAN FLOOR MARGIN, and none for a catch, whose plans keep the
+    /// engines' own floor.
+    ///  WHY (2026-11-29). The rule keeps the whole margin when the engines' floor is above the end weight it is judged on, and a catch's 15 s seed put one Raptor's
+    ///  894 kN floor 8 kN above it: its plans were floored at 970 kN (0.397) where the landings from the same save, seeded 11.5 s, kept 891-894 kN. Under the upright
+    ///  window, where a catch cannot tilt the excess away, such a plan cannot sink as slowly as a craft a little slower than planned, and every warm re-solve from one
+    ///  needs phantom downward force on its first intervals: offline (--catch-flown, the late re-solve from p2's first refused state, 0.6 m/s slower than its plan)
+    ///  0.37 m/s of vz on interval 0, 0.73x the gate, at 970 kN, against 0.006 m/s at 894; the flight's grew past the gate at 156 m and its re-solves were refused from
+    ///  there to the ground. With the catch probe the engines' floor also keeps the probe's plans inside the envelope: on two of the three hand-overs the probe found
+    ///  none at 970 kN that kept to it.
+    /// </summary>
+    private static double PlanFloorMarginNow => _s.Catch != null ? 0.0 : _s.LandingPlanFloorMargin;
 
     // A retry starts from the horizon the stalled solve had reached, and a descent that already has a plan never goes below the seed floor (see SixDofSeedFloor).
     private static double RetrySigma(Ksa6DofGuidance stalled)
@@ -2621,7 +2634,7 @@ public static partial class GuidanceWindow
                                      SixDofProximalForBackend(),
                                      _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled && !CatchWaveOffClimbing ? _s.SixDofVzMaxMs : -1.0,
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
-                                     floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
+                                     floorMargin: PlanFloorMarginNow, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
                                      gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                      coastIntervals: coast,
                                      scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,

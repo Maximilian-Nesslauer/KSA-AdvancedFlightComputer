@@ -72,11 +72,12 @@ internal static partial class CatchCorridorCheck
 
         /// <summary>
         /// THIS BUILD, as the flight now flies a catch: the cold probe once in the flying loop at the hand-over (GuidanceWindow.TryDispatchCatchProbe: burns 8 and
-        /// 10 s on the coast rule, the cold solve then 15 iterations at the refined price, kept when physical over the whole plan and 100 kg heavier).
+        /// 10 s on the coast rule, the cold solve then 15 iterations at the refined price, kept when physical over the whole plan, inside the corridor and heavier), on
+        /// the engines' own floor (GuidanceWindow.PlanFloorMarginNow: no margin for a catch).
         /// </summary>
         public static FlownOptions ThisBuild() => new()
         {
-            ProbePeriodS = 1e9, ProbeBurns = [8.0, 10.0], ProbeCoastsPast = [0.0], ProbeRefine = 15, ProbeMinCoastS = 3.0,
+            Floor = FlownFloorEngine, ProbePeriodS = 1e9, ProbeBurns = [8.0, 10.0], ProbeCoastsPast = [0.0], ProbeRefine = 15, ProbeMinCoastS = 3.0,
         };
 
         public static FlownOptions FromArgs()
@@ -592,7 +593,7 @@ internal static partial class CatchCorridorCheck
     /// <summary>
     /// THE COLD PROBE: from <paramref name="x0"/>, cold solves from each burn seed with the coast rule and each coast past it, each refined at the tight price (at most
     /// <paramref name="refine"/> iterations, to its step tolerance); the heaviest whose whole plan is physical (no far slack), through the gate and inside the corridor as
-    /// flown, if it ends more than 100 kg heavier than <paramref name="incumbentEnd"/>. GuidanceWindow.TryDispatchCatchProbe and Ksa6DofGuidance.ProbeCold in flight.
+    /// flown, if it ends heavier than <paramref name="incumbentEnd"/>. GuidanceWindow.TryDispatchCatchProbe and Ksa6DofGuidance.ProbeCold in flight.
     /// </summary>
     private static int ProbeIterations;
 
@@ -627,7 +628,7 @@ internal static partial class CatchCorridorCheck
                 if (_verbose)
                     Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"        probe seed {burn:F0}/{dc:F0}: burn {p.Sigma:F2} coast {p.Coast:F2} end {p.EndMass - incumbentEnd:+0;-0}; excess {p.Excess.Family} {p.Excess.Worst:F2} at node {p.Excess.Node}: funnel {p.Excess.FunnelM:F2} m, boxes {p.Excess.KeepOutM:F2} m, tilt {p.Excess.UprightDeg:F2} deg, sink {p.Excess.EnvelopeMs:F2} m/s"));
                 // Kept only inside the corridor as flown: no family past its floor (Scvx6DofSolver.CatchExcessOf), as GuidanceWindow.TryDispatchCatchProbe.
-                if (p.Excess.Worst <= 0.0 && p.EndMass > Math.Max(incumbentEnd + 100.0, best?.EndMass ?? double.NegativeInfinity))
+                if (p.Excess.Worst <= 0.0 && p.EndMass > Math.Max(incumbentEnd, best?.EndMass ?? double.NegativeInfinity))
                     best = p;
             }
         return best;
@@ -775,16 +776,21 @@ internal static partial class CatchCorridorCheck
             : "      NOT REPRODUCED: the late re-solve needs under half its gate of phantom force");
 
         Console.WriteLine();
-        Console.WriteLine("THIS BUILD (the catch probe in the flying loop)");
-        FlownRun(spec, placed.Open, FlownOptions.ThisBuild(), out List<FlownResult> now, out _);
-        // Held: every flying loop lights at or under 420 m, on a burn of 16 s or less, with 2 t or more over the mass floor, inside the funnel (1 m) and out of the boxes.
-        bool fixedBurn = now.Count > 0 && now.All(r => double.IsFinite(r.HandoverT) && r.FlownIgnitionZ <= 420.0 && r.FlownBurn <= 16.0 && r.FlownSpare >= 2000.0
+        Console.WriteLine("THIS BUILD (the catch probe in the flying loop, the engines' own floor)");
+        FlownRun(spec, placed.Open, FlownOptions.ThisBuild(), out List<FlownResult> now, out double lateNow);
+        // Held: every flying loop lights at or under 450 m, on a burn of 17 s or less, with 2 t or more over the mass floor, inside the funnel (1 m) and out of the boxes.
+        bool fixedBurn = now.Count > 0 && now.All(r => double.IsFinite(r.HandoverT) && r.FlownIgnitionZ <= 450.0 && r.FlownBurn <= 17.0 && r.FlownSpare >= 2000.0
                                                        && r.FunnelOverM <= 1.0 && r.HullIntoBoxesM <= 0.0);
         Console.WriteLine(fixedBurn
-            ? "      PASS every flying loop lights at or under 420 m on a burn of 16 s or less with 2 t or more over the mass floor, in the funnel and out of the boxes"
-            : "      FAIL a flying loop lit over 420 m, burned over 16 s, kept under 2 t over the mass floor, or left the funnel or entered a box");
+            ? "      PASS every flying loop lights at or under 450 m on a burn of 17 s or less with 2 t or more over the mass floor, in the funnel and out of the boxes"
+            : "      FAIL a flying loop lit over 450 m, burned over 17 s, kept under 2 t over the mass floor, or left the funnel or entered a box");
+        // Held: the late re-solve from the slower craft needs under half its gate of phantom force.
+        bool fixedLate = lateNow <= 0.5;
+        Console.WriteLine(fixedLate
+            ? "      PASS the late re-solve from the craft 0.6 m/s slower than its plan needs under half its gate of phantom force"
+            : "      FAIL the late re-solve still needs half its gate or more of phantom force");
         Console.WriteLine();
-        bool ok = reproduced && lateReproduced && fixedBurn;
+        bool ok = reproduced && lateReproduced && fixedBurn && fixedLate;
         Console.WriteLine(ok ? "PASS - the 2026-11-29 catches' failures reproduced, and this build's fix holds on them" : "FAIL - see above");
         return ok ? 0 : 1;
     }

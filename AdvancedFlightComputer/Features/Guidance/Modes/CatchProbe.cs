@@ -27,8 +27,8 @@ public static partial class GuidanceWindow
     /// <summary>The probe runs only while at least this long is left to the plan's ignition, s: it holds the solve worker for up to a second.</summary>
     private const double CatchProbeMinCoastS = 3.0;
 
-    /// <summary>A probe plan is kept only when it ends at least this much heavier than the plan flown, kg.</summary>
-    private const double CatchProbeGainKg = 100.0;
+    /// <summary>A probe plan is kept only when it ends at least this much heavier than the plan flown, kg. None: it runs once, so there is no churn to damp, and the plan flown when it lands is the standby's, which may end heavy on phantom force (offline, p6's honest probe plan ended only 323 kg over it).</summary>
+    private const double CatchProbeGainKg = 0.0;
 
     /// <summary>Iterations of each probe's cold solve to the warm gate, then of its refinement at the refined price (Ksa6DofGuidance.ProbeCold).</summary>
     private const int CatchProbeColdIterations = 40, CatchProbeRefineIterations = 15;
