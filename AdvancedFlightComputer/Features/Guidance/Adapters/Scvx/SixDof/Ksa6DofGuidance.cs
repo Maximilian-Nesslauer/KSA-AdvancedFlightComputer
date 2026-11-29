@@ -153,7 +153,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     {
         if (double.IsNaN(_sigmaMaxBuilt))
             _sigmaMaxBuilt = _cfg.SigmaMax;
-        if (_cfg.EndGrowthCapS >= 0.0 && _ignitionCapArmed && double.IsFinite(_earliestEndAt) && double.IsFinite(simNow))
+        if (_cfg.EndGrowthCapS >= 0.0 && _ignitionCapArmed && double.IsFinite(_earliestEndAt) && double.IsFinite(simNow) && !(EndCapUntilIgnition && EngineLit))
         {
             double most = _earliestEndAt + _cfg.EndGrowthCapS - simNow - Math.Max(coast, 0.0);
             _cfg.SigmaMax = Math.Max(Math.Min(_sigmaMaxBuilt, most), _cfg.SigmaMin + 1e-3);
@@ -174,6 +174,25 @@ public sealed class Ksa6DofGuidance : IDisposable
 
     /// <summary>NO LATER IGNITION is armed (ArmIgnitionCap).</summary>
     public bool IgnitionCapArmed => _ignitionCapArmed;
+
+    /// <summary>
+    /// NO LATER TOUCHDOWN (Scvx6DofConfig.EndGrowthCapS) for this guidance, s, negative for none, and whether it holds only until the engine lights (EndCapUntilIgnition):
+    /// a catch probe's plan (GuidanceWindow.FinishCatchProbe). A rebuild carries both across (SeedFrom).
+    /// </summary>
+    public void SetEndCap(double capS, bool untilIgnition)
+    {
+        _cfg.EndGrowthCapS = capS;
+        EndCapUntilIgnition = untilIgnition;
+    }
+
+    /// <summary>NO LATER TOUCHDOWN is let go once the engine is lit (SetEndCap).</summary>
+    public bool EndCapUntilIgnition { get; private set; }
+
+    /// <summary>The state scales the problem is built on (Scvx6DofConfig.XScale): for a problem sized like this one (the catch probe's). A copy.</summary>
+    public double[] StateScale => (double[])_cfg.XScale.Clone();
+
+    /// <summary>The burn time the problem is sized on (Scvx6DofConfig.SigmaScale, the setup's seed).</summary>
+    public double SigmaScale => _cfg.SigmaScale;
 
     // The ignition the latest reference plans, sim time: where a cold or spread solve's coast is carried down from.
     private double _ignitionAt = double.NaN;
@@ -1191,15 +1210,37 @@ public sealed class Ksa6DofGuidance : IDisposable
     ///  hand-over state, seeded 8 and 10 s, finds the second inside the corridor as flown (14.0-14.6 s, lit at 353-364 m, 3.0-3.2 t over the floor), and the warm
     ///  re-solves keep it to the ignition. Unrefined, at the cold solve's price, the probe's plans carried 7-9.5 m of phantom position in their far tail (--probe-at-handover).
     /// </summary>
-    public bool ProbeCold(double[] x0, double[] xf, double sigmaSeed, double coastSeed, double simNow, int coldIterations, int refineIterations)
+    /// <param name="pastDeadline">True once the probe's wall-clock share of the coast is spent (GuidanceWindow.TryDispatchCatchProbe): the solve gives up between iterations. Null for none.</param>
+    public bool ProbeCold(double[] x0, double[] xf, double sigmaSeed, double coastSeed, double simNow, int coldIterations, int refineIterations, Func<bool> pastDeadline = null)
     {
+        // Unpaced on the worker, and the pacing put back after, so a guidance kept from the probe paces any later cold solve as every other does.
+        double pacing = ColdIterationIntervalS;
         ColdIterationIntervalS = 0.0;
-        BeginCold(x0, xf, sigmaSeed, coastSeed, simNow);
-        bool ok = false;
-        for (int i = 0; i < Math.Max(coldIterations, 1) && !ok; i++)
-            ok = StepCold(x0, simNow);
-        if (!ok)
-            return false;
+        try
+        {
+            BeginCold(x0, xf, sigmaSeed, coastSeed, simNow);
+            bool ok = false;
+            for (int i = 0; i < Math.Max(coldIterations, 1) && !ok; i++)
+            {
+                if (pastDeadline?.Invoke() == true)
+                {
+                    Error = "out of time";
+                    return false;
+                }
+                ok = StepCold(x0, simNow);
+            }
+            if (!ok)
+                return false;
+            return RefineProbe(x0, simNow, refineIterations, pastDeadline);
+        }
+        finally
+        {
+            ColdIterationIntervalS = pacing;
+        }
+    }
+
+    private bool RefineProbe(double[] x0, double simNow, int refineIterations, Func<bool> pastDeadline)
+    {
         _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
         // The refined price over the whole plan: the stage reached and no horizon to loosen it (ApplyPricing).
         _pricingTimeToGo = 0.0;
@@ -1207,6 +1248,11 @@ public sealed class Ksa6DofGuidance : IDisposable
         SetPricingStage(PricingStages);
         for (int i = 0; i < refineIterations; i++)
         {
+            if (pastDeadline?.Invoke() == true)
+            {
+                Error = "out of time";
+                return false;
+            }
             ScvxIteration it = _solver.Iterate();
             if (it.Accepted && it.Step < _solver.StepTolerance)
                 break;
@@ -1215,10 +1261,14 @@ public sealed class Ksa6DofGuidance : IDisposable
         }
         if (!Finish(x0, simNow, 0))
             return false;
-        double whole = _solver.WeightedDefect(_planX, DefectTolerances(false), _n - 2, 1.0, out _, out _, out _);
+        double whole = WholePlanDefect();
         ProbeWholeDefect = whole;
         return whole <= 1.0;
     }
+
+    /// <summary>The published plan's worst defect over every interval as a multiple of the warm gate's tolerances, with no far slack and the gate's per-second rule (Finish): over 1, it brakes on phantom force somewhere. Against the solver's reference, which is the plan's right after Finish published it.</summary>
+    private double WholePlanDefect()
+        => _solver.WeightedDefect(_planX, DefectTolerances(false), _n - 2, 1.0, out _, out _, out _, GateReferenceIntervalS);
 
     /// <summary>The last ProbeCold's plan's worst defect over every interval as a multiple of the warm gate's tolerances, no far slack. For the log.</summary>
     public double ProbeWholeDefect { get; private set; } = double.NaN;
@@ -1444,6 +1494,9 @@ public sealed class Ksa6DofGuidance : IDisposable
         _ignitionCapArmed = prev._ignitionCapArmed;
         _earliestIgnitionAt = prev._earliestIgnitionAt;
         _earliestEndAt = prev._earliestEndAt;
+        // A probe's NO LATER TOUCHDOWN carries across a rebuild with the anchor it is on (SetEndCap).
+        if (prev._cfg.EndGrowthCapS >= 0.0 && !(_cfg.EndGrowthCapS >= 0.0))
+            SetEndCap(prev._cfg.EndGrowthCapS, prev.EndCapUntilIgnition);
         double intoBurn = Math.Max(elapsed - prev._planCoast, 0.0);
         double coast = _cfg.HasCoast ? CoastNow(simNow, prev._planCoast - elapsed) : 0.0;
         if (!FixedTime)
@@ -1942,7 +1995,12 @@ public sealed class Ksa6DofGuidance : IDisposable
             _earliestEndAt = simNow + _planCoast + _planSigma;
         // LAST, after every array is fully built. The reference assignment is what makes the new plan visible to the sim thread, so nothing may still be half-written when it happens.
         _publishedBefore = _published;
-        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals) { CatchExcess = _solver.CatchExcessOf(_planX) };
+        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals)
+        {
+            CatchExcess = _solver.CatchExcessOf(_planX),
+            // A catch's: whether the plan is physical over all of it, for the catch probe (GuidanceWindow.TryDispatchCatchProbe). NaN otherwise.
+            WholeDefect = _cfg.HasCatch ? WholePlanDefect() : double.NaN,
+        };
         Error = "";
         return true;
     }

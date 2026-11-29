@@ -106,7 +106,7 @@ public static partial class GuidanceWindow
 
         _s.SixDofEntrySigmaSeed = sigmaSeed;
         if (!TryConfigure6Dof(vehicle, parent, siteCci, x, out double[] xf, out int engageNodes,
-                              out var cfg, out var dyn, out string error, nodes))
+                              out var cfg, out var dyn, out string error, nodes, standby: true))
         {
             LogSixDofStandbyRefusal(vehicle, "Touchdown guidance standby cannot plan: " + error);
             return false;

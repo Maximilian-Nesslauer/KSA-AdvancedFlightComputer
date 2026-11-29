@@ -569,7 +569,7 @@ public static class Ksa6DofSetup
                                 AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorLayout catchLayout = null,
                                 double[] glideFunnelDeg = null, double sideSpeedPerM = 0.0, double lastSecondsSmooth = 0.0,
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
-                                bool descentFloor = true)
+                                bool descentFloor = true, double[] xScale = null)
     {
         cfg = null!;
         dyn = null!;
@@ -905,7 +905,8 @@ public static class Ksa6DofSetup
             SigmaMin = sigma * 0.15,
             SigmaMax = sigma * 4.0,
             SigmaScale = sigma,
-            XScale =
+            // Another problem's state scales when given (xScale, NX long: a catch probe's, sized like the guidance it may replace, GuidanceWindow.PrepareRebuild), this one's otherwise.
+            XScale = xScale is { Length: Dynamics6Dof.NX } ? (double[])xScale.Clone() :
             [
                 lengthScale, lengthScale, lengthScale,
                 velocityScale, velocityScale, velocityScale,

@@ -565,19 +565,22 @@ public static partial class GuidanceWindow
     /// Does no solving and mutates nothing, so a failure here costs only the node
     /// change.
     /// </summary>
+    /// <param name="sizedOn">A catch probe's (TryDispatchCatchProbe): the problem sized as this guidance's is, so only the probe's seed differs - its sigma scale, and
+    /// with it the burn-time bounds and the rate damping, and its state scales (XScale, the loose price on virtual control). Null for a rebuild of the plan's own.
+    ///  WHY (2026-11-29 review of a0369ef8). Sized on the probe's 8 or 10 s seed and the hand-over state, the probe's problem was not the one the craft had been flying
+    ///  (sized on a 15 s seed from 2 km), and it flew the rest of the coast: offline (--catch-flown, flown on the probe's own problem as the flight flies it) its warm
+    ///  re-solves slid to 18-19 s burns lit at 450-480 m. The A/B that had shown 14 s flew the probe's plan on the standby's solver, whose re-solves never moved it.</param>
     private static RebuildRequest PrepareRebuild(Vehicle vehicle, IParentBody parent,
-                                                 double3 siteCci, double[] x, double now, int nodes, double sigmaSeedOverride = double.NaN)
+                                                 double3 siteCci, double[] x, double now, int nodes, Ksa6DofGuidance sizedOn = null)
     {
         var xf = PlanEndState(x);
 
-        // A catch's cold probe (TryDispatchCatchProbe) builds its own seed's problem; a rebuild the plan's.
-        bool own = double.IsFinite(sigmaSeedOverride) && sigmaSeedOverride > 0.0;
-        double sigmaSeed = own ? sigmaSeedOverride : _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
+        double sigmaSeed = sizedOn != null ? sizedOn.SigmaScale : _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
         EnsureBoostbackAero(vehicle, parent);
         int coast = _s.SixDofCoastPending ? CoastIntervalsFor(nodes) : 0;
         // The catch's final window is sized on the burn left, which a plan in hand knows better than the seed.
         (double catchAccel, int catchNodes) = CatchFinalBraking(parent, siteCci, nodes, coast,
-            !own && _s.Guidance.HasPlan && _s.Guidance.Sigma > 0.0 ? _s.Guidance.Sigma : sigmaSeed);
+            _s.Guidance.HasPlan && _s.Guidance.Sigma > 0.0 ? _s.Guidance.Sigma : sigmaSeed);
         if (!Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, nodes, _s.SixDofTiltDeg,
                                    _s.SixDofThrottleFloor, sigmaSeed,
                                    _s.SixDofRateDampShare, _s.SixDofControlSmooth,
@@ -586,7 +589,7 @@ public static partial class GuidanceWindow
                                    x, xf,
                                    out Scvx6DofConfig cfg,
                                    out Dynamics6Dof.Params dyn, out _, LandingAccelLimitMs2,
-                                   floorMargin: PlanFloorMarginNow, aero: _s.Aero,
+                                   floorMargin: PlanFloorMarginFor(_s.SixDofStandby), aero: _s.Aero,
                                    keptRollFree: _s.Guidance.TerminalRollFree, bodyAero: _s.SixDofBodyAero,
                                    gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                    coastIntervals: coast,
@@ -597,9 +600,10 @@ public static partial class GuidanceWindow
                                    terminalAccelMaxMs2: catchAccel, terminalAccelNodes: catchNodes,
                                    catchLayout: CatchLayoutNow(vehicle, parent),
                                    glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
-                                   accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing))
+                                   accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
+                                   xScale: sizedOn?.StateScale))
         {
-            SixDofLog.Event(_s, now, $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
+            SixDofLog.Event(_s, now, sizedOn != null ? $"CATCH PROBE at {nodes} nodes rejected by TryBuild" : $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
             return null;
         }
 
@@ -1197,8 +1201,12 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// The plan's floor margin (Ksa6DofSetup.TryBuild, KsaEnginePerf.LandingPlanFloorThrottle): LANDING PLAN FLOOR MARGIN, and none for a catch, whose plans keep the
-    /// engines' own floor.
+    /// The plan's floor margin (Ksa6DofSetup.TryBuild, KsaEnginePerf.LandingPlanFloorThrottle): LANDING PLAN FLOOR MARGIN, and none for a catch once touchdown guidance
+    /// flies it (a rebuild, the catch probe's problem, an engage in the air), whose plans then keep the engines' own floor. The catch's STANDBY keeps the margin
+    /// (<paramref name="standby"/>), and so the plan the craft is handed over on.
+    ///  WHY THE STANDBY KEEPS IT (2026-11-29 review of 9a86ab22, --catch-flown --handover-rule). On the engines' floor the standby's first plans from 2 km ended
+    ///  425-486 kg under the mass floor, the hand-over rule read that as the corridor's margin eroding (CatchMargin, PROPELLANT), and the hand-over came due at
+    ///  1968-1981 m on all three tracks, where as flown it came at 724 m and not at all; from there the flying loop lit at 539-661 m on 23-26 s burns.
     ///  WHY (2026-11-29). The rule keeps the whole margin when the engines' floor is above the end weight it is judged on, and a catch's 15 s seed put one Raptor's
     ///  894 kN floor 8 kN above it: its plans were floored at 970 kN (0.397) where the landings from the same save, seeded 11.5 s, kept 891-894 kN. Under the upright
     ///  window, where a catch cannot tilt the excess away, such a plan cannot sink as slowly as a craft a little slower than planned, and every warm re-solve from one
@@ -1207,7 +1215,7 @@ public static partial class GuidanceWindow
     ///  there to the ground. With the catch probe the engines' floor also keeps the probe's plans inside the envelope: on two of the three hand-overs the probe found
     ///  none at 970 kN that kept to it.
     /// </summary>
-    private static double PlanFloorMarginNow => _s.Catch != null ? 0.0 : _s.LandingPlanFloorMargin;
+    private static double PlanFloorMarginFor(bool standby) => _s.Catch != null && !standby ? 0.0 : _s.LandingPlanFloorMargin;
 
     // A retry starts from the horizon the stalled solve had reached, and a descent that already has a plan never goes below the seed floor (see SixDofSeedFloor).
     private static double RetrySigma(Ksa6DofGuidance stalled)
@@ -2602,7 +2610,7 @@ public static partial class GuidanceWindow
     private static bool TryConfigure6Dof(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x,
                                          out double[] xf, out int engageNodes,
                                          out Scvx6DofConfig cfg, out Dynamics6Dof.Params dyn, out string error,
-                                         int nodes = 0)
+                                         int nodes = 0, bool standby = false)
     {
         // THE AUTO THROTTLE FLOOR IS RESOLVED HERE, where it is consumed, and nowhere else.
         // KSA knows the vehicle's real minimum throttle; the 0.40 default is the Python test case's value, and overstating it is what makes an otherwise fine vehicle read as "over-powered" and the cold solve come back infeasible.
@@ -2634,7 +2642,7 @@ public static partial class GuidanceWindow
                                      SixDofProximalForBackend(),
                                      _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled && !CatchWaveOffClimbing ? _s.SixDofVzMaxMs : -1.0,
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
-                                     floorMargin: PlanFloorMarginNow, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
+                                     floorMargin: PlanFloorMarginFor(standby), aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
                                      gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                      coastIntervals: coast,
                                      scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
