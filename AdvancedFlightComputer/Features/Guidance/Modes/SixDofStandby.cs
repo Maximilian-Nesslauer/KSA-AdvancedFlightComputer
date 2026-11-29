@@ -311,11 +311,16 @@ public static partial class GuidanceWindow
                 else if (_s.Guidance.NeedsMoreNodes || _s.ColdFrames >= SixDofStandbyColdLimit)
                 {
                     // The 3-DOF still has the craft, so starting again from here costs nothing but time.
-                    int nodes = _s.Guidance.NeedsMoreNodes ? FinerNodeRung(_s.Guidance.Nodes) : 0;
+                    //  A stall at the finest rung starts again at the standby's own count (StartSixDofStandby's), not at the same one: there is no finer count, and the
+                    //  same solve again stalls the same way. The 2026-11-29 00:03 catch (overfly 0, Clarabel) stalled at 25 nodes at 2092 m, stepped to 50, and was started
+                    //  again at 50 twelve times, every 1.2-1.3 s, down to 1207 m; the cold limit's restart there, at 25, converged in 12 iterations. With SCS the own count
+                    //  is the finest, so that standby restarts as before.
+                    int finer = FinerNodeRung(_s.Guidance.Nodes);
+                    int nodes = _s.Guidance.NeedsMoreNodes && finer > _s.Guidance.Nodes ? finer : 0;
                     GuidanceLog.Info(vehicle, (_s.Guidance.NeedsMoreNodes
                             ? $"Touchdown guidance standby cold solve stalled at {_s.Guidance.DefectText} with {_s.Guidance.Nodes} nodes"
                             : $"Touchdown guidance standby cold solve not converged in {_s.ColdFrames} iterations")
-                        + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes." : "."));
+                        + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes." : _s.Guidance.NeedsMoreNodes ? " at the standby's own node count (no finer one)." : "."));
                     StartSixDofStandby(vehicle, parent, siteCci, x, now, sigmaSeed, nodes);
                     return;
                 }
