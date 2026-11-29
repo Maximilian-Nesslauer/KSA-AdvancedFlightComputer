@@ -278,8 +278,8 @@ internal static partial class Program
             same &= due == today && (now >= today) == (why != HandoverReason.None) && why != HandoverReason.CatchMargin;
         }
         Check("without a catch the hand-over is due exactly when it was", same);
-        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(115, 130, 5, 150, 12, double.PositiveInfinity, true, true);
-        Check("a catch whose margin runs low within CatchMarginHandoverLeadMaxS of its ignition is due now", d == 115 && r == HandoverReason.CatchMargin);
+        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(121, 130, 5, 150, 12, double.PositiveInfinity, true, true);
+        Check("a catch whose margin runs low within CatchMarginHandoverLeadMaxS of its ignition is due now", d == 121 && r == HandoverReason.CatchMargin);
         (d, r) = CatchApproachRules.HandoverDue(126, 130, 5, 150, 12, double.PositiveInfinity, true, false);
         Check("a catch is otherwise due at its plan's ignition less the lead", d == 125 && r == HandoverReason.Ignition);
 
@@ -333,10 +333,14 @@ internal static partial class Program
         m.Note(0.77);
         (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
         Check("a FUNNEL margin run low 25 s before the ignition does not hand over: due at the ignition less the lead", m.Low && r == HandoverReason.None && d == 120, $"{m.Low} {r} {d}");
-        (d, r) = CatchApproachRules.HandoverDue(115, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
-        Check("the same margin 10 s before the ignition hands over now", r == HandoverReason.CatchMargin && d == 115, $"{r} {d}");
         (d, r) = CatchApproachRules.HandoverDue(105, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
-        Check("and exactly CatchMarginHandoverLeadMaxS before it, now", CatchApproachRules.CatchMarginHandoverLeadMaxS == 20.0 && r == HandoverReason.CatchMargin && d == 105, $"{r} {d}");
+        Check("nor 20 s before it (the catch-harness line's cap): the replayed flights' burns grew 13-17 s out", r == HandoverReason.None && d == 120, $"{r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(117, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
+        Check("the same margin 8 s before the ignition hands over now", r == HandoverReason.CatchMargin && d == 117, $"{r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(115, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
+        Check("and exactly CatchMarginHandoverLeadMaxS (10 s) before it, now", CatchApproachRules.CatchMarginHandoverLeadMaxS == 10.0 && r == HandoverReason.CatchMargin && d == 115, $"{r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(105, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low, 20.0);
+        Check("an A/B at 20 s (AFC_XBF_CatchMarginHandoverLeadMaxS) hands it over 20 s out", r == HandoverReason.CatchMargin && d == 105, $"{r} {d}");
         (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low, double.PositiveInfinity);
         Check("with no cap (an A/B) the margin hands over at once, as before", r == HandoverReason.CatchMargin && d == 100);
         (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, false, true);

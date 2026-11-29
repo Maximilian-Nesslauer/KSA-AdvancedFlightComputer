@@ -55,9 +55,13 @@ internal static class CatchApproachRules
     ///  WHY (harness 2026-11-29 03:31-04:08). Right after the standby's cold solve converged near 2 km its warm plans swung their burn while they settled, and the
     ///  margin rule handed catches over there, 23-27 s before the ignition, on two plans in a row under the mass floor or a 0.5 m funnel excess. Handing over early
     ///  wins nothing back: those ships planned 32-34 s burns and ran dry, where the ones handed over at the latest (5 s before the ignition, 740-840 m) did not. The
-    ///  margin is the standby's tightening, so a hand-over 20 s out still has the flown corridor to meet. (The same cap as the catch-harness line's 18308542.)
+    ///  margin is the standby's tightening, so a hand-over 10 s out still has the flown corridor to meet.
+    ///  10 s, not the catch-harness line's 20 (18308542, on a line whose catch hand-over by ignition came 15 s before it; here it comes 5 s before): the
+    ///  flights handed over 23-27 s out (03:31:50, 03:32:14, 03:39:09, 03:51:58, 03:52:10, 03:52:22) planned their burns up from about 23 s to 28-33 s some 13-17 s
+    ///  before the ignition and lit at 847-917 m, so a hand-over 20 s out would still come before that growth; the one handed over 9.1 s out (03:58:20) planned
+    ///  14-17 s burns and lit at 449 m, as the ones handed over at the latest did (310-580 m). AFC_XBF_CatchMarginHandoverLeadMaxS overrides it for an A/B.
     /// </summary>
-    public const double CatchMarginHandoverLeadMaxS = 20.0;
+    public const double CatchMarginHandoverLeadMaxS = 10.0;
 
     /// <summary>
     /// When the hand-over to touchdown guidance is due, and why: the earliest of the standby plan's ignition less <paramref name="leadS"/>, the handing-over mode's ground
