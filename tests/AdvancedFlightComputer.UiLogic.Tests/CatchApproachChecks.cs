@@ -279,6 +279,14 @@ internal static partial class Program
         Check("a catch whose margin runs low is due now", d == 100 && r == HandoverReason.CatchMargin);
         (d, r) = CatchApproachRules.HandoverDue(126, 130, 5, 150, 12, double.PositiveInfinity, true, false);
         Check("a catch is otherwise due at its plan's ignition less the lead", d == 125 && r == HandoverReason.Ignition);
+        // A catch's lead (CatchApproachRules.CatchHandoverLeadS): at least that before its ignition, the setting where it is longer; every other landing the setting.
+        double catchLead = CatchApproachRules.HandoverLeadS(5.0, true), landingLead = CatchApproachRules.HandoverLeadS(5.0, false);
+        Check("a catch is handed over at least CatchHandoverLeadS before its ignition, a landing at the setting, a longer setting kept, an A/B lead taken",
+            catchLead == CatchApproachRules.CatchHandoverLeadS && landingLead == 5.0 && CatchApproachRules.HandoverLeadS(12.0, true) == 12.0
+            && CatchApproachRules.HandoverLeadS(5.0, true, 7.0) == 7.0 && CatchApproachRules.HandoverLeadS(5.0, true, 0.0) == 5.0 && CatchApproachRules.CatchHandoverLeadS > 5.0,
+            $"catch {catchLead} s, landing {landingLead} s");
+        (d, r) = CatchApproachRules.HandoverDue(121, 130, catchLead, 150, 12, double.PositiveInfinity, true, false);
+        Check("a catch whose plan lights 9 s from now is due at the lead", d == 130 - CatchApproachRules.CatchHandoverLeadS && r == HandoverReason.Ignition, $"{d} {r}");
 
         // The margin: low on erosion, two plans running, not on an excess there from the start.
         var m = new CatchMarginTracker();

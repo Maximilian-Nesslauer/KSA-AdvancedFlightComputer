@@ -461,6 +461,10 @@ public static partial class GuidanceWindow
             // NO FIXED GATE FOR A CATCH: its standby plans inside the corridor (tightened), so its ignition, and with it this rule, comes as early as the corridor needs; and it is due at once when the plans use up the corridor's margin while bellyflop flies on (CatchMarginTracker).
             // The two leads can be overridden for an experiment (BellyflopExperiment, AFC_XBF_ variables); unset, they are the settings.
             double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
+            // A catch at least CatchHandoverLeadS before its ignition, so its coast turns the hull off the belly before the burn (CatchApproachRules.CatchHandoverLeadS;
+            // AFC_XBF_CatchHandoverBeforeIgnitionS sets another for a harness A/B, 0 for the setting alone).
+            beforeIgnition = CatchApproachRules.HandoverLeadS(beforeIgnition, _s.Catch != null,
+                                                              BellyflopExperiment.Number("CatchHandoverBeforeIgnitionS", CatchApproachRules.CatchHandoverLeadS));
             double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
             bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
             (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway,

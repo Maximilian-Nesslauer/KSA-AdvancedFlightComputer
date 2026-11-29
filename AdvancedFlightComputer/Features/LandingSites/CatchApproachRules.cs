@@ -39,6 +39,26 @@ internal static class CatchApproachRules
     public static double AlongTrack((double X, double Y) offset, double bearingX, double bearingY) => offset.X * bearingX + offset.Y * bearingY;
 
     /// <summary>
+    /// A CATCH'S HAND-OVER LEAD, s before the standby plan's ignition: a catch is handed to touchdown guidance at least this long before its plan lights, so its coast
+    /// has the time to turn the hull off the belly before the burn (<see cref="HandoverLeadS"/>; Bellyflop's THREE-DOF TAKEOVER BEFORE IGNITION where that is longer).
+    ///  WHY (2026-11-29, f92f3d55's catches, and --catch-flip on the thrusters' delivered torque). With the upright window on the trim lean the standby's plans no
+    ///  longer held long early burns, their ignition crept down to about 300 m, and the 5 s rule handed over at 520 m: 6 s of coast from a flat hull on thrusters that
+    ///  give about 186 kN m on pitch and yaw together, so the craft lit at 238-304 m still 72-79 deg over and the flip at the engines' floor threw it 9-14 m/s
+    ///  sideways with no height left to take it out: 18-130 m beside the arms. d305b9f4's standby, held on 22 s burns, had handed over at 790-830 m by the same rule,
+    ///  its coast 9.7 s: lit at 365-416 m at 66-69 deg, on the axis within 3.4 m. Offline (--catch-flip: the standby tracked from 2 km down the flights' fall, the craft
+    ///  integrated on that torque) 5 s hands over at 480 m, lights at 257 m at 85 deg and is 55 m off at 100 m, as the flights were; 9 s hands over at 784 m, lights
+    ///  at 383 m at 74 deg, is under 10 deg by 180 m and has the pins on the axis at the tower's TRACK (0.02 m, 3.5 m/s) with 1.4 t over the mass floor, and holds
+    ///  with the thrusters at 300 kN m, the plans' RCS box at the flights' 390 kN m, 0.3 m/s^2 more down than the bias. Both sides are near: 8 s hands over at 694 m and
+    ///  is thrown 25 m off; 10 s takes the standby's plan while it still lights high (1021 m, lit at 559 m on 18 s) and ends 0.1 t under the floor, much as the
+    ///  harness worktree's 15 s lead (3e6bddae, with its catch pricing) lit at 520-710 m in flight and ran the header tank dry. So the lead stays at d305b9f4's own.
+    /// </summary>
+    public const double CatchHandoverLeadS = 9.0;
+
+    /// <summary>The hand-over lead before the standby's ignition, s, from the setting (THREE-DOF TAKEOVER BEFORE IGNITION): a catch's at least <paramref name="catchLeadS"/>, every other landing's the setting.</summary>
+    public static double HandoverLeadS(double settingS, bool isCatch, double catchLeadS = CatchHandoverLeadS)
+        => isCatch && double.IsFinite(catchLeadS) ? Math.Max(settingS, catchLeadS) : settingS;
+
+    /// <summary>
     /// When the hand-over to touchdown guidance is due, and why: the earliest of the standby plan's ignition less <paramref name="leadS"/>, the handing-over mode's ground
     /// less <paramref name="impactLeadS"/> (relative to that mode's own plan, so never a fixed height) and <paramref name="turnAway"/>; for a catch whose corridor margin
     /// runs low (<paramref name="marginLow"/>), now. Without a catch this is today's rule exactly.
