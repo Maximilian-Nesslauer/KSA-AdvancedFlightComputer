@@ -7,7 +7,8 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// --catch: THE CATCH CORRIDOR (CatchCorridor.cs) on touchdown plans from the logged Starship hand-overs of 2026-11-28 (20:56 aim short 200 m, 21:13 aim short 0),
 /// on a Starship-like model (the 21:13 model line: 2.44 MN, floor 0.367, gimbal 11.8 deg, arm 18.5 m, Isp 351 s) in drag-only air sized to the logged belly fall
 /// (787 m^2 belly first, 50 m^2 engine first), with RCS to turn in the coast, and a tower fixture placed as OLIT-1 stood (the tower 32 m west of the catch point, the
-/// arms pre-closed with their pads 10.5 m off the axis, a launch mount under it). The catch numbers are the ones KSAStarship's Bundle emits.
+/// arms pre-closed with their pads 10.5 m off the axis, a launch mount under it). The funnel, upright and envelope numbers are the ones KSAStarship's Bundle emits; the
+/// boxes, the capture band (+-2.5 m here, Bundle's -8.5 / +1) and the 60 m catch height are a hand-made stand-in. --catch-replay reads Bundle's own file.
 ///  1. The corridor's geometry: the funnel, the capture check, the boxes' growth and cap, the upright height.
 ///  2. Merit consistency: on every iteration the catch rows as assembled cost, at zero step, exactly what the solver prices the reference's corridor at, and never
 ///     more than the merit holds for it (so the predicted reduction cannot go negative on them); no more rejected steps than without the corridor.
@@ -16,7 +17,7 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 ///     the capture box (the tower's ARMED wave-off condition), the raw boxes plus half their margin (a hull capsule), the upright window and the envelope.
 ///  5. A corridor that cannot be met (a funnel 0.05 m wide) reports its excess on the first plan: a structural excess, which the hand-over's growth rule ignores.
 /// </summary>
-internal static class CatchCorridorCheck
+internal static partial class CatchCorridorCheck
 {
     private const int NX = Dynamics6Dof.NX;
     private const double G = 9.81, Tmax = 2.4357e6, Floor = 0.367, GimbalDeg = 11.8, Arm = 18.46, Isp = 351.0;
@@ -308,7 +309,7 @@ internal static class CatchCorridorCheck
         return xf;
     }
 
-    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout)
+    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax)
     {
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
         double speed = Math.Sqrt(x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]);
@@ -322,7 +323,7 @@ internal static class CatchCorridorCheck
             Nodes = n,
             CoastIntervals = c,
             CoastSigmaMax = 60.0,
-            Tmax = Tmax,
+            Tmax = tmax,
             ThrottleFloor = Floor,
             GimbalMaxDeg = GimbalDeg,
             GimbalArm = Arm,
@@ -335,7 +336,7 @@ internal static class CatchCorridorCheck
             RateLimitIncludesRoll = c == 0,
             TiltMaxDeg = Math.Min(Math.Max(120.0, tilt + 5.0), 175.0),
             GroundFloor = Scvx6DofConfig.GroundFloorFor(xf[2]),
-            TerminalAccelMax = Math.Max(G + 5.0, 1.05 * Floor * Tmax / x0[13]),
+            TerminalAccelMax = Math.Max(G + 5.0, 1.05 * Floor * tmax / x0[13]),
             TerminalAccelNodes = window,
             WW = 0.002 / (n * 3.0 * omega * omega),
             WDu = 0.05,
@@ -369,12 +370,12 @@ internal static class CatchCorridorCheck
     }
 
     private static Result Solve(Dynamics6Dof.Params dyn, double[] x0, double coast, double burn, int n, int c, CatchCorridorSpec? spec, double tighten,
-                                int maxIterations = 80, bool keep = false, double massFloorKg = double.NaN)
+                                int maxIterations = 80, bool keep = false, double massFloorKg = double.NaN, double tmax = Tmax, double[]? open = null)
     {
         double[] xf = Target(x0);
         double dry = x0[13] - 12_000.0;
         CatchCorridorValues? values = spec != null ? Values(spec, tighten, double.IsFinite(massFloorKg) ? massFloorKg : dry + 0.01 * (x0[13] - dry)) : null;
-        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight) } : null);
+        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight) } : null, tmax);
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
@@ -439,7 +440,7 @@ internal static class CatchCorridorCheck
         r.MissM = Math.Sqrt(Math.Pow(x[last] - xf[0], 2) + Math.Pow(x[last + 1] - xf[1], 2) + Math.Pow(x[last + 2] - xf[2], 2));
         r.SpeedMs = Math.Sqrt(Math.Pow(x[last + 3] - xf[3], 2) + Math.Pow(x[last + 4] - xf[4], 2) + Math.Pow(x[last + 5] - xf[5], 2));
         r.Excess = s.CatchExcessOf(x);
-        Sample(x, n, c, s.CoastSigma, s.Sigma, CatchCorridorBuilder.Build(spec ?? Spec(), Hull, Zf, 120.0, 0.0, 0.0), r, x0, xf);
+        Sample(x, n, c, s.CoastSigma, s.Sigma, spec ?? Spec(), open ?? Open, r, x0);
         if (keep) r.Solver = s; else s.Dispose();
         return r;
     }
@@ -452,9 +453,10 @@ internal static class CatchCorridorCheck
 
     // The plan every 0.25 s on its own interpolation (Hermite in position, slerp in attitude) against the loose corridor: the funnel past the entry allowance, the
     // capture box while the hull is in the band, a hull capsule (radius R from tail to nose) against the RAW boxes plus half their margin, the upright window, the envelope.
-    private static void Sample(double[] x, int n, int c, double coast, double burn, CatchCorridorValues loose, Result r, double[] x0, double[] xf)
+    private static void Sample(double[] x, int n, int c, double coast, double burn, CatchCorridorSpec spec, double[] open, Result r, double[] x0)
     {
-        CatchCorridorSpec spec = Spec();
+        CatchCorridorValues loose = CatchCorridorBuilder.Build(spec, Hull, Zf, 120.0, 0.0, 0.0);
+        double[] acrossOpen = [-open[1], open[0], 0.0];
         double funnelEntry = Math.Max(0.0, Math.Sqrt(x0[0] * x0[0] + x0[1] * x0[1]) - loose.Funnel!.F(x0[2] - Zf + 0.3));
         double total = coast + burn;
         Span<double> p = stackalloc double[3];
@@ -480,7 +482,7 @@ internal static class CatchCorridorCheck
             if (Math.Min(tail, nose) <= spec.CaptureBandTopM && Math.Max(tail, nose) >= spec.CaptureBandBottomM)
             {
                 double px = p[0] + FittingAboveCom * bx, py = p[1] + FittingAboveCom * by;
-                double along = px * Open[0] + py * Open[1], across = px * Across[0] + py * Across[1];
+                double along = px * open[0] + py * open[1], across = px * acrossOpen[0] + py * acrossOpen[1];
                 r.CaptureOverM = Math.Max(r.CaptureOverM, Math.Max(Math.Abs(along) - spec.CaptureAlongM, Math.Abs(across) - spec.CaptureAcrossM));
             }
             // The hull capsule against the raw boxes plus half their margin.

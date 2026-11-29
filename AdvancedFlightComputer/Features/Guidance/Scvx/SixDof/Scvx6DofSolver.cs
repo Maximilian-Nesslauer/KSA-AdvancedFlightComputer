@@ -323,15 +323,21 @@ public sealed class Scvx6DofSolver : IDisposable
 
     /// <summary>The catch corridor's numbers the next iterations read (Scvx6DofConfig.CatchLayout); null without a catch, or none yet (the rows are then inactive).</summary>
     public CatchCorridorValues? CatchValues { get; private set; }
+    private CatchCorridorValues? _catchValuesIn;
 
     /// <summary>
     /// Sets the catch corridor's numbers, between solves (Ksa6DofGuidance.CommitInputs). The reference's merit is recomputed under them, as SetVirtualControlScale does, so the next ratio test compares like with like.
     /// </summary>
     public void SetCatchValues(CatchCorridorValues? values)
     {
-        if (ReferenceEquals(values, CatchValues))
+        if (ReferenceEquals(values, _catchValuesIn))
             return;
-        CatchValues = _cfg.HasCatch ? values : null;
+        _catchValuesIn = values;
+        // An envelope gentler than the engines' floor can brake is raised to what they can (CatchCorridorBuilder.ForBraking), at the lightest the plan may get.
+        CatchValues = _cfg.HasCatch && values != null
+            ? CatchCorridorBuilder.ForBraking(values, _cfg.Tmax * _cfg.ThrottleFloor, values.MassFloorKg > 0.0 ? values.MassFloorKg : _cfg.XScale[Dynamics6Dof.IM],
+                                              Math.Sqrt(_dyn.Gx * _dyn.Gx + _dyn.Gy * _dyn.Gy + _dyn.Gz * _dyn.Gz))
+            : null;
         if (_initialised)
         {
             (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
@@ -868,7 +874,10 @@ public sealed class Scvx6DofSolver : IDisposable
                 if (over > 0.1)
                     Note(over / CatchCorridorBuilder.TightenUprightDeg, "TILT", node);
             }
-            if (v.Envelope != null && v.EnvelopeLoose != null)
+            // Not at the plan's end: its sink is the terminal condition's (a soft target there), and 1 m above the floor the loose and tightened envelopes differ by
+            // under 0.25 m/s, so a terminal speed miss read as envelope margin came out 30 to 50 times the margin and handed a catch over at 1.5 km
+            // (--catch-replay, the 2026-11-28 tracks). A plan that cannot stop for want of propellant says so as PROPELLANT.
+            if (v.Envelope != null && v.EnvelopeLoose != null && node < _n - 1)
             {
                 double above = z - _cfg.GroundFloor;
                 double over = -x[o + Dynamics6Dof.IV + 2] - v.Envelope.SinkLimit(above) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n);

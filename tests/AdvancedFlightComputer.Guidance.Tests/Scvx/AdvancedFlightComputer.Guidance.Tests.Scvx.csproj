@@ -15,6 +15,12 @@
     <Compile Include="../../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" Link="RcsTorqueAllocator.cs" />
     <Compile Include="../../../AdvancedFlightComputer/Features/AeroControl/AeroTorqueAllocator.cs" Link="AeroTorqueAllocator.cs" />
     <Compile Include="../../../AdvancedFlightComputer/Features/RcsTorque/PhasePlaneRcs.cs" Link="PhasePlaneRcs.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" Link="CatchPointFile.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchApproachRules.cs" Link="CatchApproachRules.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchAimRules.cs" Link="CatchAimRules.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" Link="LandingSiteFile.cs" />
+    <Compile Include="../../fixtures/ksastarship/KsaStarshipCatchFixture.cs" Link="KsaStarshipCatchFixture.cs" />
+    <None Include="../../fixtures/ksastarship/AfcCatchPoints.toml" Link="fixtures/AfcCatchPoints.ksastarship.toml" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="AdvancedFlightComputer.Features.Guidance" />
   </ItemGroup>
 </Project>

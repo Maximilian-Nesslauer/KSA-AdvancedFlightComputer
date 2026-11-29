@@ -498,6 +498,40 @@ public static class CatchCorridorBuilder
         };
     }
 
+    /// <summary>How much faster than the craft's least braking the envelope must allow, at its tightened rate.</summary>
+    public const double EnvelopeBrakingShare = 1.25;
+
+    /// <summary>
+    /// The envelope for a craft that cannot brake as gently as it asks: a craft whose engines at their floor decelerate it, at its lightest, by more than the
+    /// envelope's rate stops above the catch and cannot hover, so no plan meets the envelope at all (the 2026-11-28 Starship on its three-engine group: 21 m/s^2 at
+    /// the floor against 5; the standby never had a plan to fly and never handed over, --catch-replay). The envelope is then scaled up, both versions together, so
+    /// its tightened rate is EnvelopeBrakingShare times the craft's least braking. <paramref name="values"/> itself when it already allows that, or has no envelope.
+    /// </summary>
+    public static CatchCorridorValues ForBraking(CatchCorridorValues values, double floorThrustN, double lightestMassKg, double gravityMs2)
+    {
+        if (values.Envelope is not { } tight || values.EnvelopeLoose is not { } loose || !(floorThrustN > 0.0) || !(lightestMassKg > 0.0) || !(tight.DecelMs2 > 0.0))
+            return values;
+        double least = floorThrustN / lightestMassKg - gravityMs2;
+        double need = EnvelopeBrakingShare * least;
+        if (!(need > tight.DecelMs2) || !double.IsFinite(need))
+            return values;
+        double k = need / tight.DecelMs2;
+        return new CatchCorridorValues
+        {
+            Funnel = values.Funnel,
+            FunnelLoose = values.FunnelLoose,
+            EtaOffsetM = values.EtaOffsetM,
+            Upright = values.Upright,
+            UprightLoose = values.UprightLoose,
+            Envelope = new ApproachEnvelope(tight.DecelMs2 * k, tight.EndSpeedMs),
+            EnvelopeLoose = new ApproachEnvelope(loose.DecelMs2 * k, loose.EndSpeedMs),
+            Boxes = values.Boxes,
+            KeepOutDeltaM = values.KeepOutDeltaM,
+            MassFloorKg = values.MassFloorKg,
+            Tighten = values.Tighten,
+        };
+    }
+
     /// <summary>The first box whose inflated volume holds the plan's end (the CoM on the catch's vertical at <paramref name="zf"/>), or null: a catch point too low for the craft over that structure.</summary>
     public static KeepOutBox? EndInside(CatchCorridorValues values, double zf)
     {
