@@ -124,6 +124,9 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The coast of the solve in progress, s. Read it only while the worker is idle.</summary>
     public double WorkingCoast => _solver.CoastSigma;
 
+    /// <summary>The ignition the solve in progress plans, sim time (its coast from the time its last iteration was anchored at); NaN without a coast. Read it only while the worker is idle.</summary>
+    public double WorkingIgnitionAt => _ignitionAt;
+
     /// <summary>The published plan's coast at its solve, s: its time to ignition then.</summary>
     public double Coast => _planCoast;
 
@@ -1040,6 +1043,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         _lastColdIterationS = 0.0;
         _coldIterations = 0;
         _coldRefusedRun = 0;
+        _coldGates.Clear();
         NeedsMoreNodes = false;
         _solver.SubproblemEps = ScvxConic.Backend == ScvxConicBackend.Clarabel
             ? Scvx6DofSolver.RealTimeEps
@@ -1139,7 +1143,10 @@ public sealed class Ksa6DofGuidance : IDisposable
         //  The loose cold gate exists so a first plan is not refused outright, but handing the warm loop a plan it will reject is worse than not engaging - the whole point of handing over at the warm gate. the recorded run did exactly this three times: cold solve settles at 7.87 m against the 15 m cold gate, reports CONVERGED, and the warm loop then refuses that same plan fifteen times at 7.8 m before cold-restarting to do it again.
         //  The solver's own message says what is wrong - "needs more iterations, or more nodes" - and iterations have already stalled, so it is nodes. The caller can act on that; settling cannot.
         bool stalled = _coldIterations >= ColdStallIterations;
+        int gatesBefore = _gateEvaluations;
         bool ok = Finish(x0, simNow, 0);
+        // The gate this iteration reached, for the caller's judgement of whether it is still falling (ColdGates); one Finish refused before the gate counts as +infinity.
+        _coldGates.Add(_gateEvaluations != gatesBefore ? LastGatedRatio : double.PositiveInfinity);
         // Judged on the SAME quantity the gate uses, or this asks a different question than the one that refused the plan.
         NeedsMoreNodes = !ok && stalled && LastGatedRatio > 1.0;
 
@@ -1289,6 +1296,15 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// Generous, because spread iterations are cheap - the cost is bounded per FRAME, not in total.
     /// </summary>
     public int ColdStallIterations { get; set; } = 12;
+
+    /// <summary>
+    /// The warm gate's ratio after each iteration of the spread cold solve in progress, in order (+infinity for one refused before the gate). What NeedsMoreNodes does not
+    /// ask, whether the gate is still falling, the caller can (a catch's standby: CatchApproachRules.ColdGateStillFalling). Read it only while the worker is idle.
+    /// </summary>
+    public IReadOnlyList<double> ColdGates => _coldGates;
+
+    private readonly List<double> _coldGates = new();
+    private int _gateEvaluations;
 
     /// <summary>
     /// Sim-time gap between iterations of a spread cold solve, in seconds.
@@ -1956,6 +1972,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         LastGatedRatio = _solver.WeightedDefect(flightState, tol, commit, HorizonFarSlack,
                                                 out int gCh, out int gNode, out double gRaw,
                                                 GateReferenceIntervalS, CommitHorizonS, HorizonFarS);
+        _gateEvaluations++;
         LastGatedDefectChannel = gCh;
         LastGatedDefectNode = gNode;
         LastGatedRaw = gRaw;

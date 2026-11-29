@@ -72,6 +72,76 @@ internal static class CatchApproachRules
     /// <summary>What the margin rule reads off a standby plan's excess (CatchMarginTracker.Note): the geometry alone, never the mass floor's PROPELLANT flag.</summary>
     public static double MarginReading(CatchExcess excess) => excess?.GeometryWorst ?? 0.0;
 
+    // ---------------------------------------------------------------- the standby's cold solve
+
+    /// <summary>The iterations over which a catch standby's cold-solve gate is judged to be falling (ColdGateStillFalling).</summary>
+    public const int ColdGateWindow = 4;
+
+    /// <summary>A cold solve whose latest gate is more than this many times its best in the window has run off, and is not falling (ColdGateStillFalling).</summary>
+    public const double ColdGateRunOffShare = 2.0;
+
+    /// <summary>A stalled iterate seeds the restart only while its own gate is under this many times the tolerances; past it, the formula's seed does.</summary>
+    public const double ColdIterateSeedMaxGate = 5.0;
+
+    /// <summary>
+    /// Whether a cold solve's gate (the warm gate's ratio after each iteration, in order; one not finite counts as +infinity) is still falling fast enough to be worth
+    /// running on: the best within the last <paramref name="window"/> iterations under the best before them, by a ratio that, kept up, brings it through the gate (1.0)
+    /// within <paramref name="iterationsLeft"/> more iterations, its latest iterate not run off from that best (ColdGateRunOffShare). True while there are no more
+    /// iterations than the window.
+    ///  The 2026-11-29 04:08 p2 standby's first cold solve went 2.59, 2.61, 2.36, 2.27, 2.28, 1.59, 1.60, 1.62, 1.25 from its fourth iteration and was restarted at the
+    ///  twelfth as stalled (Ksa6DofGuidance.NeedsMoreNodes asks only that twelve have run); its 50-node restart sat at 1.47-1.44 for five, which at that rate needs some
+    ///  seventy more: a stall. The 04:06 p6 standby's first went 1.55, 1.58, 1.20, 1.19, 1.17, 1.16 to its twelfth: falling, and near.
+    /// </summary>
+    public static bool ColdGateStillFalling(IReadOnlyList<double> gates, int iterationsLeft, int window = ColdGateWindow)
+    {
+        if (gates == null || gates.Count <= window)
+            return true;
+        int n = gates.Count;
+        double before = double.PositiveInfinity, best = double.PositiveInfinity;
+        for (int i = 0; i < n; i++)
+        {
+            double g = double.IsFinite(gates[i]) && gates[i] >= 0.0 ? gates[i] : double.PositiveInfinity;
+            if (i < n - window)
+                before = Math.Min(before, g);
+            best = Math.Min(best, g);
+        }
+        if (!double.IsFinite(best))
+            return false;
+        // Not one whose latest iterate has run off from its best (the 03:58 p6 standby's from 685 m: 10.6 to 50.5 in two).
+        double last = gates[n - 1];
+        if (double.IsFinite(last) && last > ColdGateRunOffShare * best)
+            return false;
+        if (best <= 1.0 || !double.IsFinite(before))
+            return true;
+        if (!(best < before))
+            return false;
+        // Windows still to go at this window's ratio: ln(1 / best) / ln(best / before).
+        double windows = Math.Log(best) / Math.Log(before / best);
+        return windows * window <= Math.Max(iterationsLeft, 0);
+    }
+
+    /// <summary>
+    /// A catch standby's cold solve after an iteration that did not reach the gate: whether to restart it, and from what. <paramref name="needsMoreNodes"/> is the
+    /// guidance's own stall flag (twelve iterations run, the gate not met), which restarts it only once the gate has stopped falling fast enough to get through it
+    /// by the limit (ColdGateStillFalling);
+    /// <paramref name="coldLimit"/> iterations restart it whatever. A restart is seeded with the stalled iterate's burn and coast (<paramref name="iterSigma"/>,
+    /// <paramref name="iterCoast"/>) while its <paramref name="lastGate"/> is under ColdIterateSeedMaxGate, else with the formula's (<paramref name="seedSigma"/>,
+    /// <paramref name="seedCoast"/>).
+    ///  WHY (2026-11-29 04:08 p2). Every restart went back to bellyflop's 15 s seed, and the burn the solve had grown from it, about 1.5 s an iteration toward the 23-29 s
+    ///  its iterates reached, was thrown away each time: eleven restarts from 2 km to 63 m, and no plan.
+    /// </summary>
+    public static (bool Restart, double Sigma, double Coast, bool FromIterate) CatchColdRestart(bool needsMoreNodes, int coldIterations, int coldLimit,
+                                                                                        IReadOnlyList<double> gates, double lastGate, double iterSigma, double iterCoast,
+                                                                                        double seedSigma, double seedCoast)
+    {
+        bool stalled = needsMoreNodes && !ColdGateStillFalling(gates, coldLimit - coldIterations);
+        if (!stalled && coldIterations < coldLimit)
+            return (false, seedSigma, seedCoast, false);
+        bool usable = double.IsFinite(lastGate) && lastGate <= ColdIterateSeedMaxGate && double.IsFinite(iterSigma) && iterSigma > 0.0
+                      && double.IsFinite(iterCoast) && iterCoast >= 0.0;
+        return usable ? (true, iterSigma, iterCoast, true) : (true, seedSigma, seedCoast, false);
+    }
+
     // ---------------------------------------------------------------- the wave-off
 
     /// <summary>A wave-off is LATE, and climbs to a hover first, when touchdown guidance flies the craft with its engine lit or its CoM under <paramref name="lateM"/> above the catch point.</summary>

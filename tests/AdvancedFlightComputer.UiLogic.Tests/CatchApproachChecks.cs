@@ -13,6 +13,7 @@ internal static partial class Program
         CatchCorridorGeometryRules();
         CatchHandoverRules();
         CatchEarlyHandoverRules();
+        CatchStandbyColdRules();
         CatchAimOffsetRules();
         CatchWaveOffRules();
         KsaStarshipCatchFileRules();
@@ -339,6 +340,49 @@ internal static partial class Program
         Check("with no cap (an A/B) the margin hands over at once, as before", r == HandoverReason.CatchMargin && d == 100);
         (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, false, true);
         Check("a landing that is not a catch never hands over on a margin", r == HandoverReason.None && d == 120);
+    }
+
+    // THE STANDBY THAT NEVER PUBLISHED (2026-11-29 04:08 p2): its cold solves restarted at twelve iterations with the gate still falling, each from bellyflop's 15 s
+    // seed. A catch's standby restarts only once the gate stops falling, from its iterate. The gates are the events log's (STANDBY COLD n ... gate g).
+    private static void CatchStandbyColdRules()
+    {
+        // 20261129-041241: 25 nodes from 2027 m.
+        double[] first = [5.59, 14.9, 5.36, 2.59, 2.61, 2.36, 2.27, 2.28, 1.59, 1.60, 1.62, 1.25];
+        // 20261129-041243: its 50-node restart from 1814 m.
+        double[] fifty = [8.37, 6.15, 6.79, 5.22, 3.36, 7.08, 4.65, 1.47, 1.46, 1.45, 1.44, 1.44];
+        // 20261129-041247: from 1370 m, diverging (2.46 at its fifth, 75.9 at its twelfth).
+        double[] diverging = [12.5, 10.2, 7.59, 5.66, 2.46, 3.9, 3.01, 4.28, 5.43, 6.69, 12.9, 75.9];
+        // 20261129-040614 (p6): 25 nodes from 2027 m.
+        double[] p6 = [5.37, 15.2, 6.74, 3.02, 2.34, 2.22, 1.55, 1.58, 1.2, 1.19, 1.17, 1.16];
+        Check("the gate falling 2.27 to 1.25 over the last four iterations is still falling", CatchApproachRules.ColdGateStillFalling(first, 28));
+        Check("as is p6's, 1.55 to 1.16", CatchApproachRules.ColdGateStillFalling(p6, 28));
+        Check("1.47 to 1.44 over the last four is not: some seventy more at that rate", !CatchApproachRules.ColdGateStillFalling(fifty, 28));
+        Check("nor is one climbing away from its best", !CatchApproachRules.ColdGateStillFalling(diverging, 28));
+        // 20261129-040656 (p6): its best 10.6 in the window, then 50.5.
+        Check("nor one whose latest iterate ran off from its best", !CatchApproachRules.ColdGateStillFalling([54.2, 50.3, 40.0, 32.7, 28.1, 23.7, 19.9, 15.4, 12.3, 10.6, 11.5, 50.5], 28));
+        Check("refused iterations (+infinity) count as no fall",
+            !CatchApproachRules.ColdGateStillFalling([3.0, 2.0, 1.9, 1.8, 1.7, double.PositiveInfinity, double.PositiveInfinity, double.NaN, double.PositiveInfinity], 28));
+        Check("no more iterations than the window is too early to call", CatchApproachRules.ColdGateStillFalling([9.0, 9.0, 9.0, 9.0], 28));
+        double[] onePercent = Enumerable.Range(0, 16).Select(i => 1.6 * Math.Pow(0.99, i)).ToArray(), twoPercent = Enumerable.Range(0, 16).Select(i => 1.6 * Math.Pow(0.98, i)).ToArray();
+        Check("a gate falling 2 % an iteration from 1.18 gets through in the 24 left: falling", CatchApproachRules.ColdGateStillFalling(twoPercent, 24));
+        Check("one falling 1 % from 1.38 would need 32: not", !CatchApproachRules.ColdGateStillFalling(onePercent, 24));
+
+        (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, first, 1.25, 23.34, 25.52, 15.0, 29.6);
+        Check("a still-falling gate is not restarted at twelve iterations, though the guidance calls it stalled", !restart, $"{restart}");
+        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, fifty, 1.44, 29.15, 16.14, 14.8, 23.1);
+        Check("a stalled gate restarts, seeded from its iterate (29.15 s burn, 16.14 s coast), not the formula's 14.8 s",
+            restart && fromIterate && sigma == 29.15 && coast == 16.14, $"{restart} {fromIterate} {sigma} {coast}");
+        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, diverging, 75.9, 25.37, 0.79, 14.6, 14.5);
+        Check("an iterate far off the gate seeds nothing: the formula's seed", restart && !fromIterate && sigma == 14.6 && coast == 14.5, $"{restart} {fromIterate} {sigma} {coast}");
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 12, 40, p6, 1.16, 23.0, 26.0, 15.0, 29.0);
+        Check("p6's first cold solve runs on past twelve", !restart);
+        double[] closing = [5.0, 4.0, 3.0, 2.5, 2.2, 2.0, 1.8, 1.6, 1.45, 1.3, 1.2, 1.12, 1.06];
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 13, 40, closing, 1.06, 24.0, 10.0, 15.0, 20.0);
+        Check("a gate closing on 1.0 runs on under the cold limit", !restart);
+        (restart, _, _, fromIterate) = CatchApproachRules.CatchColdRestart(false, 40, 40, closing, 1.06, 24.0, 10.0, 15.0, 20.0);
+        Check("and restarts at the cold limit (SixDofStandbyColdLimit) whatever, from its iterate", restart && fromIterate);
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(false, 5, 40, [9.0, 8.0, 8.0, 8.0, 8.0], 8.0, 24.0, 10.0, 15.0, 20.0);
+        Check("a solve not called stalled, under the limit, runs on", !restart);
     }
 
     private static void CatchAimOffsetRules()
