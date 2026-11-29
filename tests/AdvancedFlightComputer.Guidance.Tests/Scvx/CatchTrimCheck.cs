@@ -23,12 +23,30 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// </summary>
 internal static partial class CatchCorridorCheck
 {
-    private const double TrimDeg = 2.73, TrimBiasMs2 = 0.14, TrimStartAboveM = 80.0, TrimStartSinkMs = 6.0, TrimMassKg = 95_000.0, TrimDryKg = 86_161.0;
+    private const double TrimDeg = 2.73, TrimMassKg = 95_000.0, TrimDryKg = 86_161.0;
     private const double TrimEndSinkMs = 0.3;   // SixDof's SixDofTouchdownSinkMs
     private const double TrimCycleS = 0.2, TrimLateBurnS = 1.0;
     private const int TrimNodes = 25, TrimWarmIterations = 5;
     // KSAStarbase's CatchCore: |Ey| <= 0.8 m along the arms below dz 2, the pin line within 2 deg of level below dz 1, the axis within 5 deg of vertical.
     private const double TowerAlongArmM = 0.8, TowerPinTiltDeg = 2.0, TowerAxisTiltDeg = 5.0;
+
+    /// <summary>
+    /// One flight of the check: the trim (deg, body y), the bias the plans know (toward the tower, m/s^2) and the truth's (NaN: the same), an RCS side force the plans
+    /// do not know (N, toward the tower), the start (height above the end, sink, CoM and velocity along the open side, the hull leaned by this, deg, the way the trim leans it (toward the open
+    /// side), the heading turned half a turn, the RCS pitch-yaw torque (N m), and the catch's axisAimBelowFittingM.
+    /// </summary>
+    private sealed record TrimCase(string Name, double TrimDeg = TrimDeg, double Bias = 0.14, double BiasTruth = double.NaN, double SideN = 0.0,
+                                   double Above = 80.0, double Sink = 6.0, double X0 = 0.0, double V0 = 0.0, double StartLeanDeg = 0.0, bool Flip = false,
+                                   double Rcs = 5.0e5, double AimBelow = 0.0)
+    {
+        public double Truth => double.IsFinite(BiasTruth) ? BiasTruth : Bias;
+    }
+
+    /// <summary>The case from the command line: --trim-deg, --trim-bias, --trim-bias-truth, --trim-side-n, --trim-above, --trim-sink, --trim-x0, --trim-v0, --trim-start-lean, --trim-flip, --trim-rcs, --trim-aim-below.</summary>
+    private static TrimCase TrimCaseFromArgs() => new("command line",
+        Arg("--trim-deg", TrimDeg), Arg("--trim-bias", 0.14), Arg("--trim-bias-truth", double.NaN), Arg("--trim-side-n", 0.0),
+        Arg("--trim-above", 80.0), Arg("--trim-sink", 6.0), Arg("--trim-x0", 0.0), Arg("--trim-v0", 0.0), Arg("--trim-start-lean", 0.0),
+        Environment.GetCommandLineArgs().Contains("--trim-flip"), Arg("--trim-rcs", 5.0e5), Arg("--trim-aim-below", 0.0));
 
     private sealed class TrimRun
     {
@@ -41,24 +59,29 @@ internal static partial class CatchCorridorCheck
         // The pins (the fitting) along the arms (the open side, negative toward the tower) and across them at the end, the CoM's speed along the arms there; the worst |Ey| in the last 2 m.
         public double EndEy, EndEz, EndDriftMs, LowEyWorst, AxisTiltWorst, PinTiltWorst, UprightOverWorst;
         public double EndZ, EndVz;
+        // The hull's axis along the arms where it meets the depth TrimAxisDepthM under the pins (the tower's datum measure), at the end and worst in the last 2 m.
+        public double EndAxisEy, LowAxisEyWorst;
     }
+
+    // The depth under the pins at which the tower reads the hull's axis near the end, m: KSAStarbase's catch point 3 m under them, its datum about 1 m under that.
+    private const double TrimAxisDepthM = 4.0;
 
     internal static int Trim(bool verbose)
     {
         _verbose = verbose;
         double savedRcs = RcsPitchNm;
-        RcsPitchNm = Arg("--trim-rcs", 5.0e5);
+        TrimCase c = TrimCaseFromArgs();
+        RcsPitchNm = c.Rcs;
         try
         {
-            Console.WriteLine("CATCH TRIM: the upright window, the end attitude and the end target on the engines' 2.73 deg trim, a 0.14 m/s^2 bias toward the tower");
-            double trimY = -Math.Tan(TrimDeg * Math.PI / 180.0), trimX = 0.0;
-            // Body +y along the open side: (-sin yaw, cos yaw) = Open.
-            double yaw = Math.Atan2(-Open[0], Open[1]);
-            bool ok = TrimGeometry(trimX, trimY, yaw, out CatchLean lean);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"CATCH TRIM: the upright window, the end attitude and the end target on the engines' {c.TrimDeg:F2} deg trim, a {c.Bias:F2} m/s^2 bias toward the tower ({c.Truth:F2} true, {c.SideN / 1e3:F0} kN unknown), from {c.Above:F0} m sinking {c.Sink:F0} m/s, {c.X0:+0.0;-0.0;0.0} m and {c.V0:+0.00;-0.00;0.00} m/s along the open side, RCS {c.Rcs / 1e3:F0} kN m{(c.Flip ? ", heading flipped" : "")}"));
+            // The geometry on the check's own 2.73 deg trim and heading, whatever the case.
+            bool ok = TrimGeometry(0.0, -Math.Tan(TrimDeg * Math.PI / 180.0), Math.Atan2(-Open[0], Open[1]), out _);
             Console.WriteLine();
-            TrimRun old = TrimFly("OLD: window on vertical, end upright", trimX, trimY, yaw, default);
+            TrimRun old = TrimFly("OLD: window on vertical, end upright", c, leaned: false);
             PrintTrim(old);
-            TrimRun neu = TrimFly("NEW: window on the trim lean, end leaned", trimX, trimY, yaw, lean);
+            TrimRun neu = TrimFly("NEW: window on the trim lean, end leaned", c, leaned: true);
             PrintTrim(neu);
             Console.WriteLine();
             // The old window reproduces the flights' failure: plans that claim phantom velocity toward the open side (a push away from the tower they do not get), and
@@ -69,7 +92,7 @@ internal static partial class CatchCorridorCheck
             bool honest = neu.ColdConverged && neu.MeritOk && neu.PhantomHorizontalWorst < 0.3 && neu.Refused == 0;
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"  {(honest ? "PASS" : "FAIL")} new window's plans honest: summed phantom at most {neu.PhantomHorizontalWorst:F2} m/s horizontal ({neu.PhantomTowardWorst:+0.00;-0.00;0.00} toward the open side), gate worst {neu.GateWorst:F2}x, {neu.Refused} refused, merit {(neu.MeritOk ? "consistent" : neu.MeritNote)}"));
-            bool held = Math.Abs(neu.EndEy) <= TowerAlongArmM && neu.LowEyWorst <= TowerAlongArmM && neu.AxisTiltWorst <= TowerAxisTiltDeg && neu.PinTiltWorst <= TowerPinTiltDeg;
+            bool held = Held(neu);
             Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                 $"  {(held ? "PASS" : "FAIL")} new window holds the catch axis: pins {neu.EndEy:+0.00;-0.00;0.00} m along the arms at the end, at most {neu.LowEyWorst:F2} m in the last 2 m (tower {TowerAlongArmM}), axis tilt at most {neu.AxisTiltWorst:F2} deg (tower {TowerAxisTiltDeg}), pin line at most {neu.PinTiltWorst:F2} deg (tower {TowerPinTiltDeg})"));
             ok &= reproduced && honest && held;
@@ -127,7 +150,37 @@ internal static partial class CatchCorridorCheck
         CatchLean big = CatchCorridorBuilder.LeanWithin(Spec(), CatchLean.FromTrim(0.0, -Math.Tan(4.0 * Math.PI / 180.0)), out double bigRadius);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"     a 4 deg trim: lean cut to {big.Deg:F2} deg, window {bigRadius:F2} deg about it (hull at most {big.Deg + bigRadius:F2} deg)"));
-        bool ok = thrustTiltDeg < 1e-6 && Math.Abs(axisTiltDeg - TrimDeg) < 1e-6 && pinTiltDeg < 1e-6 && Math.Abs(pinAcross - 1.0) < 1e-9
+        // No window: the lean still held within the hull's limit (it came back as given, a 6 deg trim past the tower's 5 deg).
+        CatchLean bare = CatchCorridorBuilder.LeanWithin(Spec() with { UprightTiltDeg = double.NaN }, CatchLean.FromTrim(0.0, -Math.Tan(6.0 * Math.PI / 180.0)), out double bareRadius);
+        // A stated limit under MinLeanWindowDeg cuts the lean to nothing; the next call (Build's, after the guidance's) keeps the radius the first gave.
+        CatchCorridorSpec tight = Spec() with { UprightMaxTiltDeg = 0.8 };
+        CatchLean cut = CatchCorridorBuilder.LeanWithin(tight, raw, out double cutRadius);
+        CatchCorridorBuilder.LeanWithin(tight, cut, out double cutAgain);
+        // The funnel follows the leaned end off the axis: a capped box face keeps that much more (LeanEndOffsetM), and the capture check takes the pins' offset.
+        double endOff = CatchCorridorBuilder.LeanEndOffsetM(Spec(), Hull, lean);
+        double aimOff = CatchCorridorBuilder.LeanEndOffsetM(Spec() with { AxisAimBelowFittingM = 4.0 }, Hull, lean);
+        double pinsOff = CatchCorridorBuilder.LeanPinsOffsetM(Spec() with { AxisAimBelowFittingM = 4.0 }, Hull, lean);
+        // The last seconds' tilt price about the lean: zero at the leaned end at any heading, the hull's own tilt without a lean.
+        Scvx6DofSolver.PhaseRows(new CatchCorridorValues { Lean = lean }, out double[] m1, out double[] m2);
+        double phaseWorst = 0.0;
+        for (double h = 0.0; h < 2.0 * Math.PI; h += 0.7)
+        {
+            (double hw, double hx, double hy, double hz) = lean.After(Math.Cos(0.5 * h), Math.Sin(0.5 * h));
+            phaseWorst = Math.Max(phaseWorst, Math.Abs(m1[0] * hw + m1[1] * hx + m1[2] * hy + m1[3] * hz) + Math.Abs(m2[0] * hw + m2[1] * hx + m2[2] * hy + m2[3] * hz));
+        }
+        Scvx6DofSolver.PhaseRows(null, out double[] i1, out double[] i2);
+        bool phaseIdentity = i1[0] == 0.0 && i1[1] == 1.0 && i1[2] == 0.0 && i1[3] == 0.0 && i2[0] == 0.0 && i2[1] == 0.0 && i2[2] == 1.0 && i2[3] == 0.0;
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     no window, a 6 deg trim: lean {bare.Deg:F2} deg (limit {CatchCorridorBuilder.DefaultUprightMaxTiltDeg}); a 0.8 deg limit: lean {cut.Deg:F2} deg, radius {cutRadius:F2} then {cutAgain:F2} deg"));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     the CoM end off the axis {endOff:F3} m ({aimOff:F3} m with the axis aimed 4 m under the fitting, the pins then {pinsOff:F3} m off with a {CatchCorridorBuilder.CaptureYawAllowanceDeg} deg heading error); last seconds' tilt price at the leaned end, any heading, {phaseWorst:E2}"));
+        bool fixes = Math.Abs(bare.Deg - CatchCorridorBuilder.DefaultUprightMaxTiltDeg) < 1e-6 && double.IsNaN(bareRadius)
+                     && cut.IsIdentity && Math.Abs(cutRadius - 0.8) < 1e-9 && Math.Abs(cutAgain - cutRadius) < 1e-12
+                     && Math.Abs(endOff - FittingAboveCom * Math.Sin(TrimDeg * Math.PI / 180.0)) < 1e-6
+                     && Math.Abs(aimOff - (FittingAboveCom - 4.0) * Math.Sin(TrimDeg * Math.PI / 180.0)) < 1e-6
+                     && phaseWorst < 1e-12 && phaseIdentity;
+        Console.WriteLine($"     {(fixes ? "PASS" : "FAIL")} the lean capped without a window, LeanWithin idempotent, the end's offsets, the tilt price about the lean");
+        bool ok = fixes && thrustTiltDeg < 1e-6 && Math.Abs(axisTiltDeg - TrimDeg) < 1e-6 && pinTiltDeg < 1e-6 && Math.Abs(pinAcross - 1.0) < 1e-9
                   && uprightSide < -0.4 && Math.Sqrt(sx * sx + sy * sy) < 1e-12 && lean.Deg + radiusDeg <= CatchCorridorBuilder.DefaultUprightMaxTiltDeg + 1e-9
                   && Math.Abs(skewPinDeg - CatchLean.LineTiltMaxDeg) < 1e-3 && Math.Abs(big.Deg + bigRadius - CatchCorridorBuilder.DefaultUprightMaxTiltDeg) < 1e-6
                   && Math.Abs(bigRadius - CatchCorridorBuilder.MinLeanWindowDeg) < 1e-6
@@ -139,7 +192,10 @@ internal static partial class CatchCorridorCheck
 
     // ------------------------------------------------------------------- 2 and 3. the closed loop
 
-    private static Dynamics6Dof.Params TrimParams(double trimX, double trimY)
+    // Body +y along the open side: (-sin yaw, cos yaw) = Open; flipped, along the tower.
+    private static double TrimYaw(TrimCase c) => Math.Atan2(-Open[0], Open[1]) + (c.Flip ? Math.PI : 0.0);
+
+    private static Dynamics6Dof.Params TrimParams(double trimX, double trimY, double biasMs2)
     {
         Dynamics6Dof.Params p = Params();
         // Ksa6DofSetup: GimbalTrimX = m_y / L, GimbalTrimY = -m_x / L.
@@ -148,12 +204,12 @@ internal static partial class CatchCorridorCheck
         p.Isp = FlownIsp;
         p.MassFlowOffset = FlownMdot0;
         // The learnt bias toward the tower, folded into gravity (Ksa6DofGuidance.CommitInputs).
-        p.Gx = -TrimBiasMs2 * Open[0];
-        p.Gy = -TrimBiasMs2 * Open[1];
+        p.Gx = -biasMs2 * Open[0];
+        p.Gy = -biasMs2 * Open[1];
         return p;
     }
 
-    private static double[] TrimEnd(double yaw, CatchLean lean)
+    private static double[] TrimEnd(double yaw, CatchLean lean, double aimBelow)
     {
         var xf = new double[NX];
         xf[2] = Zf;
@@ -168,26 +224,44 @@ internal static partial class CatchCorridorCheck
         // GuidanceWindow.LeanCatchEnd.
         (xf[6], xf[7], xf[8], xf[9]) = lean.After(cw, cz);
         (double ax, double ay, _) = CatchLean.Axis(xf[6], xf[7], xf[8], xf[9]);
-        xf[0] = -FittingAboveCom * ax;
-        xf[1] = -FittingAboveCom * ay;
+        xf[0] = -(FittingAboveCom - aimBelow) * ax;
+        xf[1] = -(FittingAboveCom - aimBelow) * ay;
         return xf;
     }
 
-    private static TrimRun TrimFly(string label, double trimX, double trimY, double yaw, CatchLean lean)
+    private static TrimRun TrimFly(string label, TrimCase c, bool leaned, bool quiet = false)
     {
         const int n = TrimNodes;
         var r = new TrimRun { Label = label };
-        Dynamics6Dof.Params dyn = TrimParams(trimX, trimY);
+        double trimX = 0.0, trimY = -Math.Tan(c.TrimDeg * Math.PI / 180.0), yaw = TrimYaw(c);
+        CatchCorridorSpec spec = Spec() with { AxisAimBelowFittingM = c.AimBelow };
+        // The lean as the guidance makes it (GuidanceWindow.CatchLeanFor): the trim's, within the catch's tilt; the pins along body x.
+        CatchLean lean = leaned ? CatchCorridorBuilder.LeanWithin(spec, CatchLean.FromTrim(trimX, trimY, 1.0, 0.0), out _) : default;
+        Dynamics6Dof.Params dyn = TrimParams(trimX, trimY, c.Bias);
+        // The truth: the bias it really has, and an RCS side force the plans do not know (toward the tower).
+        Dynamics6Dof.Params truth = TrimParams(trimX, trimY, c.Truth + c.SideN / TrimMassKg);
         var x0 = new double[NX];
-        x0[2] = Zf + TrimStartAboveM;
-        x0[5] = -TrimStartSinkMs;
+        x0[0] = c.X0 * Open[0];
+        x0[1] = c.X0 * Open[1];
+        x0[2] = Zf + c.Above;
+        x0[3] = c.V0 * Open[0];
+        x0[4] = c.V0 * Open[1];
+        x0[5] = -c.Sink;
         x0[6] = Math.Cos(0.5 * yaw);
         x0[9] = Math.Sin(0.5 * yaw);
+        if (c.StartLeanDeg != 0.0)
+        {
+            // The hull leaned by StartLeanDeg the way the trim leans it (toward the open side at the catch heading, as the flown hulls were; toward the tower flipped).
+            CatchLean st = CatchLean.FromTrim(trimX, trimY, 1.0, 0.0).WithDeg(c.StartLeanDeg);
+            (x0[6], x0[7], x0[8], x0[9]) = st.After(Math.Cos(0.5 * yaw), Math.Sin(0.5 * yaw));
+        }
         x0[13] = TrimMassKg;
-        double[] xf = TrimEnd(yaw, lean);
+        double[] xf = TrimEnd(yaw, lean, c.AimBelow);
         double massFloor = TrimDryKg + 0.01 * (TrimMassKg - TrimDryKg);
         var notes = new List<string>();
-        CatchCorridorValues values = Families(CatchCorridorBuilder.Build(Spec(), Hull, Zf, 120.0, 0.0, massFloor, notes, uprightAtIntervalLow: true, lean: lean));
+        CatchCorridorValues values = Families(CatchCorridorBuilder.Build(spec, Hull, Zf, 120.0, 0.0, massFloor, notes, uprightAtIntervalLow: true, lean: lean));
+        if (quiet)
+            notes.Clear();
         foreach (string note in notes)
             Console.WriteLine($"    NOTE {note}");
         double burn = 15.0;
@@ -249,7 +323,7 @@ internal static partial class CatchCorridorCheck
             double left = flying.Sigma - elapsed;
             bool last = left - TrimCycleS < TrimLateBurnS || now > 40.0 || state[2] - Zf < 0.5;
             double span = last ? Math.Max(left, 0.0) : TrimCycleS;
-            FlyPlan(flying, elapsed, span, dyn, state, traj);
+            FlyPlan(flying, elapsed, span, truth, state, traj);
             now += span;
             if (last)
                 break;
@@ -281,6 +355,7 @@ internal static partial class CatchCorridorCheck
         r.PhantomTowardMean = sumToward / Math.Max(r.Plans, 1);
         double[] end = traj[^1];
         r.EndEy = PinsAlong(end);
+        r.EndAxisEy = AxisAlongAt(end, TrimAxisDepthM);
         r.EndEz = PinsAcross(end);
         r.EndDriftMs = end[3] * Open[0] + end[4] * Open[1];
         r.EndZ = end[2] - Zf;
@@ -293,6 +368,7 @@ internal static partial class CatchCorridorCheck
             if (x[2] - Zf <= 2.0)
             {
                 r.LowEyWorst = Math.Max(r.LowEyWorst, Math.Abs(PinsAlong(x)));
+                r.LowAxisEyWorst = Math.Max(r.LowAxisEyWorst, Math.Abs(AxisAlongAt(x, TrimAxisDepthM)));
                 (_, _, double pz) = CatchLean.Rotate(x[6], x[7], x[8], x[9], 1.0, 0.0, 0.0);
                 r.PinTiltWorst = Math.Max(r.PinTiltWorst, Math.Asin(Math.Clamp(Math.Abs(pz), 0.0, 1.0)) * 180.0 / Math.PI);
             }
@@ -312,6 +388,17 @@ internal static partial class CatchCorridorCheck
         (double ax, double ay, _) = CatchLean.Axis(x[6], x[7], x[8], x[9]);
         return (x[0] + FittingAboveCom * ax) * Open[0] + (x[1] + FittingAboveCom * ay) * Open[1];
     }
+
+    /// <summary>The hull's axis along the arms <paramref name="depth"/> m under the pins, m: where the tower reads the axis near the end.</summary>
+    private static double AxisAlongAt(double[] x, double depth)
+    {
+        (double ax, double ay, _) = CatchLean.Axis(x[6], x[7], x[8], x[9]);
+        return (x[0] + (FittingAboveCom - depth) * ax) * Open[0] + (x[1] + (FittingAboveCom - depth) * ay) * Open[1];
+    }
+
+    /// <summary>The tower's limits held: the pins within 0.8 m along the arms at the end and over the last 2 m, the axis within 5 deg, the pin line within 2 deg, the end reached (not climbed away).</summary>
+    private static bool Held(TrimRun r)
+        => Math.Abs(r.EndEy) <= TowerAlongArmM && r.LowEyWorst <= TowerAlongArmM && r.AxisTiltWorst <= TowerAxisTiltDeg && r.PinTiltWorst <= TowerPinTiltDeg && Math.Abs(r.EndZ) < 1.0;
 
     private static double PinsAcross(double[] x)
     {
@@ -379,5 +466,74 @@ internal static partial class CatchCorridorCheck
     private static void PrintTrim(TrimRun r)
         => Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"  {r.Label}: cold {(r.ColdConverged ? "converged" : "NOT CONVERGED")}, {r.Plans} plans ({r.Refused} over the gate, worst {r.GateWorst:F2}x); phantom along the open side per plan mean {r.PhantomTowardMean:+0.00;-0.00;0.00}, worst {r.PhantomTowardWorst:+0.00;-0.00;0.00} m/s, horizontal up to {r.PhantomHorizontalWorst:F2} m/s; window excess up to {r.UprightOverWorst:F2} deg\n" +
-            $"     end {r.EndZ:F2} m above the plan's end at {r.EndVz:F2} m/s: pins {r.EndEy:+0.00;-0.00;0.00} m along the arms (toward the open side), {r.EndEz:+0.00;-0.00;0.00} m across, CoM drifting {r.EndDriftMs:+0.00;-0.00;0.00} m/s along them; last 2 m: |Ey| up to {r.LowEyWorst:F2} m, pin line up to {r.PinTiltWorst:F2} deg; last 10 m axis tilt up to {r.AxisTiltWorst:F2} deg"));
+            $"     end {r.EndZ:F2} m above the plan's end at {r.EndVz:F2} m/s: pins {r.EndEy:+0.00;-0.00;0.00} m along the arms (toward the open side), {r.EndEz:+0.00;-0.00;0.00} m across, CoM drifting {r.EndDriftMs:+0.00;-0.00;0.00} m/s along them; last 2 m: |Ey| up to {r.LowEyWorst:F2} m, pin line up to {r.PinTiltWorst:F2} deg; last 10 m axis tilt up to {r.AxisTiltWorst:F2} deg; the axis {TrimAxisDepthM:F0} m under the pins {r.EndAxisEy:+0.00;-0.00;0.00} m along the arms at the end, up to {r.LowAxisEyWorst:F2} m in the last 2 m"));
+
+    // ------------------------------------------------------------------- the set
+
+    /// <summary>
+    /// --catch-trim-set: the leaned window (NEW) and the window on vertical (OLD) flown on flight-like cases (the 2026-11-29 physics review's), the RCS at what the
+    /// flights' thrusters delivered (185 kN m a pitch axis) unless a case says, the hull starting at the trim lean toward the open side as the flown hulls were (4-5 deg
+    /// at 60 m), and a table of which hold the tower's limits. NEW must hold every case but the REPORTED ones: an upright start with that RCS (this loop runs away
+    /// on the plans' last-interval sink defect, which the gate's far slack lets through, OLD as well), an unknown 18 kN side force, and the flight's state at 38 m
+    /// (1.1 m/s toward the tower with 3 s to go), both past the craft's authority at the lean.
+    /// </summary>
+    internal static int TrimSet(bool verbose)
+    {
+        _verbose = verbose;
+        double savedRcs = RcsPitchNm;
+        const double delivered = 1.85e5;
+        TrimCase[] cases =
+        [
+            new("80 m at 6 m/s", StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("80 m, bias 0.20", Bias: 0.20, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("80 m, RCS 50 kN m", StartLeanDeg: TrimDeg, Rcs: 5.0e4),
+            new("80 m, bias 0.20, RCS 50 kN m", Bias: 0.20, StartLeanDeg: TrimDeg, Rcs: 5.0e4),
+            new("80 m, trim 2.5", TrimDeg: 2.5, StartLeanDeg: 2.5, Rcs: delivered),
+            new("80 m, trim 3.0, bias 0.20", TrimDeg: 3.0, Bias: 0.20, StartLeanDeg: 3.0, Rcs: delivered),
+            new("80 m, heading flipped", Flip: true, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("80 m, heading flipped, bias 0.20", Bias: 0.20, Flip: true, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("60 m at 15 m/s", Above: 60.0, Sink: 15.0, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("60 m at 15 m/s, 2 m out", Above: 60.0, Sink: 15.0, X0: 2.0, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("60 m, 2 m out, bias 0.20", Above: 60.0, Sink: 15.0, X0: 2.0, StartLeanDeg: TrimDeg, Bias: 0.20, Rcs: delivered),
+            new("80 m, true bias 0.18, plans' 0.14", BiasTruth: 0.18, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("80 m, axis aimed 4 m under the fitting", AimBelow: 4.0, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("REPORTED: 80 m, upright start", Rcs: delivered),
+            new("REPORTED: 80 m, upright start, RCS 500 kN m", Rcs: 5.0e5),
+            new("REPORTED: unknown 18 kN side force", SideN: 1.8e4, StartLeanDeg: TrimDeg, Rcs: delivered),
+            new("REPORTED: the flight's 38 m state", Above: 38.0, Sink: 13.0, X0: 0.9, V0: -1.08, StartLeanDeg: TrimDeg, Rcs: delivered),
+        ];
+        try
+        {
+            Console.WriteLine("CATCH TRIM SET: the window on the trim lean (NEW) and on vertical (OLD) on flight-like cases (pins, and the axis 4 m under them, along the arms in m, toward the open side positive)");
+            Console.WriteLine();
+            int held = 0, oldHeld = 0, mustHold = 0, failed = 0;
+            foreach (TrimCase c in cases)
+            {
+                RcsPitchNm = c.Rcs;
+                bool reported = c.Name.StartsWith("REPORTED", StringComparison.Ordinal);
+                foreach (bool leaned in new[] { false, true })
+                {
+                    TrimRun r = TrimFly(c.Name, c, leaned, quiet: true);
+                    bool ok = Held(r) && r.ColdConverged;
+                    if (leaned)
+                    {
+                        if (ok) held++;
+                        if (!reported) { mustHold++; if (!ok) failed++; }
+                    }
+                    else if (ok)
+                        oldHeld++;
+                    Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                        $"  {(leaned ? "NEW" : "OLD")} {(ok ? "HOLD" : "MISS")} {c.Name,-44} plans {r.Plans,3} refused {r.Refused,2} phantom mean {r.PhantomTowardMean,6:+0.00;-0.00;0.00} worst {r.PhantomHorizontalWorst,5:F2} m/s | end z {r.EndZ,7:F2} pins {r.EndEy,6:+0.00;-0.00;0.00} (2 m: {r.LowEyWorst,5:F2}) axis {r.EndAxisEy,6:+0.00;-0.00;0.00} (2 m: {r.LowAxisEyWorst,5:F2}) tilt {r.AxisTiltWorst,4:F2} deg"));
+                }
+            }
+            Console.WriteLine();
+            bool pass = failed == 0;
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{(pass ? "PASS" : "FAIL")} - NEW held {held} of {cases.Length} ({mustHold - failed} of the {mustHold} that must), OLD {oldHeld}"));
+            return pass ? 0 : 1;
+        }
+        finally
+        {
+            RcsPitchNm = savedRcs;
+        }
+    }
 }

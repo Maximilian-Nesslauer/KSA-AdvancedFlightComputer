@@ -800,7 +800,7 @@ public sealed class Scvx6DofSolver : IDisposable
     /// catch whose corridor is leaned by the engines' trim (CatchCorridorValues.Lean), so the last seconds hold the attitude whose thrust is vertical at any heading
     /// rather than pull the hull upright into the trim's side force; (qx, qy), the hull's own tilt, otherwise, exactly as before.
     /// </summary>
-    internal static void PhaseRows(CatchCorridorValues? active, out double[] m1, out double[] m2)
+    public static void PhaseRows(CatchCorridorValues? active, out double[] m1, out double[] m2)
     {
         CatchLean lean = active?.Lean ?? default;
         double w = lean.W;
