@@ -345,6 +345,15 @@ internal static partial class Program
         Check("with no cap (an A/B) the margin hands over at once, as before", r == HandoverReason.CatchMargin && d == 100);
         (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, false, true);
         Check("a landing that is not a catch never hands over on a margin", r == HandoverReason.None && d == 120);
+
+        // The NOT MET note (NoteCatchMargin) reads the whole excess on the first plan: a tracker is Fresh until its first Note, and again after a Reset.
+        var t = new CatchMarginTracker();
+        bool fresh0 = t.Fresh;
+        bool said = t.Note(CatchApproachRules.MarginReading(plans[1]));
+        bool fresh1 = t.Fresh;
+        t.Reset();
+        Check("a first plan short of propellant only is not geometry's NOT MET, but the tracker says it was the first (the note reads its whole excess, 1.00 PROPELLANT)",
+            fresh0 && !said && !fresh1 && t.Fresh && plans[1].Worst >= CatchMarginTracker.NotMetAt && plans[1].GeometryNode == -1);
     }
 
     // THE STANDBY THAT NEVER PUBLISHED (2026-11-29 04:08 p2): its cold solves restarted at twelve iterations with the gate still falling, each from bellyflop's 15 s

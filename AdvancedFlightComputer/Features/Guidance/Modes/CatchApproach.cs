@@ -247,12 +247,13 @@ public static partial class GuidanceWindow
         if (!ReferenceEquals(plan, aim.MarginPlan))
         {
             aim.MarginPlan = plan;
-            if (aim.Margin.Note(CatchApproachRules.MarginReading(plan.CatchExcess)))
-            {
-                CatchExcess e = plan.CatchExcess;
+            CatchExcess e = plan.CatchExcess ?? CatchExcess.None;
+            // The note reads the whole excess, the mass floor's flag with it, as it did before the margin read the geometry alone: a first plan short of propellant
+            // only is still said (the 2026-11-29 04:24 flights', 403-1277 kg short).
+            bool firstPlan = aim.Margin.Fresh;
+            if (aim.Margin.Note(CatchApproachRules.MarginReading(e)) || (firstPlan && e.Worst >= CatchMarginTracker.NotMetAt))
                 CatchNoteOnce(vehicle, aim.NotesSaid, FormattableString.Invariant(
-                    $"THE CATCH CORRIDOR IS NOT MET FROM HERE ({heightM:F0} m): {e.GeometryFamily} AT NODE {e.Node}, FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT"));
-            }
+                    $"THE CATCH CORRIDOR IS NOT MET FROM HERE ({heightM:F0} m): {e.Family} AT NODE {e.Node}, FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT"));
         }
         return aim.Margin.Low;
     }
@@ -261,7 +262,7 @@ public static partial class GuidanceWindow
     private static string CatchMarginText(Ksa6DofPlan plan)
     {
         CatchExcess e = plan?.CatchExcess ?? CatchExcess.None;
-        return FormattableString.Invariant($"ITS CATCH MARGIN LOW ({e.GeometryWorst:F2} OF IT USED, {e.GeometryFamily}: FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT).");
+        return FormattableString.Invariant($"ITS CATCH MARGIN LOW ({e.GeometryWorst:F2} OF IT USED, {e.GeometryFamily} AT NODE {e.GeometryNode}: FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT).");
     }
 
     /// <summary>The corridor's pattern for a solver build (Ksa6DofSetup.TryBuild): null for none, which builds exactly a landing's problem.</summary>

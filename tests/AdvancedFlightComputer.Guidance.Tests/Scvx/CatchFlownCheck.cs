@@ -502,7 +502,7 @@ internal static partial class CatchCorridorCheck
             {
                 r.DueZ = x0[2];
                 r.DueReason = why == HandoverReason.CatchMargin
-                    ? string.Create(CultureInfo.InvariantCulture, $"{why}: {published.Excess.GeometryFamily} {published.Excess.GeometryWorst:F2} at node {published.Excess.Node}")
+                    ? string.Create(CultureInfo.InvariantCulture, $"{why}: {published.Excess.GeometryFamily} {published.Excess.GeometryWorst:F2} at node {published.Excess.GeometryNode}")
                     : why.ToString();
                 if (o.ByRule)
                 {

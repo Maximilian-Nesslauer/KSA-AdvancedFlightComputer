@@ -571,4 +571,7 @@ public sealed record CatchExcess(double Worst, string Family, int Node, double F
 
     /// <summary>The family of <see cref="GeometryWorst"/>; empty when the geometry is within its floors.</summary>
     public string GeometryFamily { get; init; } = "";
+
+    /// <summary>The node of <see cref="GeometryWorst"/>, -1 for none: <see cref="Node"/> is the last node's when PROPELLANT is the worst.</summary>
+    public int GeometryNode { get; init; } = -1;
 }

@@ -314,6 +314,9 @@ internal sealed class CatchMarginTracker
     /// <summary>Whether the margin is low now.</summary>
     public bool Low { get; private set; }
 
+    /// <summary>No plan noted since the last Reset: the next Note is the first.</summary>
+    public bool Fresh => double.IsPositiveInfinity(_least);
+
     /// <summary>The last plan's worst normalised excess.</summary>
     public double Last { get; private set; }
 

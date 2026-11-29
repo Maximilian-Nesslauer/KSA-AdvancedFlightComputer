@@ -893,6 +893,7 @@ public sealed class Scvx6DofSolver : IDisposable
         // The geometry's own worst, before the mass floor's flag: what the hand-over's margin rule reads (CatchExcess.GeometryWorst).
         double geometryWorst = worst;
         string geometryFamily = family;
+        int geometryNode = worstNode;
         if (v.MassFloorKg > 0.0)
         {
             massKg = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
@@ -903,6 +904,7 @@ public sealed class Scvx6DofSolver : IDisposable
         {
             GeometryWorst = geometryWorst,
             GeometryFamily = geometryFamily,
+            GeometryNode = geometryNode,
         };
     }
 
