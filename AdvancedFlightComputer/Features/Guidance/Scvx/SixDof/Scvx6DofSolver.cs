@@ -801,6 +801,39 @@ public sealed class Scvx6DofSolver : IDisposable
     internal static (double X, double Y) PhaseCentre(CatchCorridorValues? active, ReadOnlySpan<double> xf)
         => active != null && !active.Lean.IsIdentity && xf.Length > Dynamics6Dof.IQ + 2 ? (xf[Dynamics6Dof.IQ + 1], xf[Dynamics6Dof.IQ + 2]) : (0.0, 0.0);
 
+    /// <summary>
+    /// THE PLAN'S PHANTOM VELOCITY on <paramref name="state"/> (N * NX, SI) with the reference controls and burn: each interval's trapezoid velocity defect (what the
+    /// plan's own dynamics do not give it), summed over the plan, signed per site axis, and the sum of its horizontal magnitudes, m/s. A plan the craft can fly sums
+    /// near zero; one that makes up a side force it cannot stand against with phantom velocity sums to the drift the craft will have (the 2026-11-29 catches: 1-2 m/s
+    /// toward the tower a plan, each plan under the 0.5 m/s gate on every interval). Zeros before the first solve.
+    /// </summary>
+    public (double X, double Y, double Z, double Horizontal) PhantomVelocity(ReadOnlySpan<double> state)
+    {
+        if (!_initialised || state.Length < _n * NX || _ubar.Length < _n * NU)
+            return (0.0, 0.0, 0.0, 0.0);
+        Span<double> fk = stackalloc double[NX];
+        Span<double> fk1 = stackalloc double[NX];
+        double sx = 0.0, sy = 0.0, sz = 0.0, sh = 0.0;
+        for (int k = 0; k < _n - 1; k++)
+        {
+            Dynamics6Dof.Params pk = ParamsOf(k);
+            if (k == 0 || k == _nCoast)
+                Dynamics6Dof.Eval(state.Slice(k * NX, NX), _ubar.AsSpan(k * NU, NU), pk, fk);
+            Dynamics6Dof.Eval(state.Slice((k + 1) * NX, NX), _ubar.AsSpan((k + 1) * NU, NU), pk, fk1);
+            double half = 0.5 * IntervalDt(k, _sigBar, _sigCBar);
+            int v = Dynamics6Dof.IV;
+            double dx = state[(k + 1) * NX + v] - state[k * NX + v] - half * (fk[v] + fk1[v]);
+            double dy = state[(k + 1) * NX + v + 1] - state[k * NX + v + 1] - half * (fk[v + 1] + fk1[v + 1]);
+            double dz = state[(k + 1) * NX + v + 2] - state[k * NX + v + 2] - half * (fk[v + 2] + fk1[v + 2]);
+            sx += dx;
+            sy += dy;
+            sz += dz;
+            sh += Math.Sqrt(dx * dx + dy * dy);
+            fk1.CopyTo(fk);
+        }
+        return (sx, sy, sz, sh);
+    }
+
     /// <summary>The catch slacks' least cost at <paramref name="x"/> under the subproblem as last assembled (Scvx6DofSubproblemScs.CatchZeroStepCost). For the checks.</summary>
     public double CatchZeroStepCost(double[] x) => _sub.CatchZeroStepCost(x);
 

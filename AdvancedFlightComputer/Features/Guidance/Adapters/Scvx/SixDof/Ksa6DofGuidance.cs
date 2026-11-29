@@ -2000,6 +2000,7 @@ public sealed class Ksa6DofGuidance : IDisposable
             CatchExcess = _solver.CatchExcessOf(_planX),
             // A catch's: whether the plan is physical over all of it, for the catch probe (GuidanceWindow.TryDispatchCatchProbe). NaN otherwise.
             WholeDefect = _cfg.HasCatch ? WholePlanDefect() : double.NaN,
+            PhantomMs = _cfg.HasCatch ? _solver.PhantomVelocity(_planX) : (double.NaN, double.NaN, double.NaN, double.NaN),
         };
         Error = "";
         return true;

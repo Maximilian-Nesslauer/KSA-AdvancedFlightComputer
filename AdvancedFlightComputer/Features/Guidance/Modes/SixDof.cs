@@ -1230,8 +1230,32 @@ public static partial class GuidanceWindow
     private static void NotePublishedPlan(Ksa6DofPlan plan, double now)
     {
         _s.SixDofLastPublishedPlan = plan;
+        NoteCatchPhantom(plan, now);
     }
 
+    // A catch plan's phantom velocity is said at most this often, s, and whenever its horizontal sum is over the second figure, m/s (the warm gate's 0.5 m/s on one interval).
+    private const double CatchPhantomEveryS = 1.0;
+    private const double CatchPhantomLoudMs = 0.5;
+
+    /// <summary>
+    /// THE CATCH PLANS' PHANTOM VELOCITY (Ksa6DofPlan.PhantomMs) in the 6-DOF events, at most once a second (the worst since the last line with it), and every plan whose
+    /// horizontal sum is past CatchPhantomLoudMs: "CATCH PLAN PHANTOM at h m: ...". A plan that cannot stand against a side force (the 2026-11-29 trim) makes it up with
+    /// velocity it does not have, every interval under the gate, 1-2 m/s summed a plan, and the craft drifts by that much; this is where that shows before the tower.
+    /// </summary>
+    private static void NoteCatchPhantom(Ksa6DofPlan plan, double now)
+    {
+        if (_s.Catch is not { } aim || plan == null || !double.IsFinite(plan.PhantomMs.Horizontal) || !_s.SixDofLogging)
+            return;
+        (double px, double py, double pz, double ph) = plan.PhantomMs;
+        aim.PhantomPeakMs = Math.Max(aim.PhantomPeakMs, ph);
+        if (now - aim.PhantomSaidAt < CatchPhantomEveryS && ph <= CatchPhantomLoudMs)
+            return;
+        double height = plan.X.Length > 2 ? plan.X[2] - _s.SixDofTargetComAltM : double.NaN;
+        SixDofLog.Event(_s, now, FormattableString.Invariant(
+            $"CATCH PLAN PHANTOM at {height:F0} m: velocity defects summed {px:+0.00;-0.00} {py:+0.00;-0.00} {pz:+0.00;-0.00} m/s (site x y z), {ph:F2} m/s horizontal over {plan.Nodes - 1} intervals; worst since the last line {aim.PhantomPeakMs:F2} m/s; trim lean {aim.Lean.Deg:F2} deg"));
+        aim.PhantomSaidAt = now;
+        aim.PhantomPeakMs = 0.0;
+    }
 
     /// <summary>
     /// Keeps the actuators on the last published plan while a restart converges.

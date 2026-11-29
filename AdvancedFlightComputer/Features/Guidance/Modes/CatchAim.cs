@@ -45,6 +45,9 @@ internal sealed class CatchAim
     public double TrimX, TrimY, LineX = double.NaN, LineY = double.NaN;
     public long LeanNextMs;
 
+    /// <summary>The catch plans' phantom velocity line (GuidanceWindow.NoteCatchPhantom): when it was last said, and the worst horizontal sum since.</summary>
+    public double PhantomSaidAt = double.NegativeInfinity, PhantomPeakMs;
+
     /// <summary>The craft's own height settings from before the catch, given back when it ends.</summary>
     public double KeptVehicleHeightM, KeptEarlyContactM;
 
