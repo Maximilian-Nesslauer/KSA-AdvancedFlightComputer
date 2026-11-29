@@ -313,7 +313,10 @@ internal static partial class CatchCorridorCheck
         return xf;
     }
 
-    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN)
+    /// <param name="xScale">The state scales (Scvx6DofConfig.XScale) to build with in place of x0's: a problem sized like another (a catch probe's, on the guidance it may replace).</param>
+    /// <param name="windowBurn">The burn the final braking window is sized on, s, in place of <paramref name="burn"/> (GuidanceWindow.CatchFinalBraking on the plan in hand).</param>
+    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN,
+                                         double[]? xScale = null, double windowBurn = double.NaN)
     {
         double throttleFloor = double.IsFinite(floor) ? floor : Floor;
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
@@ -321,7 +324,8 @@ internal static partial class CatchCorridorCheck
         double velocity = Math.Max(Math.Max(speed, Math.Sqrt(length * G)), 1.0);
         double omega = Math.Max(120.0 * Math.PI / 180.0 / Math.Max(burn * 0.5, 1.0), 1e-3);
         int burnIntervals = n - 1 - c;
-        int window = Math.Clamp((int)Math.Ceiling(4.0 / (burn / burnIntervals) - 1e-9) + 1, 2, burnIntervals + 1);
+        double sizedWindow = double.IsFinite(windowBurn) && windowBurn > 0.0 ? windowBurn : burn;
+        int window = Math.Clamp((int)Math.Ceiling(4.0 / (sizedWindow / burnIntervals) - 1e-9) + 1, 2, burnIntervals + 1);
         double tilt = 2.0 * Math.Acos(Math.Clamp(Math.Sqrt(x0[6] * x0[6] + x0[9] * x0[9]), 0, 1)) * 180 / Math.PI;
         return new Scvx6DofConfig
         {
@@ -352,7 +356,7 @@ internal static partial class CatchCorridorCheck
             SigmaMin = burn * 0.15,
             SigmaMax = burn * 4.0,
             SigmaScale = burn,
-            XScale = [length, length, length, velocity, velocity, velocity, 1, 1, 1, 1, 1, 1, 1, x0[13]],
+            XScale = xScale != null ? (double[])xScale.Clone() : [length, length, length, velocity, velocity, velocity, 1, 1, 1, 1, 1, 1, 1, x0[13]],
             CatchLayout = layout,
         };
     }
@@ -369,6 +373,8 @@ internal static partial class CatchCorridorCheck
         public string MeritNote = "";
         public double FunnelOverM = double.NegativeInfinity, CaptureOverM = double.NegativeInfinity, HullPenetrationM = double.NegativeInfinity, UprightOverDeg = double.NegativeInfinity, EnvelopeOverMs = double.NegativeInfinity;
         public string HullBox = "";
+        // Where the upright window's sampled excess is worst: the height over the catch point, the tilt there and the window's.
+        public double UprightOverAtM = double.NaN, UprightOverTiltDeg = double.NaN, UprightOverWindowDeg = double.NaN;
         public CatchExcess Excess = CatchExcess.None;
         public double[] X = [];
         public Scvx6DofSolver? Solver;
@@ -503,7 +509,14 @@ internal static partial class CatchCorridorCheck
             if (loose.Upright != null)
             {
                 double tilt = 2.0 * Math.Asin(Math.Clamp(Math.Sqrt(qx * qx + qy * qy), 0, 1)) * 180 / Math.PI;
-                r.UprightOverDeg = Math.Max(r.UprightOverDeg, tilt - loose.Upright.TiltDeg(p[2] - Zf));
+                double window = loose.Upright.TiltDeg(p[2] - Zf);
+                if (tilt - window > r.UprightOverDeg)
+                {
+                    r.UprightOverAtM = p[2] - Zf;
+                    r.UprightOverTiltDeg = tilt;
+                    r.UprightOverWindowDeg = window;
+                }
+                r.UprightOverDeg = Math.Max(r.UprightOverDeg, tilt - window);
             }
             if (loose.Envelope != null)
                 r.EnvelopeOverMs = Math.Max(r.EnvelopeOverMs, -v[2] - loose.Envelope.SinkLimit(p[2] - Scvx6DofConfig.GroundFloorFor(Zf)) - 0.0);
