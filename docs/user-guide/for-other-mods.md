@@ -94,6 +94,8 @@ public static class ExternalContact
     public const int SchemaVersion = 1;
     public const int Held = 1;      // the craft is held by something else
     public const int WaveOff = 2;   // the capture was abandoned
+    public const int Cradled = 3;   // a pad bears on the craft and the catcher has re-centred on it
+    public const int KindsKnown = 3; // the highest kind this AFC takes
     public const double MaxValidForS = 5.0;
     public static void Report(Vehicle vehicle, int kind, double validForS);
 }
@@ -103,6 +105,7 @@ Report on every frame it is true, with a validity of a few frames (for example 0
 
 - **Held**: AFC treats it as a touchdown. It cuts the engines on the same step, lets go of the gimbals, RCS and its attitude hold, and ends the landing, as it does on ground contact. KSA raises no contact flag for a craft resting on another vehicle, which is what this report stands in for.
 - **WaveOff**: while the craft's landing is aimed at a catch point (below), AFC gives the catch up and diverts: to the catch's `divertSite` if the body has that site, else to the nearest pad within 3 km, else to the ground under the catch point. A craft already past its plan's end, sinking the last of the way to contact, leaves the sink and solves again for the new site. Without a catch aim it changes nothing.
+- **Cradled**: while the craft's landing is aimed at a catch point, a pad of the catcher bears on the craft and the catcher has taken the craft's place as its new centre (it closes the other arm onto the craft where it is). From the first report AFC's plan ends upright under where the craft's catch fitting (its pins, where your pads meet the hull) was then, so it stops steering back to the catch's axis and stands the hull up where the pad touched it; it keeps its heading and its touchdown sink and cuts nothing. **Held** still ends the landing. Report it on every frame it holds, as Held. `KindsKnown` is new with this kind: read it by reflection and send Cradled only when it is 3 or more (an AFC without the field knows kinds 1 and 2 and refuses 3). `SchemaVersion` stays 1.
 - When **Held** ends a landing, the catch aim ends with it: the craft's own heights and legs come back for its next flight, and LAND AT stays on the catch point.
 
 Bind it the same way, as an `Action<Vehicle, int, double>`.
@@ -113,7 +116,8 @@ A catch is declared in `AfcCatchPoints.toml` (see [Landing sites for mod authors
 
 - ends with the craft's fitting 0.3 m above the catch point, sinking at the touchdown rate, the centre of mass placed from the fitting's height above it along the thrust axis;
 - ends upright with the fitting's line along the catch's line, the nearer of the two headings;
-- limits its thrust acceleration to gravity plus 5 m/s² over the last 4 s of the burn, so the final braking is near hover and whatever catches has time to close;
+- has no braking limit of its own: it comes in as a landing on the ground would, at the catch point's height;
+- pays for leaning more than 1° in its last 30 m above its end (opening over the 20 m above that), unless the catch declares an upright window of its own, so it sorts its sideways motion out higher and flips earlier;
 - follows the catch point as it moves, such as on a carriage subpart.
 
 The published plan's origin is the catch point, so its samples read directly as heights above the catch.
@@ -122,7 +126,7 @@ The published plan's origin is the catch point, so its samples read directly as 
 
 A catch may also declare how a craft comes in, in the same `[[catch]]` table, and the structure it must keep clear of, in `[[keepOut]]` tables (keys: [Landing sites for mod authors](landing-sites.md)). With them the touchdown plan keeps to a **corridor** as well:
 
-- a **funnel** about the catch's vertical, narrow where the hull meets the structure and flaring above it (`funnel*`), narrowed if need be so the catch point stays inside the catcher's **capture box** (`capture*`) while the hull is beside it;
+- a **funnel** about the catch's vertical, narrow where the hull meets the structure and flaring above it (`funnel*`), as declared (the catcher's **capture box**, `capture*`, no longer narrows it);
 - an **upright window** (`uprightTiltDeg`) wherever the hull can reach a box;
 - the **keep-out boxes**, grown by the craft's own size (measured from its colliders) and a margin, but never into the funnel, so the gap the craft is caught in stays open;
 - an approach **speed envelope** (`approachDecelMs2`), the sink allowed at each height, which is what lights the burn early enough (for a craft whose engines at their floor brake harder than that, AFC raises it to 1.25 times what they brake, since it could never be met);
