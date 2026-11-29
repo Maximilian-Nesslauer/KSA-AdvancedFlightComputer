@@ -333,6 +333,9 @@ public sealed class Scvx6DofSolver : IDisposable
         if (ReferenceEquals(values, _catchValuesIn))
             return;
         _catchValuesIn = values;
+        // A trim lean only where the config has a trim: the subproblem's leaned rows are there only then (Scvx6DofSubproblemScs._upLean), so without one the lean is dropped and every price stays on vertical.
+        if (values != null && !values.Lean.IsIdentity && !(_cfg.GimbalTrim > 0.0))
+            values = values.WithLean(default);
         // An envelope gentler than the engines' floor can brake is raised to what they can (CatchCorridorBuilder.ForBraking), at the lightest the plan may get.
         CatchValues = _cfg.HasCatch && values != null
             ? CatchCorridorBuilder.ForBraking(values, _cfg.Tmax * _cfg.ThrottleFloor, values.MassFloorKg > 0.0 ? values.MassFloorKg : _cfg.XScale[Dynamics6Dof.IM],
@@ -670,12 +673,13 @@ public sealed class Scvx6DofSolver : IDisposable
         if (!(_cfg.TerminalPhaseS > 0.0))
             return 0.0;
         double cost = 0.0;
+        (double cx, double cy) = PhaseCentre(ActiveCatch, _xf);
         for (int k = 0; k < _n; k++)
         {
             double share = _cfg.TerminalPhaseShare(k, _n, _nCoast, _sigBar, _sigCBar);
             if (!(share > 0.0))
                 continue;
-            double qx = x[k * NX + Dynamics6Dof.IQ + 1] / Scvx6DofConfig.PhaseTiltScaleQuat, qy = x[k * NX + Dynamics6Dof.IQ + 2] / Scvx6DofConfig.PhaseTiltScaleQuat;
+            double qx = (x[k * NX + Dynamics6Dof.IQ + 1] - cx) / Scvx6DofConfig.PhaseTiltScaleQuat, qy = (x[k * NX + Dynamics6Dof.IQ + 2] - cy) / Scvx6DofConfig.PhaseTiltScaleQuat;
             double wx = x[k * NX + Dynamics6Dof.IW] / Scvx6DofConfig.PhaseRateScaleRadS, wy = x[k * NX + Dynamics6Dof.IW + 1] / Scvx6DofConfig.PhaseRateScaleRadS;
             cost += share * (_cfg.TerminalPhaseTiltWeight * (qx * qx + qy * qy) + _cfg.TerminalPhaseRateWeight * (wx * wx + wy * wy));
         }
@@ -778,6 +782,25 @@ public sealed class Scvx6DofSolver : IDisposable
     /// <summary>The catch part of the merit at the reference as the ratio test holds it: what the last accepted subproblem's catch slacks cost, or the reference's own value after a seed. For the checks.</summary>
     public double CatchMeritPart { get; private set; }
 
+    /// <summary>The catch values the subproblem's rows are written with: the corridor's when they fit the layout and are usable, else null (rows inactive). As Scvx6DofSubproblemScs.Assemble reads them.</summary>
+    private CatchCorridorValues? ActiveCatch
+    {
+        get
+        {
+            CatchCorridorLayout? cl = _cfg.HasCatch ? _cfg.CatchLayout : null;
+            CatchCorridorValues? v = CatchValues;
+            return cl != null && cl.Fits(v) && v!.IsUsable ? v : null;
+        }
+    }
+
+    /// <summary>
+    /// The centre of the last seconds' tilt price (Scvx6DofConfig.TerminalPhaseS), (qx, qy): the plan's end attitude's for a catch whose corridor is leaned by the
+    /// engines' trim (CatchCorridorValues.Lean, the end attitude leaned with it: GuidanceWindow.TerminalAttitude), so the last seconds hold the attitude whose thrust is
+    /// vertical rather than pull the hull upright into the trim's side force; (0, 0), upright, otherwise, exactly as before.
+    /// </summary>
+    internal static (double X, double Y) PhaseCentre(CatchCorridorValues? active, ReadOnlySpan<double> xf)
+        => active != null && !active.Lean.IsIdentity && xf.Length > Dynamics6Dof.IQ + 2 ? (xf[Dynamics6Dof.IQ + 1], xf[Dynamics6Dof.IQ + 2]) : (0.0, 0.0);
+
     /// <summary>The catch slacks' least cost at <paramref name="x"/> under the subproblem as last assembled (Scvx6DofSubproblemScs.CatchZeroStepCost). For the checks.</summary>
     public double CatchZeroStepCost(double[] x) => _sub.CatchZeroStepCost(x);
 
@@ -800,10 +823,10 @@ public sealed class Scvx6DofSolver : IDisposable
                                         - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
             if (cl.Upright)
             {
-                // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode).
-                double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
+                // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode); about the trim lean, as its row (CatchLean.TiltOf).
+                double tiltQ = v.Lean.TiltNorm(x[o + Dynamics6Dof.IQ], x[o + Dynamics6Dof.IQ + 1], x[o + Dynamics6Dof.IQ + 2], x[o + Dynamics6Dof.IQ + 3]);
                 double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
-                upright += Math.Max(0.0, Math.Sqrt(qx * qx + qy * qy) - v.Upright!.Rho(zLow - zf));
+                upright += Math.Max(0.0, tiltQ - v.Upright!.Rho(zLow - zf));
             }
             if (cl.Envelope)
                 envelope += Math.Max(0.0, -x[o + Dynamics6Dof.IV + 2] - v.Envelope!.SinkLimit(z - _cfg.GroundFloor)
@@ -869,8 +892,8 @@ public sealed class Scvx6DofSolver : IDisposable
             }
             if (v.Upright != null)
             {
-                double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
-                double tilt = 2.0 * Math.Asin(Math.Clamp(Math.Sqrt(qx * qx + qy * qy), 0.0, 1.0)) * 180.0 / Math.PI;
+                double tiltQ = v.Lean.TiltNorm(x[o + Dynamics6Dof.IQ], x[o + Dynamics6Dof.IQ + 1], x[o + Dynamics6Dof.IQ + 2], x[o + Dynamics6Dof.IQ + 3]);
+                double tilt = 2.0 * Math.Asin(Math.Clamp(tiltQ, 0.0, 1.0)) * 180.0 / Math.PI;
                 double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
                 double over = tilt - v.Upright.TiltDeg(zLow - zf);
                 upDeg = Math.Max(upDeg, over);

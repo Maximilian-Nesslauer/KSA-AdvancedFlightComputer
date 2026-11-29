@@ -120,6 +120,121 @@ public sealed record ApproachEnvelope(double DecelMs2, double EndSpeedMs)
 }
 
 /// <summary>
+/// THE TRIM LEAN: the hull attitude, as a rotation in the model's body axes, at which the engines' trimmed thrust is vertical; default (zero) for none, a balanced
+/// cluster's. An engine choice off the axis (Starship's one landing Raptor) holds its own moment with a steady gimbal deflection, the trim (Scvx6DofConfig.GimbalTrimX/Y:
+/// tdx/T, tdy/T): the thrust then runs through the centre of mass along (tx, ty, 1), so an UPRIGHT hull pushes sideways at g tan(trim) whatever the plan does
+/// with its attitude. A catch's upright window centred on vertical then leaves only window - trim to stand against everything else (the 2026-11-29 flights: a
+/// 2.73 deg trim against a 3 deg window left 0.05 m/s^2, under the learnt 0.12-0.16 m/s^2 toward the tower, and the ship drifted into the arms at 1 m/s on plans
+/// that made up the difference with phantom velocity). Leaned by the trim, the hull's thrust is vertical, and the window is centred there.
+/// <para>
+/// A unit quaternion (W, X, Y, 0), W = sqrt(1 - X^2 - Y^2): the rotation by delta = atan|t| about n = (ty, -tx, 0)/|t|, which takes the body's (tx, ty, 1) onto its
+/// +z. An attitude q = yaw (x) lean (Hamilton product, scalar first, body to site as Dynamics6Dof) holds the trimmed thrust vertical at any yaw, and
+/// q (x) conj(lean) is the attitude's rotation away from that: its x and y components are the half-angle sine of the trimmed thrust's tilt from vertical, linear
+/// in q with constant coefficients (<see cref="TiltOf"/>), so the window centred on the lean is the same second-order cone with two more entries a row.
+/// </para>
+/// </summary>
+public readonly record struct CatchLean(double X, double Y)
+{
+    /// <summary>A trim under this tangent is no lean (a balanced cluster's rounding).</summary>
+    public const double MinTrimTan = 1e-4;
+
+    /// <summary>The most the lean may tilt the craft's fitting line (its pins) from the horizontal, deg: the component of the lean about the axis across that line is held to this, the rest of the trim's side force left to the plan. The one catcher so far (KSAStarbase) waves off on a pin-line tilt over 2 deg below 1 m above its rails.</summary>
+    public const double LineTiltMaxDeg = 1.0;
+
+    public double W => Math.Sqrt(Math.Max(1.0 - X * X - Y * Y, 0.0));
+    public bool IsIdentity => X == 0.0 && Y == 0.0;
+
+    /// <summary>The lean's angle from upright, deg.</summary>
+    public double Deg => 2.0 * Math.Asin(Math.Clamp(Math.Sqrt(X * X + Y * Y), 0.0, 1.0)) * 180.0 / Math.PI;
+
+    /// <summary>
+    /// The lean for a trim of (<paramref name="trimX"/>, <paramref name="trimY"/>) = (tdx/T, tdy/T) at the centre of the gimbals' cone (Scvx6DofConfig.GimbalTrimX/Y). With the
+    /// fitting line (<paramref name="lineX"/>, <paramref name="lineY"/>: the pins' direction in the same body axes) the part of the lean that tilts that line, the
+    /// rotation about the horizontal axis across it, is held to <paramref name="lineTiltMaxDeg"/>; the part about the line itself leaves it level. Default for no trim.
+    /// </summary>
+    public static CatchLean FromTrim(double trimX, double trimY, double lineX = double.NaN, double lineY = double.NaN, double lineTiltMaxDeg = LineTiltMaxDeg)
+    {
+        double t = Math.Sqrt(trimX * trimX + trimY * trimY);
+        if (!double.IsFinite(t) || !(t > MinTrimTan))
+            return default;
+        double delta = Math.Atan(t);
+        // The rotation vector delta n, n = (ty, -tx, 0) / |t|.
+        double rx = delta * trimY / t, ry = -delta * trimX / t;
+        double line = Math.Sqrt(lineX * lineX + lineY * lineY);
+        if (double.IsFinite(line) && line > 0.2)
+        {
+            double px = lineX / line, py = lineY / line;
+            double along = rx * px + ry * py;
+            double qx = rx - along * px, qy = ry - along * py;
+            double across = Math.Sqrt(qx * qx + qy * qy), cap = Math.Max(lineTiltMaxDeg, 0.0) * Math.PI / 180.0;
+            if (across > cap)
+            {
+                qx *= cap / across;
+                qy *= cap / across;
+            }
+            rx = along * px + qx;
+            ry = along * py + qy;
+        }
+        return FromRotation(rx, ry);
+    }
+
+    /// <summary>The lean of the rotation vector (rx, ry, 0), rad.</summary>
+    public static CatchLean FromRotation(double rx, double ry)
+    {
+        double a = Math.Sqrt(rx * rx + ry * ry);
+        if (!(a > 0.0) || !double.IsFinite(a))
+            return default;
+        double s = Math.Sin(0.5 * a) / a;
+        return new CatchLean(s * rx, s * ry);
+    }
+
+    /// <summary>The same lean about the same axis, by <paramref name="deg"/> instead.</summary>
+    public CatchLean WithDeg(double deg)
+    {
+        double v = Math.Sqrt(X * X + Y * Y);
+        if (!(v > 0.0) || !(deg > 0.0))
+            return default;
+        double s = Math.Sin(0.5 * deg * Math.PI / 180.0) / v;
+        return new CatchLean(X * s, Y * s);
+    }
+
+    /// <summary>The x and y components of q (x) conj(lean): the half-angle sine of the attitude's turn from the lean, as the upright window's rows read it. The lean's own (W, X, Y, 0) gives (0, 0); no lean, (qx, qy).</summary>
+    public (double X, double Y) TiltOf(double qw, double qx, double qy, double qz)
+    {
+        if (IsIdentity)
+            return (qx, qy);
+        double w = W;
+        return (w * qx - X * qw + Y * qz, w * qy - Y * qw - X * qz);
+    }
+
+    /// <summary>||TiltOf||: sqrt(qx^2 + qy^2), as it always was, without a lean.</summary>
+    public double TiltNorm(double qw, double qx, double qy, double qz)
+    {
+        if (IsIdentity)
+            return Math.Sqrt(qx * qx + qy * qy);
+        (double a, double b) = TiltOf(qw, qx, qy, qz);
+        return Math.Sqrt(a * a + b * b);
+    }
+
+    /// <summary>The attitude yaw (x) lean for the yaw (<paramref name="cw"/>, 0, 0, <paramref name="cz"/>): the catch's end attitude at its heading, the trimmed thrust vertical.</summary>
+    public (double W, double X, double Y, double Z) After(double cw, double cz)
+    {
+        double w = W;
+        return (cw * w, cw * X - cz * Y, cw * Y + cz * X, cz * w);
+    }
+
+    /// <summary>The body +z (the hull's axis) in the site frame at attitude q.</summary>
+    public static (double X, double Y, double Z) Axis(double qw, double qx, double qy, double qz)
+        => (2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy));
+
+    /// <summary>A body vector in the site frame at attitude q (Dynamics6Dof's R(q)).</summary>
+    public static (double X, double Y, double Z) Rotate(double qw, double qx, double qy, double qz, double bx, double by, double bz)
+        => ((1.0 - 2.0 * (qy * qy + qz * qz)) * bx + 2.0 * (qx * qy - qw * qz) * by + 2.0 * (qx * qz + qw * qy) * bz,
+            2.0 * (qx * qy + qw * qz) * bx + (1.0 - 2.0 * (qx * qx + qz * qz)) * by + 2.0 * (qy * qz - qw * qx) * bz,
+            2.0 * (qx * qz - qw * qy) * bx + 2.0 * (qy * qz + qw * qx) * by + (1.0 - 2.0 * (qx * qx + qy * qy)) * bz);
+}
+
+/// <summary>
 /// One keep-out box in the site frame, relative to the catch point, already grown by the craft's size and margin: a centre, three unit axes (along,
 /// across, up; any orientation, so a leaning structure's boxes lean with it) and the six faces' half sizes (+along, -along, +across, -across, +up, -up).
 /// A point is outside when its largest signed face distance d_j(p) = n_j.(p - c) - a_j is positive. Raw sizes are kept for the checks and the logs.
@@ -262,6 +377,22 @@ public sealed class CatchCorridorValues
     /// </summary>
     public bool UprightAtIntervalLow { get; init; }
 
+    /// <summary>
+    /// The engines' trim lean the upright window is centred on (CatchLean; CatchCorridorBuilder.LeanWithin): the window holds the trimmed thrust's tilt from vertical,
+    /// ||(q (x) conj(lean))_xy||, rather than the hull's, and the last seconds' tilt price is centred on the plan's end attitude (which the guidance leans by it,
+    /// GuidanceWindow.TerminalAttitude). Default, no lean: the window on vertical, exactly as before. Read only where the config has a trim (Scvx6DofSolver.SetCatchValues
+    /// drops it otherwise), so the subproblem's pattern stays fixed for the solver's life.
+    /// </summary>
+    public CatchLean Lean { get; init; }
+
+    /// <summary>These values with another lean, every other number the same.</summary>
+    public CatchCorridorValues WithLean(CatchLean lean) => new()
+    {
+        Funnel = Funnel, FunnelLoose = FunnelLoose, EtaOffsetM = EtaOffsetM, Upright = Upright, UprightLoose = UprightLoose,
+        Envelope = Envelope, EnvelopeLoose = EnvelopeLoose, Boxes = Boxes, KeepOutDeltaM = KeepOutDeltaM, MassFloorKg = MassFloorKg,
+        Tighten = Tighten, UprightAtIntervalLow = UprightAtIntervalLow, Lean = lean,
+    };
+
     /// <summary>Every number finite, so nothing poisons the native solver.</summary>
     public bool IsUsable
     {
@@ -273,7 +404,7 @@ public sealed class CatchCorridorValues
             if (Envelope is { } e && !Finite(e.DecelMs2, e.EndSpeedMs)) return false;
             foreach (KeepOutBox b in Boxes)
                 if (!Finite(b.Center) || !Finite(b.Along) || !Finite(b.Across) || !Finite(b.Up) || !Finite(b.FaceHalf)) return false;
-            return Finite(EtaOffsetM, KeepOutDeltaM, MassFloorKg, Tighten);
+            return Finite(EtaOffsetM, KeepOutDeltaM, MassFloorKg, Tighten, Lean.X, Lean.Y);
         }
     }
 }
@@ -298,6 +429,8 @@ public sealed record CatchCorridorSpec
     public double CaptureBandBottomM { get; init; } = double.NaN;
     public double CaptureBandTopM { get; init; } = double.NaN;
     public double UprightTiltDeg { get; init; } = double.NaN;
+    /// <summary>The most the hull's axis may lean from vertical where the upright window holds, deg, when the window is centred on a trim lean (CatchCorridorBuilder.LeanWithin); NaN for CatchCorridorBuilder.DefaultUprightMaxTiltDeg.</summary>
+    public double UprightMaxTiltDeg { get; init; } = double.NaN;
     public double UprightAboveM { get; init; }
     public double UprightRampM { get; init; } = 30.0;
     public double ApproachDecelMs2 { get; init; }
@@ -328,6 +461,41 @@ public static class CatchCorridorBuilder
 
     /// <summary>The height below which the upright window holds when no box says, m above the plan's end.</summary>
     public const double DefaultUprightBelowM = 40.0;
+
+    /// <summary>The most the hull's axis leans from vertical in a window centred on a trim lean, when the catch does not say (CatchCorridorSpec.UprightMaxTiltDeg), deg: under the one catcher so far's (KSAStarbase's) 5 deg axis-tilt wave-off.</summary>
+    public const double DefaultUprightMaxTiltDeg = 4.5;
+
+    /// <summary>The least radius a window centred on a trim lean keeps about it, deg: a lean that would leave less under the hull's limit is cut to leave this.</summary>
+    public const double MinLeanWindowDeg = 1.0;
+
+    /// <summary>
+    /// THE TRIM LEAN WITHIN THE CATCH'S TILT (CatchLean): the lean the plan's end and its upright window are centred on, and the window's radius about it, deg. The window's
+    /// radius is the catch's upright tilt, cut so the lean plus it stays within the hull's limit (<see cref="CatchCorridorSpec.UprightMaxTiltDeg"/>, else
+    /// <see cref="DefaultUprightMaxTiltDeg"/>); a lean that would leave under <see cref="MinLeanWindowDeg"/> is cut to leave that, and the rest of its trim is the plan's to
+    /// hold. Idempotent, so the guidance's end attitude (GuidanceWindow.TerminalAttitude) and the corridor (Build) read the same lean. No lean, or no window: the lean
+    /// as given, and the catch's own tilt.
+    /// </summary>
+    public static CatchLean LeanWithin(CatchCorridorSpec spec, CatchLean lean, out double radiusDeg, List<string>? notes = null)
+        => LeanWithin(spec.UprightTiltDeg, spec.UprightMaxTiltDeg, lean, out radiusDeg, notes);
+
+    public static CatchLean LeanWithin(double uprightTiltDeg, double uprightMaxTiltDeg, CatchLean lean, out double radiusDeg, List<string>? notes = null)
+    {
+        radiusDeg = uprightTiltDeg;
+        if (lean.IsIdentity || !double.IsFinite(uprightTiltDeg) || !(uprightTiltDeg > 0.0))
+            return lean;
+        double maxDeg = double.IsFinite(uprightMaxTiltDeg) && uprightMaxTiltDeg > 0.0 ? uprightMaxTiltDeg : DefaultUprightMaxTiltDeg;
+        double leanDeg = lean.Deg, asked = leanDeg;
+        if (maxDeg - leanDeg < MinLeanWindowDeg)
+        {
+            leanDeg = Math.Max(maxDeg - MinLeanWindowDeg, 0.0);
+            lean = lean.WithDeg(leanDeg);
+            leanDeg = lean.Deg;
+        }
+        radiusDeg = Math.Min(uprightTiltDeg, Math.Max(maxDeg - leanDeg, 0.0));
+        notes?.Add(FormattableString.Invariant(
+            $"UPRIGHT WINDOW ON THE ENGINES' TRIM: THE HULL LEANS {leanDeg:F1} deg{(leanDeg < asked - 1e-6 ? FormattableString.Invariant($" (NOT {asked:F1}: THE HULL'S LIMIT IS {maxDeg:F1} deg)") : "")}, {radiusDeg:F1} deg ABOUT IT, AT MOST {leanDeg + radiusDeg:F1} deg FROM VERTICAL"));
+        return lean;
+    }
 
     public static double[] Cross(double[] a, double[] b)
         => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -388,7 +556,8 @@ public static class CatchCorridorBuilder
     /// the tail reaches the band's top; there the wall plus the pins' tilt offset (|fitting above CoM| sin theta_c) plus CaptureAllowanceM must be inside the
     /// smaller capture half-width. When it is not, r0 and s0 are scaled down (c follows, still flaring) until it is. Returns the scale (1 when it held).
     /// </summary>
-    public static FunnelWall? CaptureChecked(CatchCorridorSpec spec, CatchHull hull, out double scale, out double etaBand)
+    /// <param name="tiltDeg">The tilt the pins swing through about the plan's end attitude, deg: the upright window's radius about the trim lean (LeanWithin); NaN for the spec's own.</param>
+    public static FunnelWall? CaptureChecked(CatchCorridorSpec spec, CatchHull hull, out double scale, out double etaBand, double tiltDeg = double.NaN)
     {
         scale = 1.0;
         etaBand = double.NaN;
@@ -399,7 +568,7 @@ public static class CatchCorridorBuilder
             return wall;
         double belowFitting = hull.LDownM + hull.FittingAboveComM;
         etaBand = spec.CaptureBandTopM + Math.Max(belowFitting, 0.0);
-        double tilt = double.IsFinite(spec.UprightTiltDeg) ? spec.UprightTiltDeg : 0.0;
+        double tilt = double.IsFinite(tiltDeg) ? tiltDeg : double.IsFinite(spec.UprightTiltDeg) ? spec.UprightTiltDeg : 0.0;
         double limit = Math.Min(spec.CaptureAlongM, spec.CaptureAcrossM) - Math.Abs(hull.FittingAboveComM) * Math.Sin(tilt * Math.PI / 180.0) - CaptureAllowanceM;
         double eb = etaBand;
         double Width(double k) => FunnelWall.From(spec.FunnelR0 * k, spec.FunnelS0 * k, spec.FunnelNeckM, spec.FunnelTopM, spec.FunnelRTopM)?.F(eb) ?? double.PositiveInfinity;
@@ -427,13 +596,15 @@ public static class CatchCorridorBuilder
     /// </summary>
     /// <param name="uprightAtIntervalLow">CatchCorridorValues.UprightAtIntervalLow: touchdown guidance's corridor, not the standby's.</param>
     public static CatchCorridorValues Build(CatchCorridorSpec spec, CatchHull hull, double zf, double craftTiltDeg, double tighten, double massFloorKg,
-                                            List<string>? notes = null, double etaOffsetM = 0.3, bool uprightAtIntervalLow = false)
+                                            List<string>? notes = null, double etaOffsetM = 0.3, bool uprightAtIntervalLow = false, CatchLean lean = default)
     {
         tighten = Math.Clamp(tighten, 0.0, 1.0);
-        FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand);
+        // The window about the trim lean (LeanWithin): its radius about the lean for the window and the pins' swing, the lean plus it for the hull's reach into the boxes.
+        lean = LeanWithin(spec, lean, out double uprightDeg, notes);
+        double reachDeg = !lean.IsIdentity && double.IsFinite(uprightDeg) ? lean.Deg + uprightDeg : uprightDeg;
+        FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand, uprightDeg);
         if (loose != null && scale < 1.0)
             notes?.Add(FormattableString.Invariant($"FUNNEL NARROWED TO {loose.F(etaBand):F1} m AT THE ARMS ({scale:P0} of the declared radius, at {etaBand:F0} m above the catch point)"));
-        double uprightDeg = spec.UprightTiltDeg;
 
         // The boxes, grown and capped: an inflated lateral face that faces the catch's vertical stays outside the funnel (or the CapClearanceM without one) up to the box's inflated top.
         var boxes = new KeepOutBox[spec.Boxes.Length];
@@ -441,7 +612,7 @@ public static class CatchCorridorBuilder
         {
             CatchSiteBox raw = spec.Boxes[b];
             double[] across = raw.Across;
-            double[] faces = InflatedFaces(raw, hull, uprightDeg, craftTiltDeg);
+            double[] faces = InflatedFaces(raw, hull, reachDeg, craftTiltDeg);
             var box = new KeepOutBox(raw.Name, raw.Center, raw.Along, across, raw.Up, faces, raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM);
             double etaTop = box.TopZ - zf + etaOffsetM;
             double keep = (loose?.F(Math.Max(etaTop, 0.0)) ?? 0.0) + CapClearanceM;
@@ -508,6 +679,7 @@ public static class CatchCorridorBuilder
             MassFloorKg = Math.Max(massFloorKg, 0.0),
             Tighten = tighten,
             UprightAtIntervalLow = uprightAtIntervalLow,
+            Lean = lean,
         };
     }
 
@@ -543,6 +715,7 @@ public static class CatchCorridorBuilder
             MassFloorKg = values.MassFloorKg,
             Tighten = values.Tighten,
             UprightAtIntervalLow = values.UprightAtIntervalLow,
+            Lean = values.Lean,
         };
     }
 

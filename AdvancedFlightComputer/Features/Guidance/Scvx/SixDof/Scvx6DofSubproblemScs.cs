@@ -75,6 +75,13 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly int _oPhi, _oTau, _oKap, _oEps, _oTe, _iMu, _nCatchCols;
     /// <summary>The numbers of the corridor for the assembly in progress; null writes the rows inactive.</summary>
     private CatchCorridorValues? _catch;
+    /// <summary>
+    /// Whether the upright window's rows carry the trim lean's entries (CatchCorridorValues.Lean): on qw and qz as well as qx and qy, for a config with a trim
+    /// (Scvx6DofConfig.GimbalTrim), fixed for the solver's life so the pattern never changes between fills. Without a trim the rows are exactly what they were.
+    /// </summary>
+    private readonly bool _upLean;
+    /// <summary>The last seconds' tilt price's centre, (qx, qy): the plan's end attitude for a catch leaned by its trim (CatchCorridorValues.Lean), else 0 (Scvx6DofSolver.PhaseCentre).</summary>
+    private double _phaseCx, _phaseCy;
     /// <summary>The keep-out face each interval and box keeps to, interval-major; -1 before the first assembly or after a reset (CatchCorridor.KeepOutBox.ChooseFace).</summary>
     private readonly int[] _faces;
     // Where each catch family's rows start, for CatchZeroStepCost.
@@ -179,6 +186,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _cl = cfg.HasCatch ? cfg.CatchLayout : null;
         _nFun = _cl is { Funnel: true } ? _n - 1 : 0;
         _nUp = _cl is { Upright: true } ? _n - 1 : 0;
+        _upLean = _nUp > 0 && cfg.GimbalTrim > 0.0;
         _nEnv = _cl is { Envelope: true } ? _n - 1 : 0;
         _nBox = _cl != null ? Math.Max(_cl.Boxes, 0) : 0;
         _nMf = _cl is { MassFloor: true } ? 1 : 0;
@@ -347,6 +355,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // Values that do not fit the layout (or none) write the catch rows inactive: a guidance never refuses for want of them.
         _catch = _cl != null && _cl.Fits(catchValues) && catchValues!.IsUsable ? catchValues : null;
         _sigCBar = sigCBar;
+        (_phaseCx, _phaseCy) = Scvx6DofSolver.PhaseCentre(_catch, xf);
         _aJ = aJ; _bJ = bJ; _f0J = f0J;
         if (_frozen) { _A.BeginRefill(); _P.BeginRefill(); }
         Array.Clear(_b);
@@ -613,6 +622,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 double ww = share * _cfg.TerminalPhaseRateWeight / (Scvx6DofConfig.PhaseRateScaleRadS * Scvx6DofConfig.PhaseRateScaleRadS);
                 for (int a = 1; a <= 2; a++)
                     AddP(IX(k, Dynamics6Dof.IQ + a), IX(k, Dynamics6Dof.IQ + a), 2.0 * wq);
+                // Centred on a leaned catch's end attitude: wq (q - c)^2, the constant wq c^2 left to the solver's PhaseCost.
+                if (_phaseCx != 0.0 || _phaseCy != 0.0)
+                {
+                    _c[IX(k, Dynamics6Dof.IQ + 1)] -= 2.0 * wq * _phaseCx * _colScale[IX(k, Dynamics6Dof.IQ + 1)];
+                    _c[IX(k, Dynamics6Dof.IQ + 2)] -= 2.0 * wq * _phaseCy * _colScale[IX(k, Dynamics6Dof.IQ + 2)];
+                }
                 for (int a = 0; a < 2; a++)
                     AddP(IX(k, Dynamics6Dof.IW + a), IX(k, Dynamics6Dof.IW + a), 2.0 * ww);
             }
@@ -1379,6 +1394,21 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             AddA(row, IX(low, Dynamics6Dof.IR + 2), -slope);
             AddA(row, _oTau + k, -1.0);
             _b[row++] = radius;
+            if (_upLean)
+            {
+                // CENTRED ON THE TRIM LEAN (CatchLean.TiltOf): (q (x) conj(lean))_xy = (W qx - X qw + Y qz, W qy - Y qw - X qz), the trimmed thrust's tilt from vertical.
+                CatchLean lean = v?.Lean ?? default;
+                double lw = lean.W;
+                AddA(row, IX(node, Dynamics6Dof.IQ + 1), -lw);
+                AddA(row, IX(node, Dynamics6Dof.IQ + 0), lean.X);
+                AddA(row, IX(node, Dynamics6Dof.IQ + 3), -lean.Y);
+                _b[row++] = 0.0;
+                AddA(row, IX(node, Dynamics6Dof.IQ + 2), -lw);
+                AddA(row, IX(node, Dynamics6Dof.IQ + 0), lean.Y);
+                AddA(row, IX(node, Dynamics6Dof.IQ + 3), lean.X);
+                _b[row++] = 0.0;
+                continue;
+            }
             AddA(row, IX(node, Dynamics6Dof.IQ + 1), -1.0);
             _b[row++] = 0.0;
             AddA(row, IX(node, Dynamics6Dof.IQ + 2), -1.0);

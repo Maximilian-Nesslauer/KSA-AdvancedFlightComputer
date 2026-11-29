@@ -65,6 +65,8 @@ internal sealed record CatchPointSpec(
 
     /// <summary>The tilt limit where the hull can reach a keep-out box, deg; NaN for none. Below <see cref="UprightAboveM"/> (CoM above the plan's end; 0 for the height the boxes give), opening over <see cref="UprightRampM"/> above it.</summary>
     public double UprightTiltDeg { get; init; } = double.NaN;
+    /// <summary>The most the hull's axis may lean from vertical in the upright window, deg, for a craft whose engines hold a trim and lean by it (CatchCorridorSpec.UprightMaxTiltDeg); NaN for AFC's default.</summary>
+    public double UprightMaxTiltDeg { get; init; } = double.NaN;
     public double UprightAboveM { get; init; }
     public double UprightRampM { get; init; } = 30.0;
 
@@ -166,6 +168,7 @@ internal sealed record KeepOutSpec(
 /// captureBandBottomM = -2.5   # ...while any of the hull is in this band above the catch point
 /// captureBandTopM = 2.5
 /// uprightTiltDeg = 3          # the tilt limit where the hull can reach a keep-out box
+/// uprightMaxTiltDeg = 4.5     # optional: the most the hull may lean from vertical, for a craft leaned by its engines' trim (4.5 by default)
 /// uprightAboveM = 0           # that height, CoM above the plan's end; 0: from the boxes
 /// uprightRampM = 30           # the limit opens to the craft's own over this many metres above it
 /// approachDecelMs2 = 5        # the sink allowed is sqrt(v^2 + 2 a h) from the plan's floor; 0 = off
@@ -206,7 +209,7 @@ internal static class CatchPointFile
         "openX", "openY", "openZ", "overflyM", "waveOffM", "waveOffAcrossM", "waveOffLateM", "waveOffHoverUpM", "waveOffHoverOutM",
         "funnelRadiusM", "funnelSlope", "funnelNeckM", "funnelTopM", "funnelRadiusTopM",
         "captureAlongM", "captureAcrossM", "captureBandBottomM", "captureBandTopM",
-        "uprightTiltDeg", "uprightAboveM", "uprightRampM", "approachDecelMs2", "approachEndSpeedMs",
+        "uprightTiltDeg", "uprightMaxTiltDeg", "uprightAboveM", "uprightRampM", "approachDecelMs2", "approachEndSpeedMs",
     };
 
     private static readonly HashSet<string> KnownFittingKeys = new(StringComparer.Ordinal)
@@ -429,20 +432,23 @@ internal static class CatchPointFile
         }
 
         // The upright window.
-        string[] uprightKeys = ["uprightTiltDeg", "uprightAboveM", "uprightRampM"];
+        string[] uprightKeys = ["uprightTiltDeg", "uprightMaxTiltDeg", "uprightAboveM", "uprightRampM"];
         if (Has(uprightKeys))
         {
             var why = new List<string>();
             double tilt = Number(entry, "uprightTiltDeg", double.NaN, why, required: false), above = Number(entry, "uprightAboveM", 0.0, why);
             double ramp = Number(entry, "uprightRampM", spec.UprightRampM, why);
+            double maxTilt = Number(entry, "uprightMaxTiltDeg", double.NaN, why, required: false);
             if (why.Count == 0 && !(tilt >= 0.0 && tilt < 45.0))
                 why.Add("an uprightTiltDeg not from 0 to under 45");
+            if (why.Count == 0 && !double.IsNaN(maxTilt) && !(maxTilt > 0.0 && maxTilt < 45.0))
+                why.Add("an uprightMaxTiltDeg not above 0 and under 45");
             if (why.Count == 0 && (!(above >= 0.0) || !(ramp > 0.0)))
                 why.Add("a negative uprightAboveM or an uprightRampM not above 0");
             if (why.Count > 0)
                 Drop("upright window", why);
             else
-                spec = spec with { UprightTiltDeg = tilt, UprightAboveM = above, UprightRampM = ramp };
+                spec = spec with { UprightTiltDeg = tilt, UprightMaxTiltDeg = maxTilt, UprightAboveM = above, UprightRampM = ramp };
         }
 
         // The speed envelope.
