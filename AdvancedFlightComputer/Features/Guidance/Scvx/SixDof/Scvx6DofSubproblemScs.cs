@@ -80,8 +80,6 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     /// (Scvx6DofConfig.GimbalTrim), fixed for the solver's life so the pattern never changes between fills. Without a trim the rows are exactly what they were.
     /// </summary>
     private readonly bool _upLean;
-    /// <summary>The last seconds' tilt price's centre, (qx, qy): the plan's end attitude for a catch leaned by its trim (CatchCorridorValues.Lean), else 0 (Scvx6DofSolver.PhaseCentre).</summary>
-    private double _phaseCx, _phaseCy;
     /// <summary>The keep-out face each interval and box keeps to, interval-major; -1 before the first assembly or after a reset (CatchCorridor.KeepOutBox.ChooseFace).</summary>
     private readonly int[] _faces;
     // Where each catch family's rows start, for CatchZeroStepCost.
@@ -355,7 +353,6 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // Values that do not fit the layout (or none) write the catch rows inactive: a guidance never refuses for want of them.
         _catch = _cl != null && _cl.Fits(catchValues) && catchValues!.IsUsable ? catchValues : null;
         _sigCBar = sigCBar;
-        (_phaseCx, _phaseCy) = Scvx6DofSolver.PhaseCentre(_catch, xf);
         _aJ = aJ; _bJ = bJ; _f0J = f0J;
         if (_frozen) { _A.BeginRefill(); _P.BeginRefill(); }
         Array.Clear(_b);
@@ -620,14 +617,20 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 double share = Math.Max(_cfg.TerminalPhaseShare(k, _n, _nCoast, sigBar, _sigCBar), 0.0);
                 double wq = share * _cfg.TerminalPhaseTiltWeight / (Scvx6DofConfig.PhaseTiltScaleQuat * Scvx6DofConfig.PhaseTiltScaleQuat);
                 double ww = share * _cfg.TerminalPhaseRateWeight / (Scvx6DofConfig.PhaseRateScaleRadS * Scvx6DofConfig.PhaseRateScaleRadS);
-                for (int a = 1; a <= 2; a++)
-                    AddP(IX(k, Dynamics6Dof.IQ + a), IX(k, Dynamics6Dof.IQ + a), 2.0 * wq);
-                // Centred on a leaned catch's end attitude: wq (q - c)^2, the constant wq c^2 left to the solver's PhaseCost.
-                if (_phaseCx != 0.0 || _phaseCy != 0.0)
+                if (_upLean)
                 {
-                    _c[IX(k, Dynamics6Dof.IQ + 1)] -= 2.0 * wq * _phaseCx * _colScale[IX(k, Dynamics6Dof.IQ + 1)];
-                    _c[IX(k, Dynamics6Dof.IQ + 2)] -= 2.0 * wq * _phaseCy * _colScale[IX(k, Dynamics6Dof.IQ + 2)];
+                    // ABOUT A LEANED CATCH'S TRIM LEAN (CatchLean.TiltOf, as the upright window): wq ||M q||^2, M's rows (-X, W, 0, Y) and (-Y, 0, W, -X) on (qw, qx, qy, qz),
+                    // all ten upper entries every fill so the pattern holds; no lean (rows inactive) is M = (0 1 0 0; 0 0 1 0), the diagonal it always was.
+                    //  WHY not centred on the end attitude's (qx, qy) (2026-11-29 review): those turn with the heading, so a plan 20 deg off its end yaw was priced
+                    //  about a centre a degree of tilt away, 0.17 m/s^2 of side force at weight 30. ||M q|| is the trimmed thrust's tilt whatever the heading.
+                    Scvx6DofSolver.PhaseRows(_catch, out double[] m1, out double[] m2);
+                    for (int a = 0; a < 4; a++)
+                        for (int b = a; b < 4; b++)
+                            AddP(IX(k, Dynamics6Dof.IQ + a), IX(k, Dynamics6Dof.IQ + b), 2.0 * wq * (m1[a] * m1[b] + m2[a] * m2[b]));
                 }
+                else
+                    for (int a = 1; a <= 2; a++)
+                        AddP(IX(k, Dynamics6Dof.IQ + a), IX(k, Dynamics6Dof.IQ + a), 2.0 * wq);
                 for (int a = 0; a < 2; a++)
                     AddP(IX(k, Dynamics6Dof.IW + a), IX(k, Dynamics6Dof.IW + a), 2.0 * ww);
             }

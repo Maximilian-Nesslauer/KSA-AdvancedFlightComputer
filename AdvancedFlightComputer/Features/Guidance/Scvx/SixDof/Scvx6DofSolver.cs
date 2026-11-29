@@ -673,13 +673,15 @@ public sealed class Scvx6DofSolver : IDisposable
         if (!(_cfg.TerminalPhaseS > 0.0))
             return 0.0;
         double cost = 0.0;
-        (double cx, double cy) = PhaseCentre(ActiveCatch, _xf);
+        CatchLean lean = ActiveCatch?.Lean ?? default;
         for (int k = 0; k < _n; k++)
         {
             double share = _cfg.TerminalPhaseShare(k, _n, _nCoast, _sigBar, _sigCBar);
             if (!(share > 0.0))
                 continue;
-            double qx = (x[k * NX + Dynamics6Dof.IQ + 1] - cx) / Scvx6DofConfig.PhaseTiltScaleQuat, qy = (x[k * NX + Dynamics6Dof.IQ + 2] - cy) / Scvx6DofConfig.PhaseTiltScaleQuat;
+            // About a leaned catch's trim lean, as the subproblem prices it (PhaseRows); (qx, qy) otherwise.
+            (double tx, double ty) = lean.TiltOf(x[k * NX + Dynamics6Dof.IQ], x[k * NX + Dynamics6Dof.IQ + 1], x[k * NX + Dynamics6Dof.IQ + 2], x[k * NX + Dynamics6Dof.IQ + 3]);
+            double qx = tx / Scvx6DofConfig.PhaseTiltScaleQuat, qy = ty / Scvx6DofConfig.PhaseTiltScaleQuat;
             double wx = x[k * NX + Dynamics6Dof.IW] / Scvx6DofConfig.PhaseRateScaleRadS, wy = x[k * NX + Dynamics6Dof.IW + 1] / Scvx6DofConfig.PhaseRateScaleRadS;
             cost += share * (_cfg.TerminalPhaseTiltWeight * (qx * qx + qy * qy) + _cfg.TerminalPhaseRateWeight * (wx * wx + wy * wy));
         }
@@ -794,12 +796,17 @@ public sealed class Scvx6DofSolver : IDisposable
     }
 
     /// <summary>
-    /// The centre of the last seconds' tilt price (Scvx6DofConfig.TerminalPhaseS), (qx, qy): the plan's end attitude's for a catch whose corridor is leaned by the
-    /// engines' trim (CatchCorridorValues.Lean, the end attitude leaned with it: GuidanceWindow.TerminalAttitude), so the last seconds hold the attitude whose thrust is
-    /// vertical rather than pull the hull upright into the trim's side force; (0, 0), upright, otherwise, exactly as before.
+    /// The last seconds' tilt price's rows on (qw, qx, qy, qz) (Scvx6DofConfig.TerminalPhaseS): the trimmed thrust's tilt, (q (x) conj(lean))_xy (CatchLean.TiltOf), for a
+    /// catch whose corridor is leaned by the engines' trim (CatchCorridorValues.Lean), so the last seconds hold the attitude whose thrust is vertical at any heading
+    /// rather than pull the hull upright into the trim's side force; (qx, qy), the hull's own tilt, otherwise, exactly as before.
     /// </summary>
-    internal static (double X, double Y) PhaseCentre(CatchCorridorValues? active, ReadOnlySpan<double> xf)
-        => active != null && !active.Lean.IsIdentity && xf.Length > Dynamics6Dof.IQ + 2 ? (xf[Dynamics6Dof.IQ + 1], xf[Dynamics6Dof.IQ + 2]) : (0.0, 0.0);
+    internal static void PhaseRows(CatchCorridorValues? active, out double[] m1, out double[] m2)
+    {
+        CatchLean lean = active?.Lean ?? default;
+        double w = lean.W;
+        m1 = [-lean.X, w, 0.0, lean.Y];
+        m2 = [-lean.Y, 0.0, w, -lean.X];
+    }
 
     /// <summary>
     /// THE PLAN'S PHANTOM VELOCITY on <paramref name="state"/> (N * NX, SI) with the reference controls and burn: each interval's trapezoid velocity defect (what the
