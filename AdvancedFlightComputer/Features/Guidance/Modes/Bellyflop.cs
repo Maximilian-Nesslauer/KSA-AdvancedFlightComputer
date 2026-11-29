@@ -449,10 +449,13 @@ public static partial class GuidanceWindow
             _s.SixDofStandbyPredicted = false;
             _s.SixDofCoastPending = true;
             bf.TouchdownStandby = true;
+            bf.TouchdownStandbyAt = now;
             _s.Catch?.Margin.Reset();
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
+        if (SixDofStandbyReady(now, BellyflopHandoverPlanAgeS))
+            bf.StandbyReadyAt = now;
         // DUE BEFORE TOUCHDOWN'S PLAN TURNS AWAY from the attitude bellyflop flies (SixDofTurnAwayDue: 1 s before it is 15 deg off), or at the latest THREE-DOF TAKEOVER BEFORE IGNITION before touchdown's ignition or THREE-DOF TAKEOVER BEFORE IMPACT before bellyflop's ground. With the craft's whole-sphere aero, touchdown's plans turn the craft for the flip early, on the air and the flaps; held to the ignition rule alone, its re-solves from the craft bellyflop held belly first drifted off and were refused from 750 m, and it never took the craft (harness, Starship, 2026-11-24). Before that, handed the craft at its first plan with no air moment in its model, it lost the belly-first attitude in the coast (harness, 2026-11-24).
         if (bf.TouchdownHandoff == null && SixDofStandbyReady(now, BellyflopHandoverPlanAgeS) && _s.Guidance?.Published is { } td)
         {
@@ -471,6 +474,49 @@ public static partial class GuidanceWindow
                 bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")
                     + (reason == HandoverReason.CatchMargin ? CatchMarginText(td) : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
         }
+        else if (bf.TouchdownHandoff == null)
+            StepBellyflopNoPlanBackstop(vehicle, parent, bf, plan, x14, now);
+    }
+
+    /// <summary>
+    /// A CATCH WITH NO TOUCHDOWN PLAN, outside the published plan's rules above, which a standby that never publishes never reaches (CatchApproachRules.NoPlanBackstop):
+    /// NoPlanWaveOffLeadS before bellyflop's ground the catch is waved off (DivertFromCatch, "NO TOUCHDOWN PLAN"), and its standby starts again for the ground off the
+    /// structure; THREE-DOF TAKEOVER BEFORE IMPACT before it, still with no plan, touchdown guidance takes the craft with its cold solve running (PromoteSixDofStandby),
+    /// so the solve flies on as a cold engage's would. A landing that is not a catch is unchanged: it never comes here with neither a catch nor a catch's wave-off.
+    ///  WHY: harness 2026-11-29 03:58 p6 and 04:08 p2, where no standby plan ever published and bellyflop flew the ship into the tower belly first at 41 m/s.
+    /// </summary>
+    private static void StepBellyflopNoPlanBackstop(Vehicle vehicle, IParentBody parent, BellyflopState bf, BellyflopPlan plan, double[] x14, double now)
+    {
+        if (_s.Catch == null && !bf.NoPlanWavedOff)
+            return;
+        bool ready = SixDofStandbyReady(now, BellyflopHandoverPlanAgeS);
+        double noPlanFor = now - Math.Max(double.IsFinite(bf.StandbyReadyAt) ? bf.StandbyReadyAt : double.NegativeInfinity,
+                                          double.IsFinite(bf.TouchdownStandbyAt) ? bf.TouchdownStandbyAt : now);
+        double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
+        double waveOffLead = BellyflopExperiment.Number("NoPlanWaveOffLeadS", CatchApproachRules.NoPlanWaveOffLeadS);
+        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, ready, noPlanFor, _s.SixDofStandby && _s.Guidance != null,
+            bf.NoPlanWavedOff || _s.Catch == null, waveOffLead, beforeImpact);
+        if (action == NoPlanAction.WaveOff && _s.Catch is { } aim)
+        {
+            bf.NoPlanWavedOff = true;
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance has no plan {plan.EndTime - now:F0} s before bellyflop's ground at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
+            if (_s.SixDofLogging)
+                SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.EndTime - now:F0} s BEFORE BELLYFLOP'S GROUND AT {x14[2]:F0} m: CATCH WAVED OFF"));
+            DivertFromCatch(vehicle, parent, aim, "NO TOUCHDOWN PLAN");
+            // A divert with no open side moves the site and leaves the standby on the catch's problem: it starts again here for the new end, as BeginWaveOffLeg's does.
+            if (_s.SixDofStandby && !_s.Active)
+            {
+                StopSixDofStandby();
+                _s.SixDofCoastPending = false;
+                bf.TouchdownStandby = false;
+            }
+        }
+        else if (action == NoPlanAction.ForceHandover)
+        {
+            bf.TouchdownHandoffForced = true;
+            bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m WITH NO PLAN, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND ({SixDofStandbyText(now)}): ITS COLD SOLVE FLIES ON.");
+        }
     }
 
     /// <summary>
@@ -480,7 +526,9 @@ public static partial class GuidanceWindow
     {
         var st = _s.OrbitalEntry;
         string handoff = st.Bellyflop.TouchdownHandoff;
+        bool forced = st.Bellyflop.TouchdownHandoffForced;
         st.Bellyflop.TouchdownHandoff = null;
+        st.Bellyflop.TouchdownHandoffForced = false;
         if (handoff == null || st.Phase != OrbitalEntryPhase.Bellyflop || !_s.SixDofCoastPending || HasTouchedDown(vehicle))
             return;
         if (!Can6DofTake(vehicle, out string why) || !StandbyEnginesStillMatch(vehicle))
@@ -494,7 +542,8 @@ public static partial class GuidanceWindow
             st.Bellyflop.TouchdownHandoffRetryAt = SimNow() + 5.0;
             return;
         }
-        if (!SixDofStandbyReady(SimNow(), BellyflopHandoverPlanAgeS))
+        // The no-plan backstop's hand-over (StepBellyflopNoPlanBackstop) takes the standby as it is, its cold solve running (PromoteSixDofStandby), so it needs the guidance only.
+        if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow(), BellyflopHandoverPlanAgeS))
             return;
         GuidanceLog.Info(vehicle, handoff);
         Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);

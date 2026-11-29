@@ -14,6 +14,7 @@ internal static partial class Program
         CatchHandoverRules();
         CatchEarlyHandoverRules();
         CatchStandbyColdRules();
+        CatchNoPlanRules();
         CatchAimOffsetRules();
         CatchWaveOffRules();
         KsaStarshipCatchFileRules();
@@ -383,6 +384,25 @@ internal static partial class Program
         Check("and restarts at the cold limit (SixDofStandbyColdLimit) whatever, from its iterate", restart && fromIterate);
         (restart, _, _, _) = CatchApproachRules.CatchColdRestart(false, 5, 40, [9.0, 8.0, 8.0, 8.0, 8.0], 8.0, 24.0, 10.0, 15.0, 20.0);
         Check("a solve not called stalled, under the limit, runs on", !restart);
+    }
+
+    // NO TOUCHDOWN PLAN: a catch whose standby has none the hand-over can take is waved off NoPlanWaveOffLeadS before bellyflop's ground, and handed over anyway at
+    // THREE-DOF TAKEOVER BEFORE IMPACT (12 s) before it, its cold solve running (CatchApproachRules.NoPlanBackstop).
+    private static void CatchNoPlanRules()
+    {
+        const double end = 264.0;
+        Check("with a plan ready nothing is done here, at any time", CatchApproachRules.NoPlanBackstop(end - 30, end, true, 99, true, false) == NoPlanAction.None
+            && CatchApproachRules.NoPlanBackstop(end - 1, end, true, 99, true, false) == NoPlanAction.None);
+        Check("no plan 25 s before the ground: nothing yet", CatchApproachRules.NoPlanBackstop(end - 25, end, false, 20, true, false) == NoPlanAction.None);
+        Check("no plan at EndTime - 20 s: the catch is waved off", CatchApproachRules.NoPlanBackstop(end - 20, end, false, 20, true, false) == NoPlanAction.WaveOff);
+        Check("not for a standby that started again under NoPlanWaveOffAfterS ago", CatchApproachRules.NoPlanBackstop(end - 20, end, false, 1.0, true, false) == NoPlanAction.None);
+        Check("once: waved off, nothing more until the impact lead", CatchApproachRules.NoPlanBackstop(end - 15, end, false, 20, true, true) == NoPlanAction.None);
+        Check("still no plan at EndTime - 12 s: the hand-over is forced", CatchApproachRules.NoPlanBackstop(end - 12, end, false, 0.5, true, true) == NoPlanAction.ForceHandover);
+        Check("forced also without the wave-off having come", CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, true, false) == NoPlanAction.ForceHandover);
+        Check("never forced with no standby to take: waved off instead", CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, false, false) == NoPlanAction.WaveOff
+            && CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, false, true) == NoPlanAction.None);
+        Check("the wave-off lead is 20 s, the impact lead the one given", CatchApproachRules.NoPlanWaveOffLeadS == 20.0
+            && CatchApproachRules.NoPlanBackstop(end - 14, end, false, 30, true, true, impactLeadS: 15) == NoPlanAction.ForceHandover);
     }
 
     private static void CatchAimOffsetRules()

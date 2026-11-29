@@ -239,6 +239,12 @@ public sealed class BellyflopState
     public bool TouchdownStandby;
     /// <summary>Sim time before which a touchdown that refused the flip is not started again.</summary>
     public double TouchdownHandoffRetryAt = double.NegativeInfinity;
+    /// <summary>When touchdown's standby last started for the flip, and when it last had a plan the hand-over could take, sim time; NaN for never (the no-plan backstop, Bellyflop.StepBellyflopNoPlanBackstop).</summary>
+    public double TouchdownStandbyAt = double.NaN, StandbyReadyAt = double.NaN;
+    /// <summary>The catch was waved off for want of a touchdown plan (Bellyflop.StepBellyflopNoPlanBackstop): the forced hand-over stays armed for the divert.</summary>
+    public bool NoPlanWavedOff;
+    /// <summary>The hand-over asked for is the no-plan backstop's: taken without a ready plan, touchdown guidance carrying on with its cold solve (CheckPendingBellyflopTouchdownHandoff).</summary>
+    public bool TouchdownHandoffForced;
 
     public void Reset()
     {
@@ -267,5 +273,8 @@ public sealed class BellyflopState
         LandingGroupSettled = false;
         TouchdownStandby = false;
         TouchdownHandoffRetryAt = double.NegativeInfinity;
+        TouchdownStandbyAt = StandbyReadyAt = double.NaN;
+        NoPlanWavedOff = false;
+        TouchdownHandoffForced = false;
     }
 }
