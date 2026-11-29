@@ -95,30 +95,50 @@ internal static class CatchApproachRules
     public const double NoPlanWaveOffLeadS = 20.0;
 
     /// <summary>
-    /// How long a standby must have gone without a plan the hand-over can take before the backstop waves the catch off, s: the standby's own restart after a stale plan
-    /// (SixDofStandbyStaleRestartS), so a standby between a restart and its next plan is not waved off for it.
+    /// How long a standby must have gone without a plan the hand-over can take before the backstop acts, s, the wave-off and the forced hand-over alike: the standby's
+    /// own restart after a stale plan (SixDofStandbyStaleRestartS), so a standby between a restart and its next plan, or one a refused re-solve has left a moment
+    /// past the hand-over's plan age, is not waved off or taken for it.
     /// </summary>
     public const double NoPlanWaveOffAfterS = 3.0;
 
     /// <summary>
-    /// What a catch does with no standby plan ready at <paramref name="now"/>: from <paramref name="modeEnd"/> less <paramref name="impactLeadS"/> (THREE-DOF TAKEOVER BEFORE
-    /// IMPACT, the published plan's own backstop) with a standby running (<paramref name="standbyRunning"/>), hand over anyway, so touchdown guidance flies on with its cold
-    /// solve rather than the handing-over mode flying the craft into the structure; before that, from <paramref name="modeEnd"/> less <paramref name="waveOffLeadS"/> and
-    /// once the standby has had no plan for NoPlanWaveOffAfterS (<paramref name="noPlanForS"/>), wave the catch off, once (<paramref name="wavedOff"/>). Nothing with a
-    /// plan ready: the hand-over rule (HandoverDue) has it.
+    /// What a catch does with no standby plan ready at <paramref name="now"/>, once the standby has had none for NoPlanWaveOffAfterS (<paramref name="noPlanForS"/>):
+    /// from <paramref name="modeEnd"/> less <paramref name="impactLeadS"/> (THREE-DOF TAKEOVER BEFORE IMPACT, the published plan's own backstop) with a standby running
+    /// (<paramref name="standbyRunning"/>), hand over anyway, so touchdown guidance flies on with its cold solve rather than the handing-over mode flying the craft into
+    /// the structure; before that, from <paramref name="modeEnd"/> less <paramref name="waveOffLeadS"/>, wave the catch off, once (<paramref name="wavedOff"/>), unless
+    /// the standby's cold solve is worth waiting for (<paramref name="coldSolveWorthWaiting"/>: ColdSolveWorthWaiting, its gate falling or near), which the forced
+    /// hand-over then takes on. Nothing with a plan ready: the hand-over rule (HandoverDue) has it.
     ///  WHY (harness 2026-11-29 03:58 p6 and 04:08 p2). Every hand-over rule, the impact backstop included, read the published plan, and those standbys never published
     ///  one: their cold solves were restarted eleven times from 2 km down to 63 m, and bellyflop flew the ship into the tower belly first at 41 m/s.
     /// </summary>
     public static NoPlanAction NoPlanBackstop(double now, double modeEnd, bool planReady, double noPlanForS, bool standbyRunning, bool wavedOff,
-                                              double waveOffLeadS = NoPlanWaveOffLeadS, double impactLeadS = 12.0)
+                                              double waveOffLeadS = NoPlanWaveOffLeadS, double impactLeadS = 12.0, bool coldSolveWorthWaiting = false)
     {
-        if (planReady || !double.IsFinite(modeEnd))
+        if (planReady || !double.IsFinite(modeEnd) || noPlanForS < NoPlanWaveOffAfterS)
             return NoPlanAction.None;
         if (standbyRunning && now >= modeEnd - Math.Max(impactLeadS, 0.0))
             return NoPlanAction.ForceHandover;
-        if (!wavedOff && now >= modeEnd - Math.Max(waveOffLeadS, 0.0) && !(noPlanForS < NoPlanWaveOffAfterS))
+        if (!wavedOff && now >= modeEnd - Math.Max(waveOffLeadS, 0.0) && !coldSolveWorthWaiting)
             return NoPlanAction.WaveOff;
         return NoPlanAction.None;
+    }
+
+    /// <summary>
+    /// Whether a catch standby's cold solve is worth waiting for rather than waving the catch off (NoPlanBackstop): more than ColdGateWindow iterations run, and its
+    /// gate still falling fast enough to get through within <paramref name="iterationsLeft"/> (ColdGateStillFalling) or near it (the last window's best within
+    /// ColdGateNearRatio). A solve too new to judge is not: a wave-off holds for evidence, not for hope.
+    /// </summary>
+    public static bool ColdSolveWorthWaiting(IReadOnlyList<double> gates, int iterationsLeft)
+    {
+        if (gates == null || gates.Count <= ColdGateWindow)
+            return false;
+        if (ColdGateStillFalling(gates, iterationsLeft))
+            return true;
+        double best = double.PositiveInfinity;
+        for (int i = gates.Count - ColdGateWindow; i < gates.Count; i++)
+            if (double.IsFinite(gates[i]))
+                best = Math.Min(best, gates[i]);
+        return best <= ColdGateNearRatio;
     }
 
     // ---------------------------------------------------------------- the standby's cold solve

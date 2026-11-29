@@ -423,7 +423,23 @@ internal static partial class Program
         Check("no plan at EndTime - 20 s: the catch is waved off", CatchApproachRules.NoPlanBackstop(end - 20, end, false, 20, true, false) == NoPlanAction.WaveOff);
         Check("not for a standby that started again under NoPlanWaveOffAfterS ago", CatchApproachRules.NoPlanBackstop(end - 20, end, false, 1.0, true, false) == NoPlanAction.None);
         Check("once: waved off, nothing more until the impact lead", CatchApproachRules.NoPlanBackstop(end - 15, end, false, 20, true, true) == NoPlanAction.None);
-        Check("still no plan at EndTime - 12 s: the hand-over is forced", CatchApproachRules.NoPlanBackstop(end - 12, end, false, 0.5, true, true) == NoPlanAction.ForceHandover);
+        Check("still no plan at EndTime - 12 s: the hand-over is forced", CatchApproachRules.NoPlanBackstop(end - 12, end, false, 8.0, true, true) == NoPlanAction.ForceHandover);
+        Check("but not a standby whose plan went unready under NoPlanWaveOffAfterS ago (one refused re-solve): it waits for the plan, or the 3 s",
+            CatchApproachRules.NoPlanBackstop(end - 12, end, false, 0.5, true, false) == NoPlanAction.None
+            && CatchApproachRules.NoPlanBackstop(end - 12, end, false, 0.5, true, true) == NoPlanAction.None
+            && CatchApproachRules.NoPlanBackstop(end - 9, end, false, 3.0, true, false) == NoPlanAction.ForceHandover);
+        Check("a cold solve worth waiting for holds the wave-off, not the forced hand-over",
+            CatchApproachRules.NoPlanBackstop(end - 20, end, false, 20, true, false, coldSolveWorthWaiting: true) == NoPlanAction.None
+            && CatchApproachRules.NoPlanBackstop(end - 12, end, false, 20, true, false, coldSolveWorthWaiting: true) == NoPlanAction.ForceHandover);
+        // Worth waiting for (ColdSolveWorthWaiting): the 04:08 p2 first solve falling 2.27 to 1.25, its 50-node one flat at 1.44 (near); not the one run off to 75.9, nor
+        // one flat at 2.2 (the 306 m solve), nor a solve too new to judge.
+        double[] p2First = [5.59, 14.9, 5.36, 2.59, 2.61, 2.36, 2.27, 2.28, 1.59, 1.60, 1.62, 1.25];
+        Check("worth waiting for: a gate still falling, or flat near the gate; not one run off, flat far off, or under five iterations old",
+            CatchApproachRules.ColdSolveWorthWaiting(p2First, 28)
+            && CatchApproachRules.ColdSolveWorthWaiting([8.37, 6.15, 6.79, 5.22, 3.36, 7.08, 4.65, 1.47, 1.46, 1.45, 1.44, 1.44], 28)
+            && !CatchApproachRules.ColdSolveWorthWaiting([12.5, 10.2, 7.59, 5.66, 2.46, 3.9, 3.01, 4.28, 5.43, 6.69, 12.9, 75.9], 28)
+            && !CatchApproachRules.ColdSolveWorthWaiting([2.9, 2.6, 2.4, 2.3, 2.21, 2.22, 2.19, 2.28, 2.23, 2.25], 28)
+            && !CatchApproachRules.ColdSolveWorthWaiting([5.0, 3.0, 2.0, 1.5], 36));
         Check("forced also without the wave-off having come", CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, true, false) == NoPlanAction.ForceHandover);
         Check("never forced with no standby to take: waved off instead", CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, false, false) == NoPlanAction.WaveOff
             && CatchApproachRules.NoPlanBackstop(end - 11, end, false, 30, false, true) == NoPlanAction.None);

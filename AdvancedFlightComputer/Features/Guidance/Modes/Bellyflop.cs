@@ -495,8 +495,10 @@ public static partial class GuidanceWindow
                                           double.IsFinite(bf.TouchdownStandbyAt) ? bf.TouchdownStandbyAt : now);
         double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
         double waveOffLead = BellyflopExperiment.Number("NoPlanWaveOffLeadS", CatchApproachRules.NoPlanWaveOffLeadS);
+        // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on (2026-11-29 review).
+        bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
         NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, ready, noPlanFor, _s.SixDofStandby && _s.Guidance != null,
-            bf.NoPlanWavedOff || _s.Catch == null, waveOffLead, beforeImpact);
+            bf.NoPlanWavedOff || _s.Catch == null, waveOffLead, beforeImpact, worthWaiting);
         if (action == NoPlanAction.WaveOff && _s.Catch is { } aim)
         {
             bf.NoPlanWavedOff = true;
@@ -549,6 +551,10 @@ public static partial class GuidanceWindow
             return;
         GuidanceLog.Info(vehicle, handoff);
         Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);
+        // The forced hand-over takes no burn: bellyflop's engines are off and the craft belly first, so touchdown guidance flies nothing until its first plan (the
+        // attitude bellyflop held stays held), not the no-plan law's stopping burn below 100 m (FlyLastPlanWhileConverging), which lights for an upright craft.
+        if (forced)
+            _s.SixDofTookBurn = false;
     }
 
     /// <summary>

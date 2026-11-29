@@ -312,6 +312,9 @@ public static partial class GuidanceWindow
                 }
                 else if (CatchColdSolveRules)
                 {
+                    // Whether this solve is worth waiting for, for the no-plan backstop's wave-off (StepBellyflopNoPlanBackstop), read here with the worker idle.
+                    _s.CatchColdWaitOf = _s.Guidance;
+                    _s.CatchColdWait = CatchApproachRules.ColdSolveWorthWaiting(_s.Guidance.ColdGates, SixDofStandbyColdLimit - _s.ColdFrames);
                     // A catch's standby (or its wave-off's, or its no-plan divert's) is restarted only once it has stalled, and later in a run from its own iterate (RestartCatchStandbyIfStalled).
                     if (RestartCatchStandbyIfStalled(vehicle, parent, siteCci, x, now, sigmaSeed))
                         return;

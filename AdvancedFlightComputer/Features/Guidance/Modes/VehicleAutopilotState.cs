@@ -694,6 +694,13 @@ public sealed class VehicleAutopilotState
     /// <summary>Sim time touchdown guidance last said a catch's cold solve runs on (GuidanceWindow.CatchColdRunsOn), for its once-a-second events line.</summary>
     internal double CatchRunOnLogTime = double.NegativeInfinity;
 
+    /// <summary>
+    /// Whether the catch standby's cold solve in <see cref="CatchColdWaitOf"/> was worth waiting for at its last iteration (CatchApproachRules.ColdSolveWorthWaiting),
+    /// judged where the worker is idle (GuidanceWindow.StepSixDofStandbyCore) for the no-plan backstop, which reads it only for that same guidance.
+    /// </summary>
+    internal bool CatchColdWait;
+    internal Ksa6DofGuidance CatchColdWaitOf;
+
     public double DownrangeFactor = 1.2;   // light the burn this x predicted distance out
     public double AimAltKm = 0.1;          // high-gate altitude above the site
     public double DescentRate = 20.0;      // sink rate at the gate
