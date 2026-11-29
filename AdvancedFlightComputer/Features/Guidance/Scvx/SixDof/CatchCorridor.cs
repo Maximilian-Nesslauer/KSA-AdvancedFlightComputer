@@ -251,6 +251,17 @@ public sealed class CatchCorridorValues
     /// <summary>0 as flown, 1 for the standby's tightened corridor.</summary>
     public double Tighten { get; init; }
 
+    /// <summary>
+    /// The upright window held at the lower end of each node's interval (Scvx6DofSubproblemScs.UprightLowNode, Scvx6DofSolver.CatchCorridorCost and CatchExcessOf),
+    /// not at the node's own height: a node above the knee whose next is under it gets the flat window, so the chord between them keeps to it too. Touchdown guidance's
+    /// corridor (GuidanceWindow.CatchCorridorNow, the corridor as flown); false for the standby's, whose hand-over rule reads its margin as it did.
+    ///  WHY (2026-11-29 review, --catch-flown). Held at their own heights, the two nodes either side of the knee (Hu, where the window stops widening) let the chord
+    ///  between them tilt where the window does not: the catch plans flown from a probe's passed 61-64 m over the catch tilted 5.4-6.0 deg against its 3. On the
+    ///  standby the same rule cost its early plans from 2 km their propellant margin, and the hand-over rule came due there (CatchMargin, PROPELLANT) on two of the
+    ///  three tracks, where it had come due at 724 m and not at all.
+    /// </summary>
+    public bool UprightAtIntervalLow { get; init; }
+
     /// <summary>Every number finite, so nothing poisons the native solver.</summary>
     public bool IsUsable
     {
@@ -414,8 +425,9 @@ public static class CatchCorridorBuilder
     /// <paramref name="craftTiltDeg"/> the plan's own tilt limit, <paramref name="tighten"/> 1 for the standby, 0 as flown, <paramref name="massFloorKg"/> the last
     /// node's least mass (0 for none). <paramref name="notes"/> gets what was changed: a narrowed funnel, a capped box.
     /// </summary>
+    /// <param name="uprightAtIntervalLow">CatchCorridorValues.UprightAtIntervalLow: touchdown guidance's corridor, not the standby's.</param>
     public static CatchCorridorValues Build(CatchCorridorSpec spec, CatchHull hull, double zf, double craftTiltDeg, double tighten, double massFloorKg,
-                                            List<string>? notes = null, double etaOffsetM = 0.3)
+                                            List<string>? notes = null, double etaOffsetM = 0.3, bool uprightAtIntervalLow = false)
     {
         tighten = Math.Clamp(tighten, 0.0, 1.0);
         FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand);
@@ -495,6 +507,7 @@ public static class CatchCorridorBuilder
             KeepOutDeltaM = TightenKeepOutM * tighten,
             MassFloorKg = Math.Max(massFloorKg, 0.0),
             Tighten = tighten,
+            UprightAtIntervalLow = uprightAtIntervalLow,
         };
     }
 
@@ -529,6 +542,7 @@ public static class CatchCorridorBuilder
             KeepOutDeltaM = values.KeepOutDeltaM,
             MassFloorKg = values.MassFloorKg,
             Tighten = values.Tighten,
+            UprightAtIntervalLow = values.UprightAtIntervalLow,
         };
     }
 

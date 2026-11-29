@@ -287,6 +287,13 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     }
 
     /// <summary>The trust region's farthest step of a position, m: the keep-out and upright rows beyond it from their reference are written inactive.</summary>
+    /// <summary>
+    /// The node whose height node <paramref name="node"/>'s upright window is read at: the lower of it and the next one on <paramref name="x"/> (the last node, its own). The
+    /// window only widens with height, so the lower end of the interval is its tightest (Scvx6DofSolver.CatchCorridorCost and CatchExcessOf read it the same way).
+    /// </summary>
+    internal static int UprightLowNode(ReadOnlySpan<double> x, int node, int n)
+        => node + 1 < n && x[(node + 1) * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] < x[node * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] ? node + 1 : node;
+
     internal static double CatchReachM(Scvx6DofConfig cfg, double tr) => Math.Sqrt(3.0) * tr * cfg.XScale[Dynamics6Dof.IR] + 10.0;
 
     /// <summary>The funnel's widening at node k: the entry allowance's shape (GlideSlopeAllowanceAt) from how far outside the wall x0 starts.</summary>
@@ -1347,15 +1354,18 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // THE UPRIGHT WINDOW, from node 1: ||(qx_k, qy_k)|| <= rho_k + tau_k. Flat (rho_c) for a reference at or under Hu; the rising branch's tangent above it,
         //  rho_c + sigma_r (z_k - z_f - Hu), which is under the window wherever the node goes (conservative) and exact at the reference. A reference a trust-region step
         //  above the height where the window is wider than any quaternion is written inactive at that radius: always met, and no large b.
+        //  AT THE LOWER END OF THE NODE'S INTERVAL (UprightLowNode) for touchdown guidance's corridor (CatchCorridorValues.UprightAtIntervalLow; the standby's at the
+        //  node): the window where the reference is lower, node k's or node k+1's, so a node above the knee whose next is under it is held to the flat window.
         double reach = CatchReachM(_cfg, tr);
         for (int k = 0; k < _nUp; k++)
         {
             int node = k + 1;
             UprightWindow? u = v?.Upright;
             double slope = 0.0, radius = UprightWindow.AlwaysMetRadius;
+            int low = v is { UprightAtIntervalLow: true } ? UprightLowNode(xbar, node, _n) : node;
             if (u != null)
             {
-                double h = xbar[node * NX + Dynamics6Dof.IR + 2] - zf;
+                double h = xbar[low * NX + Dynamics6Dof.IR + 2] - zf;
                 if (h - reach >= u.InactiveFromM)
                     radius = UprightWindow.AlwaysMetRadius;
                 else if (h > u.HuM)
@@ -1366,7 +1376,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 else
                     radius = u.RhoC;
             }
-            AddA(row, IX(node, Dynamics6Dof.IR + 2), -slope);
+            AddA(row, IX(low, Dynamics6Dof.IR + 2), -slope);
             AddA(row, _oTau + k, -1.0);
             _b[row++] = radius;
             AddA(row, IX(node, Dynamics6Dof.IQ + 1), -1.0);

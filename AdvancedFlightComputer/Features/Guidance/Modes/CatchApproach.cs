@@ -177,7 +177,9 @@ public static partial class GuidanceWindow
         var notes = new List<string>();
         // The mass floor for the approach only: dry plus 1 % of the propellant.
         double floor = _s.Catch != null ? vehicle.TotalMass - vehicle.PropellantMass + 0.01 * vehicle.PropellantMass : 0.0;
-        CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, _s.SixDofTargetComAltM, _s.SixDofTiltDeg, tighten, floor, notes, CatchAimRules.ApproachClearanceM);
+        // The upright window at the lower end of each node's interval once touchdown guidance flies (tighten 0), at the node on the standby's (CatchCorridorValues.UprightAtIntervalLow).
+        CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, _s.SixDofTargetComAltM, _s.SixDofTiltDeg, tighten, floor, notes, CatchAimRules.ApproachClearanceM,
+                                                                uprightAtIntervalLow: tighten <= 0.0);
         foreach (string note in notes)
             CatchNoteOnce(vehicle, said, note);
         return values;

@@ -800,8 +800,10 @@ public sealed class Scvx6DofSolver : IDisposable
                                         - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
             if (cl.Upright)
             {
+                // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode).
                 double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
-                upright += Math.Max(0.0, Math.Sqrt(qx * qx + qy * qy) - v.Upright!.Rho(z - zf));
+                double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
+                upright += Math.Max(0.0, Math.Sqrt(qx * qx + qy * qy) - v.Upright!.Rho(zLow - zf));
             }
             if (cl.Envelope)
                 envelope += Math.Max(0.0, -x[o + Dynamics6Dof.IV + 2] - v.Envelope!.SinkLimit(z - _cfg.GroundFloor)
@@ -869,7 +871,8 @@ public sealed class Scvx6DofSolver : IDisposable
             {
                 double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
                 double tilt = 2.0 * Math.Asin(Math.Clamp(Math.Sqrt(qx * qx + qy * qy), 0.0, 1.0)) * 180.0 / Math.PI;
-                double over = tilt - v.Upright.TiltDeg(z - zf);
+                double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
+                double over = tilt - v.Upright.TiltDeg(zLow - zf);
                 upDeg = Math.Max(upDeg, over);
                 if (over > 0.1)
                     Note(over / CatchCorridorBuilder.TightenUprightDeg, "TILT", node);
