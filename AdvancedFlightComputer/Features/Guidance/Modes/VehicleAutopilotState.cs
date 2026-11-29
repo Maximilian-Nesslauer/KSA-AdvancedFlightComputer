@@ -998,6 +998,9 @@ public sealed class VehicleAutopilotState
     internal int SixDofContactRelights;
     internal bool SixDofContactEngineLit;
 
+    /// <summary>When a catch began flying to contact after its plan, sim s; NaN otherwise (GuidanceWindow.CatchAwaitsHold).</summary>
+    internal double CatchToContactSince = double.NaN;
+
     /// <summary>
     /// Set while a COLD restart converges: the last plan is flown open loop, without the tracker, until the new plan lands. A cold restart means the plan was abandoned - the vehicle drifted off it, or the target moved, which moves the frame so the plan reads as hundreds of metres off - and tracking an abandoned plan pushes the vehicle around for an error that is not one (throttle 0.01 then 1.0 after a 250 m move, 2026-10-13 08:40). A warm restart keeps the plan it is refining, and keeps tracking it.
     /// </summary>

@@ -34,8 +34,10 @@ public static partial class GuidanceWindow
     private static void StepCutSupervisor(Vehicle vehicle, VehicleAutopilotState s)
     {
         // A catch wave-off's climb to its hover is meant to climb (CatchApproach, CatchWaveOffClimbing): the supervisor stands down for it, as the climb cut and the plan-end rules do.
+        // A catch whose pins are down waits for the tower's hold with its engine lit (CatchAwaitsHold): the supervisor stands down for it too.
         if (!s.CutSupervisorOn || !s.Active || s.Guidance == null
             || s.CatchWaveOff is { Phase: CatchWaveOffPhase.Climb }
+            || CatchAwaitsHold(s, vehicle, SimNow())
             || !VehicleControlOwnership.Holds(vehicle, ControlClaimant.Guidance))
         {
             s.CutSup = default;

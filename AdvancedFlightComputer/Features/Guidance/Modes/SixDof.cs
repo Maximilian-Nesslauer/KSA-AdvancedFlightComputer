@@ -1503,9 +1503,38 @@ public static partial class GuidanceWindow
     ///  - A craft that can brake a climb (thrust-to-weight at the minimum throttle no more than SixDofHoverMaxMinTwr) sinks to contact on its engine (SinkToContact).
     ///  - One that cannot drops with the engine off while the fall from here ends at the pad no faster than SixDofSafeDropMs. The fall is measured to VehicleHeightM, the lowest height at which the craft meets the ground at the site, because the plan end is an upper bound of the first contact. From higher up the no-plan law flies the fall, which lights the engine again once the stop on the pad needs it.
     /// </summary>
+    /// <summary>The longest a catch holds its engine at the floor on the rails waiting for the tower's hold, s after its plan's end; past it the ground's rules take over.</summary>
+    private const double CatchHoldWaitS = 8.0;
+
+    /// <summary>
+    /// A CATCH WAITS FOR THE TOWER. A ground landing's plan ends with its legs on the pad, and the ground takes the weight however the engine is cut. A catch's ends with
+    /// the pins on the rails, and the tower says when it holds the craft (Api.ExternalContact.Held: both rails loaded). Until then the pins resting on one rail are not a
+    /// catch: flying to contact keeps the engine at least at its floor and the cut supervisor stands down, so the weight is not dropped onto one pin (2026-11-29 07:42:
+    /// the pins sat on alternate rails at 35-56 kN under the floor thrust, the cut put 831 kN on one, and the ship broke, five of five). For CatchHoldWaitS at most;
+    /// then the ground's rules take over. False for a landing that is not a catch, in a wave-off, or once held.
+    /// </summary>
+    internal static bool CatchAwaitsHold(VehicleAutopilotState s, Vehicle vehicle, double now)
+    {
+        if (s.Catch == null || s.CatchWaveOff != null || !s.SixDofToContact || Api.ExternalContact.IsHeld(vehicle))
+        {
+            s.CatchToContactSince = double.NaN;
+            return false;
+        }
+        if (!double.IsFinite(s.CatchToContactSince))
+            s.CatchToContactSince = now;
+        return now - s.CatchToContactSince < CatchHoldWaitS;
+    }
+
     private static void StepSixDofToContact(Vehicle vehicle, IParentBody parent, double3 siteCci, double now, double[] x)
     {
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
+        if (!HasTouchedDown(vehicle) && CatchAwaitsHold(_s, vehicle, now))
+        {
+            SinkToContact(vehicle, parent, siteCci, x, holdFloor: true);
+            _s.SixDofContactEngineLit = manual.EngineOn && manual.EngineThrottle > 0f;
+            _s.WarnError("CATCH: PINS DOWN, ENGINE AT LEAST AT ITS FLOOR UNTIL THE TOWER HOLDS THE SHIP.");
+            return;
+        }
         if (HasTouchedDown(vehicle))
         {
             manual.EngineOn = false;
@@ -1574,7 +1603,7 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>The engine holds a sink rate down to contact: SixDofTouchdownSinkMs at and below the plan end, faster above it. Asked for less than the minimum thrust while climbing, the engine goes off and gravity takes the climb out.</summary>
-    private static void SinkToContact(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x)
+    private static void SinkToContact(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, bool holdFloor = false)
     {
         double3 position = vehicle.Orbit.StateVectors.PositionCci;
         double3 up = double3.Normalize(position);
@@ -1584,8 +1613,9 @@ public static partial class GuidanceWindow
         double demand = vehicle.TotalMass * (gravity + SixDofSinkGain * (-rate - x[5])) / vertical;
         double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
         KsaEnginePerf.ThrustCommand command = KsaEnginePerf.CommandForThrust(vehicle, demand, pressure);
-        bool climbing = command.Status == KsaEnginePerf.ThrustStatus.BelowMinimum && x[5] > SixDofClimbCutMs;
-        double throttle = climbing ? 0.0 : command.Throttle;
+        // A catch waiting for the tower's hold never cuts here (CatchAwaitsHold): below the minimum it holds the minimum.
+        bool climbing = !holdFloor && command.Status == KsaEnginePerf.ThrustStatus.BelowMinimum && x[5] > SixDofClimbCutMs;
+        double throttle = climbing ? 0.0 : holdFloor ? Math.Max(command.Throttle, vehicle.GetMinThrottle()) : command.Throttle;
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         manual.EngineOn = throttle > 0.0;
         manual.EngineThrottle = (float)throttle;
