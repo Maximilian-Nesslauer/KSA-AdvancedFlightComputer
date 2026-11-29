@@ -112,7 +112,7 @@ internal static partial class Program
         var book = new ContactBook<object>();
         var craft = new object();
         var other = new object();
-        const int held = 1, waveOff = 2;
+        const int held = 1, waveOff = 2, cradled = 3;
         Check("a held report is taken", book.Report(craft, held, 100.0, 0.5));
         Check("a held report holds while it is valid", book.Holds(craft, held, 100.3));
         Check("a held report says nothing of a wave-off", !book.Holds(craft, waveOff, 100.3));
@@ -124,7 +124,11 @@ internal static partial class Program
         Check("a long validity is cut to the most one report holds",
             book.Holds(craft, held, 102.0 + ContactBook<object>.MaxValidForS - 0.01) && !book.Holds(craft, held, 102.0 + ContactBook<object>.MaxValidForS + 0.01));
         Check("a clock that went back ends a report", !book.Holds(craft, held, 101.5));
-        Check("an unknown kind is refused", !book.Report(craft, 3, 100.0, 1.0) && !book.Report(craft, 0, 100.0, 1.0) && !book.Holds(craft, 3, 100.0));
+        Check("an unknown kind is refused", !book.Report(craft, 4, 100.0, 1.0) && !book.Report(craft, 0, 100.0, 1.0) && !book.Holds(craft, 4, 100.0));
+        // Cradled (kind 3): a catcher re-centred on the hull, reported every frame as Held is, and on its own: it says nothing of Held.
+        var cradle = new object();
+        Check("a cradled report is taken, holds while valid and lapses", book.Report(cradle, cradled, 300.0, 0.5) && book.Holds(cradle, cradled, 300.4) && !book.Holds(cradle, cradled, 300.51));
+        Check("a cradled report says nothing of held or a wave-off", book.Report(cradle, cradled, 301.0, 0.5) && !book.Holds(cradle, held, 301.1) && !book.Holds(cradle, waveOff, 301.1));
         Check("a validity that is not positive is refused", !book.Report(other, held, 100.0, 0.0) && !book.Report(other, held, 100.0, -1.0)
             && !book.Report(other, held, 100.0, double.NaN) && !book.Holds(other, held, 100.0));
         Check("a null craft is refused", !book.Report(null, held, 100.0, 1.0) && !book.Holds(null, held, 100.0));
@@ -139,6 +143,6 @@ internal static partial class Program
         Check("the public constants match the book", ExternalContactKinds());
     }
 
-    // ExternalContact itself needs the game, so its constants are checked as the book's kinds by value.
-    private static bool ExternalContactKinds() => ContactBook<object>.MaxKind == 2 && ContactBook<object>.MaxValidForS == 5.0;
+    // ExternalContact itself needs the game, so its constants are checked as the book's kinds by value (KindsKnown = MaxKind: Held 1, WaveOff 2, Cradled 3).
+    private static bool ExternalContactKinds() => ContactBook<object>.MaxKind == 3 && ContactBook<object>.MaxValidForS == 5.0;
 }

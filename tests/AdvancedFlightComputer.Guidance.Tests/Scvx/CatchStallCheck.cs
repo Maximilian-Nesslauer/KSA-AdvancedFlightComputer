@@ -44,7 +44,8 @@ internal static partial class CatchCorridorCheck
         _verbose = verbose;
         _flownUprightLow = true;
         Console.WriteLine("CATCH STALL: the 2026-11-29 catch standbys that never published (04:08 p2, 03:58 p6), their cold solves under the restart rule as flown and this build's");
-        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load();
+        // The file these standbys' replays were built on (KsaStarshipCatchFixture.FileName20261128).
+        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load(KsaStarshipCatchFixture.PathOf(KsaStarshipCatchFixture.FileName20261128));
         KsaStarshipCatchFixture.Placed placed = KsaStarshipCatchFixture.Place(file);
         CatchCorridorSpec spec = placed.Spec;
         string[] argv = Environment.GetCommandLineArgs();

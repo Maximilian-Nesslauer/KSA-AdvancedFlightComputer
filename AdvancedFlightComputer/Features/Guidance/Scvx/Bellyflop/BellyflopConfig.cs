@@ -61,6 +61,14 @@ public sealed class BellyflopConfig
     public double YawGlideScale { get; set; } = 0.1;
     public double YawGlideFromDeg { get; set; } = 25.0;
 
+    /// <summary>
+    /// The yaw every yaw price pulls toward, deg (the L1 and quadratic prices and LEVEL BY THE END price yaw less this, not yaw): 0, nose along the bearing, for a landing.
+    /// A CATCH sets it so the craft's fitting line lies along the catch's line (CatchAimRules.BellyflopNoseHeading): the Starship's pins are its wing line, and held
+    /// along the bearing they reached the hand-over 46 deg off the tower's rails, which the touchdown plan took out only in its last 5-8 s upright, inside the rails' 17 deg
+    /// only in the last metre (2026-11-29 10:46 and 10:50). Within +-YawMaxDeg.
+    /// </summary>
+    public double YawRefDeg { get; set; } = 0.0;
+
     /// <summary>The largest yaw off the bearing to the site, deg: the plan may curve towards the site, not turn round. A turn-round planned at full pitch was more than the warm re-solves could follow from the real state, and the craft flew the stale plan 132 km past the site (harness, 2026-11-23).</summary>
     public double YawMaxDeg { get; set; } = 90.0;
 

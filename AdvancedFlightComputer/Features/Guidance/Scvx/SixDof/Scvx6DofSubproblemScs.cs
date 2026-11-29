@@ -55,6 +55,14 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly double[] _b, _c;
     private readonly double[] _colScale;
 
+    // The catch twist's own objective entries as the last Assemble put them in (AssembleObjective): P's as AddP scaled them (row <= col) and c's on the durations,
+    // and the reference they were built at. Kept only so an offline check can price a point on them alone (CatchTwistAssembledCost); filled in place, no allocation
+    // after the first fill.
+    private readonly List<(int Row, int Col, double Value)> _twistP = new();
+    private readonly List<(int Col, double Value)> _twistC = new();
+    private double[] _twistXbar = [];
+    private double _twistSigBar = double.NaN, _twistSigCBar = double.NaN;
+
     // The conic backend (ScvxConic.Backend): SCS or Clarabel, one workspace each, the same problem data for both.
     // Real-time 6-DOF warm updates use 3 Ruiz equilibration iterations on Clarabel.
     private readonly ScvxConicWorkspaces _wss = new(clarabelEquilibrateMaxIter: 3);
@@ -327,6 +335,42 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private void AddP(int row, int col, double value) =>
         _P.Add(row, col, value * _colScale[row] * _colScale[col]);
 
+    /// <summary>A catch twist entry of P (AddP), kept as it went in (CatchTwistAssembledCost).</summary>
+    private void AddTwistP(int row, int col, double value)
+    {
+        AddP(row, col, value);
+        _twistP.Add((row, col, value * _colScale[row] * _colScale[col]));
+    }
+
+    /// <summary>A catch twist entry of c, already column-scaled, kept as it went in (CatchTwistAssembledCost).</summary>
+    private void AddTwistC(int col, double scaledValue)
+    {
+        _c[col] += scaledValue;
+        _twistC.Add((col, scaledValue));
+    }
+
+    /// <summary>
+    /// The catch twist's share of the last assembled objective, (1/2) z'Pz + c'z over its own entries alone, at the state <paramref name="x"/> (n x NX) flown on
+    /// <paramref name="sigma"/> s of burn and <paramref name="coastSigma"/> of coast (z = each column's value over its scale, as SCS sees it). Equal to the merit's model
+    /// of the price (Scvx6DofSolver.CatchTwistModelCost) at the same reference up to a constant, so two points' differences must agree: an offline check of the P
+    /// block's signs and scale and of the durations' prices. 0 without the price.
+    /// </summary>
+    public double CatchTwistAssembledCost(ReadOnlySpan<double> x, double sigma, double coastSigma)
+    {
+        double Z(int col, ReadOnlySpan<double> xs) => col == _iSig ? sigma / _colScale[col]
+                                                    : col == _iSigC ? coastSigma / _colScale[col]
+                                                    : xs[col - _oX] / _colScale[col];
+        double quad = 0.0, linear = 0.0;
+        foreach ((int r, int c, double v) in _twistP)
+            quad += (r == c ? 1.0 : 2.0) * v * Z(r, x) * Z(c, x);   // upper-triangle-only storage, as Objective
+        foreach ((int c, double v) in _twistC)
+            linear += v * Z(c, x);
+        return 0.5 * quad + linear;
+    }
+
+    /// <summary>The reference the last assembly's catch twist entries were built at: its states, burn and coast (CatchTwistAssembledCost). Empty without the price.</summary>
+    public (double[] Xbar, double SigBar, double SigCBar) CatchTwistAssembledReference => (_twistXbar, _twistSigBar, _twistSigCBar);
+
     /// <summary>
     /// Fill (first call) or refill (later calls) from a reference trajectory and
     /// linearisation. Unlike the ECOS port there is no persistent native
@@ -352,7 +396,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         Array.Clear(_b);
         Array.Clear(_c);
 
-        AssembleObjective(x0[Dynamics6Dof.IM], xbar, sigBar);
+        AssembleObjective(x0[Dynamics6Dof.IM], xf, xbar, sigBar);
         AssembleEqualities(x0, xf, xbar, ubar, sigBar, A, B, f0);
         AssembleCone(x0, xf, xbar, ubar, sigBar, tr);
 
@@ -518,7 +562,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     // ---------------------------------------------------------------- objective
 
-    private void AssembleObjective(double mInit, double[] xbar, double sigBar)
+    private void AssembleObjective(double mInit, ReadOnlySpan<double> xf, double[] xbar, double sigBar)
     {
         _c[IX(_n - 1, Dynamics6Dof.IM)] = -1.0 / mInit * _colScale[IX(_n - 1, Dynamics6Dof.IM)];
         // THE PRICE OF TIME (Scvx6DofConfig.TimeWeight), per second of burn.
@@ -616,6 +660,34 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 for (int a = 0; a < 2; a++)
                     AddP(IX(k, Dynamics6Dof.IW + a), IX(k, Dynamics6Dof.IW + a), 2.0 * ww);
             }
+        // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): W_k (qf_w q_z - qf_z q_w)^2 / sin^2(0.5 deg) at each node, a 2x2 block on (q_w, q_z). Every node from 1 gets
+        // all three entries, explicit zeros included, so the pattern stays the first fill's whatever the end heading and the burn time.
+        _twistP.Clear();
+        _twistC.Clear();
+        if (_cfg.CatchTwistEnabled)
+        {
+            if (_twistXbar.Length != xbar.Length)
+                _twistXbar = new double[xbar.Length];
+            Array.Copy(xbar, _twistXbar, xbar.Length);
+            _twistSigBar = sigBar;
+            _twistSigCBar = _sigCBar;
+            double fw = xf[Dynamics6Dof.IQ], fz = xf[Dynamics6Dof.IQ + 3];
+            for (int k = 1; k < _n; k++)
+            {
+                double w = Math.Max(_cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigBar, _sigCBar), 0.0) / (Scvx6DofConfig.CatchTwistScale * Scvx6DofConfig.CatchTwistScale);
+                int cw = IX(k, Dynamics6Dof.IQ), cz = IX(k, Dynamics6Dof.IQ + 3);
+                AddTwistP(cw, cw, 2.0 * w * fz * fz);
+                AddTwistP(cz, cz, 2.0 * w * fw * fw);
+                AddTwistP(cw, cz, -2.0 * w * fw * fz);   // row < col: q_w comes before q_z
+                // The price of the burn's and the coast's seconds at the reference's twist (Scvx6DofConfig.CatchTwistNodeWeightRates): a longer burn pays for the
+                // later nodes it buys, as the merit prices each candidate on its own times (Scvx6DofSolver.CatchTwistModelCost).
+                double tauBar = Scvx6DofConfig.CatchTwist(xf.Slice(Dynamics6Dof.IQ, 4), xbar.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+                _cfg.CatchTwistNodeWeightRates(k, _n, _nCoast, out double perBurn, out double perCoast);
+                AddTwistC(_iSig, perBurn * tauBar * tauBar * _colScale[_iSig]);
+                if (_iSigC >= 0)
+                    AddTwistC(_iSigC, perCoast * tauBar * tauBar * _colScale[_iSigC]);
+            }
+        }
         for (int k = 0; k < _nVz; k++)
             _c[IVz(k)] += _cfg.VzWeight * _colScale[IVz(k)] / _xs[Dynamics6Dof.IV];
         // The height axis (slacks 4 and 5) at TerminalHeightMissFactor times the miss across.

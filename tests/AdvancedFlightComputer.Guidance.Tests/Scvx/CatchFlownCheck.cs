@@ -82,6 +82,8 @@ internal static partial class CatchCorridorCheck
         public bool ProbeAgainstPhantom = true;
         // Touchdown guidance's upright window at the lower end of each node's interval (CatchCorridorValues.UprightAtIntervalLow), as this build; false as flown (--upright-at-node).
         public bool UprightAtIntervalLow = true;
+        // The final braking cap (g + 5 m/s^2 over the last 4 s) as flown (--no-final-braking: none); none as this build flies a catch.
+        public bool FinalBraking = true;
         public double BiasUp = FlownBiasStandby;
         public double TrackDtS = 0.2;
         public int TrackIterations = 2;
@@ -111,7 +113,7 @@ internal static partial class CatchCorridorCheck
         public static FlownOptions ThisBuild() => new()
         {
             Floor = FlownFloorBuilt, ProbeFloor = FlownFloorEngine, ProbePeriodS = 1e9, ProbeBurns = [8.0, 10.0, 12.0], ProbeCoastsPast = [0.0], ProbeRefine = 15, ProbeMinCoastS = 3.0,
-            HoldEndS = 0.5, UprightAtIntervalLow = true,
+            HoldEndS = 0.5, UprightAtIntervalLow = true, FinalBraking = false,
         };
 
         /// <summary>AS FLOWN on 2026-11-29: no probe, the plans' floor, the upright window at each node.</summary>
@@ -130,6 +132,7 @@ internal static partial class CatchCorridorCheck
                 ProbeFlyTight = Environment.GetCommandLineArgs().Contains("--probe-fly-tight"),
                 HoldEndS = Arg("--hold-end", double.NaN),
                 UprightAtIntervalLow = !Environment.GetCommandLineArgs().Contains("--upright-at-node"),
+                FinalBraking = !Environment.GetCommandLineArgs().Contains("--no-final-braking"),
                 ProbeAgainstPhantom = !Environment.GetCommandLineArgs().Contains("--probe-beats-end"),
                 ProbeSizedOnSeed = Array.IndexOf(Environment.GetCommandLineArgs(), "--probe-sizing") is int zi && zi >= 0 && zi + 1 < Environment.GetCommandLineArgs().Length && Environment.GetCommandLineArgs()[zi + 1] == "seed",
                 BiasUp = Arg("--bias-up", FlownBiasStandby),
@@ -322,14 +325,17 @@ internal static partial class CatchCorridorCheck
     /// <summary>The run's upright rule (FlownOptions.UprightAtIntervalLow), for every problem it builds.</summary>
     private static bool _flownUprightLow = true;
 
+    /// <summary>The run's final braking (FlownOptions.FinalBraking), for every problem it builds.</summary>
+    private static bool _flownFinalBraking = true;
+
     private static Scvx6DofSolver FlownSolver(Dynamics6Dof.Params dyn, double[] x0, double coast, double burn, int n, int c, CatchCorridorValues? values, double floor,
                                               out Scvx6DofConfig cfg, double[]? xSeed = null, double[]? uSeed = null, SeedPath? path = null, ProblemSizing? sizing = null)
     {
         double[] xf = Target(x0);
         CatchCorridorLayout? layout = values != null ? CatchCorridorLayout.Of(values) : null;
         cfg = sizing != null
-            ? Config(x0, xf, n, c, sizing.SigmaS, layout, FlownTmax, floor, sizing.XScale, sizing.WindowBurnS)
-            : Config(x0, xf, n, c, burn, layout, FlownTmax, floor);
+            ? Config(x0, xf, n, c, sizing.SigmaS, layout, FlownTmax, floor, sizing.XScale, sizing.WindowBurnS, finalBraking: _flownFinalBraking)
+            : Config(x0, xf, n, c, burn, layout, FlownTmax, floor, finalBraking: _flownFinalBraking);
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
@@ -872,7 +878,7 @@ internal static partial class CatchCorridorCheck
     private static readonly string[] FlownKnobs =
     [
         "--floor", "--bias-up", "--track-dt", "--track-its", "--from-m", "--overfly-shift", "--handover-rule", "--free-seed", "--probe-period", "--probe-burns",
-        "--probe-coasts", "--probe-refine", "--probe-min-coast", "--catch-seed", "--families", "--rcs-weight", "--probe-at-handover", "--probe-floor", "--probe-sizing", "--probe-on-standby-solver", "--hold-ignition", "--probe-fly-tight", "--hold-end", "--upright-at-node", "--probe-beats-end",
+        "--probe-coasts", "--probe-refine", "--probe-min-coast", "--catch-seed", "--families", "--rcs-weight", "--probe-at-handover", "--probe-floor", "--probe-sizing", "--probe-on-standby-solver", "--hold-ignition", "--probe-fly-tight", "--hold-end", "--upright-at-node", "--probe-beats-end", "--no-final-braking",
     ];
 
     /// <summary>The upright window's sampled excess a flying loop's plan may carry, deg: as flown the plans kept to it within 0.15-0.53 deg between their nodes.</summary>
@@ -886,7 +892,9 @@ internal static partial class CatchCorridorCheck
         _verbose = verbose;
         string[] argv = Environment.GetCommandLineArgs();
         Console.WriteLine("CATCH FLOWN: the 2026-11-29 catch flights (00:21 p2, p3, p6) on the numbers they planned with");
-        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load();
+        // The file the 00:21 flights flew (KsaStarshipCatchFixture.FileName20261128), or --catch-file.
+        int fileAt = Array.IndexOf(argv, "--catch-file");
+        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load(fileAt >= 0 && fileAt + 1 < argv.Length ? argv[fileAt + 1] : KsaStarshipCatchFixture.PathOf(KsaStarshipCatchFixture.FileName20261128));
         KsaStarshipCatchFixture.Placed placed = KsaStarshipCatchFixture.Place(file);
         CatchCorridorSpec spec = placed.Spec;
         var notes = new List<string>();
@@ -956,6 +964,7 @@ internal static partial class CatchCorridorCheck
     private static void FlownRun(CatchCorridorSpec spec, double[] open, FlownOptions o, out List<FlownResult> results, out double lateGate)
     {
         _flownUprightLow = o.UprightAtIntervalLow;
+        _flownFinalBraking = o.FinalBraking;
         string probe = o.ProbePeriodS > 0.0
             ? string.Create(CultureInfo.InvariantCulture, $"; the cold probe from burns of {string.Join(", ", o.ProbeBurns)} s at the coast rule + {string.Join(", ", o.ProbeCoastsPast)} s, refined {o.ProbeRefine} iterations, {(o.ProbePeriodS >= 1e6 ? "once" : $"every {o.ProbePeriodS:F1} s")}")
             : "";

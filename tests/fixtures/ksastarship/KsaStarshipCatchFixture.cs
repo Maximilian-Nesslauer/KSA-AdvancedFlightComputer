@@ -13,6 +13,16 @@ internal static class KsaStarshipCatchFixture
 {
     public const string FileName = "AfcCatchPoints.ksastarship.toml";
 
+    /// <summary>
+    /// KSAStarship's file of 2026-11-28 (the arms at 10.5 m, the funnel 0.5 m, an upright window of 3 deg, an envelope of 5 m/s^2; tests/fixtures/ksastarship/
+    /// AfcCatchPoints.20261128.toml), which the replays of the 2026-11-28 and early 2026-11-29 flights were built on (--catch-replay, --catch-flown, --catch-stall):
+    /// they reproduce those flights on the corridor they flew, whatever the tower declares now.
+    /// </summary>
+    public const string FileName20261128 = "AfcCatchPoints.ksastarship-20261128.toml";
+
+    /// <summary>A fixture file next to the check's binary.</summary>
+    public static string PathOf(string name) => Path.Combine(AppContext.BaseDirectory, "fixtures", name);
+
     public sealed record Loaded(List<CatchPointSpec> Catches, List<CatchFittingSpec> Fittings, List<KeepOutSpec> KeepOuts, List<string> Notes);
 
     /// <summary>The file next to the check's binary (both test projects copy it there), or <paramref name="path"/>.</summary>
@@ -102,7 +112,8 @@ internal static class KsaStarshipCatchFixture
             double[] a = TowerToSite(Apply(p.R, k.AlongX, k.AlongY, k.AlongZ));
             boxes.Add(new CatchSiteBox(k.Label, [c[0] - catchSite[0], c[1] - catchSite[1], c[2] - catchSite[2]], a, u, k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM));
         }
-        var spec = new CatchCorridorSpec
+        // As CatchApproach.CatchCorridorSpecNow builds it: AFC's own late tilt price where the file declares no upright window.
+        CatchCorridorSpec spec = CatchAimRules.WithLateTilt(new CatchCorridorSpec
         {
             FunnelR0 = s.Funnel?.RadiusM ?? double.NaN,
             FunnelS0 = s.Funnel?.Slope ?? double.NaN,
@@ -119,7 +130,7 @@ internal static class KsaStarshipCatchFixture
             ApproachDecelMs2 = s.ApproachDecelMs2,
             ApproachEndSpeedMs = s.ApproachEndSpeedMs,
             Boxes = boxes.ToArray(),
-        };
+        });
         return new Placed(s, spec, open, catchTower, line, up, unplaced);
     }
 }

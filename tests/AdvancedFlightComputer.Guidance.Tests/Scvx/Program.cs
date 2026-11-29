@@ -192,6 +192,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --catch         the catch corridor (funnel, upright window, keep-out boxes, envelope, mass floor) on the 2026-11-28 Starship hand-overs
           --catch-replay  the 2026-11-28 catch flights' standby tracks through the old and new hand-over, on KSAStarship's catch file (--case N, --catch-file path)
           --catch-flown   the 2026-11-29 catch flights replayed on the numbers they planned with: the standby to the hand-over, the flown plan, the late refusal
+          --catch-late-tilt  this build's catch approach (open funnel, late tilt price, no braking cap) against the 13:20-13:36 one, closed loop from their hand-overs and 13:36's hold (--file-now, --file-flown, --starts)
           --catch-stall   the 2026-11-29 catch standbys that never published (04:08 p2, 03:58 p6): their cold solves under the restart rule as flown and this build's
           --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
@@ -357,6 +358,21 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--catch-approach"))
+{
+    return CatchCorridorCheck.Approach(verbose);
+}
+
+if (args.Contains("--catch-late-tilt"))
+{
+    return CatchCorridorCheck.LateTilt(verbose);
+}
+
+if (args.Contains("--catch-twist"))
+{
+    return CatchCorridorCheck.Twist(verbose);
 }
 
 if (args.Contains("--catch-stall"))

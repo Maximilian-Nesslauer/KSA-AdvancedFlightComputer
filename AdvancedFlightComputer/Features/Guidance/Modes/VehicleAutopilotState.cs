@@ -685,6 +685,15 @@ public sealed class VehicleAutopilotState
     /// <summary>A catch standby's restarts of a stalled cold solve since its last cold solve converged (GuidanceWindow.RestartCatchStandbyIfStalled; CatchApproachRules.CatchIterateSeedFromRestart).</summary>
     internal int CatchColdRestarts;
 
+    /// <summary>A catch standby's plans' ignitions, for whether the hand-over may take its plan on its own rules (CatchIgnitionSwing; GuidanceWindow.StepBellyflopTouchdown).</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchIgnitionSwing CatchStandbyIgnitions = new();
+
+    /// <summary>What last held a catch's hand-over by its standby plan's rules (CatchApproachRules.CatchPlanHoldWhy), so each change is said once; None when nothing did.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchPlanHold CatchHandoverHeldWhy;
+
+    /// <summary>When the catch hand-over's hold was last said, sim s (GuidanceWindow.SayCatchHandoverHeld: once a second at most).</summary>
+    internal double CatchHandoverHeldSaidAt = double.NegativeInfinity;
+
     /// <summary>
     /// Sim time a catch was waved off for want of a touchdown plan (GuidanceWindow.StepBellyflopNoPlanBackstop), NaN for none: its divert's cold solves keep the
     /// catch's rules (GuidanceWindow.CatchColdSolveRules) for CatchWaveOffMaxS though a divert with no open side leaves neither a catch nor a wave-off record.
@@ -998,8 +1007,17 @@ public sealed class VehicleAutopilotState
     internal int SixDofContactRelights;
     internal bool SixDofContactEngineLit;
 
-    /// <summary>When a catch began flying to contact after its plan, sim s; NaN otherwise (GuidanceWindow.CatchAwaitsHold).</summary>
-    internal double CatchToContactSince = double.NaN;
+    /// <summary>Since when a catch has sat stopped just above the rails with its engine lit and no hold, sim s; NaN otherwise (GuidanceWindow.StopIfStalledOnCatch).</summary>
+    internal double CatchStalledSince = double.NaN;
+
+    /// <summary>The pins' height over the catch point when CatchStalledSince started, m: pins that leave CatchStallMoveM of it restart the clock (GuidanceModeGuards.CatchStallState).</summary>
+    internal double CatchStalledFromM = double.NaN;
+
+    /// <summary>What the stall rule made of the last step (GuidanceWindow.StopIfStalledOnCatch), so a cut held by its gates is said once, not every step.</summary>
+    internal AdvancedFlightComputer.Features.Ui.Logic.GuidanceModeGuards.CatchStall CatchStallLast;
+
+    /// <summary>When the stall rule last said a cut was held by its gates, sim s (GuidanceWindow.StopIfStalledOnCatch).</summary>
+    internal double CatchStallGateSaidAt = double.NegativeInfinity;
 
     /// <summary>
     /// Set while a COLD restart converges: the last plan is flown open loop, without the tracker, until the new plan lands. A cold restart means the plan was abandoned - the vehicle drifted off it, or the target moved, which moves the frame so the plan reads as hundreds of metres off - and tracking an abandoned plan pushes the vehicle around for an error that is not one (throttle 0.01 then 1.0 after a 250 m move, 2026-10-13 08:40). A warm restart keeps the plan it is refining, and keeps tracking it.

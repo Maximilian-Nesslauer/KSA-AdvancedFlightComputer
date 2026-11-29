@@ -899,6 +899,9 @@ public static class Ksa6DofSetup
             DescentFloorMs = descentFloor ? 0.5 : 0.0,
             TerminalPhaseTiltWeight = 100.0 * Math.Max(lastSecondsSmooth, 0.0),
             TerminalPhaseRateWeight = 25.0 * Math.Max(lastSecondsSmooth, 0.0),
+            // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast. Catch
+            // only (a corridor layout) and never with the end roll free, whose end heading is not held: a ground landing, a booster and every other craft plan as before.
+            CatchTwistWeight = catchLayout is { Any: true } && !rollFree ? AdvancedFlightComputer.Features.LandingSites.CatchAimRules.TwistPricePerDeg2S : 0.0,
             // Priced per fixed metre and m/s - the ~250 m and ~100 m/s scales of the hand-over these weights were tuned at - so a metre of miss costs the same however far away the plan starts (Scvx6DofConfig.TerminalMissScaleM).
             TerminalMissScaleM = TerminalMissPriceM,
             TerminalSpeedScaleMs = TerminalSpeedPriceMs,

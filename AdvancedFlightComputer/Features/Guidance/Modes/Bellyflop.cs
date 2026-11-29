@@ -153,6 +153,8 @@ public static partial class GuidanceWindow
         bf.PitchDeg = aNow * 180.0 / Math.PI; bf.BankDeg = bNow * 180.0 / Math.PI; bf.YawDeg = pNow * 180.0 / Math.PI;
         MeasureBellyflopForceScale(st, model, x, aNow, bNow, pNow, dt);
         model = model with { ForceScale = BellyflopForceScale(st) };
+        // A catch: the yaw the plan's yaw prices pull to, so the fitting line lies along the catch's line before the flip (BellyflopCatchYawRefDeg); 0 for a landing.
+        double catchYawRefDeg = BellyflopCatchYawRefDeg(vehicle, parent, frame, bf, bellyBody, x14, flying, DefaultBellyflopConfig.YawMaxDeg);
 
         // ---- plans: take what the worker published, ask for the next ----
         if (Interlocked.Exchange(ref bf.Pending, null) is { } res)
@@ -195,6 +197,7 @@ public static partial class GuidanceWindow
         {
             bf.Worker ??= new Ksa3DofWorker();
             BellyflopConfig cfg = BellyflopConfigNow();
+            cfg.YawRefDeg = catchYawRefDeg;
             LimitBellyflopBankToRollTrim(vehicle, st, cfg, mach, aNow);
             // A run of refusals means the warm start no longer leads anywhere from the real state (2026-11-23: 40 in a row, each seeded from the same stale plan): start cold.
             bool cold = bf.RefusedInRow >= BellyflopColdAfterRefusals;
@@ -452,11 +455,17 @@ public static partial class GuidanceWindow
             bf.TouchdownStandbyAt = now;
             _s.CatchColdRestarts = 0;
             _s.Catch?.Margin.Reset();
+            _s.CatchStandbyIgnitions.Reset();
+            _s.CatchHandoverHeldWhy = CatchPlanHold.None;
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
         if (SixDofStandbyReady(now, BellyflopHandoverPlanAgeS))
             bf.StandbyReadyAt = now;
+        // A catch: every plan the standby publishes, once, for whether its ignition has swung (CatchIgnitionSwing; AFC_XBF_CatchIgnitionAgreeS for an A/B).
+        if (_s.Catch != null && _s.Guidance?.Published is { } published)
+            _s.CatchStandbyIgnitions.Note(published, published.SolveTime, published.HasCoast ? published.IgnitionTime : published.SolveTime,
+                BellyflopExperiment.Number("CatchIgnitionAgreeS", CatchApproachRules.CatchIgnitionAgreeS));
         // DUE BEFORE TOUCHDOWN'S PLAN TURNS AWAY from the attitude bellyflop flies (SixDofTurnAwayDue: 1 s before it is 15 deg off), or at the latest THREE-DOF TAKEOVER BEFORE IGNITION before touchdown's ignition or THREE-DOF TAKEOVER BEFORE IMPACT before bellyflop's ground. With the craft's whole-sphere aero, touchdown's plans turn the craft for the flip early, on the air and the flaps; held to the ignition rule alone, its re-solves from the craft bellyflop held belly first drifted off and were refused from 750 m, and it never took the craft (harness, Starship, 2026-11-24). Before that, handed the craft at its first plan with no air moment in its model, it lost the belly-first attitude in the coast (harness, 2026-11-24).
         if (bf.TouchdownHandoff == null && SixDofStandbyReady(now, BellyflopHandoverPlanAgeS) && _s.Guidance?.Published is { } td)
         {
@@ -469,14 +478,59 @@ public static partial class GuidanceWindow
             bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
             // The margin's hand-over no earlier than CatchMarginHandoverLeadMaxS before the ignition (AFC_XBF_CatchMarginHandoverLeadMaxS for an A/B).
             double marginLeadMax = BellyflopExperiment.Number("CatchMarginHandoverLeadMaxS", CatchApproachRules.CatchMarginHandoverLeadMaxS);
+            // A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) no earlier than CatchPlanHandoverEarliestS before bellyflop's ground, and on a plan
+            // whose ignition has swung the ignition rule at CatchSwungHandoverLeadS before it, which still leaves the catch probe its coast (CatchApproachRules.
+            // CatchPlanHoldWhy; AFC_XBF_CatchPlanHandoverEarliestS and AFC_XBF_CatchSwungHandoverLeadS for an A/B); the margin and bellyflop's ground less the lead
+            // still hand it over. 2026-11-29 15:01, 15:09, 15:11: handed over 33-37 s before bellyflop's ground, at 1.6-1.8 km, on plans whose burns had grown to 43-63 s.
+            bool isCatch = _s.Catch != null, settled = true;
+            double earliestS = double.PositiveInfinity, swungLead = CatchApproachRules.CatchSwungHandoverLeadS;
+            CatchPlanHold hold = CatchPlanHold.None;
+            if (isCatch)
+            {
+                earliestS = BellyflopExperiment.Number("CatchPlanHandoverEarliestS", CatchApproachRules.CatchPlanHandoverEarliestS);
+                swungLead = BellyflopExperiment.Number("CatchSwungHandoverLeadS", CatchApproachRules.CatchSwungHandoverLeadS);
+                settled = _s.CatchStandbyIgnitions.Settled;
+                hold = CatchApproachRules.CatchPlanHoldWhy(now, plan.EndTime, settled, earliestS);
+            }
             (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway,
-                _s.Catch != null, marginLow, marginLeadMax);
+                isCatch, marginLow, marginLeadMax, settled, earliestS, swungLead);
             if (now >= due)
+            {
+                _s.CatchHandoverHeldWhy = CatchPlanHold.None;
                 bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")
-                    + (reason == HandoverReason.CatchMargin ? CatchMarginText(td) : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
+                    + (reason == HandoverReason.CatchMargin ? CatchMarginText(td)
+                        : isCatch ? (reason == HandoverReason.TurnAway ? "ITS PLAN TURNING AWAY." : reason == HandoverReason.Impact ? "BELLYFLOP'S GROUND LESS THE LEAD." : "AT THE LATEST.")
+                        : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
+            }
+            else if (isCatch)
+                SayCatchHandoverHeld(vehicle, td, hold, now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway, marginLow, marginLeadMax, earliestS, x14[2]);
         }
         else if (bf.TouchdownHandoff == null)
             StepBellyflopNoPlanBackstop(vehicle, parent, bf, plan, x14, now);
+    }
+
+    /// <summary>
+    /// Says, once for each change, what holds a catch's hand-over that its standby plan's rules alone would have made due now (CatchApproachRules.CatchPlanHoldWhy),
+    /// in the game log and the 6-DOF events, at most once a second (a swing can come and go with each re-solve).
+    /// </summary>
+    private static void SayCatchHandoverHeld(Vehicle vehicle, Ksa6DofPlan td, CatchPlanHold hold, double now, double ignition, double beforeIgnition, double modeEnd,
+                                             double beforeImpact, double turnAway, bool marginLow, double marginLeadMax, double earliestS, double heightM)
+    {
+        (double asWas, _) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, modeEnd, beforeImpact, turnAway, true, marginLow, marginLeadMax);
+        CatchPlanHold held = now >= asWas ? hold : CatchPlanHold.None;
+        if (held == _s.CatchHandoverHeldWhy || (held != CatchPlanHold.None && now - _s.CatchHandoverHeldSaidAt < 1.0))
+            return;
+        _s.CatchHandoverHeldWhy = held;
+        if (held == CatchPlanHold.None)
+            return;
+        _s.CatchHandoverHeldSaidAt = now;
+        CatchIgnitionSwing swing = _s.CatchStandbyIgnitions;
+        string why = CatchApproachRules.CatchPlanHoldText(held, swing.Shift, swing.ShiftOverS, modeEnd - now, earliestS, "BELLYFLOP'S GROUND");
+        string line = FormattableString.Invariant(
+            $"CATCH HAND-OVER HELD AT {heightM:F0} m: touchdown's plan (lit in {ignition - now:F1} s, {td.Sigma:F1} s burn, whole-plan defect {td.WholeDefect:F2}x) held by {why}; bellyflop flies on");
+        GuidanceLog.Info(vehicle, line + ".");
+        if (_s.SixDofLogging)
+            SixDofLog.Event(_s, now, line.ToUpperInvariant());
     }
 
     /// <summary>
@@ -543,6 +597,8 @@ public static partial class GuidanceWindow
             st.Bellyflop.TouchdownStandby = false;
             // The margin history goes with the standby, so the retry cannot hand over on a stale one.
             _s.Catch?.Margin.Reset();
+            _s.CatchStandbyIgnitions.Reset();
+            _s.CatchHandoverHeldWhy = CatchPlanHold.None;
             st.Bellyflop.TouchdownHandoffRetryAt = SimNow() + 5.0;
             return;
         }

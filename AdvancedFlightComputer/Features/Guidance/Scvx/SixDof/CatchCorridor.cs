@@ -37,9 +37,12 @@ public sealed record CatchCorridorLayout(bool Funnel, bool Upright, bool Envelop
     /// <summary>Whether this layout adds anything to the problem.</summary>
     public bool Any => Funnel || Upright || Envelope || Boxes > 0 || MassFloor;
 
-    /// <summary>The layout of a set of values: what they carry.</summary>
+    /// <summary>The layout of a set of values: what they carry, and the upright window's own price when they name one (CatchCorridorValues.UprightWeight).</summary>
     public static CatchCorridorLayout Of(CatchCorridorValues v)
-        => new(v.Funnel != null, v.Upright != null, v.Envelope != null, v.Boxes.Length, v.MassFloorKg > 0.0);
+    {
+        var layout = new CatchCorridorLayout(v.Funnel != null, v.Upright != null, v.Envelope != null, v.Boxes.Length, v.MassFloorKg > 0.0);
+        return v.UprightWeight > 0.0 && double.IsFinite(v.UprightWeight) ? layout with { UprightWeight = v.UprightWeight } : layout;
+    }
 
     /// <summary>Whether values fit this layout: the same families and box count. A mismatch writes the rows inactive.</summary>
     public bool Fits(CatchCorridorValues? v)
@@ -262,6 +265,15 @@ public sealed class CatchCorridorValues
     /// </summary>
     public bool UprightAtIntervalLow { get; init; }
 
+    /// <summary>
+    /// The upright window is a PRICE, not a limit (CatchCorridorSpec.UprightSoft): the standby does not tighten it and the hand-over's margin reading leaves it out
+    /// (Scvx6DofSolver.CatchExcessOf), since a plan that pays to lean a degree in the last metres has used no corridor margin.
+    /// </summary>
+    public bool UprightSoft { get; init; }
+
+    /// <summary>The upright window's price per unit of the half-angle sine per node, in place of CatchCorridorLayout's own; NaN for that one.</summary>
+    public double UprightWeight { get; init; } = double.NaN;
+
     /// <summary>Every number finite, so nothing poisons the native solver.</summary>
     public bool IsUsable
     {
@@ -300,6 +312,14 @@ public sealed record CatchCorridorSpec
     public double UprightTiltDeg { get; init; } = double.NaN;
     public double UprightAboveM { get; init; }
     public double UprightRampM { get; init; } = 30.0;
+    /// <summary>
+    /// The upright window is a soft price on the tilt (AFC's own late tilt price, CatchAimRules.WithLateTilt), not the catcher's statement of where the hull can reach
+    /// a box: it does not shrink the boxes' growth (InflatedFaces grows them by the craft's own tilt limit), the standby does not tighten it, and the hand-over's
+    /// margin reading leaves it out (CatchCorridorValues.UprightSoft).
+    /// </summary>
+    public bool UprightSoft { get; init; }
+    /// <summary>The upright window's price per unit of the half-angle sine per node (CatchCorridorLayout.UprightWeight); NaN for the layout's own.</summary>
+    public double UprightWeight { get; init; } = double.NaN;
     public double ApproachDecelMs2 { get; init; }
     public double ApproachEndSpeedMs { get; init; } = 1.0;
     public CatchSiteBox[] Boxes { get; init; } = [];
@@ -387,6 +407,9 @@ public static class CatchCorridorBuilder
     /// The funnel's wall after the capture check: with the hull in the catcher's band, the pins must sit inside its capture box. The fitting is at eta_band when
     /// the tail reaches the band's top; there the wall plus the pins' tilt offset (|fitting above CoM| sin theta_c) plus CaptureAllowanceM must be inside the
     /// smaller capture half-width. When it is not, r0 and s0 are scaled down (c follows, still flaring) until it is. Returns the scale (1 when it held).
+    ///  NOT APPLIED BY <see cref="Build"/> since 2026-11-29: the funnel is the catcher's as declared. Narrowed to the capture box (about 1.6 m at the catch point for
+    ///  KSAStarship's 2 m funnel) it was a wall the plans rode down, 1.4-1.5 m off the axis at pins 10-5 m, and with the arms wide (10.5 m and more) the grown boxes
+    ///  leave the room a wider funnel needs (Scvx --catch-approach, c2). The check is kept as the measure of how far a funnel reaches past the capture box.
     /// </summary>
     public static FunnelWall? CaptureChecked(CatchCorridorSpec spec, CatchHull hull, out double scale, out double etaBand)
     {
@@ -423,17 +446,18 @@ public static class CatchCorridorBuilder
     /// <summary>
     /// The values for one dispatch. <paramref name="zf"/> is the plan's end (the CoM's height in the site frame, so z above the catch point; negative under it),
     /// <paramref name="craftTiltDeg"/> the plan's own tilt limit, <paramref name="tighten"/> 1 for the standby, 0 as flown, <paramref name="massFloorKg"/> the last
-    /// node's least mass (0 for none). <paramref name="notes"/> gets what was changed: a narrowed funnel, a capped box.
+    /// node's least mass (0 for none). <paramref name="notes"/> gets what was changed: a capped box. The funnel is the declared one (not narrowed to the capture
+    /// box: <see cref="CaptureChecked"/>).
     /// </summary>
     /// <param name="uprightAtIntervalLow">CatchCorridorValues.UprightAtIntervalLow: touchdown guidance's corridor, not the standby's.</param>
     public static CatchCorridorValues Build(CatchCorridorSpec spec, CatchHull hull, double zf, double craftTiltDeg, double tighten, double massFloorKg,
                                             List<string>? notes = null, double etaOffsetM = 0.3, bool uprightAtIntervalLow = false)
     {
         tighten = Math.Clamp(tighten, 0.0, 1.0);
-        FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand);
-        if (loose != null && scale < 1.0)
-            notes?.Add(FormattableString.Invariant($"FUNNEL NARROWED TO {loose.F(etaBand):F1} m AT THE ARMS ({scale:P0} of the declared radius, at {etaBand:F0} m above the catch point)"));
+        FunnelWall? loose = spec.HasFunnel ? FunnelWall.From(spec.FunnelR0, spec.FunnelS0, spec.FunnelNeckM, spec.FunnelTopM, spec.FunnelRTopM) : null;
         double uprightDeg = spec.UprightTiltDeg;
+        // A soft window (a price on the tilt) says nothing of where the hull can reach a box: the boxes grow by the craft's own tilt limit.
+        double growDeg = spec.UprightSoft ? double.NaN : uprightDeg;
 
         // The boxes, grown and capped: an inflated lateral face that faces the catch's vertical stays outside the funnel (or the CapClearanceM without one) up to the box's inflated top.
         var boxes = new KeepOutBox[spec.Boxes.Length];
@@ -441,7 +465,7 @@ public static class CatchCorridorBuilder
         {
             CatchSiteBox raw = spec.Boxes[b];
             double[] across = raw.Across;
-            double[] faces = InflatedFaces(raw, hull, uprightDeg, craftTiltDeg);
+            double[] faces = InflatedFaces(raw, hull, growDeg, craftTiltDeg);
             var box = new KeepOutBox(raw.Name, raw.Center, raw.Along, across, raw.Up, faces, raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM);
             double etaTop = box.TopZ - zf + etaOffsetM;
             double keep = (loose?.F(Math.Max(etaTop, 0.0)) ?? 0.0) + CapClearanceM;
@@ -483,7 +507,7 @@ public static class CatchCorridorBuilder
                 return new UprightWindow(rhoC, Math.Max(rhoCraft - rhoC, 0.0) / ramp, hu);
             }
             upLoose = Window(uprightDeg);
-            upTight = Window(uprightDeg - TightenUprightDeg * tighten);
+            upTight = spec.UprightSoft ? upLoose : Window(uprightDeg - TightenUprightDeg * tighten);
         }
 
         ApproachEnvelope? envLoose = null, envTight = null;
@@ -508,6 +532,8 @@ public static class CatchCorridorBuilder
             MassFloorKg = Math.Max(massFloorKg, 0.0),
             Tighten = tighten,
             UprightAtIntervalLow = uprightAtIntervalLow,
+            UprightSoft = spec.UprightSoft && upLoose != null,
+            UprightWeight = upLoose != null ? spec.UprightWeight : double.NaN,
         };
     }
 
@@ -543,6 +569,8 @@ public static class CatchCorridorBuilder
             MassFloorKg = values.MassFloorKg,
             Tighten = values.Tighten,
             UprightAtIntervalLow = values.UprightAtIntervalLow,
+            UprightSoft = values.UprightSoft,
+            UprightWeight = values.UprightWeight,
         };
     }
 

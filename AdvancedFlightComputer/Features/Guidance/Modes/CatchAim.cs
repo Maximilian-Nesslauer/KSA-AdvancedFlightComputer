@@ -36,6 +36,12 @@ internal sealed class CatchAim
     /// <summary>The heading the plan ends at, once one was chosen, so the plans of a descent keep the same one of the two (CatchAimRules.NearestLineYaw).</summary>
     public double YawTarget = double.NaN;
 
+    /// <summary>The nose heading bellyflop flies so the fitting line lies along the catch's line (CatchAimRules.BellyflopNoseHeading), chosen when bellyflop takes the craft and kept; NaN until then.</summary>
+    public double BellyflopNose = double.NaN;
+
+    /// <summary>The heading (as YawTarget's) the craft will have once bellyflop's turn to BellyflopNose is done (CatchAimRules.TurnedHeading), refreshed every bellyflop step: the touchdown plan's end heading is chosen nearest it, so both choose the same of the two directions. NaN without one.</summary>
+    public double BellyflopTurnedYaw = double.NaN;
+
     /// <summary>The craft's own height settings from before the catch, given back when it ends.</summary>
     public double KeptVehicleHeightM, KeptEarlyContactM;
 
@@ -44,6 +50,14 @@ internal sealed class CatchAim
 
     /// <summary>The warning that the plan cannot hold the catch's heading (no roll authority) has been given.</summary>
     public bool RollFreeWarned;
+
+    /// <summary>
+    /// Where the plan ends across once the catcher has re-centred on the hull (Api.ExternalContact.Cradled), site frame (x, y), m: the craft's fitting (the pins,
+    /// FittingAboveComM up the thrust axis from the centre of mass, where the pads meet the hull) at the first Cradled report, kept for the rest of the aim
+    /// (GuidanceWindow.CatchCradle). The plan ends upright, so its centre of mass ends under that place and the hull stays where the pad touched it. Null until
+    /// then: the plan ends on the catch's axis.
+    /// </summary>
+    public double[] CradleAt;
 
     /// <summary>The catch point where it last stood, with its open side and the keep-out boxes round it (CatchPointRegistry.TryLocate), refreshed every step.</summary>
     public CatchTarget Target;
@@ -167,7 +181,7 @@ public static partial class GuidanceWindow
             EndCatchAim(vehicle, "THE CRAFT LEFT THE CATCH'S BODY");
             return;
         }
-        // Held: the landing ends on this step (HasTouchedDown); the aim stays, so nothing about the site moves under it. Touchdown guidance ends the aim with the landing;
+        // Held (the tower: both strips bearing): the landing ends on this step (HasTouchedDown); the aim stays, so nothing about the site moves under it. Touchdown guidance ends the aim with the landing;
         // whatever else was flying, the aim ends once the hold lapses.
         if (ExternalContact.IsHeld(vehicle))
         {
@@ -304,26 +318,55 @@ public static partial class GuidanceWindow
         GuidanceLog.Info(vehicle, $"the landing is no longer aimed at the catch point '{aim.Name}': {why.ToLowerInvariant()}.");
     }
 
-    /// <summary>The heading the plan ends at for a catch, chosen once nearest the craft's heading and kept: true and the yaw when the catch takes the fitting line along a direction.</summary>
+    /// <summary>
+    /// The heading the plan ends at for a catch, chosen once nearest the craft's heading and kept: true and the yaw when the catch takes the fitting line along a direction.
+    /// Under bellyflop, nearest the heading its turn to the catch's line ends at (CatchAim.BellyflopTurnedYaw), so the two choose the same of the two directions.
+    /// </summary>
     private static bool CatchTerminalYaw(double[] x, out double yaw)
     {
         yaw = double.NaN;
         CatchAim aim = _s.Catch;
         if (aim == null || !double.IsFinite(aim.YawBase))
             return false;
-        double current = double.IsFinite(aim.YawTarget) ? aim.YawTarget : 2.0 * Math.Atan2(x[9], x[6]);
+        double current = double.IsFinite(aim.YawTarget) ? aim.YawTarget
+            : double.IsFinite(aim.BellyflopTurnedYaw) ? aim.BellyflopTurnedYaw
+            : 2.0 * Math.Atan2(x[9], x[6]);
         yaw = CatchAimRules.NearestLineYaw(current, aim.YawBase);
         aim.YawTarget = yaw;
         return double.IsFinite(yaw);
     }
 
-    /// <summary>The final braking limit of a catch's touchdown plan: the thrust acceleration (gravity plus CatchAimRules.FinalDecelMs2) and how many of the last nodes it holds; 0 and 0 without a catch.</summary>
-    private static (double AccelMs2, int Nodes) CatchFinalBraking(IParentBody parent, double3 siteCci, int nodes, int coastIntervals, double burnS)
+    /// <summary>
+    /// THE CRADLE. Once a pad bears on the hull the catcher may take the hull's place as its new centre and close the other arm onto it (KSAStarbase's first-touch
+    /// re-centre), and it says so every frame with Api.ExternalContact.Cradled. From the first such report the plan ends across where the craft's fitting was then
+    /// (CatchAimRules.FittingAt: the pins, at the pads' height, not the centre of mass: the catcher closes about the hull it measured, and the plan ends upright, so
+    /// a CoM latch would stand the hull up 12.8 sin(tilt) m off the touching pad, 0.9 m at the 4 deg of the 13:xx flights at pins 1 m), so each re-solve stops
+    /// pulling it back to the axis the arms have left: 0.4 m in the last second is about 80 kN on a 100 t ship, against a pad spring
+    /// capped at 15 kN, and AFC would drag the hull off the touching pad into the far one (Scvx --catch-approach; KSAStarbase CatchSim, rails 0.094/0.111 against
+    /// 0.096/0.096 heeded). Heading, end sink and the corridor's rows are kept, and nothing is cut: the tower's Held still ends the landing. Kept for the rest of the
+    /// aim, as the catcher keeps its new centre; a wave-off's climb latches nothing. Returns the end's place across, or null for the axis.
+    /// </summary>
+    private static double[] CatchCradle(Vehicle vehicle, double[] x, double now)
     {
-        if (_s.Catch == null || parent == null)
-            return (0.0, 0);
-        double gravity = parent.Mu / Math.Max(siteCci.LengthSquared(), 1.0);
-        int count = CatchAimRules.FinalWindowNodes(nodes, coastIntervals, burnS);
-        return count > 0 ? (CatchAimRules.FinalThrustAccelMs2(gravity), count) : (0.0, 0);
+        CatchAim aim = _s.Catch;
+        if (aim == null || x == null || x.Length < 2)
+            return null;
+        if (aim.CradleAt == null && !CatchWaveOffClimbing && ExternalContact.IsCradled(vehicle) && double.IsFinite(x[0]) && double.IsFinite(x[1]))
+        {
+            // The pins' place; the centre of mass only when there is no attitude or fitting height to find them by.
+            double px = x[0], py = x[1];
+            if (x.Length >= 10 && CatchAimRules.FittingAt(x[0], x[1], x[2], x[6], x[7], x[8], x[9], aim.FittingAboveComM, out double fx, out double fy, out _)
+                && double.IsFinite(fx) && double.IsFinite(fy))
+            {
+                px = fx;
+                py = fy;
+            }
+            aim.CradleAt = [px, py];
+            string text = FormattableString.Invariant(
+                $"CATCH: CRADLED: THE CATCHER HAS TAKEN THE HULL AS ITS CENTRE; THE PLAN NOW ENDS UPRIGHT UNDER WHERE THE PINS ARE, {Math.Sqrt(px * px + py * py):F2} m OFF THE AXIS ({px:F2}, {py:F2}; the centre of mass {x[0]:F2}, {x[1]:F2}).");
+            SixDofLog.Event(_s, now, text);
+            GuidanceLog.Info(vehicle, "Touchdown guidance: " + text);
+        }
+        return aim.CradleAt;
     }
 }

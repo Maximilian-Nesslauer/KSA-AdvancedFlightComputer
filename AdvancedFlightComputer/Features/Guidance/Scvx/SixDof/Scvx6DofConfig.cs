@@ -389,6 +389,89 @@ public sealed class Scvx6DofConfig
     public static readonly double PhaseTiltScaleQuat = Math.Sin(0.5 * Math.PI / 180.0);
     public const double PhaseRateScaleRadS = Math.PI / 180.0;
 
+    /// <summary>
+    /// THE CATCH TWIST, PRICED AT EVERY NODE (2026-11-29, the user's: "a high weighting on the roll ... keep the roll aligned to the expected catch direction"): the
+    /// price per degree squared second of the fitting line's twist off the plan's end heading, on the burn's nodes; <see cref="CatchTwistCoastShare"/> of it on the
+    /// coast's. 0 for none, and then the problem is exactly what it was (no entry is added).
+    /// The twist at node k is the z part of the end attitude's inverse times the node's, tau_k = qf_w q_z - qf_z q_w for an end qf = (qf_w, 0, 0, qf_z) (TerminalAttitude):
+    /// cos(a/2) sin(e/2) for a twist e about the vertical before a turn a about the fitting line. It is the twist about the end's vertical alone (the swing-twist
+    /// split's twist): a turn about ANY horizontal axis costs nothing, whether it is the flip pitching about the pins, a flip in a plane turned off them, or a lean of
+    /// the upright craft, and a roll about the long axis in the flip does cost. So it does not hold the plane of the flip: at zero price the pins' own heading
+    /// (CatchAimRules.BodyXHeading) can still be off the line by up to 0.4 deg at 10 deg of tilt, 1.8 at 20, 4.1 at 30, 19.5 at 60 (a tilt about an axis 45 deg
+    /// off the pins), which near the rails, under 10-20 deg, is small. --catch-twist reports both. Linear in the state, so the price is an exact quadratic (no slack, no
+    /// row): (tau_k / sin 0.5 deg)^2 times the node's weight (CatchTwistNodeWeight), the plan's own seconds at that node. The merit prices it on each candidate's own
+    /// burn and coast (Scvx6DofSolver.CatchTwistCost); the subproblem at the reference's, with the price of stretching them linearised (CatchTwistNodeWeightRates).
+    ///  WHY THE STRETCH IS PRICED. Priced at the reference's node times alone, a plan that started 17 deg off (13:24 in the flip, offline, at a price of 50)
+    ///  lengthened its burn from 9.7 s to 20.7 s for 3.3 t (13.7 s and 1.2 t with the stretch priced): a longer burn puts each node later, where the roll has taken out more of the twist, at no cost the subproblem could see.
+    ///  WHY (2026-11-29 13:20-13:36, four catches). Only the end heading was held. Every plan grew a twist mid-plan and gave it back at the end (13:24: +18 to +43 deg and
+    ///  back to 0), the flight followed its plan within 0.2 deg, and so the pins came to the rails 8-17 deg off the line until the last 0.1-0.3 m; the tower's rails
+    ///  overlap a pin by under 5 cm from 7.6 deg on.
+    /// </summary>
+    public double CatchTwistWeight { get; init; }
+
+    /// <summary>The share of <see cref="CatchTwistWeight"/> on the coast's nodes: low, because the air can roll a belly-first craft harder than its RCS can stop (RateLimitIncludesRoll).</summary>
+    public double CatchTwistCoastShare { get; init; } = 0.25;
+
+    public bool CatchTwistEnabled => CatchTwistWeight > 0.0;
+
+    /// <summary>A degree of twist as the twist measure (CatchTwist): sin(0.5 deg).</summary>
+    public static readonly double CatchTwistScale = Math.Sin(0.5 * Math.PI / 180.0);
+
+    /// <summary>The twist measure of attitude <paramref name="q"/> (w, x, y, z) against the end attitude <paramref name="qf"/>: qf_w q_z - qf_z q_w (see CatchTwistWeight). Its sign follows q's; its size does not.</summary>
+    public static double CatchTwist(ReadOnlySpan<double> qf, ReadOnlySpan<double> q) => qf[0] * q[3] - qf[3] * q[0];
+
+    /// <summary>The twist of <paramref name="q"/> off <paramref name="qf"/>'s heading, degrees, 0..180: 2 asin |CatchTwist| over cos(a/2), which is the twist e itself for an upright craft.</summary>
+    public static double CatchTwistDeg(ReadOnlySpan<double> qf, ReadOnlySpan<double> q)
+    {
+        double qn = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]), fn = Math.Sqrt(qf[0] * qf[0] + qf[3] * qf[3]);
+        if (!(qn > 0.0) || !(fn > 0.0))
+            return double.NaN;
+        return 2.0 * Math.Asin(Math.Clamp(Math.Abs(CatchTwist(qf, q)) / (qn * fn), 0.0, 1.0)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>
+    /// Node <paramref name="k"/>'s weight in the twist price, s times the price: half of each interval next to it (the trapezoid), the coast's at <see cref="CatchTwistCoastShare"/>.
+    /// 0 at node 0 (the measurement, which no plan moves) and without the price.
+    /// </summary>
+    public double CatchTwistNodeWeight(int k, int n, int coastIntervals, double sigma, double coastSigma)
+    {
+        if (!CatchTwistEnabled || k <= 0 || k >= n || !(sigma > 0.0))
+            return 0.0;
+        double w = 0.0;
+        for (int i = k - 1; i <= k; i++)
+        {
+            if (i < 0 || i >= n - 1)
+                continue;
+            bool coast = i < coastIntervals;
+            double dt = coast ? (coastIntervals > 0 ? Math.Max(coastSigma, 0.0) / coastIntervals : 0.0) : sigma / Math.Max(n - 1 - coastIntervals, 1);
+            w += 0.5 * dt * (coast ? CatchTwistCoastShare : 1.0);
+        }
+        return w * CatchTwistWeight;
+    }
+
+    /// <summary>
+    /// How <see cref="CatchTwistNodeWeight"/> grows with the burn's and the coast's durations, per second of each: it is linear in both. The subproblem prices the
+    /// twist at the reference's node times, and these give it the price of stretching them (Scvx6DofSubproblemScs.AssembleObjective), so a longer burn cannot
+    /// buy a smaller twist at each node for nothing.
+    /// </summary>
+    public void CatchTwistNodeWeightRates(int k, int n, int coastIntervals, out double perBurnS, out double perCoastS)
+    {
+        perBurnS = perCoastS = 0.0;
+        if (!CatchTwistEnabled || k <= 0 || k >= n)
+            return;
+        for (int i = k - 1; i <= k; i++)
+        {
+            if (i < 0 || i >= n - 1)
+                continue;
+            if (i < coastIntervals)
+                perCoastS += 0.5 * CatchTwistCoastShare / Math.Max(coastIntervals, 1);
+            else
+                perBurnS += 0.5 / Math.Max(n - 1 - coastIntervals, 1);
+        }
+        perBurnS *= CatchTwistWeight;
+        perCoastS *= CatchTwistWeight;
+    }
+
     public bool GlideSlopeEnabled => GlideSlopeDeg > 0.0;
     public bool VzLimitEnabled => VzMax >= 0.0;
 

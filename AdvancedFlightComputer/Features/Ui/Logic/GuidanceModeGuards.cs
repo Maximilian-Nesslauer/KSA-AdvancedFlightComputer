@@ -36,6 +36,96 @@ public static class GuidanceModeGuards
         return !hasLivePlan && verticalSpeedMs > climbCutMs;
     }
 
+    /// <summary>A catch's ship slower than this vertically, m/s, may be stopped over the rails (CatchStallState): two thirds of the plan's 0.3 m/s end sink, so a plan
+    /// flying its end is never stalled. Only a first sieve: a stall is what the pins' height did over CatchStallForS (CatchStallMoveM), not one step's speed.</summary>
+    public const double CatchStallMs = 0.2;
+
+    /// <summary>The most the pins may move up or down over CatchStallForS and still be stopped, m (CatchStallState): an average 0.05 m/s, the tower's own stall speed
+    /// (KSAStarbase CatchCore.Stall). A ship picking its sink back up after its plan's end leaves this band within the window and is not a stall (2026-11-29 13:24).</summary>
+    public const double CatchStallMoveM = 0.05;
+
+    /// <summary>How long a catch's ship sits stopped over the rails, lit and without the tower's hold, before its engine is cut, s (CatchStallState): time for an arm
+    /// still closing to reach its floor. 13:24's starboard pin came over its strip 0.76 s after the plan's end; 0.5 s would have dropped it off that rail.</summary>
+    public const double CatchStallForS = 1.0;
+
+    /// <summary>The highest the pins may stop above the strips' top and still be cut, m (CatchStallState): a fall from there meets the strips at 3 m/s at most, which the shock absorbers take.</summary>
+    public const double CatchStallDropM = 0.45;
+
+    /// <summary>The farthest the pins may stop off the catch's vertical and still be cut, m (CatchStallState): the arms close on a hull 1.5-1.8 m off, so a pin this far off is over its rail.</summary>
+    public const double CatchStallOffAxisM = 0.8;
+
+    /// <summary>The largest twist of the pins off the catch's line that is still cut, deg (CatchStallState): a rail overlaps its pin by under 5 cm from 7.6 deg on, and loses it at 10.</summary>
+    public const double CatchStallTwistDeg = 8.0;
+
+    /// <summary>What the stall rule makes of a catch's ship this step (CatchStallState).</summary>
+    public enum CatchStall
+    {
+        /// <summary>Not stopped over the rails (or not a catch, held, waved off, or the engine off).</summary>
+        No,
+        /// <summary>Stopped over the rails, not yet for CatchStallForS.</summary>
+        Waiting,
+        /// <summary>Stopped over the rails for CatchStallForS: cut the engine.</summary>
+        Cut,
+        /// <summary>Stopped low enough, but the pins are more than CatchStallOffAxisM off the catch's vertical: not cut, a pin may not be over its rail.</summary>
+        OffAxis,
+        /// <summary>Stopped low enough, but the pins are twisted more than CatchStallTwistDeg off the catch's line: not cut.</summary>
+        Twisted,
+    }
+
+    /// <summary>
+    /// STOPPED JUST ABOVE THE RAILS WITHOUT THE TOWER'S HOLD (the user's, 2026-11-29: "a detection when a pin has stalled just above the rail ... a small fall onto
+    /// the shock absorber won't matter too much"): a catch aim, not held, not in a wave-off, the engine lit, the pins no more than <see cref="CatchStallDropM"/> above
+    /// the strips' top (<paramref name="stripTopM"/> above the catch point, the rails' top), the vertical speed under <see cref="CatchStallMs"/> and the pins within
+    /// <see cref="CatchStallMoveM"/> of their height when the clock started, for <see cref="CatchStallForS"/> on end, with the pins within
+    /// <see cref="CatchStallOffAxisM"/> of the catch's vertical and <see cref="CatchStallTwistDeg"/> of its line; then <see cref="CatchStall.Cut"/>.
+    /// <paramref name="stalledSinceS"/> keeps when that began (NaN while it does not hold: any gate that fails resets it) and <paramref name="stalledFromM"/> the pins'
+    /// height then; pins that leave that band restart the clock from where they are, so only a ship that has really stopped is cut.
+    /// Called on every step of touchdown guidance for a catch, under its plan and flying to contact after it, whatever the floor thrust.
+    /// WHY (2026-11-29 13:24). The plan ended with the pins about 0.1 m over the strips, stopped (-0.05 m/s), on a ship whose floor thrust was 0.995 of its weight. The
+    /// rule before this one ran only for a floor thrust under 0.9 of the weight and asked for under 0.05 m/s for 1 s: neither held, and the ship hung lit at its floor
+    /// for 1.1 s until the drop rule's 3 m/s fall came within reach, and the tower held it 0.11 s after that cut. That ship was not stalled: its sink grew from 0.05 to
+    /// 0.27 m/s, and its starboard pin came over its strip only 0.76 s after the plan's end. A first version of this rule (under 0.2 m/s for 0.5 s) cut it 0.28 s
+    /// before that, off one rail; this one, by the pins' height over 1 s, leaves it to the drop rule. The off-axis and twist gates keep it from dropping a ship whose
+    /// pins may not be over their rails (13:36 hung 2.5-2.8 m off the axis for 6 s): only the tower knows the arms, and it says only Held or a wave-off.
+    /// </summary>
+    public static CatchStall CatchStallState(bool catchAim, bool held, bool waveOff, bool engineLit,
+                                             double verticalSpeedMs, double pinsAboveCatchM, double stripTopM,
+                                             double pinsOffAxisM, double twistDeg, double now, ref double stalledSinceS, ref double stalledFromM)
+    {
+        bool stopped = catchAim && !held && !waveOff && engineLit
+                       && double.IsFinite(verticalSpeedMs) && Math.Abs(verticalSpeedMs) < CatchStallMs
+                       && double.IsFinite(pinsAboveCatchM) && double.IsFinite(stripTopM) && pinsAboveCatchM <= stripTopM + CatchStallDropM
+                       && double.IsFinite(now);
+        if (!stopped)
+        {
+            stalledSinceS = double.NaN;
+            return CatchStall.No;
+        }
+        if (!(double.IsFinite(pinsOffAxisM) && pinsOffAxisM <= CatchStallOffAxisM))
+        {
+            stalledSinceS = double.NaN;
+            return CatchStall.OffAxis;
+        }
+        if (!(double.IsFinite(twistDeg) && Math.Abs(twistDeg) <= CatchStallTwistDeg))
+        {
+            stalledSinceS = double.NaN;
+            return CatchStall.Twisted;
+        }
+        // Moved more than CatchStallMoveM since the clock started (or no clock yet): restart it here.
+        if (!double.IsFinite(stalledSinceS) || !double.IsFinite(stalledFromM) || Math.Abs(pinsAboveCatchM - stalledFromM) > CatchStallMoveM)
+        {
+            stalledSinceS = now;
+            stalledFromM = pinsAboveCatchM;
+        }
+        return now - stalledSinceS >= CatchStallForS ? CatchStall.Cut : CatchStall.Waiting;
+    }
+
+    /// <summary>Whether the stall rule cuts the engine this step: CatchStallState is Cut.</summary>
+    public static bool ShouldCutStalledOnCatch(bool catchAim, bool held, bool waveOff, bool engineLit,
+                                               double verticalSpeedMs, double pinsAboveCatchM, double stripTopM,
+                                               double pinsOffAxisM, double twistDeg, double now, ref double stalledSinceS, ref double stalledFromM)
+        => CatchStallState(catchAim, held, waveOff, engineLit, verticalSpeedMs, pinsAboveCatchM, stripTopM, pinsOffAxisM, twistDeg, now, ref stalledSinceS, ref stalledFromM) == CatchStall.Cut;
+
     /// <summary>
     /// Returns true when dynamic pressure is negligible and the booster is still climbing, so pointing along -vAir would flip engines upward.
     /// </summary>

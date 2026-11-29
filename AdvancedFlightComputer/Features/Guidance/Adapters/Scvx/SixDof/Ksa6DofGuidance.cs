@@ -1703,6 +1703,7 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         BuildShiftedSeed(x0, simNow, sigma, out double[] xs, out double[] us, out _, coast, fromWork);
         FollowTargetHeight(xs);
+        FollowTargetHorizontal(xs);
         // The first gimbal command carries on from the one being flown (FirstGimbalAnchor), for both attempts below.
         //  None while node 0 is a coast node - a plan built with a coast keeps its coast intervals after ignition at zero length, and the coast rows pin node 0's gimbal at zero, so an anchor elsewhere would leave no plan (offline, the two-phase landings' re-solves were refused 83 times in 135).
         _cfg.FirstGimbalAnchor = coast > 0.0 || _cfg.CoastIntervals > 0 ? null : FirstGimbalAnchorAt(simNow);
@@ -2127,6 +2128,35 @@ public sealed class Ksa6DofGuidance : IDisposable
             xs[k * NX + 2] += shift * k / (_n - 1);
         _xf[2] = target;
         _solver.SetTargetHeight(target);
+    }
+
+    /// <summary>
+    /// THE END'S PLACE ACROSS THE FLIGHT WANTS NOW, site frame (x, y), m, or null to leave the end where it is: set by the flight once a catcher has re-centred on the hull
+    /// (Api.ExternalContact.Cradled; SixDof's CatchCradle), so each warm re-solve ends where the craft is rather than pulling it back to the axis the arms have left
+    /// (FollowTargetHorizontal). Null never moves an end back: the flight sends (0, 0) once there is no cradle. Published whole: a re-solve may read it on the worker.
+    /// </summary>
+    public double[] TargetHorizontal
+    {
+        get => _targetXy;
+        set => _targetXy = value is { Length: >= 2 } && double.IsFinite(value[0]) && double.IsFinite(value[1]) ? [value[0], value[1]] : null;
+    }
+    private volatile double[] _targetXy;
+
+    /// <summary>Moves the plan's end across to <see cref="TargetHorizontal"/> when it has moved more than a centimetre, the seed's nodes by their share of the plan as FollowTargetHeight moves them.</summary>
+    private void FollowTargetHorizontal(double[] xs)
+    {
+        double[] target = _targetXy;
+        if (target == null || _xf.Length <= 1 || Math.Abs(target[0] - _xf[0]) <= 0.01 && Math.Abs(target[1] - _xf[1]) <= 0.01)
+            return;
+        double sx = target[0] - _xf[0], sy = target[1] - _xf[1];
+        for (int k = 1; k < _n; k++)
+        {
+            xs[k * NX] += sx * k / (_n - 1);
+            xs[k * NX + 1] += sy * k / (_n - 1);
+        }
+        _xf[0] = target[0];
+        _xf[1] = target[1];
+        _solver.SetTargetHorizontal(target[0], target[1]);
     }
 
     /// <summary>Where the gimbals are, as the plan's lateral thrust (tdx, tdy), N, or null: noted by the flight each step (NoteGimbalLag) and read by a re-solve, which may run on the worker, so it is published whole.</summary>

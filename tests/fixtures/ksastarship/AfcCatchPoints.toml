@@ -20,30 +20,24 @@ lineZ = -1
 divertSite = "KSAStarship.Starbase.OLMA.Apron"
 heightMin = 35
 heightMax = 129
-# AFC's approach corridor and wave-off (StarbaseCatch*.cs constants, the capture box copied from KSAStarbase's
-# CatchCore). open: tower +Y, from the tower toward the catch axis and the arm tips, carriage frame. Funnel heights
-# are of the ship's fitting above the catch point; the capture band is about the catch point (below it negative)
+# AFC's approach corridor and wave-off (StarbaseCatch*.cs constants; no capture box, so AFC does not narrow the funnel
+# at the arms). open: tower +Y, from the tower toward the catch axis and the arm tips, carriage frame. Funnel heights
+# are of the ship's fitting above the catch point
 openX = 1
 openY = 0
 openZ = 0
-overflyM = 150
+overflyM = 0
 waveOffM = 38
 waveOffAcrossM = 0
 waveOffLateM = 80
 waveOffHoverUpM = 40
 waveOffHoverOutM = 30
-funnelRadiusM = 0.5
+funnelRadiusM = 3
 funnelSlope = 0.02
 funnelNeckM = 40
 funnelTopM = 300
 funnelRadiusTopM = 90
-captureAlongM = 3
-captureAcrossM = 5
-captureBandBottomM = -8.5
-captureBandTopM = 1
-uprightTiltDeg = 3
-uprightRampM = 30
-approachDecelMs2 = 5
+approachDecelMs2 = 0
 approachEndSpeedMs = 1
 
 [[keepOut]]
@@ -85,76 +79,76 @@ halfUpM = 11.7501
 marginM = 3
 
 [[keepOut]]
-# port arm: the arm's beam, rail and pad, posed 12.5521 deg (display), its pad face 10.5 m from an upright ship on the catch axis; the declaring part's frame
+# port arm: the arm's beam, rail and pad, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "port arm"
-centerX = 21.7262
+centerX = 20.8171
 centerY = -6.0001
-centerZ = -12.4129
+centerZ = -13.7955
 upX = 0
 upY = 1
 upZ = 0
-alongX = 0.9761
+alongX = 0.9581
 alongY = 0
-alongZ = -0.2173
+alongZ = -0.2863
 halfAlongM = 13
 halfAcrossM = 1.99
 halfUpM = 6
 marginM = 1
 
 [[keepOut]]
-# port arm root: the arm's turned members at its hinge, posed 12.5521 deg (display), its pad face 10.5 m from an upright ship on the catch axis; the declaring part's frame
+# port arm root: the arm's turned members at its hinge, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "port arm root"
-centerX = 6.7521
+centerX = 6.3657
 centerY = -8.0187
-centerZ = -5.6035
+centerZ = -5.9375
 upX = 0
 upY = 1
 upZ = 0
-alongX = -0.5614
+alongX = -0.5011
 alongY = 0
-alongZ = 0.8275
+alongZ = 0.8654
 halfAlongM = 6.331
 halfAcrossM = 1.7377
 halfUpM = 7.5187
 marginM = 1
 
 [[keepOut]]
-# starboard arm: the arm's beam, rail and pad, posed 12.5521 deg (display), its pad face 10.5 m from an upright ship on the catch axis; the declaring part's frame
+# starboard arm: the arm's beam, rail and pad, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "starboard arm"
-centerX = 21.7262
+centerX = 20.8171
 centerY = -5.9999
-centerZ = 12.413
+centerZ = 13.7956
 upX = 0
 upY = 1
 upZ = 0
-alongX = 0.9761
+alongX = 0.9581
 alongY = 0
-alongZ = 0.2173
+alongZ = 0.2863
 halfAlongM = 13
 halfAcrossM = 1.99
 halfUpM = 6
 marginM = 1
 
 [[keepOut]]
-# starboard arm root: the arm's turned members at its hinge, posed 12.5521 deg (display), its pad face 10.5 m from an upright ship on the catch axis; the declaring part's frame
+# starboard arm root: the arm's turned members at its hinge, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "starboard arm root"
-centerX = 6.7521
+centerX = 6.3657
 centerY = -8.0186
-centerZ = 5.6036
+centerZ = 5.9376
 upX = 0
 upY = 1
 upZ = 0
-alongX = -0.5614
+alongX = -0.5011
 alongY = 0
-alongZ = -0.8275
+alongZ = -0.8654
 halfAlongM = 6.331
 halfAcrossM = 1.7377
 halfUpM = 7.5187

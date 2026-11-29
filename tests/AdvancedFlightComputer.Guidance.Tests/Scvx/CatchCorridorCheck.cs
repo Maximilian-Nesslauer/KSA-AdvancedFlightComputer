@@ -209,20 +209,22 @@ internal static partial class CatchCorridorCheck
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"     the CoM's gap between the arms +-{-v.Boxes[2].Distance(3, 0, 0, 0) + 0:F2} m (inner face clearance at the axis {gap:F2} m); upright below {v.Upright!.HuM:F1} m above the plan's end"));
         ok &= gap > 0.0 && CatchCorridorBuilder.EndInside(v, Zf) == null;
         ok &= v.Upright.HuM > 50.0 && v.Upright.HuM < 100.0;
-        // Narrowing: a capture box half as wide narrows the funnel at the band.
+        // No narrowing (2026-11-29): a capture box half as wide leaves the funnel as declared at the band; CaptureChecked still measures how far it reaches past it.
         var narrow = new List<string>();
         CatchCorridorValues vn = CatchCorridorBuilder.Build(Spec() with { CaptureAlongM = 2.0 }, Hull, Zf, 120.0, 0.0, 0.0, narrow);
         double etaBand = 2.5 + Hull.LDownM + Hull.FittingAboveComM;
-        bool narrowed = vn.Funnel!.F(etaBand) <= 2.0 - FittingAboveCom * Math.Sin(3.0 * Math.PI / 180) - 0.75 + 1e-6 && narrow.Any(n => n.StartsWith("FUNNEL NARROWED", StringComparison.Ordinal));
-        Console.WriteLine($"     capture 2 m along: the wall at the band {vn.Funnel.F(etaBand):F2} m: {(narrowed ? "PASS" : "FAIL")} ({narrow.FirstOrDefault() ?? "no note"})");
-        ok &= narrowed;
+        CatchCorridorBuilder.CaptureChecked(Spec() with { CaptureAlongM = 2.0 }, Hull, out double wouldScale, out _);
+        bool declared = Math.Abs(vn.Funnel!.F(etaBand) - v.Funnel!.F(etaBand)) < 1e-12 && wouldScale < 1.0 && !narrow.Any(n => n.StartsWith("FUNNEL", StringComparison.Ordinal));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     capture 2 m along: the wall at the band {vn.Funnel.F(etaBand):F2} m, as declared (the capture check would scale it {wouldScale:P0}): {(declared ? "PASS" : "FAIL")}"));
+        ok &= declared;
         Console.WriteLine(ok ? "     PASS" : "     FAIL");
         return ok;
     }
 
     // ------------------------------------------------------------------- the model
 
-    private static Dynamics6Dof.Params Params()
+    private static Dynamics6Dof.Params Params(double rcsRollNm = 3.0e4)
     {
         double[] mach = AeroTable.DefaultMachBreakpoints;
         double[] fine = [-20, -15, -10, -5, 0, 5, 10, 15, 20];
@@ -248,7 +250,7 @@ internal static partial class CatchCorridorCheck
         var rcs = new Dynamics6Dof.RcsModel();
         rcs.MaxPosNm[0] = rcs.MaxNegNm[0] = RcsPitchNm;
         rcs.MaxPosNm[1] = rcs.MaxNegNm[1] = RcsPitchNm;
-        rcs.MaxPosNm[2] = rcs.MaxNegNm[2] = 3.0e4;
+        rcs.MaxPosNm[2] = rcs.MaxNegNm[2] = rcsRollNm;
         return new Dynamics6Dof.Params
         {
             Gx = 0, Gy = 0, Gz = -G, G0 = 9.80665, Isp = Isp, LArm = Arm,
@@ -314,9 +316,10 @@ internal static partial class CatchCorridorCheck
     }
 
     /// <param name="xScale">The state scales (Scvx6DofConfig.XScale) to build with in place of x0's: a problem sized like another (a catch probe's, on the guidance it may replace).</param>
-    /// <param name="windowBurn">The burn the final braking window is sized on, s, in place of <paramref name="burn"/> (GuidanceWindow.CatchFinalBraking on the plan in hand).</param>
+    /// <param name="windowBurn">The burn the final braking window is sized on, s, in place of <paramref name="burn"/> (the 2026-11-29 flights' CatchFinalBraking on the plan in hand).</param>
+    /// <param name="finalBraking">The final braking cap (g + 5 m/s^2 over the last 4 s) as the 2026-11-29 flights flew it; false as this build flies a catch, with none.</param>
     private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN,
-                                         double[]? xScale = null, double windowBurn = double.NaN)
+                                         double[]? xScale = null, double windowBurn = double.NaN, double twistWeight = 0.0, double rcsRollNm = 3.0e4, bool finalBraking = true)
     {
         double throttleFloor = double.IsFinite(floor) ? floor : Floor;
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
@@ -338,15 +341,15 @@ internal static partial class CatchCorridorCheck
             GimbalArm = Arm,
             TauRollMax = 1011.0,
             RollTorqueFollowsThrust = true,
-            RcsMaxPosNm = [RcsPitchNm, RcsPitchNm, 3.0e4],
-            RcsMaxNegNm = [RcsPitchNm, RcsPitchNm, 3.0e4],
+            RcsMaxPosNm = [RcsPitchNm, RcsPitchNm, rcsRollNm],
+            RcsMaxNegNm = [RcsPitchNm, RcsPitchNm, rcsRollNm],
             RcsWeight = Arg("--rcs-weight", 0.1),
             RateMaxRadS = 15.0 * Math.PI / 180.0,
             RateLimitIncludesRoll = c == 0,
             TiltMaxDeg = Math.Min(Math.Max(120.0, tilt + 5.0), 175.0),
             GroundFloor = Scvx6DofConfig.GroundFloorFor(xf[2]),
-            TerminalAccelMax = Math.Max(G + 5.0, 1.05 * throttleFloor * tmax / x0[13]),
-            TerminalAccelNodes = window,
+            TerminalAccelMax = finalBraking ? Math.Max(G + 5.0, 1.05 * throttleFloor * tmax / x0[13]) : 0.0,
+            TerminalAccelNodes = finalBraking ? window : 0,
             WW = 0.002 / (n * 3.0 * omega * omega),
             WDu = 0.05,
             TerminalMissWeight = 1.0e5,
@@ -358,6 +361,8 @@ internal static partial class CatchCorridorCheck
             SigmaScale = burn,
             XScale = xScale != null ? (double[])xScale.Clone() : [length, length, length, velocity, velocity, velocity, 1, 1, 1, 1, 1, 1, 1, x0[13]],
             CatchLayout = layout,
+            // --catch-twist: the catch twist's price (Scvx6DofConfig.CatchTwistWeight), 0 (none) for every other check.
+            CatchTwistWeight = twistWeight,
         };
     }
 
@@ -381,12 +386,14 @@ internal static partial class CatchCorridorCheck
     }
 
     private static Result Solve(Dynamics6Dof.Params dyn, double[] x0, double coast, double burn, int n, int c, CatchCorridorSpec? spec, double tighten,
-                                int maxIterations = 80, bool keep = false, double massFloorKg = double.NaN, double tmax = Tmax, double[]? open = null)
+                                int maxIterations = 80, bool keep = false, double massFloorKg = double.NaN, double tmax = Tmax, double[]? open = null,
+                                double[]? xfIn = null, double twistWeight = 0.0, double rcsRollNm = 3.0e4, double[]? refinedVc = null)
     {
-        double[] xf = Target(x0);
+        double[] xf = xfIn != null ? (double[])xfIn.Clone() : Target(x0);
         double dry = x0[13] - 12_000.0;
         CatchCorridorValues? values = spec != null ? Values(spec, tighten, double.IsFinite(massFloorKg) ? massFloorKg : dry + 0.01 * (x0[13] - dry)) : null;
-        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight) } : null, tmax);
+        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight) } : null, tmax,
+                                    twistWeight: twistWeight, rcsRollNm: rcsRollNm);
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
@@ -402,7 +409,7 @@ internal static partial class CatchCorridorCheck
         {
             // The pricing stage, as flight's: virtual control on the problem's scales for a cold start, then on 5 m and 5 m/s (Ksa6DofSetup.VirtualControlPositionScaleM).
             if (i == PricingStageAt)
-                s.SetVirtualControlScale([5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, values != null && values.MassFloorKg > 0.0 ? Scvx6DofConfig.CatchMassVirtualControlShare * x0[13] : 0]);
+                s.SetVirtualControlScale(refinedVc ?? [5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, values != null && values.MassFloorKg > 0.0 ? Scvx6DofConfig.CatchMassVirtualControlShare * x0[13] : 0]);
             double[] reference = (double[])s.ReferenceX.Clone();
             double meritPart = s.CatchMeritPart, atReference = s.CatchCostAt(reference);
             ScvxIteration it = s.Iterate();

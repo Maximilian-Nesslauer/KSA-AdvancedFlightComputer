@@ -21,6 +21,8 @@
     <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" Link="LandingSiteFile.cs" />
     <Compile Include="../../fixtures/ksastarship/KsaStarshipCatchFixture.cs" Link="KsaStarshipCatchFixture.cs" />
     <None Include="../../fixtures/ksastarship/AfcCatchPoints.toml" Link="fixtures/AfcCatchPoints.ksastarship.toml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../fixtures/ksastarship/AfcCatchPoints.arms86.toml" Link="fixtures/AfcCatchPoints.ksastarship-arms86.toml" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="../../fixtures/ksastarship/AfcCatchPoints.20261128.toml" Link="fixtures/AfcCatchPoints.ksastarship-20261128.toml" CopyToOutputDirectory="PreserveNewest" />
     <Using Include="AdvancedFlightComputer.Features.Guidance" />
   </ItemGroup>
 </Project>

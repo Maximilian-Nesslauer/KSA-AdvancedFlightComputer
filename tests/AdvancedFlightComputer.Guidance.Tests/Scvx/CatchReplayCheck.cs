@@ -69,7 +69,8 @@ internal static partial class CatchCorridorCheck
         Console.WriteLine("CATCH REPLAY: the 2026-11-28 catch flights' standby tracks through the old and the new hand-over, on KSAStarship's catch file");
         string[] argv = Environment.GetCommandLineArgs();
         int fileAt = Array.IndexOf(argv, "--catch-file");
-        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load(fileAt >= 0 && fileAt + 1 < argv.Length ? argv[fileAt + 1] : null);
+        // The flights' own file (KsaStarshipCatchFixture.FileName20261128), or --catch-file.
+        KsaStarshipCatchFixture.Loaded file = KsaStarshipCatchFixture.Load(fileAt >= 0 && fileAt + 1 < argv.Length ? argv[fileAt + 1] : KsaStarshipCatchFixture.PathOf(KsaStarshipCatchFixture.FileName20261128));
         KsaStarshipCatchFixture.Placed placed = KsaStarshipCatchFixture.Place(file);
         bool ok = file.Notes.Count == 0 && placed.Unplaced.Count == 0;
         Console.WriteLine($"  {file.Catches.Count} catch, {file.KeepOuts.Count} keep-out boxes read ({file.Notes.Count} notes{(file.Notes.Count > 0 ? ": " + string.Join(" | ", file.Notes) : "")}); {placed.Spec.Boxes.Length} placed{(placed.Unplaced.Count > 0 ? ", not placed: " + string.Join(", ", placed.Unplaced) : "")}");

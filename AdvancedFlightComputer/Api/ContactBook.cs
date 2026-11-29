@@ -13,14 +13,14 @@ internal sealed class ContactBook<TKey> where TKey : class
     /// <summary>The longest a single report holds, s: a sender re-reports every frame, so a long hold only outlives a sender that died.</summary>
     public const double MaxValidForS = 5.0;
 
-    /// <summary>The kinds the book knows; a report of any other kind is refused.</summary>
-    public const int MaxKind = 2;
+    /// <summary>The kinds the book knows (1 Held, 2 WaveOff, 3 Cradled: ExternalContact); a report of any other kind is refused.</summary>
+    public const int MaxKind = 3;
 
     private sealed class Entry
     {
         // Per kind 1..MaxKind: when it was last reported and until when it holds. NaN for never.
-        public readonly double[] At = [double.NaN, double.NaN, double.NaN];
-        public readonly double[] Until = [double.NaN, double.NaN, double.NaN];
+        public readonly double[] At = [double.NaN, double.NaN, double.NaN, double.NaN];
+        public readonly double[] Until = [double.NaN, double.NaN, double.NaN, double.NaN];
     }
 
     private readonly ConditionalWeakTable<TKey, Entry> _entries = new();

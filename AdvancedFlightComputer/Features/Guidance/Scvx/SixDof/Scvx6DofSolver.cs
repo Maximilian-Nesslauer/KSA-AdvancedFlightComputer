@@ -382,6 +382,16 @@ public sealed class Scvx6DofSolver : IDisposable
         }
     }
 
+    /// <summary>Moves the plan's end across, site frame, m: the terminal rows and every cone about the end follow it (a catch re-centred on the hull, Ksa6DofGuidance.TargetHorizontal).</summary>
+    public void SetTargetHorizontal(double x, double y)
+    {
+        if (_xf.Length > Dynamics6Dof.IR + 1 && double.IsFinite(x) && double.IsFinite(y))
+        {
+            _xf[Dynamics6Dof.IR] = x;
+            _xf[Dynamics6Dof.IR + 1] = y;
+        }
+    }
+
     public void Reseed(ReadOnlySpan<double> x0, double[] xShifted, double[] uShifted,
                        double sigma, double? trustRegion = null, double coastSigma = 0.0)
     {
@@ -552,7 +562,8 @@ public sealed class Scvx6DofSolver : IDisposable
         //  NOT THE TRUE VIOLATIONS. SCS meets those rows only to its tolerance: a terminal slack priced 0.11 sat beside a true miss of 0.7 m priced 293, and with that in the actual merit the ratio test refused most steps and the trust region shrank on nearly every one.
         //  THE CATCH CORRIDOR IS PRICED THE SAME WAY (CatchCorridor.cs): every one of its rows is conservative and exact at its own reference, so its slack goes in both merits and its at-reference value in SoftLimitCost, and no true geometric excess (met only to the solver's tolerance) reaches the ratio test.
         double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
-        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x);
+        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x)
+                      + CatchTwistModelCost(x, sigma, coastSigma);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
         jTrue += convexSlack - SoftLimitCost(x, u);
@@ -658,7 +669,7 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
     }
 
     /// <summary>
@@ -680,6 +691,63 @@ public sealed class Scvx6DofSolver : IDisposable
             cost += share * (_cfg.TerminalPhaseTiltWeight * (qx * qx + qy * qy) + _cfg.TerminalPhaseRateWeight * (wx * wx + wy * wy));
         }
         return cost;
+    }
+
+    /// <summary>
+    /// The catch twist's price on a trajectory (Scvx6DofConfig.CatchTwistWeight) flown on <paramref name="sigma"/> s of burn and <paramref name="coastSigma"/> of
+    /// coast: each node's twist squared at its own share of those seconds, the true cost's (TrueCost). 0 without the price.
+    /// </summary>
+    public double CatchTwistCost(double[] x, double sigma, double coastSigma)
+    {
+        if (!_cfg.CatchTwistEnabled || _xf.Length < NX)
+            return 0.0;
+        ReadOnlySpan<double> qf = _xf.AsSpan(Dynamics6Dof.IQ, 4);
+        double cost = 0.0;
+        for (int k = 1; k < _n; k++)
+        {
+            double tau = Scvx6DofConfig.CatchTwist(qf, x.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            cost += _cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigma, coastSigma) * tau * tau;
+        }
+        return cost;
+    }
+
+    /// <summary>The catch twist's price on the reference's own burn and coast.</summary>
+    public double CatchTwistCost(double[] x) => CatchTwistCost(x, _sigBar, _sigCBar);
+
+    /// <summary>
+    /// The catch twist's price as the subproblem models it (Scvx6DofSubproblemScs.AssembleObjective), the linear cost's: each node's twist on <paramref name="x"/> at
+    /// the reference's node weights, plus the reference's twist times what the step's longer or shorter burn and coast add to those weights. Equal to the true cost at
+    /// the reference (a zero step).
+    /// </summary>
+    private double CatchTwistModelCost(double[] x, double sigma, double coastSigma) => CatchTwistModelCost(x, sigma, coastSigma, _xbar, _sigBar, _sigCBar);
+
+    /// <summary>CatchTwistModelCost against the reference <paramref name="xbar"/> on <paramref name="sigBar"/> s of burn and <paramref name="sigCBar"/> of coast.</summary>
+    private double CatchTwistModelCost(double[] x, double sigma, double coastSigma, double[] xbar, double sigBar, double sigCBar)
+    {
+        if (!_cfg.CatchTwistEnabled || _xf.Length < NX || xbar.Length < _n * NX)
+            return 0.0;
+        ReadOnlySpan<double> qf = _xf.AsSpan(Dynamics6Dof.IQ, 4);
+        double cost = 0.0;
+        for (int k = 1; k < _n; k++)
+        {
+            double tau = Scvx6DofConfig.CatchTwist(qf, x.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            double tauBar = Scvx6DofConfig.CatchTwist(qf, xbar.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            _cfg.CatchTwistNodeWeightRates(k, _n, _nCoast, out double perBurn, out double perCoast);
+            cost += _cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigBar, sigCBar) * tau * tau
+                    + (perBurn * (sigma - sigBar) + (_nCoast > 0 ? perCoast * (coastSigma - sigCBar) : 0.0)) * tauBar * tauBar;
+        }
+        return cost;
+    }
+
+    /// <summary>
+    /// For an offline check of the subproblem's twist entries (Scvx6DofSubproblemScs.CatchTwistAssembledCost): at <paramref name="x"/> on <paramref name="sigma"/> and
+    /// <paramref name="coastSigma"/>, the price as the last assembled objective's own twist entries give it, and as the merit models it (CatchTwistModelCost) at the
+    /// reference that assembly was built at. The two differ by a constant: their differences between two points must agree.
+    /// </summary>
+    public (double Assembled, double Model) CatchTwistSubproblemCheck(double[] x, double sigma, double coastSigma)
+    {
+        (double[] xbar, double sigBar, double sigCBar) = _sub.CatchTwistAssembledReference;
+        return (_sub.CatchTwistAssembledCost(x, sigma, coastSigma), CatchTwistModelCost(x, sigma, coastSigma, xbar, sigBar, sigCBar));
     }
 
     /// <summary>
@@ -874,7 +942,8 @@ public sealed class Scvx6DofSolver : IDisposable
                 double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
                 double over = tilt - v.Upright.TiltDeg(zLow - zf);
                 upDeg = Math.Max(upDeg, over);
-                if (over > 0.1)
+                // A soft window is a price, not margin (CatchCorridorValues.UprightSoft): its excess is reported, never read as the corridor running out.
+                if (over > 0.1 && !v.UprightSoft)
                     Note(over / CatchCorridorBuilder.TightenUprightDeg, "TILT", node);
             }
             // Not at the plan's end: its sink is the terminal condition's (a soft target there), and 1 m above the floor the loose and tightened envelopes differ by

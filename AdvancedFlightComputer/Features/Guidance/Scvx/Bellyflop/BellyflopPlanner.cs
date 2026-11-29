@@ -6,7 +6,7 @@ namespace AdvancedFlightComputer.Guidance.Scvx.Bellyflop;
 /// <summary>
 /// Bellyflop's planner: chooses the airflow's angles on the belly (pitch alpha, bank beta) and the yaw over a free flight time so a belly-first craft falls onto its site, as near belly-first as it can, turning the yaw only once bank is pinned.
 ///
-///   minimise   w_m |r_xy,N| + w_e mean(alpha^2 + beta^2) + w_psi mean|psi| + w_r sum(d alpha^2 + d beta^2 + d psi^2) + penalties
+///   minimise   w_m |r_xy,N| + w_e mean(alpha^2 + beta^2) + w_psi mean|psi - psi_ref| + w_r sum(d alpha^2 + d beta^2 + d psi^2) + penalties
 ///   subject to x_0 = measured; x_{k+1} = Phi(x_k, u_k, u_{k+1}, sigma) (linearised); h(r_N) = target (soft);
 ///              |alpha|, |beta| &lt;= limit (widened at the start to the attitude flown, closing at the rate);
 ///              |u_{k+1} - u_k| &lt;= rate sigma / (N - 1); u_0 within the rate of the attitude flown.
@@ -65,7 +65,9 @@ public sealed class BellyflopPlanner
                 double t = sigma * k / (n - 1);
                 u[k, 0] = Ease(alphaNow, rate * t);
                 u[k, 1] = Ease(betaNow, rate * t);
-                u[k, 2] = Ease(psiNow, yawRate * t);
+                // Toward the yaw the prices pull to (YawRefDeg): 0 for a landing.
+                double yawRef = YawRef(cfg);
+                u[k, 2] = yawRef + Ease(psiNow - yawRef, yawRate * t);
             }
         }
         Shoot(model, cfg, x0, u, sigma, x);
@@ -176,6 +178,10 @@ public sealed class BellyflopPlanner
     }
 
     static double Ease(double from, double by) => Math.Abs(from) <= by ? 0.0 : from - Math.Sign(from) * by;
+
+    /// <summary>The yaw the yaw prices pull toward, rad (BellyflopConfig.YawRefDeg), within the yaw limit; 0 for a landing.</summary>
+    static double YawRef(BellyflopConfig cfg)
+        => double.IsFinite(cfg.YawRefDeg) && cfg.YawRefDeg != 0.0 ? Math.Clamp(cfg.YawRefDeg, -Math.Abs(cfg.YawMaxDeg), Math.Abs(cfg.YawMaxDeg)) * Deg : 0.0;
 
     /// <summary>
     /// How far over the ground a belly-first fall covers to the target altitude, m, from a hand-over at <paramref name="altitude"/> (above the model's datum), <paramref name="speed"/> and flight-path angle <paramref name="gammaRad"/>, the airflow's angle on the belly easing from <paramref name="alphaStart"/> to zero at the angle rate: the range the entry leaves bellyflop to fly (EntryConfig.TerminalRangeM). The fall is flown along the model's bearing.
@@ -472,10 +478,11 @@ public sealed class BellyflopPlanner
     /// <summary>The control terms: pitch and bank (mean of squares), yaw (mean of magnitudes, at this iteration's prices) and the change between nodes, in degrees.</summary>
     static double ControlCost(BellyflopConfig cfg, double[,] u, int n, double[] yawW, double[,] quad)
     {
-        double j = 0;
+        double j = 0, yawRef = YawRef(cfg) / US;
         for (int k = 0; k < n; k++)
         {
-            double a = u[k, 0] / US, b = u[k, 1] / US, p = u[k, 2] / US;
+            // Yaw priced off the reference (YawRefDeg): the nose along the bearing for a landing, the fitting line along the catch's for a catch.
+            double a = u[k, 0] / US, b = u[k, 1] / US, p = u[k, 2] / US - yawRef;
             j += (quad[k, IA] * a * a + quad[k, IB] * b * b + quad[k, IPsi] * p * p + yawW[k] * Math.Abs(p)) / n;
         }
         for (int k = 0; k < n - 1; k++)
@@ -530,12 +537,15 @@ public sealed class BellyflopPlanner
         var P = new SparseCcs(nv, nv);
         var pd = new double[nv];
 
-        // Pitch and bank: a mean of squares in degrees; yaw: a mean of magnitudes; the change between nodes.
+        // Pitch and bank: a mean of squares in degrees; yaw: a mean of magnitudes; the change between nodes. Yaw off its reference (YawRefDeg, 0 for a landing): (psi - ref)^2 is psi^2 - 2 ref psi and a constant.
+        double yawRef = YawRef(cfg);
         for (int k = 0; k < n; k++)
         {
             pd[U(k, 0)] += 2 * quad[k, IA] / (n * US * US);
             pd[U(k, 1)] += 2 * quad[k, IB] / (n * US * US);
             pd[U(k, 2)] += 2 * quad[k, IPsi] / (n * US * US);
+            if (yawRef != 0.0)
+                c[U(k, 2)] += -2 * quad[k, IPsi] * yawRef / (n * US * US);
             c[iY + k] = yawW[k] / (n * US);
         }
         double wr = cfg.RateWeight / (US * US);
@@ -636,8 +646,9 @@ public sealed class BellyflopPlanner
             }
         for (int k = 0; k < n; k++)
         {
-            Le(0, (U(k, 2), 1.0), (iY + k, -1.0));
-            Le(0, (U(k, 2), -1.0), (iY + k, -1.0));
+            // y_k >= |psi_k - ref|.
+            Le(yawRef, (U(k, 2), 1.0), (iY + k, -1.0));
+            Le(0.0 - yawRef, (U(k, 2), -1.0), (iY + k, -1.0));
             Le(limA[k], (U(k, 0), 1.0));
             Le(limADown[k], (U(k, 0), -1.0));
             Le(limB[k], (U(k, 1), 1.0));

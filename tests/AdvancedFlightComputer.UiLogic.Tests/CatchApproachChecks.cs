@@ -13,6 +13,7 @@ internal static partial class Program
         CatchCorridorGeometryRules();
         CatchHandoverRules();
         CatchEarlyHandoverRules();
+        CatchHandoverGuardChecks();
         CatchStandbyColdRules();
         CatchNoPlanRules();
         CatchAimOffsetRules();
@@ -31,11 +32,11 @@ internal static partial class Program
         if (f.Catches.Count != 1)
             return;
         CatchPointSpec s = f.Catches[0];
-        Check("KSAStarship's catch has every approach group: open side, overfly, wave-off, funnel, capture box (band below the catch point), upright window, envelope",
-            s.HasOpen && s.OverflyM == 150 && s.WaveOffM == 38 && s.WaveOffAcrossM == 0 && s.WaveOffLateM == 80 && s.WaveOffHoverUpM == 40 && s.WaveOffHoverOutM == 30
-            && s.Funnel is { RadiusM: 0.5, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && s.Funnel.C >= 0.0
-            && s.Capture is { AlongM: 3, AcrossM: 5, BandBottomM: -8.5, BandTopM: 1 }
-            && s.UprightTiltDeg == 3 && s.UprightRampM == 30 && s.ApproachDecelMs2 == 5 && s.ApproachEndSpeedMs == 1, $"{s}");
+        // The 2026-11-29 16:25 file (the arms ARMED at 12 m): the funnel 3 m wide at the catch point, no capture box, no overfly, no upright window or envelope of its own.
+        Check("KSAStarship's catch has its approach groups: open side, no overfly, wave-off, a 3 m funnel; no capture box, upright window or envelope",
+            s.HasOpen && s.OverflyM == 0 && s.WaveOffM == 38 && s.WaveOffAcrossM == 0 && s.WaveOffLateM == 80 && s.WaveOffHoverUpM == 40 && s.WaveOffHoverOutM == 30
+            && s.Funnel is { RadiusM: 3, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && s.Funnel.C >= 0.0
+            && s.Capture == null && double.IsNaN(s.UprightTiltDeg) && s.ApproachDecelMs2 == 0 && s.ApproachEndSpeedMs == 1, $"{s}");
         KsaStarshipCatchFixture.Placed p = KsaStarshipCatchFixture.Place(f);
         bool atRest = Math.Abs(p.CatchTower[0] - 120.0) < 1e-3 && Math.Abs(p.CatchTower[1] - 32.0) < 1e-3 && Math.Abs(p.CatchTower[2]) < 1e-3;
         Check("the carriage's frame puts the catch point at the tower's catch axis at rest (120, 32, 0), its up up, its open side east (tower +Y), its pins along north",
@@ -60,12 +61,15 @@ internal static partial class Program
                     worstBox = $"{b.Name} at {z:F1} m";
                 }
         Check("down the catch's axis the CoM clears every grown KSAStarship box", worst > 0.0, $"{worst:F2} m ({worstBox})");
-        // The funnel as built (after the capture check) at the arms' band is inside the capture box less the pins' lean.
+        // The funnel as declared, and AFC's late tilt price in place of an upright window of the file's own (as CatchApproach builds it: the fixture's placed spec).
         FunnelWall? wall = v.FunnelLoose;
-        double etaBand = s.Capture!.BandTopM + hull.LDownM + hull.FittingAboveComM;
-        double lean = hull.FittingAboveComM * Math.Sin(3.0 * Math.PI / 180.0);
-        Check("KSAStarship's funnel meets its capture box at the arms without narrowing", wall != null && wall.F(etaBand) + lean <= Math.Min(s.Capture.AlongM, s.Capture.AcrossM) && !notes.Exists(n => n.StartsWith("FUNNEL NARROWED", StringComparison.Ordinal)),
-            $"{wall?.F(etaBand):F2} m + {lean:F2} m lean at {etaBand:F1} m | {string.Join(" | ", notes)}");
+        Check("KSAStarship's funnel is built as declared, with AFC's soft late tilt price",
+            wall != null && Math.Abs(wall.F(0) - 3.0) < 1e-12 && v.UprightSoft && v.Upright is { HuM: 30.0 } && Math.Abs(v.Upright.TiltDeg(0) - 1.0) < 1e-9
+            && CatchCorridorLayout.Of(v).UprightWeight == CatchAimRules.LateTiltWeight && !notes.Exists(n => n.StartsWith("FUNNEL", StringComparison.Ordinal)),
+            $"{wall?.F(0):F2} m, soft {v.UprightSoft}, {v.Upright?.HuM} m | {string.Join(" | ", notes)}");
+        // The arms ARMED wide (12 m): the grown arm boxes are capped at the funnel, so the CoM's gap between them is the funnel at their tops plus the cap's clearance.
+        double armGap = v.Boxes.Where(b => b.Name is "port arm" or "starboard arm").Select(b => b.Clearance(0.0, 0.0, 0.0)).DefaultIfEmpty(double.NaN).Min();
+        Check("KSAStarship's grown arm boxes leave the CoM at least the funnel's 3 m at the catch point", armGap >= 3.0, $"{armGap:F2} m");
         Console.WriteLine($"  KSAStarship catch: {v.Boxes.Length} boxes; the CoM's least clearance down the axis {worst:F2} m ({worstBox}); notes: {string.Join(" | ", notes)}");
 
         // The lowest carriage SET takes for this ship: the mount's box grown by the hull's reach under the CoM (24.2 m) and its margin has to stay under the plan's
@@ -85,7 +89,8 @@ internal static partial class Program
 
         // The envelope for the engines that fly it (CatchCorridorBuilder.ForBraking): one sea-level Raptor at its floor brakes the dry Starship 0.55 m/s^2, under
         // the 5 m/s^2 asked, so the envelope stands; three brake it 21 m/s^2 and could never meet it, so it is raised to 1.25 times that, both versions together.
-        CatchCorridorValues tight = CatchCorridorBuilder.Build(p.Spec, hull, zf, 120.0, 1.0, 86_290.0);
+        // On the file's geometry with a 5 m/s^2 envelope of its own (the 2026-11-29 file declares none).
+        CatchCorridorValues tight = CatchCorridorBuilder.Build(p.Spec with { ApproachDecelMs2 = 5, ApproachEndSpeedMs = 1 }, hull, zf, 120.0, 1.0, 86_290.0);
         CatchCorridorValues one = CatchCorridorBuilder.ForBraking(tight, 0.367 * 2.4357e6, 86_290.0, 9.81);
         CatchCorridorValues three = CatchCorridorBuilder.ForBraking(tight, 0.367 * 3 * 2.4357e6, 86_290.0, 9.81);
         double least = 0.367 * 3 * 2.4357e6 / 86_290.0 - 9.81;
@@ -252,6 +257,37 @@ internal static partial class Program
         Check("the standby's corridor is tightened: a fifth off the funnel, 1 m off the boxes, 0.5 deg off the tilt, 15 % off the deceleration",
             Math.Abs(tight.Funnel!.F(100) - 0.8 * tight.FunnelLoose!.F(100)) < 1e-9 && tight.KeepOutDeltaM == 1.0
             && Math.Abs(tight.Upright!.TiltDeg(0) - 2.5) < 1e-6 && Math.Abs(tight.Envelope!.DecelMs2 - 4.25) < 1e-12);
+
+        // The funnel as declared (2026-11-29): a capture box narrower than the funnel at the band no longer narrows it, and says nothing.
+        var capNotes = new List<string>();
+        CatchCorridorValues capped = CatchCorridorBuilder.Build(spec, hull, -12.53, 120.0, 0.0, 0.0, capNotes);
+        FunnelWall declared = FunnelWall.From(0.5, 0.02, 40, 300, 90)!;
+        Check("the corridor keeps the declared funnel where the capture box is narrower at the band",
+            Math.Abs(capped.FunnelLoose!.F(etaBand) - declared.F(etaBand)) < 1e-12 && Math.Abs(capped.FunnelLoose.F(0) - 0.5) < 1e-12
+            && !capNotes.Exists(n => n.StartsWith("FUNNEL", StringComparison.Ordinal)), $"{capped.FunnelLoose.F(etaBand)} vs {declared.F(etaBand)}: {string.Join(" | ", capNotes)}");
+
+        // AFC's late tilt price (CatchAimRules.WithLateTilt): 1 deg under 30 m above the plan's end, opening over 20 m, soft, at 1e4; a file's own window is left as it is.
+        var bare = arms with { UprightTiltDeg = double.NaN };
+        CatchCorridorSpec late = CatchAimRules.WithLateTilt(bare);
+        Check("a catch whose file declares no upright window takes AFC's late tilt price, soft, at 1e4",
+            late.UprightTiltDeg == CatchAimRules.LateTiltDeg && late.UprightAboveM == 30 && late.UprightRampM == 20 && late.UprightSoft && late.UprightWeight == 1e4
+            && CatchAimRules.LateTiltDeg == 1.0, $"{late.UprightTiltDeg} {late.UprightAboveM} {late.UprightRampM} {late.UprightSoft} {late.UprightWeight}");
+        Check("a file's own upright window is left as the file declares it", ReferenceEquals(CatchAimRules.WithLateTilt(arms), arms));
+        CatchCorridorValues soft = CatchCorridorBuilder.Build(late, hull, -12.53, 120.0, 0.0, 0.0);
+        CatchCorridorValues none = CatchCorridorBuilder.Build(bare, hull, -12.53, 120.0, 0.0, 0.0);
+        CatchCorridorValues softStandby = CatchCorridorBuilder.Build(late, hull, -12.53, 120.0, 1.0, 0.0);
+        bool sameFaces = true;
+        for (int b = 0; b < soft.Boxes.Length; b++)
+            for (int j = 0; j < 6; j++)
+                sameFaces &= soft.Boxes[b].FaceHalf[j] == none.Boxes[b].FaceHalf[j];
+        Check("the late tilt price does not shrink the boxes' growth: they grow as with no window, by the craft's own tilt", sameFaces && soft.Boxes.Length == 2);
+        Check("the late tilt price holds 1 deg under 30 m above the plan's end and opens above it",
+            soft.Upright is { HuM: 30.0 } && Math.Abs(soft.Upright.TiltDeg(0) - 1.0) < 1e-9 && Math.Abs(soft.Upright.TiltDeg(30) - 1.0) < 1e-9 && soft.Upright.TiltDeg(40) > 5.0,
+            $"{soft.Upright?.HuM} {soft.Upright?.TiltDeg(0)} {soft.Upright?.TiltDeg(40)}");
+        Check("the late tilt price is soft: the standby does not tighten it, and the values say so",
+            soft.UprightSoft && softStandby.UprightSoft && softStandby.Upright!.RhoC == softStandby.UprightLoose!.RhoC && !none.UprightSoft);
+        Check("the late tilt price's weight reaches the solver's layout; a file's window keeps the layout's own",
+            CatchCorridorLayout.Of(soft).UprightWeight == 1e4 && CatchCorridorLayout.Of(v).UprightWeight == new CatchCorridorLayout(true, true, false, 2, false).UprightWeight);
 
         // The face rule: the face the reference clears best; the last one kept only while it still clears by what the row asks.
         var box = new KeepOutBox("f", [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1, 1, 1, 1], 1, 1, 1, 0);
