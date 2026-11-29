@@ -1,5 +1,6 @@
 using AdvancedFlightComputer.Features.AutoStage;
 using AdvancedFlightComputer.Features.Flyby;
+using AdvancedFlightComputer.Features.LaunchTower;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTorque;
@@ -51,6 +52,8 @@ internal static class SaveScopedState
         StagingDetector.Reset();
         // The transfer calculation and its selection belong to the world that was loaded over.
         TransferSession.CancelAll();
+        // The towers of the old world: the wake set, the TOWER page's pick and the SEAT TOWER requests. The saved poses come back through the feature's own SaveLoaded subscription, which runs after this.
+        TowerActuators.ResetWorldState();
         AfcConsole.ResetWorldState();
     }
 }

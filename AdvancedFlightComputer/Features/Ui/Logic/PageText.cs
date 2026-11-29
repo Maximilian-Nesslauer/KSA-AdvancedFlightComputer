@@ -25,6 +25,7 @@ internal static class PageText
         ConsolePage.Transfer => "Transfer to another body or vehicle.",
         ConsolePage.Rcs => "Planned burns and their owner: AFC, STOCK AUTO or MANUAL.",
         ConsolePage.Staging => "Staging conditions and delays.",
+        ConsolePage.Tower => "Launch tower near the craft: carriage, arms and QD arm, presets and SEAT TOWER.",
         _ => "GNC settings and preferences. Most flights need no change here.",
     };
 

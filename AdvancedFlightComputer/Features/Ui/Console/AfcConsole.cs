@@ -215,6 +215,9 @@ internal static partial class AfcConsole
         }
         else
             Page = ConsolePages.PageFromKey(savedPage, ConsolePage.Launch);
+        // TOWER shows only while a mod declares a tower; the registry is read before the preferences.
+        if (Page == ConsolePage.Tower && !Features.LaunchTower.TowerRegistry.Any)
+            Page = ConsolePage.Launch;
         TuneSet = ConsolePages.EnumFromKey(UiConfig.GetString(KeyTuneSet, ""), TuneSet.Ascent);
         TuneLanding = ConsolePages.EnumFromKey(UiConfig.GetString(KeyTuneLanding, ""), TuneLanding.Approach);
         TuneDiagnostics = ConsolePages.EnumFromKey(UiConfig.GetString(KeyTuneDiagnostics, ""), TuneDiagnostics.Ascent);

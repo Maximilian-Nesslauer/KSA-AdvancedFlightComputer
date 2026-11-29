@@ -5,6 +5,7 @@ using AdvancedFlightComputer.Features.Flyby;
 using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.HyperbolicTargets;
 using AdvancedFlightComputer.Features.LandingSites;
+using AdvancedFlightComputer.Features.LaunchTower;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTranslation;
@@ -139,6 +140,23 @@ public sealed class Mod
         {
             DefaultCategory.Log.Warning($"[AFC] Landing sites could not be read: {ex.Message}");
         }
+        // The same folder walk. The towers patch only when some enabled mod declares one, so without a declaration nothing is patched and the TOWER page does not show.
+        try
+        {
+            TowerRegistry.Load();
+        }
+        catch (Exception ex)
+        {
+            DefaultCategory.Log.Warning($"[AFC] Launch towers could not be read: {ex.Message}");
+        }
+        if (coreReady && TowerRegistry.Any && Validated("LaunchTower", GameReflection.ValidateLaunchTower))
+        {
+            SharedVehicleHooks.LaunchTowerEnabled = _patches.TryApply("LaunchTower", LaunchTowerFeature.ApplyPatches);
+            if (!SharedVehicleHooks.LaunchTowerEnabled)
+                LaunchTowerFeature.Disable();
+            else if (Validated("LaunchTowerAero", GameReflection.ValidateLaunchTowerAero))
+                _patches.TryApply("LaunchTowerAero", LaunchTowerFeature.ApplyAeroPatches);
+        }
         AfcConsole.LoadPreferences();
         AfcConsole.Enabled = true;
         PlannerRoute.MenuMissing = !guidanceMenu;
@@ -271,6 +289,8 @@ public sealed class Mod
         HyperbolicTargets.ResetAlerts();
         UiConfig.Reset();
         LandingSiteRegistry.Reset();
+        LaunchTowerFeature.Reset();
+        TowerRegistry.Reset();
         LogHelper.Reset();
 #if DEBUG
         PerfTracker.Reset();

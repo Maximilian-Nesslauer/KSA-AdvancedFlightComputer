@@ -22,5 +22,14 @@
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/AeroControl/AeroTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LaunchTower/TowerSpec.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LaunchTower/TowerDeclarationFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LaunchTower/TowerKinematics.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LaunchTower/TowerLimiter.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LaunchTower/TowerSaveText.cs" LinkBase="Logic" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- A copy of KSAStarship mod/AfcLaunchTowers.toml, so the checks read the real declaration without reaching into another repository. -->
+    <None Include="Fixtures/AfcLaunchTowers.toml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

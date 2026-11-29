@@ -624,6 +624,7 @@ internal static partial class AfcConsole
             ConsolePage.Rcs => RcsPage.Draw(ctx),
             ConsolePage.Staging => StagingPage.Draw(ctx),
             ConsolePage.Tune => TunePage.Draw(ctx),
+            ConsolePage.Tower => TowerPage.Draw(ctx),
             _ => CommitSpec.None,
         };
     }

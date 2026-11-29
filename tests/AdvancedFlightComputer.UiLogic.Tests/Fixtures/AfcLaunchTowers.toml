@@ -1,0 +1,132 @@
+# AfcLaunchTowers.toml: launch tower actuators for AdvancedFlightComputer.
+# Written by KSAStarship tools/Bundle (StarbaseActuators.cs) from model/KSAStarbase.blend; edit the .blend,
+# not this. Frames: the full part's assembly frame (KSA +X up, metres). Actuator values are offsets from the
+# prefab's rest pose (0 = as loaded): metres along the axis, or degrees right-handed about it through the
+# pivot. The page shows displayBase + value.
+format = 1
+
+[[tower]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "OLIT-1"
+boosterAxisX = -0
+boosterAxisY = 32
+boosterAxisZ = 0
+pad = "Starbase OLM A"
+padClearM = 150
+
+[[actuator]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "CARRIAGE"
+label = "CARRIAGE"
+subpart = "KSAStarbase_Subpart_Carriage"
+kind = "translate"
+axisX = 1
+axisY = -0
+axisZ = -0
+pivotX = 80
+pivotY = 8.6267
+pivotZ = 0
+min = -45
+max = 49
+rate = 2
+accel = 2
+contactRate = 1.2
+displayBase = 80
+unit = "m"
+
+[[actuator]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "PORT"
+label = "PORT ARM"
+subpart = "KSAStarbase_Subpart_ChopstickPort"
+kind = "hinge"
+axisX = 1
+axisY = -0
+axisZ = -0
+pivotX = 80
+pivotY = 10.5
+pivotZ = 0.35
+rides = "CARRIAGE"
+min = -62
+max = 0
+rate = 6
+accel = 6
+contactRate = 3
+displayBase = 60
+unit = "deg"
+
+[[actuator]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "STBD"
+label = "STARBOARD ARM"
+subpart = "KSAStarbase_Subpart_ChopstickStarboard"
+kind = "hinge"
+axisX = -1
+axisY = 0
+axisZ = 0
+pivotX = 80
+pivotY = 10.5
+pivotZ = -0.35
+rides = "CARRIAGE"
+min = -62
+max = 0
+rate = 6
+accel = 6
+contactRate = 3
+displayBase = 60
+unit = "deg"
+
+[[actuator]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "QD"
+label = "QD ARM"
+subpart = "KSAStarbase_Subpart_QdArm"
+kind = "hinge"
+axisX = 1
+axisY = -0
+axisZ = -0
+pivotX = 91
+pivotY = 0.2828
+pivotZ = -13.2936
+min = 0
+max = 80
+rate = 4
+accel = 4
+contactRate = 2
+displayBase = -80
+unit = "deg"
+
+[[interlock]]
+# while the guard is not clear, the blocked actuator may not enter [from, to]; while it is inside, the
+# guard may not leave clear
+part = "KSAStarbase_Prefab_TowerA"
+guard = "QD"
+guardClearMax = 5
+blocks = "CARRIAGE"
+from = 5.5
+to = 50
+
+[[preset]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "PARK"
+values = "CARRIAGE=0;PORT=0;STBD=0;QD=0"
+
+[[preset]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "PRE-LAUNCH"
+values = "CARRIAGE=0;PORT=0;STBD=0;QD=80"
+
+[[preset]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "LAUNCH"
+values = "CARRIAGE=-20;PORT=0;STBD=0;QD=0"
+
+[[preset]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "CATCH-READY"
+values = "QD=0;CARRIAGE=20;PORT=-35;STBD=-35"
+
+[[preset]]
+part = "KSAStarbase_Prefab_TowerA"
+name = "CLOSE"
+values = "PORT=-62;STBD=-62"

@@ -116,7 +116,7 @@ internal static class DockLayout
 
     public static bool PageTakesWide(ConsolePage page, bool pageWorks, bool burnsListed) => page switch
     {
-        ConsolePage.Tune => false,
+        ConsolePage.Tune or ConsolePage.Tower => false,
         ConsolePage.Rcs => pageWorks && burnsListed,
         _ => pageWorks,
     };

@@ -183,8 +183,8 @@ internal static class LandingSiteFile
         return lon - 180.0;
     }
 
-    // A '#' starts a comment only outside a string.
-    private static string StripComment(string line)
+    // A '#' starts a comment only outside a string. The launch tower declaration (TowerDeclarationFile) reads the same TOML subset with this and TrySplit.
+    internal static string StripComment(string line)
     {
         char quote = '\0';
         for (int i = 0; i < line.Length; i++)
@@ -209,7 +209,7 @@ internal static class LandingSiteFile
         return line;
     }
 
-    private static bool TrySplit(string line, out string key, out string value, out bool quoted)
+    internal static bool TrySplit(string line, out string key, out string value, out bool quoted)
     {
         key = value = "";
         quoted = false;

@@ -61,7 +61,7 @@ internal static class ConsoleMenu
         }
 
         ImGui.Separator();
-        foreach (ConsolePage page in ConsolePages.All)
+        foreach (ConsolePage page in ConsolePages.Tabs(Features.LaunchTower.TowerRegistry.Any))
         {
             if (page == ConsolePages.FirstSetupPage)
                 ImGui.Separator();

@@ -1,6 +1,7 @@
 using System;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.AutoStage;
+using AdvancedFlightComputer.Features.LaunchTower;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.Transfer;
@@ -36,7 +37,7 @@ internal static class PageChooser
         (float room, float inset) = AfcConsole.TabRowPlace(width);
         float pad = TabPadding(room);
         float x = origin.X + inset;
-        foreach (ConsolePage page in ConsolePages.All)
+        foreach (ConsolePage page in ConsolePages.Tabs(TowerRegistry.Any))
         {
             if (page == ConsolePages.FirstSetupPage)
             {
@@ -64,10 +65,11 @@ internal static class PageChooser
     {
         ConsoleUi.PushRow();
         float text = 0f;
-        foreach (ConsolePage page in ConsolePages.All)
+        ConsolePage[] tabs = ConsolePages.Tabs(TowerRegistry.Any);
+        foreach (ConsolePage page in tabs)
             text += ImGui.CalcTextSize(ConsolePages.Label(page)).X;
         ConsoleStyle.PopFont();
-        return DockLayout.TabPadding(width, text, ConsolePages.All.Length, DividerRoom, ImGuiHelper.InterfaceScale);
+        return DockLayout.TabPadding(width, text, tabs.Length, DividerRoom, ImGuiHelper.InterfaceScale);
     }
 
     private static bool DrawTab(ConsoleFrame f, ConsolePage page, float2 pos, float h, float pad, out float width)

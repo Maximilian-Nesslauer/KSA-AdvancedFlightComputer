@@ -71,6 +71,10 @@ internal static partial class Program
         PrintfTexts();
         LandingSiteParseRules();
         LandingSiteListRules();
+        LaunchTowerDeclarationRules();
+        LaunchTowerKinematicsRules();
+        LaunchTowerLimiterRules();
+        LaunchTowerSaveRules();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"
@@ -1700,7 +1704,14 @@ internal static partial class Program
 
     private static void PageKeys()
     {
-        Check("seven pages", ConsolePages.All.Length == 7 && Enum.GetValues<ConsolePage>().Length == 7);
+        Check("seven pages, and TOWER only while a tower is declared", ConsolePages.All.Length == 7 && Enum.GetValues<ConsolePage>().Length == 8
+            && !ConsolePages.All.Contains(ConsolePage.Tower) && ConsolePages.Tabs(false) == ConsolePages.All);
+        Check("TOWER after LAND and before the setup pages", ConsolePages.Tabs(true).SequenceEqual(new[]
+        {
+            ConsolePage.Launch, ConsolePage.Orbit, ConsolePage.Transfer, ConsolePage.Rcs, ConsolePage.Land, ConsolePage.Tower, ConsolePage.Staging, ConsolePage.Tune,
+        }));
+        Check("TOWER keeps the key TOWER", ConsolePages.Key(ConsolePage.Tower) == "TOWER" && ConsolePages.Label(ConsolePage.Tower) == "TOWER"
+            && !ConsolePages.WorksInEditor(ConsolePage.Tower) && !DockLayout.PageTakesWide(ConsolePage.Tower, true, false));
         Check("one tab row in the order of a mission", ConsolePages.All.SequenceEqual(new[]
         {
             ConsolePage.Launch, ConsolePage.Orbit, ConsolePage.Transfer, ConsolePage.Rcs, ConsolePage.Land, ConsolePage.Staging, ConsolePage.Tune,
@@ -1714,7 +1725,7 @@ internal static partial class Program
         Check("a wide console does not spread the tabs", Math.Abs(DockLayout.TabPadding(887f, tabText, ConsolePages.All.Length, 13f, 1f) - DockLayout.MaxTabPadding) < 0.01f);
         foreach (ConsolePage page in Enum.GetValues<ConsolePage>())
         {
-            Check("page in the tab row once " + page, ConsolePages.All.Count(p => p == page) == 1);
+            Check("page in the tab row once " + page, ConsolePages.AllWithTower.Count(p => p == page) == 1);
             Check("page key round trip " + page, ConsolePages.PageFromKey(ConsolePages.Key(page), ConsolePage.Tune) == page);
             Check("page label is upper case " + page, ConsolePages.Label(page) == ConsolePages.Label(page).ToUpperInvariant());
         }
@@ -1783,7 +1794,7 @@ internal static partial class Program
         Check("an end leaves the way", LandWays.Follow(LiveLanding.Hover, LiveLanding.None) == null);
         Check("only DEORBIT and LAND NOW pick a solver", LandWays.HasSolver(LandWay.FromOrbit) && LandWays.HasSolver(LandWay.FromHere)
             && !LandWays.HasSolver(LandWay.Boostback) && !LandWays.HasSolver(LandWay.Hover));
-        foreach (ConsolePage page in ConsolePages.All)
+        foreach (ConsolePage page in ConsolePages.AllWithTower)
         {
             Check("chooser card is not empty " + page, ConsolePages.HoverCard(page).Length > 0);
         }

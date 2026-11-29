@@ -35,6 +35,8 @@ internal static class GameReflection
         AutoStage = 512,
         AutoRemove = 1024,
         SettingsPage = 2048,
+        LaunchTower = 4096,
+        LaunchTowerAero = 8192,
     }
 
     [AttributeUsage(AttributeTargets.Field)]
@@ -389,6 +391,20 @@ internal static class GameReflection
 
     #endregion
 
+    #region Launch tower
+
+    // The wake: a moving tower stays off rails the way a playing part animation keeps its craft off rails. Public and static; PhysicsBubble calls it on the vehicle workers.
+    [UsedBy(Feature.LaunchTower)]
+    public static readonly MethodInfo? KeyframeAnimationModule_AnyAnimating =
+        AccessTools.DeclaredMethod(typeof(KeyframeAnimationModule), nameof(KeyframeAnimationModule.AnyAnimating), [typeof(ModuleStateList)]);
+
+    // A tree made only of tower parts gets a one-collider aero source. Its own owner, so a rename costs only the aero side of the towers.
+    [UsedBy(Feature.LaunchTowerAero)]
+    public static readonly MethodInfo? AeroMeshSource_Gather =
+        AccessTools.DeclaredMethod(typeof(KSA.Aero.AeroMeshSource), nameof(KSA.Aero.AeroMeshSource.Gather), [typeof(PartTree)]);
+
+    #endregion
+
     #region Validation
 
     // The driver's only off switch is in this menu, so the driver validates the hook as well.
@@ -413,6 +429,10 @@ internal static class GameReflection
     public static bool ValidateAutoRemove() => Validate(Feature.AutoRemove);
 
     public static bool ValidateSettingsPage() => Validate(Feature.SettingsPage);
+
+    public static bool ValidateLaunchTower() => Validate(Feature.LaunchTower);
+
+    public static bool ValidateLaunchTowerAero() => Validate(Feature.LaunchTowerAero);
 
     private static bool Validate(Feature feature)
     {

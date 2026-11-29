@@ -2,7 +2,8 @@ using System;
 
 namespace AdvancedFlightComputer.Features.Ui.Logic;
 
-internal enum ConsolePage { Launch, Land, Orbit, Transfer, Rcs, Staging, Tune }
+/// <summary>The pages of the console. The saved keys are names, so a new page goes at the end.</summary>
+internal enum ConsolePage { Launch, Land, Orbit, Transfer, Rcs, Staging, Tune, Tower }
 
 /// <summary>The ways of the LAND page. The saved keys are the enum names, so a new way goes at the end; the WAY row draws them in <see cref="LandWays.DisplayOrder"/>.</summary>
 internal enum LandWay { FromOrbit, FromHere, Hover, Boostback, Entry, Glide }
@@ -23,6 +24,16 @@ internal static class ConsolePages
         ConsolePage.Staging, ConsolePage.Tune,
     };
 
+    /// <summary>The tab row while a mod declares a launch tower: TOWER after LAND, the last page of a flight, and before the setup pages.</summary>
+    public static readonly ConsolePage[] AllWithTower =
+    {
+        ConsolePage.Launch, ConsolePage.Orbit, ConsolePage.Transfer, ConsolePage.Rcs, ConsolePage.Land,
+        ConsolePage.Tower, ConsolePage.Staging, ConsolePage.Tune,
+    };
+
+    /// <summary>The pages of the tab row and the menu. TOWER shows only while some enabled mod declares a launch tower.</summary>
+    public static ConsolePage[] Tabs(bool towers) => towers ? AllWithTower : All;
+
     public const ConsolePage FirstSetupPage = ConsolePage.Staging;
 
     public static string Label(ConsolePage page) => page switch
@@ -34,6 +45,7 @@ internal static class ConsolePages
         ConsolePage.Rcs => "BURNS",
         ConsolePage.Staging => "STAGING",
         ConsolePage.Tune => "TUNE",
+        ConsolePage.Tower => "TOWER",
         _ => page.ToString().ToUpperInvariant(),
     };
 
@@ -47,6 +59,7 @@ internal static class ConsolePages
         ConsolePage.Rcs => "RCS",
         ConsolePage.Staging => "STAGING",
         ConsolePage.Tune => "TUNE",
+        ConsolePage.Tower => "TOWER",
         _ => page.ToString().ToUpperInvariant(),
     };
 
@@ -62,7 +75,7 @@ internal static class ConsolePages
         if (string.IsNullOrWhiteSpace(key))
             return fallback;
         string k = key.Trim();
-        foreach (ConsolePage page in All)
+        foreach (ConsolePage page in AllWithTower)
         {
             if (string.Equals(Key(page), k, StringComparison.OrdinalIgnoreCase))
                 return page;

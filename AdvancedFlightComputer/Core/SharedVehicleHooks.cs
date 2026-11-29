@@ -2,6 +2,7 @@ using AdvancedFlightComputer.Features.AutoRemove;
 using AdvancedFlightComputer.Features.AutoStage;
 using AdvancedFlightComputer.Features.Flyby;
 using AdvancedFlightComputer.Features.Guidance;
+using AdvancedFlightComputer.Features.LaunchTower;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTorque;
@@ -22,6 +23,7 @@ internal static class SharedVehicleHooks
     internal static bool GuidanceEnabled { get; set; }
     internal static bool AutoStageEnabled { get; set; }
     internal static bool AutoRemoveEnabled { get; set; }
+    internal static bool LaunchTowerEnabled { get; set; }
 
     internal static void ApplyPatches(Harmony harmony)
     {
@@ -39,6 +41,7 @@ internal static class SharedVehicleHooks
         GuidanceEnabled = false;
         AutoStageEnabled = false;
         AutoRemoveEnabled = false;
+        LaunchTowerEnabled = false;
     }
 
     internal static void TickVehicles(ReadOnlySpan<Astronomical> bodies)
@@ -59,6 +62,21 @@ internal static class SharedVehicleHooks
                 RcsDriverPatch.TickVehicle(vehicle);
             FlybyCourse.TickVehicle(vehicle);
         }
+
+        // After the solvers applied and before the input events, so the towers are posed between solves and a split builds its compound from the posed colliders.
+        if (LaunchTowerEnabled)
+        {
+            try
+            {
+                TowerActuators.Tick();
+            }
+            catch (Exception ex)
+            {
+                LogHelper.WarnOnce("launch-tower-tick:" + ex.GetType().Name, $"[AFC] Launch tower tick threw: {ex}");
+            }
+        }
+        else if (TowerRegistry.Any)
+            LaunchTowerFeature.WatchHooksOff();
 
         // After the solvers applied, so the guard reads the alignment start of this step.
         Features.Burns.TurnWarp.Guard();
@@ -130,6 +148,7 @@ internal static class SharedVehicleHooks
         HohmannMultiPassUI.OnVehicleDisposed(vehicle.Id);
         HohmannMultiPassPlanner.OnVehicleDisposed(vehicle.Id);
         StagingDetector.ForgetVehicle(vehicle);
+        TowerActuators.OnVehicleDisposed(vehicle);
     }
 
     // Program.PrepareFrame joins the workers before this call, then drains input events, then lets FlightComputer.RaisePendingAlerts end the burns the workers or the RCS executor finished or stopped.
