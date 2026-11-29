@@ -156,6 +156,34 @@ internal static class GameReflection
         AccessTools.Method(typeof(Program), nameof(Program.DrawMenuBar),
             new[] { typeof(IGameViewport), typeof(int) });
 
+    // Resets save-scoped state and cached aero tables on star-system swaps, including multiplayer joins that skip UncompressedSave.ApplyLoaded.
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? Program_SwapSystem =
+        AccessTools.Method(typeof(Program), nameof(Program.SwapSystem),
+            new[] { typeof(SystemTemplate) });
+
+    // Optional HandFlying PILOT gauge button patches; checked independently so a game UI rename cannot disable Guidance.
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? Vehicle_ToggleEnum =
+        AccessTools.Method(typeof(Vehicle), nameof(Vehicle.ToggleEnum),
+            new[] { typeof(Enum) });
+
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? GaugeButtonFlightComputer_IsDisabled =
+        AccessTools.Method(typeof(GaugeButtonFlightComputer), nameof(GaugeButtonFlightComputer.IsDisabled),
+            Type.EmptyTypes);
+
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? GaugeButtonFlightComputer_PackData =
+        AccessTools.Method(typeof(GaugeButtonFlightComputer), nameof(GaugeButtonFlightComputer.PackData),
+            Type.EmptyTypes);
+
+    // Optional VAB belly-flop balance overlay; checked independently so an editor UI rename cannot disable Guidance.
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? VehicleEditor_OnDrawUi =
+        AccessTools.Method(typeof(VehicleEditor), nameof(VehicleEditor.OnDrawUi),
+            new[] { typeof(IGameViewport) });
+
     #endregion
 
     #region Save, tick and vehicle lifetime
@@ -174,10 +202,10 @@ internal static class GameReflection
     public static readonly MethodInfo? FlightComputer_RaisePendingAlerts =
         AccessTools.Method(typeof(FlightComputer), nameof(FlightComputer.RaisePendingAlerts), new[] { typeof(Vehicle) });
 
-    // UncompressedSave is the concrete path that calls Universe.DeserializeSave, and its Id is the save-game discriminator the registries scope their entries by.
+    // UncompressedSave.ApplyLoaded is the step that calls Universe.DeserializeSave, run once the save's system is in place, at once or on a later frame through SaveSystemSwap.OnFrame, and the save's Id is the save-game discriminator the registries scope their entries by.
     [UsedBy(Feature.Core | Feature.MultiPass | Feature.RcsTranslation)]
-    public static readonly MethodInfo? UncompressedSave_Load =
-        AccessTools.Method(typeof(UncompressedSave), nameof(UncompressedSave.Load), Type.EmptyTypes);
+    public static readonly MethodInfo? UncompressedSave_ApplyLoaded =
+        AccessTools.Method(typeof(UncompressedSave), "ApplyLoaded", Type.EmptyTypes);
 
     [UsedBy(Feature.Core | Feature.MultiPass | Feature.RcsTranslation)]
     public static readonly MethodInfo? UncompressedSave_Write =

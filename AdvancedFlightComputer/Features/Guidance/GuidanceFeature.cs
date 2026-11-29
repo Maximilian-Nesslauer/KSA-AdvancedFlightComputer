@@ -52,14 +52,20 @@ internal static class GuidanceFeature
     internal static void ApplyDriverPatches(Harmony harmony)
     {
         harmony.Patch(GameReflection.Vehicle_PrepareWorker!,
-            prefix: new HarmonyMethod(typeof(GuidanceFeature), nameof(OnPrepareWorker)));
+            prefix: new HarmonyMethod(typeof(GuidanceFeature), nameof(OnPrepareWorker)),
+            postfix: new HarmonyMethod(typeof(GuidanceFeature), nameof(OnPrepareWorkerDone)));
+        // HAND FLYING's PILOT buttons on the stock gauges (HandFlying, Content/HandFlyingPanel.xml).
+        HandFlying.ApplyPatches(harmony);
         harmony.Patch(GameReflection.FlightComputer_UpdateAttitudeTarget!,
             postfix: new HarmonyMethod(typeof(GuidanceFeature), nameof(OnUpdateAttitudeTarget)));
         harmony.Patch(AccessTools.Method(typeof(Vehicle), nameof(Vehicle.UpdateAfterPartTreeModification), Type.EmptyTypes),
             postfix: new HarmonyMethod(typeof(GuidanceFeature), nameof(OnPartTreeModified)));
         GuidanceWindow.ApplyProbePowerWarpPatch(harmony);
+        // The editor's belly-flop balance window draws from the vehicle editor's own UI pass.
+        EditorBalanceWindow.ApplyPatches(harmony);
 
         SaveLoadObserver.SaveLoaded += OnSaveLoaded;
+        SaveLoadObserver.SystemSwapped += OnSystemSwapped;
         SaveLoadObserver.SaveWritten += CraftSettings.OnSaveWritten;
         AutoStage.StagingHooks.DecouplerActivating += GuidanceWindow.OnDecouplerActivating;
         BodySettings.LoadFile();
@@ -70,11 +76,28 @@ internal static class GuidanceFeature
     {
         try
         {
+            HandFlying.Reset();
+            EditorBalanceWindow.Reset();
             GuidanceWindow.ReleaseAllVehicles();
         }
         finally
         {
             CraftSettings.OnSaveLoaded();
+        }
+    }
+
+    // A star-system swap destroys every body and vehicle, so cached sweeps holding old IParentBody and Part graphs must be dropped too.
+    private static void OnSystemSwapped()
+    {
+        try
+        {
+            HandFlying.Reset();
+            EditorBalanceWindow.Reset();
+            GuidanceWindow.ReleaseAllVehicles();
+        }
+        finally
+        {
+            KsaAeroSweep.ClearCache();
         }
     }
 
@@ -93,11 +116,21 @@ internal static class GuidanceFeature
     internal static void DisableDriver()
     {
         SaveLoadObserver.SaveLoaded -= OnSaveLoaded;
+        SaveLoadObserver.SystemSwapped -= OnSystemSwapped;
         SaveLoadObserver.SaveWritten -= CraftSettings.OnSaveWritten;
         AutoStage.StagingHooks.DecouplerActivating -= GuidanceWindow.OnDecouplerActivating;
 
         // The feature flag is already off, so no later step retries a failed cleanup.
-        GuidanceWindow.ReleaseAllVehicles();
+        try
+        {
+            HandFlying.Reset();
+            EditorBalanceWindow.Reset();
+            GuidanceWindow.ReleaseAllVehicles();
+        }
+        finally
+        {
+            KsaAeroSweep.ClearCache();
+        }
     }
 
     private static void OnSerializeFlightComputer(FlightComputer __instance, FlightComputerData __result)
@@ -114,6 +147,19 @@ internal static class GuidanceFeature
 
     // Runs on the main thread inside Universe.PrepareVehicleWorkers for every vehicle. See the handle in GameReflection for why this is the site.
     private static void OnPrepareWorker(Vehicle __instance) => StepVehicle(__instance);
+
+    // The rotation keys hand flying hid from stock for the step go back, so a key held stays held.
+    private static void OnPrepareWorkerDone(Vehicle __instance)
+    {
+        try
+        {
+            HandFlying.AfterPrepare(__instance);
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce($"hand-flying-keys:{ex.GetType().Name}", $"[AFC] Hand flying could not give the keys back: {ex}");
+        }
+    }
 
     private static void OnPartTreeModified(Vehicle __instance)
     {
@@ -133,6 +179,10 @@ internal static class GuidanceFeature
             GuidanceWindow.DrainRequests(vehicle);
             GuidanceWindow.ApplyAutopilot(vehicle);
             GuidanceWindow.StepSucceeded(vehicle);
+            // THE CUT SUPERVISOR after the modes, so it sees and can override the engine command touchdown guidance left this step (#335).
+            GuidanceWindow.StepCutSupervisor(vehicle);
+            // HAND FLYING after the modes, so a mode that took the craft this step has it, and the keys are read before stock copies them to the worker.
+            HandFlying.Step(vehicle);
             // After the modes stepped, so it reads the claim and the phase this step left. It catches its own faults, which never count as a failed step.
             GuidanceWindow.StepLandingLegs(vehicle);
         }

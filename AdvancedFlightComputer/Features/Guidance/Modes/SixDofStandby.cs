@@ -46,6 +46,18 @@ public static partial class GuidanceWindow
     private const double BrakingStandbyBudgetMs = 1000.0;
 
     private const double BrakingHandoffAngleRad = 5.0 * Math.PI / 180.0;
+
+    /// <summary>
+    /// THE TURN-AWAY: the latest a hand-over to touchdown guidance from a mode that flies the craft's attitude itself (bellyflop, entry's glide) may come, so touchdown has the craft before its plan asks for an attitude the other mode does not fly: TurnAwayLeadS before the first time touchdown's standby plan is more than TurnAwayDeg from the attitude flown now (Ksa6DofGuidance.TurnAwayTime); +infinity with no plan. Any craft: the plan says when it turns. A Starship's plans, with its whole-sphere aero, began turning it for the flip within their first seconds, on the air and the flaps, while bellyflop held it belly first until 5 s before ignition; re-solved from the craft bellyflop held, they drifted off and were refused, and the standby never took it (harness, 2026-11-24).
+    /// </summary>
+    internal static double SixDofTurnAwayDue(double[] state, double now)
+        => _s.Guidance?.Published is { } plan
+            ? Ksa6DofGuidance.TurnAwayTime(plan, state, now, BellyflopExperiment.Number("TurnAwayDeg", TurnAwayDeg) * Math.PI / 180.0) - TurnAwayLeadS
+            : double.PositiveInfinity;
+
+    // 15 deg since 2026-11-27 (was 5), the user's call, to leave the craft with bellyflop longer: at 5 the standby plan's first turn handed a Starship over at 1680-1950 m, 31-36 s before ignition (14:25, 16:37), where the other landings that day were handed over at the latest, about 5 s before it.
+    private const double TurnAwayDeg = 15.0;
+    private const double TurnAwayLeadS = 1.0;
     private const double BrakingHandoffRateRadS = 3.0 * Math.PI / 180.0;
 
     /// <summary>True when the standby has a converged plan fresh enough to be handed the burn.</summary>
@@ -59,6 +71,16 @@ public static partial class GuidanceWindow
                && _s.Guidance.MeasureDrift(brakingState, now) <= SixDofRestartDriftLimit(brakingState[2])));
 
     /// <summary>The burn-time floor for restarts and node rebuilds: the configured seed, or the entry seed when this engagement started from a shorter burn (the 3-DOF hand-over). Restarting a 3 s burn on a 20 s seed would pin sigma at a minimum longer than the burn.</summary>
+    /// <summary>The progressive glideslope's knots for the log: each height, its half-angle from vertical, and the offset it allows there.</summary>
+    private static string FunnelText(Scvx6DofConfig cfg)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (int i = 0; i < cfg.GlideFunnelHeightsM.Length; i++)
+            sb.Append(i > 0 ? ", " : "").Append(FormattableString.Invariant(
+                $"{cfg.GlideFunnelHalfAngleDeg[i]:F0} deg from vertical at {cfg.GlideFunnelHeightsM[i]:F0} m over the target ({cfg.GlideSlopeRadiusAt(cfg.GlideFunnelHeightsM[i]):F0} m of offset)"));
+        return sb.ToString();
+    }
+
     private static double SixDofSeedFloor => Math.Min(_s.SixDofSigmaSeed, _s.SixDofEntrySigmaSeed);
 
     /// <summary>
@@ -69,9 +91,10 @@ public static partial class GuidanceWindow
     {
         StopSixDofStandby();
         _s.SixDofStandbyRetryAt = now + SixDofStandbyRetryS;
-        // AT THE FINEST RUNG, not the count the engage would pick from the burn time. Mid-burn the craft is fast and the spacing that suits a descent is too coarse: the first standby flown stalled at 25, 30 and 40 nodes and only converged at 50, 3.6 s after ignition. Off the sim thread the extra nodes cost nothing that matters, and the ladder steps them down once there is a plan.
         if (nodes <= 0)
-            nodes = MaxNodes;
+            nodes = ScvxUsesClarabel
+                ? (_s.SixDofCoastPending ? TwoGridCoastNodes : TwoGridBurnNodes)
+                : MaxNodes;
 
         // The standby runs the spread cold solve; the two options that replace it plan synchronously on engage instead.
         if (_s.SixDofFixedTime || _s.SixDofGfoldSeed)
@@ -89,19 +112,16 @@ public static partial class GuidanceWindow
             return false;
         }
 
-        // No pacing: the solve is off the sim thread, so there is no frame to protect.
-        // Under the braking burn the craft brakes at many times the local gravity with its thrust axis near the horizon. There the cold solve starts from the braking path, and the subproblems of this guidance get the time they need, also after it takes the craft, because its solves run on the worker and a solve cut short gives no plan at all.
+        // Capture all live vehicle and state inputs on the main thread before handing ownership to the worker.
         bool braking = _s.LandingPhase == LandingPhase.Burn;
-        var guidance = new Ksa6DofGuidance(cfg, dyn, Ksa6DofSetup.LateralTorqueLead(vehicle))
-        {
-            FixedTime = false, ColdIterationIntervalS = 0.0,
-            BrakingSeed = braking, LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
-        };
-        // A standby that takes the craft before ignition plans the coast too, from entry guidance's time to ignition, seeded along entry's plan.
-        guidance.ColdSeedPath = _s.SixDofCoastPending ? EntrySeedPath(now) : null;
-        guidance.BeginCold(x, xf, sigmaSeed, _s.SixDofCoastPending ? _s.SixDofCoastSeedS : double.NaN, now);
-        _s.Guidance = guidance;
-        _s.Worker = new Ksa6DofSolveWorker();
+        double leadS = Ksa6DofSetup.LateralTorqueLead(vehicle);
+        SeedPath seedPath = _s.SixDofCoastPending ? EntrySeedPath(now) ?? BellyflopSeedPath(now) : null;
+        double coastSeed = _s.SixDofCoastPending ? _s.SixDofCoastSeedS : double.NaN;
+        double[] xfCopy = (double[])xf.Clone();
+
+        var worker = new Ksa6DofSolveWorker();
+        _s.Guidance = null;
+        _s.Worker = worker;
         _s.SixDofStandby = true;
         _s.SixDofStandbyEngines = CaptureStandbyEngines(vehicle);
         _s.SixDofStandbyStart = now;
@@ -110,11 +130,8 @@ public static partial class GuidanceWindow
         _s.Converging = true;
         _s.ColdFrames = 0;
         _s.SixDofLastPublishedPlan = null;
-        _s.GateIndex = -1;
+        ResetNodeLadderForBackend(ScvxUsesClarabel);
         _s.RefusalRun = 0;
-        _s.RungFloor = int.MaxValue;
-        _s.RungFloorSpeed = 0.0;
-        _s.BackedOffTo = -1;
         _s.PrevV = null;
         _s.Bias = default;
         _s.LastReplan = now;
@@ -126,17 +143,34 @@ public static partial class GuidanceWindow
         if (_s.SixDofLogging)
         {
             SixDofLog.Start(_s, vehicle.ToString(), parent.ToString());
-            SixDofLog.Event(_s, now, $"STANDBY at alt {x[2]:F0} m: cold solve on the worker, {what}{(guidance.SeededAlongPath ? ", SEEDED ALONG ENTRY'S PLAN" : cfg.HasCoast ? ", FREE-COAST SEED" : "")}");
-            // The cold seed of a coast standby, before anything has iterated on it.
-            if (cfg.HasCoast)
-                SixDofLog.PlanSnapshot(_s, now, guidance.WorkingPlan(now), "seed");
+            SixDofLog.Event(_s, now, $"STANDBY at alt {x[2]:F0} m: cold solve on the worker, {what}");
         }
         GuidanceLog.Info(vehicle, $"Touchdown guidance standby at {x[2]:F0} m: cold solve on its own thread, {what}.");
-        // The engines' own moment (Dynamics6Dof.Params.ThrustMoment*), the trim deflection the plan's gimbal cone is centred on (Scvx6DofConfig.GimbalTrimX/Y), and the cone's width around it, in degrees.
         double rad = 180.0 / Math.PI;
         GuidanceLog.Info(vehicle, FormattableString.Invariant(
             $"Touchdown guidance thrust moment {dyn.ThrustMomentX:F3} {dyn.ThrustMomentY:F3} {dyn.ThrustMomentZ:F3} m (N m per N): gimbal cone centred on a {Math.Atan(cfg.GimbalTrim) * rad:F2} deg trim, {cfg.GimbalMaxDeg:F2} deg around it."));
+        if (cfg.GlideSlopeProgressive)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance glide funnel: {FunnelText(cfg)}; outer cone {cfg.GlideSlopeDeg:F0} deg above the horizon."));
+        if (cfg.SideSpeedEnabled)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance sideways speed: at most {cfg.SideSpeedPerM:F2} m/s per metre of height over the target plus {cfg.SideSpeedFloorMs:F1} m/s ({cfg.SideSpeedPerM * 10.0 + cfg.SideSpeedFloorMs:F1} m/s at 10 m)."));
         GuidanceLog.Debug(vehicle, FormattableString.Invariant($"Touchdown guidance model: air moment limiter {_s.MomentLimiterPerPa * 1e3:F3} per kPa (divides by {_s.MomentLimiterDivisor:F2} now), Tmax {cfg.Tmax:F0} N, floor {cfg.ThrottleFloor:F3}, gimbal {cfg.GimbalMaxDeg:F2} deg, roll torque {cfg.TauRollMax:F0} N m{(cfg.TerminalRollFree ? " (roll left free)" : "")}, engine arm {dyn.LArm:F2} m, inertia {dyn.Ixx:F0} {dyn.Iyy:F0} {dyn.Izz:F0} kg m2, Isp {dyn.Isp:F0} s, tilt limit {cfg.TiltMaxDeg:F0} deg, scales {cfg.XScale[0]:F0} m {cfg.XScale[3]:F0} m/s, plan ends {_s.SixDofTargetComAltM:F2} m over the site of which {_s.SiteEarlyContactM:F2} m for the ground under the footprint, which rises {(_s.SiteGround?.Within(_s.SiteGround.ReachM) ?? 0.0):F2} m within {(_s.SiteGround?.ReachM ?? 0.0):F0} m of the site."));
+
+        // Dispatch after all cfg/dyn log reads complete so only the worker accesses them during cold init.
+        worker.TryDispatchInitCold((sx, st) =>
+        {
+            var g = new Ksa6DofGuidance(cfg, dyn, leadS)
+            {
+                FixedTime = false,
+                ColdIterationIntervalS = 0.0,
+                BrakingSeed = braking,
+                LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
+                ColdSeedPath = seedPath,
+            };
+            g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
+            return g;
+        }, x, now);
         return true;
     }
 
@@ -158,9 +192,22 @@ public static partial class GuidanceWindow
         _s.Converging = false;
         // Reference first, as Disengage6Dof does: a dispose that throws must still leave no live worker behind.
         Ksa6DofSolveWorker worker = _s.Worker;
+        Ksa6DofGuidance guidance = _s.Guidance;
         _s.Worker = null;
         _s.Guidance = null;
-        try { worker?.Dispose(); } catch { /* stopping must always succeed */ }
+        bool guidanceOwned = worker == null;
+        try
+        {
+            if (worker != null)
+            {
+                guidanceOwned = worker.TryStopWhenIdle();
+                if (!guidanceOwned)
+                    worker.Dispose();
+            }
+        }
+        catch { /* stopping must always succeed */ }
+        if (guidanceOwned)
+            try { guidance?.Dispose(); } catch { /* stopping must always succeed */ }
         if (ReferenceEquals(SixDofLog.Owner, _s))
             ReportLogStop(SixDofLog.Stop(_s));
     }
@@ -200,12 +247,34 @@ public static partial class GuidanceWindow
         _s.LastMass = vehicle.TotalMass;
 
         Ksa6DofSolveResult result = null;
-        if (_s.Worker.TryCollect(out result) && result.Job == Ksa6DofJob.Rebuild)
+        if (_s.Worker.TryCollect(out result))
         {
-            // A node step reseeded on the worker (BeginRebuild).
-            FinishNodeRebuild(result, now);
-            result = null;
+            if (result.Job == Ksa6DofJob.InitCold)
+            {
+                if (result.Faulted || !result.Ok || result.Produced == null)
+                {
+                    GuidanceLog.Info(vehicle, "Touchdown guidance standby init faulted: " + result.Error + " - retrying.");
+                    StopSixDofStandby();
+                    _s.SixDofStandbyRetryAt = now + SixDofStandbyRetryS;
+                    return;
+                }
+                _s.Guidance = result.Produced;
+                if (_s.SixDofLogging && _s.Guidance.HasCoast)
+                {
+                    SixDofLog.Event(_s, now, _s.Guidance.SeededAlongPath ? "STANDBY COAST SEEDED ALONG ENTRY'S PLAN" : "STANDBY FREE-COAST SEED");
+                    SixDofLog.PlanSnapshot(_s, now, _s.Guidance.WorkingPlan(now), "seed");
+                }
+                result = null;
+            }
+            else if (result.Job == Ksa6DofJob.Rebuild)
+            {
+                // A node step reseeded on the worker (BeginRebuild).
+                FinishNodeRebuild(result, now);
+                result = null;
+            }
         }
+        if (_s.Guidance == null)
+            return;
         if (result != null
             && result.Matches(_s.Converging ? Ksa6DofJob.StepCold : Ksa6DofJob.Track, _s.Guidance))
         {
@@ -313,7 +382,10 @@ public static partial class GuidanceWindow
         // Off the engines' curve, as Step6DofCore reads it: throttle x full thrust overstates low throttle by tens of kN.
         // Not on a predicted state (SixDofStandbyPredicted): its velocity is a forecast that stands still, and differencing it would read as an acceleration the model lacks.
         if (!_s.SixDofStandbyPredicted)
-            UpdateAccelBias(x, now, _s.LastThrottle > 0.0 ? KsaEnginePerf.ThrustAtThrottle(vehicle, _s.LastThrottle, ambientPa) : 0.0);
+        {
+            double standbyThrust = _s.LastThrottle > 0.0 ? KsaEnginePerf.ThrustAtThrottle(vehicle, _s.LastThrottle, ambientPa) : 0.0;
+            UpdateAccelBias(x, now, standbyThrust, ThrustDirModel(vehicle, standbyThrust), default, FlownFinDeg(vehicle));
+        }
 
         // The node ladder too, so the guidance handed over is already at the count 6-DOF would fly. Only off a fresh plan: a rebuild reseeds from the published plan, on the worker (BeginRebuild).
         if (_s.SixDofNodeGates && age <= SixDofStandbyMaxPlanAgeS && !_s.SixDofCoastPending)
@@ -321,7 +393,13 @@ public static partial class GuidanceWindow
 
         Ksa6DofSetup.Inertia(vehicle, out double ixx, out double iyy, out double izz);
         UpdateMomentLimiter(vehicle, now);
-        _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz).WithMomentLimiter(_s.MomentLimiterPerPa);
+        _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz)
+            .WithArm(Ksa6DofSetup.EngineArm(vehicle))
+            .WithTipGeometry(TipRadiusM(_s), _s.VehicleHeightM)
+            .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
+            .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now));
+        if (!_s.SixDofStandbyPredicted)
+            LogAeroCheck(vehicle, x, now, "standby");
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.
         _s.Worker.TryDispatchTrack(_s.Guidance, x, now, SixDofStandbyTrackIterations);
     }
@@ -365,6 +443,10 @@ public static partial class GuidanceWindow
     /// <summary>The next node rung finer than <paramref name="nodes"/>, or the finest.</summary>
     private static int FinerNodeRung(int nodes)
     {
+        if (ScvxUsesClarabel)
+            return nodes < TwoGridBurnNodes ? TwoGridBurnNodes
+                : nodes < TwoGridCoastNodes ? TwoGridCoastNodes
+                : MaxNodes;
         for (int i = NodeRungs.Length - 1; i >= 0; i--)
             if (NodeRungs[i] > nodes)
                 return NodeRungs[i];
@@ -381,6 +463,10 @@ public static partial class GuidanceWindow
         Ksa6DofPlan plan = _s.Guidance.Published;
         _s.SixDofStandby = false;
         _s.Active = true;
+        _s.Guidance.ArmIgnitionCap(plan != null && plan.HasCoast ? plan.IgnitionTime : double.NaN, plan != null ? plan.SolveTime + plan.Duration : double.NaN);
+        // The standby's sideways bias stays behind: the flying mode steers through stock TVC, whose gimbal angles the estimate cannot see (no Lsq pass, KsaGimbalControl.Slot.ThrustDirKnown), so their sideways thrust was learnt as a missing force; touchdown learns its own from here, through the gimbals it measures.
+        if (!KeepStandbyBias && KsaGimbalControl.Diagnostics(vehicle) is { ThrustDirKnown: true })
+            _s.Bias = new Brutal.Numerics.double3(0.0, 0.0, _s.Bias.Z);
         _s.RefusalRun = 0;
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;

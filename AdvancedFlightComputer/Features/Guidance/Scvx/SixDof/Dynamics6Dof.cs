@@ -18,7 +18,7 @@ namespace AdvancedFlightComputer.Guidance.Scvx.SixDof;
 ///   mdot = -(mdot_0 + alpha * T)
 ///
 /// RCS (see <see cref="RcsModel"/>): a signed torque about each body axis, between what the thrusters give one way and the other, and the side force that comes with it, K tau_rcs: on a booster whose thrusters sit at the top every pitch or yaw torque pushes it sideways. Both from the allocator's own measurement of the layout (RcsTorqueAllocator.Characterise).
-///  ONE SIGNED CONTROL PER AXIS, NOT A PAIR. The first version split each axis into a + and a - control so that the propellant, |tau| times a flow, could be linear. The two had exactly opposite columns, and SCS took 5-20 times the iterations on the warm re-solves, hitting its cap (2026-11-19: 2,668 a solve at 5 nodes against 347 without RCS; freeing only the + halves brought it back to ~500). The RCS propellant (16-50 kg against ~480 of the main engine) is left out of the mass instead; Scvx6DofConfig.RcsWeight prices the torque.
+///  ONE SIGNED CONTROL PER AXIS, NOT A PAIR. The first version split each axis into a + and a - control so that the propellant, |tau| times a flow, could be linear. The two had exactly opposite columns, and SCS took 5-20 times the iterations on the warm re-solves, hitting its cap (2026-11-19: 2,668 a solve at 5 nodes against 347 without RCS; freeing only the + halves brought it back to ~500). The RCS propellant is left out of the mass instead (16-50 kg a landing on cold gas; the Starship's hot-gas RCS burns ~0.6 t, still under 0.1 m/s^2 of error); Scvx6DofConfig.RcsWeight prices the torque.
 ///
 /// Small-angle gimbal: the engine sits at r_T = [0,0,-L] below the CoM, so
 /// tau_gimbal = r_T x T_body = [L*tdy, -L*tdx, 0], linear in the controls.
@@ -54,6 +54,8 @@ public static class Dynamics6Dof
     /// <summary>Vehicle and environment constants. Defaults mirror 6dof.py.</summary>
     public sealed class Params
     {
+        /// <summary>Shallow copy for cross-thread snapshots; caller clones BodyAero separately when non-null.</summary>
+        public Params ShallowClone() => (Params)MemberwiseClone();
         public double Gx = 0.0, Gy = 0.0, Gz = -9.81;   // gravity, inertial
         public double G0 = 9.81;
         public double Isp = 330.0;
@@ -91,6 +93,15 @@ public static class Dynamics6Dof
         /// Mass flow that does not buy thrust, kg/s: the engine's flow is linear in its throttle, but under back pressure its thrust is not, so the flow over the burn's thrust range is a line that does not pass through zero. 0 is the plain rocket equation, which is right in vacuum.
         /// </summary>
         public double MassFlowOffset = 0.0;
+
+        /// <summary>
+        /// Altitude-varying engine back-pressure table shared with 3-DOF, or null to use the constant-pressure affine model.
+        /// When set, axial thrust control T is referenced at <see cref="EngineRefPressurePa"/>, inverted to throttle, and evaluated at local ambient pressure.
+        /// </summary>
+        public EngineThrustTable? Engine;
+
+        /// <summary>Reference ambient pressure for the axial thrust control T when <see cref="Engine"/> is set, Pa.</summary>
+        public double EngineRefPressurePa;
 
         /// <summary>The RCS torque the plan may use, or null for none, which leaves its three controls without effect (the subproblem pins them at zero).</summary>
         public RcsModel? Rcs;
@@ -160,12 +171,25 @@ public static class Dynamics6Dof
         if (p.EngineOff)
             tdx = tdy = T = default;
 
+        Dual tEff = T;
+        Dual mdot = p.EngineOff ? default : -(p.MassFlowOffset + p.Alpha * T);
+        if (!p.EngineOff && p.Engine != null)
+        {
+            Dual altEngine = p.AeroAltitudeOffset + x[IR + 2];
+            Dual pAmb = p.Aero?.Atmosphere != null ? p.Aero.Atmosphere.Pressure(altEngine)
+                      : p.BodyAero?.Atmosphere != null ? p.BodyAero.Atmosphere.Pressure(altEngine)
+                      : new Dual(p.EngineRefPressurePa);
+            Dual uTh = p.Engine.ThrottleFor(T, p.EngineRefPressurePa);
+            tEff = p.Engine.Thrust(uTh, pAmb);
+            mdot = -p.Engine.MassFlow(uTh);
+        }
+
         // rdot = v
         xdot[IR + 0] = vx;
         xdot[IR + 1] = vy;
         xdot[IR + 2] = vz;
 
-        // Body -> inertial rotation applied to T_body = [tdx, tdy, T].
+        // Body -> inertial rotation applied to T_body = [tdx, tdy, tEff].
         // Rows of R(q), expanded inline to avoid materialising the matrix.
         Dual r00 = 1.0 - 2.0 * (qy * qy + qz * qz);
         Dual r01 = 2.0 * (qx * qy - qw * qz);
@@ -178,7 +202,7 @@ public static class Dynamics6Dof
         Dual r22 = 1.0 - 2.0 * (qx * qx + qy * qy);
 
         // The RCS force joins the engine's in body axes, so the one rotation takes both to the site frame.
-        Dual bx = tdx, by = tdy, bz = T;
+        Dual bx = tdx, by = tdy, bz = tEff;
         Dual rcsTx = default, rcsTy = default, rcsTz = default;
         if (p.Rcs != null)
         {
@@ -215,10 +239,10 @@ public static class Dynamics6Dof
         xdot[IQ + 2] = 0.5 * (qw * wy - qx * wz + qz * wx);
         xdot[IQ + 3] = 0.5 * (qw * wz + qx * wy - qy * wx);
 
-        // wdot = I^-1 ( tau - w x (I w) ),  tau = [L*tdy, -L*tdx, tau_roll + e_x tdy - e_y tdx] + T * m_thrust, plus the air's
-        Dual taux = p.LArm * tdy + p.ThrustMomentX * T + aeroTx + rcsTx;
-        Dual tauy = -(p.LArm * tdx) + p.ThrustMomentY * T + aeroTy + rcsTy;
-        tauRoll += p.ThrustMomentZ * T + p.GimbalRollPerTdx * tdx + p.GimbalRollPerTdy * tdy + aeroTz + rcsTz;
+        // wdot = I^-1 ( tau - w x (I w) ),  tau = [L*tdy, -L*tdx, tau_roll + e_x tdy - e_y tdx] + tEff * m_thrust, plus the air's
+        Dual taux = p.LArm * tdy + p.ThrustMomentX * tEff + aeroTx + rcsTx;
+        Dual tauy = -(p.LArm * tdx) + p.ThrustMomentY * tEff + aeroTy + rcsTy;
+        tauRoll += p.ThrustMomentZ * tEff + p.GimbalRollPerTdx * tdx + p.GimbalRollPerTdy * tdy + aeroTz + rcsTz;
         Dual iwx = p.Ixx * wx, iwy = p.Iyy * wy, iwz = p.Izz * wz;
         Dual gyrox = wy * iwz - wz * iwy;
         Dual gyroy = wz * iwx - wx * iwz;
@@ -227,8 +251,7 @@ public static class Dynamics6Dof
         xdot[IW + 1] = (tauy - gyroy) / p.Iyy;
         xdot[IW + 2] = (tauRoll - gyroz) / p.Izz;
 
-        // mdot = -(mdot_0 + alpha * T)
-        xdot[IM] = p.EngineOff ? default : -(p.MassFlowOffset + p.Alpha * T);
+        xdot[IM] = mdot;
     }
 
     /// <summary>
@@ -244,7 +267,8 @@ public static class Dynamics6Dof
         Dual weight = default;
         if (p.BodyAero != null)
             p.BodyAero.Wrench(altitude, vx, vy, vz, r00, r01, r02, r10, r11, r12, r20, r21, r22,
-                              out fx, out fy, out fz, out tx, out ty, out tz, out weight, finDeg);
+                              out fx, out fy, out fz, out tx, out ty, out tz, out weight, finDeg,
+                              x[IW + 0], x[IW + 1], x[IW + 2]);
         if (p.Aero == null || weight.V >= 1.0)
             return;
         p.Aero.AeroForce(altitude, vx, vy, vz, r02, r12, r22, out Dual ax, out Dual ay, out Dual az);
@@ -275,6 +299,31 @@ public static class Dynamics6Dof
         fx = ax.V;
         fy = ay.V;
         fz = az.V;
+    }
+
+    /// <summary>
+    /// The model's whole aerodynamic wrench at a state with the fins at <paramref name="finDeg"/> (empty: at rest): <paramref name="wrench"/> gets the force in the site frame, N (0-2), and the moment in model body axes, N m (3-5). For comparing the model with the game's own air (SixDof's AERO CHECK). False without a quaternion.
+    /// </summary>
+    public static bool AeroWrenchAt(ReadOnlySpan<double> x, Params p, ReadOnlySpan<double> finDeg, Span<double> wrench)
+    {
+        wrench.Clear();
+        Span<Dual> dx = stackalloc Dual[NX];
+        for (int i = 0; i < NX; i++) dx[i] = new Dual(x[i]);
+        Dual qw = dx[IQ + 0], qx = dx[IQ + 1], qy = dx[IQ + 2], qz = dx[IQ + 3];
+        Dual n = Dual.Sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+        if (!(n.V > 0.0))
+            return false;
+        qw /= n; qx /= n; qy /= n; qz /= n;
+        Span<Dual> fins = stackalloc Dual[finDeg.Length];
+        for (int i = 0; i < finDeg.Length; i++) fins[i] = new Dual(finDeg[i]);
+        AeroWrench(dx, p, dx[IV], dx[IV + 1], dx[IV + 2],
+                   1.0 - 2.0 * (qy * qy + qz * qz), 2.0 * (qx * qy - qw * qz), 2.0 * (qx * qz + qw * qy),
+                   2.0 * (qx * qy + qw * qz), 1.0 - 2.0 * (qx * qx + qz * qz), 2.0 * (qy * qz - qw * qx),
+                   2.0 * (qx * qz - qw * qy), 2.0 * (qy * qz + qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy),
+                   out Dual fx, out Dual fy, out Dual fz, out Dual tx, out Dual ty, out Dual tz, fins);
+        wrench[0] = fx.V; wrench[1] = fy.V; wrench[2] = fz.V;
+        wrench[3] = tx.V; wrench[4] = ty.V; wrench[5] = tz.V;
+        return true;
     }
 
     /// <summary>
@@ -333,9 +382,15 @@ public static class Dynamics6Dof
             RcsColumns(x, p, B);
     }
 
-    /// <summary>The propellant flow at one node's controls, kg/s, as F's mass row has it: the engine's line in its axial thrust.</summary>
+    /// <summary>The propellant flow at one node's controls, kg/s, matching F's mass row.</summary>
     public static double MassFlow(Params p, ReadOnlySpan<double> u)
-        => p.EngineOff ? 0.0 : p.MassFlowOffset + p.Alpha * u[IT];
+    {
+        if (p.EngineOff)
+            return 0.0;
+        if (p.Engine != null)
+            return p.Engine.MassFlow(p.Engine.ThrottleFor(u[IT], p.EngineRefPressurePa));
+        return p.MassFlowOffset + p.Alpha * u[IT];
+    }
 
     /// <summary>The RCS columns of B, row-major NX x NU: d(xdot)/d(u_rcs), exactly what F's RCS terms differentiate to.</summary>
     private static void RcsColumns(ReadOnlySpan<double> x, Params p, Span<double> B)

@@ -59,8 +59,9 @@ public enum ScvxStatus
 /// exactly one iteration so a guidance loop can spend a fixed budget per cycle
 /// and carry the reference forward, rather than blocking until convergence.
 /// </summary>
-public sealed class Scvx6DofSolver
+public sealed class Scvx6DofSolver : IDisposable
 {
+    public void Dispose() => _sub.Dispose();
     private const int NX = Dynamics6Dof.NX;
     /// <summary>The control count, the base controls and the craft's fins (Scvx6DofConfig.NU).</summary>
     private readonly int NU;
@@ -152,11 +153,12 @@ public sealed class Scvx6DofSolver
     public const int TightEpsMaxNodes = 10;
 
     /// <summary>
-    /// The flight tolerance for these dynamics at <paramref name="nodes"/> nodes: <see cref="RealTimeEpsWithRcs"/> with RCS torque in the plan above <see cref="TightEpsMaxNodes"/> nodes, <see cref="RealTimeEps"/> otherwise.
-    ///  The last rungs keep the tight tolerance: at 1e-3 a 5-node plan could not get its attitude under the gate at the last interval (1.4-2.1x, every iteration accepted), every re-solve near the ground was refused, and the booster flew a stale plan to a stop 1.6 m short (2026-11-20). At 5-10 nodes an SCS iteration costs 13-30 microseconds, so the extra iterations cost milliseconds.
+    /// The flight tolerance for these dynamics at <paramref name="nodes"/> nodes: <see cref="RealTimeEpsWithRcs"/> on SCS with RCS torque in the plan above <see cref="TightEpsMaxNodes"/> nodes, <see cref="RealTimeEps"/> otherwise.
     /// </summary>
     public static double RealTimeEpsFor(Dynamics6Dof.Params dyn, int nodes)
-        => dyn.Rcs != null && nodes > TightEpsMaxNodes ? RealTimeEpsWithRcs : RealTimeEps;
+        => ScvxConic.Backend == ScvxConicBackend.Scs && dyn.Rcs != null && nodes > TightEpsMaxNodes
+            ? RealTimeEpsWithRcs
+            : RealTimeEps;
 
     /// <summary>
     /// Hard cap on ADMM iterations per subproblem. THE REAL-TIME PATH MUST HAVE A
@@ -304,6 +306,7 @@ public sealed class Scvx6DofSolver
         _xbar = (double[])xSeed.Clone();
         _ubar = (double[])uSeed.Clone();
         ClampRcsSeed(_ubar);
+        NormaliseQuaternions(_xbar);
         AlignTerminalBranch();
         _sigBar = sigmaSeed;
         _sigCBar = CoastSeed(coastSigmaSeed);
@@ -319,9 +322,11 @@ public sealed class Scvx6DofSolver
     /// <summary>
     /// Change the price on virtual control between iterations: the scale each channel's jump is measured on (Scvx6DofConfig.VirtualControlScale, null for XScale). The subproblem reads it at its next assembly, and the reference's merit is recomputed here under it, so the next ratio test compares like with like - a price changed under a reference whose cost was taken at the old one would read as a gain or a loss the step never made.
     /// </summary>
-    public void SetVirtualControlScale(double[]? scale)
+    public void SetVirtualControlScale(double[]? scale, double[]? nearScale = null, int nearIntervals = 0)
     {
         _cfg.VirtualControlScale = scale;
+        _cfg.VirtualControlNearScale = nearScale;
+        _cfg.VirtualControlNearIntervals = nearScale != null ? Math.Max(nearIntervals, 0) : 0;
         for (int i = 0; i < NX; i++) _vcs[i] = _cfg.VirtualControlScaleOf(i);
         if (_initialised)
             (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
@@ -337,6 +342,13 @@ public sealed class Scvx6DofSolver
     /// solution is still an excellent starting point, because one control
     /// interval of vehicle motion barely changes the problem.
     /// </summary>
+    /// <summary>The terminal height the plan ends on, m (the end state's z), for a warm re-solve whose target moved: the craft's centre of mass comes nearer its legs as the propellant drains.</summary>
+    public void SetTargetHeight(double z)
+    {
+        if (_xf.Length > Dynamics6Dof.IR + 2 && double.IsFinite(z))
+            _xf[Dynamics6Dof.IR + 2] = z;
+    }
+
     public void Reseed(ReadOnlySpan<double> x0, double[] xShifted, double[] uShifted,
                        double sigma, double? trustRegion = null, double coastSigma = 0.0)
     {
@@ -455,7 +467,7 @@ public sealed class Scvx6DofSolver
         // SCS returns SolvedInaccurate when it runs out of iterations, and that iterate can sit far outside the trust region - accepting it produced a step 100x the radius and a rho of +335 before this guard existed.
         // Truncation is a BUDGET problem, not a trajectory problem: retry the same already-assembled subproblem with more iterations rather than shrinking the trust region, which would only make it harder.
         // Warm-started from the last GOOD iterate, since truncated ones are no longer carried forward.
-        if (_sub.HitIterationLimit && EscalatedSubproblemIterations > MaxSubproblemIterations)
+        if (_sub.HitIterationLimit && _sub.EffectiveIterationCap(EscalatedSubproblemIterations) > _sub.EffectiveIterationCap(MaxSubproblemIterations))
         {
             Escalations++;
             st = _sub.Run(warmStart: WarmStart && _sub.HasWarmStart,
@@ -499,10 +511,15 @@ public sealed class Scvx6DofSolver
             coastSigma = Math.Clamp(coastSigma, coastLo, coastHi);
 
         // 3. Ratio test. Predicted reduction uses the subproblem's own defect proxy (the virtual control); actual reduction uses the true nonlinear defect at the new point.
-        double jLin = Fuel(x) + Smoothing(x, u) + _cfg.RhoVc * SumSquaresScaled(wv, _vcs)
-            + _sub.AccelerationSlackCost;
+        //  THE SOFT LIMITS ARE PRICED THE SAME WAY IN BOTH (2026-11-21, #247): the acceleration, turn-rate, glideslope, climb-rate and terminal-miss slacks, each at what the subproblem's solution pays for it.
+        //  Those rows are exact in the state, so they carry no model error, and only the dynamics should move rho. Until then the turn rate was in the actual merit only and the glideslope, climb-rate and terminal slacks in neither:
+        //  offline the ratio test then accepted steps that raised the whole merit (444 of 1134 on the roll-free landing) on a predicted reduction that was often negative.
+        //  NOT THE TRUE VIOLATIONS. SCS meets those rows only to its tolerance: a terminal slack priced 0.11 sat beside a true miss of 0.7 m priced 293, and with that in the actual merit the ratio test refused most steps and the trust region shrank on nearly every one.
+        double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost;
+        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
+        jTrue += convexSlack - SoftLimitCost(x, u);
 
         double predicted = _jRef - jLin;
         double actual = _jRef - jTrue;
@@ -522,12 +539,14 @@ public sealed class Scvx6DofSolver
         {
             _xbar = x;
             _ubar = u;
-            // Reproject onto the unit sphere: the subproblem only enforces the tangent plane at the reference, which is exact only at the fixpoint.
-            // Skipping this lets |q| drift and quietly degrades every subsequent linearisation.
+            // Reproject onto the unit sphere before recording _jRef so the stored reference and merit match.
             NormaliseQuaternions(_xbar);
             _sigBar = sigma;
             _sigCBar = coastSigma;
-            _jRef = jTrue;
+            (double normCost, double normDefect) = TrueCost(_xbar, _ubar, _sigBar, _sigCBar,
+                                                            out defectChannel, out defectNode);
+            _jRef = normCost + convexSlack - SoftLimitCost(_xbar, _ubar);
+            defectNorm = normDefect;
             step = Math.Max(dX, dSigma);   // matches the reference: dU is not part of the measure
         }
 
@@ -585,8 +604,8 @@ public sealed class Scvx6DofSolver
             for (int i = 0; i < NX; i++)
             {
                 double d = x[(k + 1) * NX + i] - x[k * NX + i] - half * (fk[i] + fk1[i]);
-                double priced = d / _vcs[i];
-                sumSq += priced * priced;
+                double priced = d / (k < _cfg.VirtualControlNearIntervals ? _cfg.VirtualControlScaleOf(i, k) : _vcs[i]);
+                sumSq += priced * priced * VcIntervalWeight(k);
                 double scaled = d / _xs[i];
                 if (Math.Abs(scaled) > worst)
                 {
@@ -598,7 +617,114 @@ public sealed class Scvx6DofSolver
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + Smoothing(x, u) + _cfg.RhoVc * sumSq + AccelerationViolationCost(x, u) + RateViolationCost(x), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x), worst);
+    }
+
+    /// <summary>
+    /// The last seconds' tilt and rate (Scvx6DofConfig.TerminalPhaseS), as the subproblem prices them: a cost on the state, like the fuel, so in the true cost, the linear cost and every reference alike.
+    ///  WHY (2026-11-27 review). It sat in the soft limits' price, which a solved step swaps for the subproblem's slacks: a seed's reference carried it and a step's costs did not, so on the first step after every re-seed the ratio test was off by the whole price (hundreds, against fuel of order one), and once LAST SECONDS SMOOTH became 0.3 by default that was every plan.
+    /// </summary>
+    private double PhaseCost(double[] x)
+    {
+        if (!(_cfg.TerminalPhaseS > 0.0))
+            return 0.0;
+        double cost = 0.0;
+        for (int k = 0; k < _n; k++)
+        {
+            double share = _cfg.TerminalPhaseShare(k, _n, _nCoast, _sigBar, _sigCBar);
+            if (!(share > 0.0))
+                continue;
+            double qx = x[k * NX + Dynamics6Dof.IQ + 1] / Scvx6DofConfig.PhaseTiltScaleQuat, qy = x[k * NX + Dynamics6Dof.IQ + 2] / Scvx6DofConfig.PhaseTiltScaleQuat;
+            double wx = x[k * NX + Dynamics6Dof.IW] / Scvx6DofConfig.PhaseRateScaleRadS, wy = x[k * NX + Dynamics6Dof.IW + 1] / Scvx6DofConfig.PhaseRateScaleRadS;
+            cost += share * (_cfg.TerminalPhaseTiltWeight * (qx * qx + qy * qy) + _cfg.TerminalPhaseRateWeight * (wx * wx + wy * wy));
+        }
+        return cost;
+    }
+
+    /// <summary>
+    /// Every soft limit's price on a trajectory: acceleration, turn rate, glideslope, climb rate and terminal miss, each as its L1 slack would pay it. A seed's reference is priced with this (Initialize, Reseed); a solved step's slacks are taken from the subproblem instead (Iterate).
+    /// </summary>
+    private double SoftLimitCost(double[] x, double[] u)
+        => AccelerationViolationCost(x, u) + RateViolationCost(x) + PathViolationCost(x);
+
+    /// <summary>The glideslope, climb-rate and terminal-miss limits' price on the trajectory, as the subproblem's slacks pay it at the optimum: each L1 slack is the violation itself, because those rows are exact in the state (AssembleCone, AssembleOrthants, AssembleEqualities).</summary>
+    private double PathViolationCost(double[] x)
+    {
+        double gs = 0.0, vz = 0.0, tmPos = 0.0, tmVel = 0.0;
+        if (_cfg.GlideSlopeEnabled)
+        {
+            double entry = Scvx6DofSubproblemScs.GlideSlopeEntryAllowance(_cfg, _x0, _xf);
+            for (int node = 1; node < _n; node++)
+            {
+                double dx = x[node * NX + Dynamics6Dof.IR] - _xf[Dynamics6Dof.IR];
+                double dy = x[node * NX + Dynamics6Dof.IR + 1] - _xf[Dynamics6Dof.IR + 1];
+                double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+                // The true funnel, where the subproblem has its tangent (Scvx6DofConfig.GlideSlopeRadiusAt): its narrowing beyond the plain cone at the funnel's price, up to the gap between the two, and past the plain cone at the glideslope's.
+                double offset = Math.Sqrt(dx * dx + dy * dy), allow = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(entry, node, _n);
+                double plain = _cfg.CotGlideSlope * height;
+                double over = offset - (plain + allow);
+                gs += _cfg.GlideSlopeWeight * Math.Max(0.0, over) / _xs[Dynamics6Dof.IR];
+                if (_cfg.GlideSlopeProgressive)
+                {
+                    double gap = Math.Max(plain - _cfg.GlideSlopeRadiusAt(height), 0.0);
+                    double inFunnel = Math.Clamp(offset - (_cfg.GlideSlopeRadiusAt(height) + allow), 0.0, gap);
+                    gs += _cfg.GlideFunnelWeight * inFunnel / Scvx6DofConfig.GlideFunnelPriceScaleM;
+                }
+            }
+        }
+        if (_cfg.SideSpeedEnabled)
+            for (int node = 1; node < _n; node++)
+            {
+                double dvx = x[node * NX + Dynamics6Dof.IV] - _xf[Dynamics6Dof.IV];
+                double dvy = x[node * NX + Dynamics6Dof.IV + 1] - _xf[Dynamics6Dof.IV + 1];
+                double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+                double over = Math.Sqrt(dvx * dvx + dvy * dvy) - (_cfg.SideSpeedPerM * height + _cfg.SideSpeedFloorMs);
+                gs += _cfg.SideSpeedWeight * Math.Max(0.0, over) / Scvx6DofConfig.SideSpeedPriceScaleMs;
+            }
+        if (_cfg.DescentFloorEnabled)
+            for (int node = 1; node < _n; node++)
+            {
+                double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+                double shortOf = _cfg.DescentFloorAt(height, -_xf[Dynamics6Dof.IV + 2]) + x[node * NX + Dynamics6Dof.IV + 2];
+                gs += _cfg.DescentFloorWeight * Math.Max(0.0, shortOf) / Scvx6DofConfig.SideSpeedPriceScaleMs;
+            }
+        if (_cfg.SinkFunnelEnabled)
+            for (int node = 1; node < _n; node++)
+            {
+                double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+                double over = -x[node * NX + Dynamics6Dof.IV + 2] - (_cfg.SinkPerM * height + _cfg.SinkFloorMs);
+                gs += _cfg.SinkWeight * Math.Max(0.0, over) / Scvx6DofConfig.SideSpeedPriceScaleMs;
+            }
+        if (_cfg.VzLimitEnabled)
+            for (int node = 1; node < _n; node++)
+                vz += _cfg.VzWeight * Math.Max(0.0, x[node * NX + Dynamics6Dof.IV + 2] - _cfg.VzMax) / _xs[Dynamics6Dof.IV];
+        int last = (_n - 1) * NX;
+        for (int a = 0; a < 3; a++)
+        {
+            if (_cfg.TerminalMissWeight > 0.0)
+                tmPos += _cfg.TerminalMissWeight * (a == 2 ? _cfg.TerminalHeightMissFactor : 1.0) * Math.Abs(x[last + Dynamics6Dof.IR + a] - _xf[Dynamics6Dof.IR + a]) / _cfg.TerminalMissPriceScale;
+            if (_cfg.TerminalSpeedWeight > 0.0)
+                tmVel += _cfg.TerminalSpeedWeight * (a < 2 ? _cfg.TerminalSideSpeedFactor : 1.0) * Math.Abs(x[last + Dynamics6Dof.IV + a] - _xf[Dynamics6Dof.IV + a]) / _cfg.TerminalSpeedPriceScale;
+        }
+        // The tip-over line's overrun (Scvx6DofConfig.TipLimit), at the reference end mass as the subproblem has it.
+        if (_cfg.TipLimit && _cfg.TipLine(_xbar[last + Dynamics6Dof.IM], out double tipK, out double tipAlpha))
+        {
+            double mEnd = _xbar[last + Dynamics6Dof.IM];
+            double v = Math.Sqrt(x[last + Dynamics6Dof.IV] * x[last + Dynamics6Dof.IV] + x[last + Dynamics6Dof.IV + 1] * x[last + Dynamics6Dof.IV + 1]);
+            double w = Math.Sqrt(x[last + Dynamics6Dof.IW] * x[last + Dynamics6Dof.IW] + x[last + Dynamics6Dof.IW + 1] * x[last + Dynamics6Dof.IW + 1]);
+            double q = Math.Sqrt(x[last + Dynamics6Dof.IQ + 1] * x[last + Dynamics6Dof.IQ + 1] + x[last + Dynamics6Dof.IQ + 2] * x[last + Dynamics6Dof.IQ + 2]);
+            double over = (mEnd * _cfg.TipHeightM * v + _cfg.TipInertiaKgM2 * w) / tipK + 2.0 * q - tipAlpha;
+            tmVel += _cfg.TipWeight * Math.Max(0.0, over) / (Math.PI / 180.0);
+        }
+        // The end's tilt and pitch and yaw rate, when soft (Scvx6DofConfig.TerminalAttitudeWeight).
+        for (int a = 0; a < 2; a++)
+        {
+            if (_cfg.TerminalAttitudeWeight > 0.0)
+                tmVel += _cfg.TerminalAttitudeWeight * Math.Abs(x[last + Dynamics6Dof.IQ + 1 + a] - _xf[Dynamics6Dof.IQ + 1 + a]) / Scvx6DofConfig.TerminalAttitudePriceQuat;
+            if (_cfg.TerminalRateWeight > 0.0)
+                tmVel += _cfg.TerminalRateWeight * Math.Abs(x[last + Dynamics6Dof.IW + a] - _xf[Dynamics6Dof.IW + a]) / Scvx6DofConfig.TerminalRatePriceRadS;
+        }
+        return gs + vz + tmPos + tmVel;
     }
 
     /// <summary>A coast duration for the reference: none without a coast, the pinned one when locked (Scvx6DofConfig.CoastSigmaFixed), otherwise the seed inside the bounds.</summary>
@@ -727,12 +853,18 @@ public sealed class Scvx6DofSolver
     /// <param name="farSlack">Allowance multiplier at the last interval. 1 disables.</param>
     /// <param name="worstRaw">The offending defect in its OWN units, for the report.</param>
     public double WeightedDefect(ReadOnlySpan<double> tol, int commitIntervals, double farSlack,
-                                 out int worstChannel, out int worstNode, out double worstRaw)
-        => WeightedDefect(_xbar, tol, commitIntervals, farSlack, out worstChannel, out worstNode, out worstRaw);
+                                 out int worstChannel, out int worstNode, out double worstRaw,
+                                 double refIntervalS = 0.0, double commitS = double.NaN, double farS = 0.0)
+        => WeightedDefect(_xbar, tol, commitIntervals, farSlack, out worstChannel, out worstNode, out worstRaw, refIntervalS, commitS, farS);
 
-    /// <summary>Check a candidate state against the current reference controls and burn duration.</summary>
+    /// <summary>
+    /// Check a candidate state against the current reference controls and burn duration: the worst multiple of its tolerance any channel's defect reaches on any interval.
+    ///  PER SECOND, with <paramref name="refIntervalS"/> &gt; 0: an interval shorter than it is held to its share of the tolerance, dt / refIntervalS, so the tolerances are rates - what the plan may do per second that its dynamics do not - and an interval of refIntervalS or longer keeps the whole tolerance. Off (0), every interval gets the whole tolerance whatever its length, which let the last plans of the 2026-11-27 Starship landings (15-85 ms intervals) turn their attitude 3-40 deg/s faster or slower than their own rates.
+    ///  THE TAIL'S SLACK IN SECONDS, with <paramref name="farS"/> &gt; <paramref name="commitS"/>: the allowance is 1 up to commitS of plan time and rises linearly to <paramref name="farSlack"/> at farS, so a long plan's far tail - re-solved many times before it is flown - may carry a coarse flare, and a short plan's end, flown within a second or two, may not. Otherwise it rises over the intervals after <paramref name="commitIntervals"/> to the last.
+    /// </summary>
     public double WeightedDefect(ReadOnlySpan<double> state, ReadOnlySpan<double> tol, int commitIntervals,
-                                 double farSlack, out int worstChannel, out int worstNode, out double worstRaw)
+                                 double farSlack, out int worstChannel, out int worstNode, out double worstRaw,
+                                 double refIntervalS = 0.0, double commitS = double.NaN, double farS = 0.0)
     {
         worstChannel = -1;
         worstNode = -1;
@@ -759,8 +891,13 @@ public sealed class Scvx6DofSolver
 
             // Allowance is 1 across the commit window, then rises LINEARLY to slack at the last interval.
             // Linear in the ALLOWANCE rather than in its reciprocal, because the allowance is the half with a physical reading: "this interval may carry N times its tolerance".
-            double frac = k <= commit ? 0.0 : (k - commit) / span;
+            double frac = double.IsFinite(commitS) && farS > commitS
+                ? Math.Clamp((NodeTime(k + 1) - commitS) / (farS - commitS), 0.0, 1.0)
+                : k <= commit ? 0.0 : (k - commit) / span;
             double allowance = 1.0 + frac * (slack - 1.0);
+            // A zero-length interval - a coast after ignition, kept at zero length - has nothing to scale: the whole tolerance, as before. A short one no less than a fiftieth of it, so a few-millisecond interval is not held to round-off.
+            if (refIntervalS > 0.0 && half > 1e-9)
+                allowance *= Math.Clamp(2.0 * half / refIntervalS, 0.02, 1.0);
 
             for (int i = 0; i < NX; i++)
             {
@@ -856,6 +993,22 @@ public sealed class Scvx6DofSolver
                     fin += r * r;
                 }
         return _cfg.WDu * du + _cfg.WW * ww + coastWw + _cfg.RcsWeight * rcs + _cfg.FinWeight * fin;
+    }
+
+    /// <summary>The virtual control's sum of squares, each interval's on its own scale (Scvx6DofConfig.VirtualControlScaleOf(i, k)).</summary>
+    /// <summary>Interval <paramref name="k"/>'s virtual-control price factor for its length (Scvx6DofConfig.VirtualControlIntervalWeight), at the REFERENCE burn time, as the subproblem prices it, so the merit and the subproblem's prediction agree. A coast interval keeps its price.</summary>
+    private double VcIntervalWeight(int k) => _cfg.VirtualControlIntervalWeight(k < _nCoast ? 0.0 : IntervalDt(k, _sigBar, _sigCBar));
+
+    private double VirtualControlSumSquares(double[] wv)
+    {
+        double s = 0;
+        for (int j = 0; j < wv.Length; j++)
+        {
+            int k = j / NX, i = j % NX;
+            double d = wv[j] / (k < _cfg.VirtualControlNearIntervals ? _cfg.VirtualControlScaleOf(i, k) : _vcs[i]);
+            s += d * d * VcIntervalWeight(k);
+        }
+        return s;
     }
 
     private static double SumSquaresScaled(double[] v, double[] scale)

@@ -8,5 +8,19 @@
   <ItemGroup>
     <Compile Include="../../AdvancedFlightComputer/Features/Ui/Logic/*.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/MultiPass/MultiPassLoss.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/IdleEngineParking.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/AscentEscapeGuard.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/AscentTerminalCutoff.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/CseRoutine.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/UpfgVehicle.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/UpfgTarget.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/UpfgGuidance.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/UpfgInsertionSearch.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/So3AxisAngle.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/AttitudeControlMath.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/RcsTranslation/RcsLpSolver.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/AeroControl/AeroTorqueAllocator.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" LinkBase="Logic" />
   </ItemGroup>
 </Project>

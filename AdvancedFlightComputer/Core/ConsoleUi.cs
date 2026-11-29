@@ -105,8 +105,45 @@ internal static class ConsoleUi
     // Plain ImGui.TextWrapped wraps at the edge of the body, past the stock scrollbar gutter.
     private static void PushWrapAtEdge() => ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(1f, ConsoleStyle.ContentAvailWidth()));
 
+    private static readonly SentenceWrap.SpanMeasure MeasureTextSpan = static span => ImGui.CalcTextSize(span).X;
+
+    private struct BreakCacheEntry
+    {
+        public string? Text;
+        public int WidthTenths;
+        public int FontSizeTenths;
+        public string Broken;
+    }
+
+    private static readonly BreakCacheEntry[] _breakCache = new BreakCacheEntry[4];
+    private static int _breakCacheNext;
+
     /// <summary>A sentence with a line end at each break for a row of <paramref name="width"/> in the font pushed now (SentenceWrap), so no decimal breaks and no word stands alone.</summary>
-    public static string BreakSentence(string text, float width) => SentenceWrap.Break(text, Math.Max(1f, width - 1f), MeasureText);
+    public static string BreakSentence(string text, float width)
+    {
+        if (text.Length == 0)
+            return text;
+        float clamped = Math.Max(1f, width - 1f);
+        int widthKey = (int)MathF.Round(clamped * 10f);
+        int fontKey = (int)MathF.Round(ImGui.GetFontSize() * 10f);
+        for (int i = 0; i < _breakCache.Length; i++)
+        {
+            ref readonly BreakCacheEntry entry = ref _breakCache[i];
+            if (entry.WidthTenths == widthKey && entry.FontSizeTenths == fontKey
+                && string.Equals(entry.Text, text, StringComparison.Ordinal))
+                return entry.Broken;
+        }
+        string broken = SentenceWrap.Break(text, clamped, MeasureTextSpan);
+        _breakCache[_breakCacheNext] = new BreakCacheEntry
+        {
+            Text = text,
+            WidthTenths = widthKey,
+            FontSizeTenths = fontKey,
+            Broken = broken,
+        };
+        _breakCacheNext = (_breakCacheNext + 1) & 3;
+        return broken;
+    }
 
     public static void Sentence(ReadOnlySpan<char> text, in float4 ink)
     {
@@ -179,13 +216,15 @@ internal static class ConsoleUi
     public static void Positive(ReadOnlySpan<char> text)
     {
         ConsoleStyle.PushValueFont();
-        ImGui.TextColored(in ConsoleStyle.Positive, text);
+        ImGui.PushStyleColor(ImGuiCol.Text, in ConsoleStyle.Positive);
+        ImGui.Text(text);
+        ImGui.PopStyleColor();
         ConsoleStyle.PopFont();
     }
 
     public static void Warning(ReadOnlySpan<char> text) => Sentence(text, WarnInk);
 
-    public static void DangerWrapped(string text) => FormattedWrapped(text, in ConsoleStyle.Danger);
+    public static void DangerWrapped(string text) => InkWrapped(text, in ConsoleStyle.Danger);
 
     public static string PageWarning { get; private set; } = "";
 
@@ -194,18 +233,18 @@ internal static class ConsoleUi
     public static void WarningWrapped(string text)
     {
         if (PageWarning.Length == 0)
-            PageWarning = text.Replace("%%", "%");
-        FormattedWrapped(text, WarnInk);
+            PageWarning = text;
+        InkWrapped(text, WarnInk);
     }
 
-    public static void AdviceWrapped(string text) => FormattedWrapped(text, WarnInk);
+    public static void AdviceWrapped(string text) => InkWrapped(text, WarnInk);
 
-    // ImGui.TextWrapped keeps a wrap position that is already pushed, and it reads the text as a printf format, so a caller escapes a percent sign.
-    private static void FormattedWrapped(string text, in float4 ink)
+    // ImGui.Text of the binding draws through TextUnformatted, which wraps at the pushed position like TextWrapped but does not read the text as a printf format, so a percent sign in the text is safe.
+    private static void InkWrapped(string text, in float4 ink)
     {
         PushWrapAtEdge();
         ImGui.PushStyleColor(ImGuiCol.Text, in ink);
-        ImGui.TextWrapped(BreakSentence(text, ConsoleStyle.ContentAvailWidth()));
+        ImGui.Text(BreakSentence(text, ConsoleStyle.ContentAvailWidth()));
         ImGui.PopStyleColor();
         ImGui.PopTextWrapPos();
     }
@@ -215,17 +254,17 @@ internal static class ConsoleUi
         float2 start = ImGui.GetCursorScreenPos();
         float tick = ConsoleStyle.ModifiedTickThicknessPx;
         ImGui.SetCursorScreenPos(new float2(start.X + tick + 4f * ImGuiHelper.InterfaceScale, start.Y));
-        FormattedWrapped(text, in ConsoleStyle.TextLabel);
+        InkWrapped(text, in ConsoleStyle.TextLabel);
         if (card.Length > 0 && ImGui.IsItemHovered())
             Tooltip(card.AsSpan());
         ImGui.GetWindowDrawList().AddRectFilled(start, new float2(start.X + tick, ImGui.GetItemRectMax().Y), ConsoleStyle.ApplyAlpha(Palette.Warn.U32));
     }
 
-    public static void MutedWrapped(string text) => FormattedWrapped(text, in ConsoleStyle.TextMuted);
+    public static void MutedWrapped(string text) => InkWrapped(text, in ConsoleStyle.TextMuted);
 
     public static void MutedNote(string text, string card)
     {
-        FormattedWrapped(text, in ConsoleStyle.TextMuted);
+        InkWrapped(text, in ConsoleStyle.TextMuted);
         if (card.Length > 0 && ImGui.IsItemHovered())
             Tooltip(card.AsSpan());
     }
@@ -492,7 +531,8 @@ internal static class ConsoleUi
     }
 
     /// <summary>Doubles every '%', for text that goes to an ImGui call which reads it as a printf
-    /// format, such as TextColored, TextWrapped or the ConsoleWidgets readouts.</summary>
+    /// format, such as TextColored, TextDisabled, TextWrapped or the ConsoleWidgets readouts. The wrapped
+    /// helpers of this class draw unformatted and take the text as it is.</summary>
     public static string EscapeFormat(string text) => text.Replace("%", "%%");
 
     /// <summary>The one card of the console: the name of what it speaks about in capitals, a hairline, and sentences, on the stock tooltip card (ConsoleWidgets.BeginTooltipCard).</summary>
@@ -1197,11 +1237,15 @@ internal static class ConsoleUi
     private static float SwatchesRoom(CellSwatch? swatch) => swatch is CellSwatch s ? SwatchRoom * (s.Second != null ? 2f : 1f) : 0f;
 
     /// <summary>A read-only strip of steps with a mark between them, in the small level: a stock step as plain text in the stock colour with a STOCK chip after it, an end that is a crash in the danger colour,...</summary>
-    public static void ChainStrip(ReadOnlySpan<ChainStep> steps, bool cannotFly = false)
+    /// <param name="id">With <paramref name="clickable"/>, the steps marked there are buttons under this id: a step underlines under the mouse, the <paramref name="open"/> step stays underlined on a faint band, and a click returns its index.</param>
+    /// <param name="live">The step that flies now, drawn in brackets as the head's phase chain draws it; -1 for none.</param>
+    /// <returns>The index of the step clicked this frame, or -1.</returns>
+    public static int ChainStrip(ReadOnlySpan<ChainStep> steps, bool cannotFly = false, string id = "", int open = -1, ReadOnlySpan<bool> clickable = default, int live = -1)
     {
         SectionRow();
         if (steps.Length == 0)
-            return;
+            return -1;
+        int clicked = -1;
         float scale = ImGuiHelper.InterfaceScale;
         float2 origin = ImGui.GetCursorScreenPos();
         float width = ConsoleStyle.ContentAvailWidth();
@@ -1219,7 +1263,8 @@ internal static class ConsoleUi
         for (int i = 0; i < steps.Length; i++)
         {
             ChainStep step = steps[i];
-            float w = ImGui.CalcTextSize(step.Text).X + (step.Stock ? chipW + chipGap : 0f);
+            string text = i == live ? "[ " + step.Text + " ]" : step.Text;
+            float w = ImGui.CalcTextSize(text).X + (step.Stock ? chipW + chipGap : 0f);
             if (i > 0)
             {
                 if (x + markW <= width)
@@ -1234,7 +1279,7 @@ internal static class ConsoleUi
             var at = origin + new float2(x, y);
             if (step.Stock)
             {
-                dl.AddText(at + new float2(0f, textY), cannotFly ? markInk : ConsoleStyle.ApplyAlpha(Palette.Stock.U32), step.Text);
+                dl.AddText(at + new float2(0f, textY), cannotFly ? markInk : ConsoleStyle.ApplyAlpha(Palette.Stock.U32), text);
                 OwnerChipAt(dl, at + new float2(w - chipW, 0f), lineH, Owner.Stock, "STOCK", cannotFly);
                 StockChipCard(at, new float2(w, lineH));
                 NoteRow("AfcChainStock", at, new float2(w, lineH));
@@ -1242,13 +1287,30 @@ internal static class ConsoleUi
             else
             {
                 uint ink = step.Danger ? ConsoleStyle.ApplyAlpha(ConsoleStyle.DangerU32) : step.Warn ? ConsoleStyle.ApplyAlpha(Palette.Warn.U32) : afcInk;
-                dl.AddText(at + new float2(0f, textY), ink, step.Text);
+                if (i == open)
+                    dl.AddRectFilled(at - new float2(2f * scale, 0f), at + new float2(w + 2f * scale, lineH), ConsoleStyle.ApplyAlpha(ConsoleStyle.ButtonHoverLightenU32), ConsoleStyle.FrameRoundingPx);
+                dl.AddText(at + new float2(0f, textY), ink, text);
+            }
+            if (id.Length > 0 && i < clickable.Length && clickable[i])
+            {
+                ImGui.SetCursorScreenPos(at);
+                if (ImGui.InvisibleButton(id + "#" + i, new float2(Math.Max(w, 1f), lineH)))
+                    clicked = i;
+                bool hovered = ImGui.IsItemHovered();
+                if (hovered || i == open)
+                {
+                    float underY = at.Y + textY + ImGui.GetFontSize() + 1f * scale;
+                    dl.AddLine(new float2(at.X, underY), new float2(at.X + w, underY), afcInk, (i == open ? 1.5f : 1f) * scale);
+                }
+                if (hovered)
+                    Tooltip((i == open ? "Hide the settings of " + step.Text + "." : "The settings of " + step.Text + ".").AsSpan());
             }
             x += w;
         }
         ConsoleStyle.PopFont();
         ImGui.SetCursorScreenPos(origin);
         ImGui.Dummy(new float2(width, y + lineH));
+        return clicked;
     }
 
     public static void ChainRowRoom()

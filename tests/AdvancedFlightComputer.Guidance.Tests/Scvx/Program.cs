@@ -19,6 +19,38 @@ const int RowLen = NX + RefNU + NX + NX * NX + NX * RefNU;
 
 bool verbose = args.Contains("--verbose");
 
+// The SCvx conic backend for every check below: --backend scs|clarabel (default: the mod's default, Clarabel).
+// --ir turns Clarabel's iterative refinement back on, --fresh builds a new Clarabel solver every solve instead of updating one in place, --eq N sets its equilibration iterations.
+{
+    int at = Array.IndexOf(args, "--backend");
+    if (at >= 0 && at + 1 < args.Length)
+        ScvxConic.Backend = args[at + 1].Equals("scs", StringComparison.OrdinalIgnoreCase) ? ScvxConicBackend.Scs : ScvxConicBackend.Clarabel;
+    if (args.Contains("--ir")) ClarabelWorkspace.IterativeRefinementDefault = true;
+    if (args.Contains("--fresh")) ClarabelWorkspace.Persistent = false;
+    int eq = Array.IndexOf(args, "--eq");
+    if (eq >= 0 && eq + 1 < args.Length) ClarabelWorkspace.EquilibrateMaxIter = uint.Parse(args[eq + 1], CultureInfo.InvariantCulture);
+    Console.Error.WriteLine($"[backend {ScvxConic.Backend}" + (ScvxConic.Backend == ScvxConicBackend.Clarabel
+        ? $" ir={ClarabelWorkspace.IterativeRefinementDefault} persistent={ClarabelWorkspace.Persistent} eq={ClarabelWorkspace.EquilibrateMaxIter?.ToString() ?? "default"}]" : "]"));
+    AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+    {
+        if (ClarabelWorkspace.TotalCalls > 0)
+            Console.Error.WriteLine($"[clarabel {ClarabelWorkspace.TotalCalls} solves, {ClarabelWorkspace.TotalRebuilds} rebuilds, " +
+                $"{(double)ClarabelWorkspace.TotalIpmIterations / ClarabelWorkspace.TotalCalls:F1} ipm/solve, " +
+                $"p50 {ClarabelWorkspace.SolveMsPercentile(0.5):F2} p95 {ClarabelWorkspace.SolveMsPercentile(0.95):F2} max {ClarabelWorkspace.SolveMsPercentile(1.0):F2} ms, " +
+                $"setup {ClarabelWorkspace.TotalSetupMs:F0} solve {ClarabelWorkspace.TotalSolveMs:F0} ms, IR fallbacks {ClarabelWorkspace.TotalRefinementFallbacks}]");
+        if (ScsWorkspace.TotalCalls > 0)
+            Console.Error.WriteLine($"[scs {ScsWorkspace.TotalCalls} solves, {(double)ScsWorkspace.TotalAdmmIterations / ScsWorkspace.TotalCalls:F0} admm/solve, " +
+                $"p50 {ScsWorkspace.SolveMsPercentile(0.5):F2} p95 {ScsWorkspace.SolveMsPercentile(0.95):F2} max {ScsWorkspace.SolveMsPercentile(1.0):F2} ms, " +
+                $"total {ScsWorkspace.TotalInitMs + ScsWorkspace.TotalSolveMs + ScsWorkspace.TotalFinishMs:F0} ms]");
+    };
+}
+
+if (args.Contains("--clarabel-workspace"))
+    return ClarabelWorkspaceCheck.Run();
+
+if (args.Contains("--warm-bench"))
+    return WarmBenchCheck();
+
 if (args.Contains("--standby"))
 {
     StandbyTrackCheck.Verbose = verbose;
@@ -40,6 +72,9 @@ if (args.Contains("--handover"))
 
 if (args.Contains("--hermite"))
     return PlanStateInterpolationCheck.Run();
+
+if (args.Contains("--glide-funnel"))
+    return PathShaping.Check();
 
 if (args.Contains("--touchdown"))
     return TouchdownContactCheck.Run();
@@ -74,10 +109,30 @@ if (args.Contains("--aero-alloc"))
 
 if (args.Contains("--6dof-fins"))
     return SixDofFinCheck.Run(verbose);
+if (args.Contains("--6dof-blend"))
+    return SixDofTableBlendCheck.Run(verbose);
 if (args.Contains("--6dof-thrust-moment"))
     return SixDofThrustMomentCheck.Run(verbose);
 if (args.Contains("--6dof-aero"))
     return SixDofAeroCheck.Run(verbose);
+
+if (args.Contains("--bellyflop"))
+    return BellyflopCheck.Run(verbose);
+
+if (args.Contains("--rcs-refusal"))
+    return RcsRefusalCheck.Run();
+
+if (args.Contains("--phase-plane"))
+    return PhasePlaneCheck.Run();
+
+if (args.Contains("--aero-com-move"))
+    return AeroComMoveCheck.Run();
+
+if (args.Contains("--orbital-entry-gains"))
+    return OrbitalEntryCheck.SweepGains();
+
+if (args.Contains("--orbital-entry"))
+    return OrbitalEntryCheck.Run(verbose);
 
 if (args.Contains("--3dof-mpc"))
     return ThreeDofMpcCheck.Run(verbose);
@@ -102,6 +157,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
 
         CORRECTNESS - these should always pass
           --fd            forward-mode AD Jacobians against the JAX reference
+          --aero-com-move aero moments moved to a new centre of mass (the sweep cache) against moments taken there
           --sub-scs       one subproblem against the reference solution
           --loop          the full SCvx loop against the reference trajectory
           --scs-layout    P/Invoke struct layouts against the native SCS build
@@ -112,10 +168,12 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --ascent-solids solid motors' thrust curves, pinned burns and a core throttled to outlast its boosters
           --ascent-glimit a thrust acceleration limit that binds, one that does not, and which stages take it
           --ascent-aoa    drag that grows with the angle of attack, as KSA's does, on 2stage_new
+          --ascent-lift   the full aero force (lift, side force) from a nose-first body-axis table, on 2stage_new
           --ascent-recovery the booster reserve chosen by the solve, held to what the booster needs to come home
           --ascent-booster-return each booster's way down from the plan, and the optimal return (a drone ship)
           --ascent-side-boosters a reserve kept in side boosters beside a core on one throttle, the core's share carried on
           --ascent-qceiling the relaxed max q a planner retries at stays under the break-up dynamic pressure
+          --ascent-high-twr high-TWR trust scaling, s_g backoff merit, coast stages, persistent Clarabel, turned BodyForce
           --3dof          the 3-DOF glide-and-burn loop against 3dof.py's result
           --3dof-model    the KSA point-mass model: AD slopes, the rotating frame against CCI, lift and thrust
           --3dof-ksa      glide-and-burn and burn-only solves of a returning booster on the KSA model
@@ -145,6 +203,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --soft          soft terminal position: unreachable target still yields a plan
 
         MEASUREMENT - closed-loop MPC with injected dispersions
+          --warm-bench          30 warm MPC single-iteration perturbations at N = 15, 25, 50
           --mpc                 sweep configurations
           --mpc --split         where solve time goes, and its distribution
           --mpc --tail          tolerance and Anderson memory against the tail
@@ -250,6 +309,11 @@ if (args.Contains("--ascent-side-boosters"))
     return AscentSideBoosterCheck.Run(verbose);
 }
 
+if (args.Contains("--ascent-lift"))
+{
+    return AscentLiftCheck.Run(verbose);
+}
+
 if (args.Contains("--ascent-aoa"))
 {
     return AscentAoaCheck.Run(verbose);
@@ -268,6 +332,11 @@ if (args.Contains("--ascent-solids"))
 if (args.Contains("--ascent-qceiling"))
 {
     return AscentQCeilingCheck.Run(verbose);
+}
+
+if (args.Contains("--ascent-high-twr"))
+{
+    return AscentHighTwrCheck.Run(verbose);
 }
 
 if (args.Contains("--ascent"))
@@ -2038,5 +2107,112 @@ static int FixedTimeCheck()
     Console.WriteLine();
     Console.WriteLine("free: sigma should DRIFT UPWARD with W_DU (the regulariser buying time).");
     Console.WriteLine("fixed: sigma constant, so W_DU only smooths and does not distort.");
+    return 0;
+}
+
+static int WarmBenchCheck()
+{
+    const int trials = 30;
+    Dynamics6Dof.RcsModel rcs = SixDofRcsCheck.RcsModel();
+    Dynamics6Dof.Params dyn = SixDofRcsCheck.Params(SixDofRcsCheck.MomentPerDeg(1.0), rcs);
+    double[] x0Base = SixDofRcsCheck.State(257.0, [25.0, -10.0], [-12.0, -8.0, -102.0], 7.3, 16_400.0);
+    double[] xf = SixDofRcsCheck.Target(x0Base[13]);
+    const double sigmaInit = 6.0;
+
+    Console.WriteLine("Warm MPC single-iteration benchmark (30 perturbations, RCS + gimbal slew, warm vc-rv):");
+    Console.WriteLine("   N | total p50 / p95 / max (ms) | native p50 (ms) | C#+AD p50 (ms) | IPM p50/p95 | max defect | rebuilds/updates");
+
+    double prevProx = SixDofRcsCheck.ProbeProx;
+    SixDofRcsCheck.ProbeProx = 0.0;
+    try
+    {
+        foreach (int n in new[] { 15, 25, 50 })
+        {
+            Scvx6DofConfig cfg = SixDofRcsCheck.Config(n, sigmaInit, x0Base, xf, dyn);
+            cfg.VirtualControlScale = [5, 5, 5, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0];
+            using var solver = new Scvx6DofSolver(cfg, dyn) { SubproblemEps = Scvx6DofSolver.RealTimeEps };
+
+            ColdSeed6Dof.Build(x0Base, xf, sigmaInit, n, cfg, dyn, out double[] xs, out double[] us);
+            solver.Initialize(x0Base, xf, xs, us, sigmaInit);
+            solver.Solve(maxIterations: 25);
+
+            double[] baseX = (double[])solver.ReferenceX.Clone();
+            double[] baseU = (double[])solver.ReferenceU.Clone();
+            double baseSig = solver.Sigma;
+
+            ClarabelWorkspace.ResetTimers();
+            ScsWorkspace.ResetTimers();
+            var totalMs = new List<double>(trials);
+            var nativeMs = new List<double>(trials);
+            var managedMs = new List<double>(trials);
+            var innerIters = new List<int>(trials);
+            double maxDefect = 0.0;
+
+            // Prime persistent solver once before timing warm updates.
+            solver.Reseed(x0Base, baseX, baseU, baseSig, trustRegion: 0.05);
+            solver.Iterate();
+
+            long rebuildsBefore = ClarabelWorkspace.TotalRebuilds;
+            long callsBefore = ClarabelWorkspace.TotalCalls;
+            for (int t = 0; t < trials; t++)
+            {
+                double phase = 0.35 * (t + 1);
+                double[] xPert = (double[])x0Base.Clone();
+                xPert[0] += 0.8 * Math.Sin(phase);
+                xPert[1] += 0.8 * Math.Cos(1.3 * phase);
+                xPert[2] += 0.5 * Math.Sin(0.7 * phase);
+                xPert[3] += 0.4 * Math.Cos(phase);
+                xPert[4] += 0.4 * Math.Sin(1.1 * phase);
+                xPert[5] += 0.3 * Math.Cos(0.9 * phase);
+                xPert[10] += 0.015 * Math.Sin(phase);
+                xPert[11] += 0.015 * Math.Cos(phase);
+
+                double[] xRef = (double[])baseX.Clone();
+                double[] uRef = (double[])baseU.Clone();
+                ColdReferenceShift.Apply(xRef, n, baseSig, xPert);
+                solver.Reseed(xPert, xRef, uRef, baseSig, trustRegion: 0.05);
+
+                double natBefore = ScvxConic.Backend == ScvxConicBackend.Clarabel
+                    ? ClarabelWorkspace.TotalSetupMs + ClarabelWorkspace.TotalSolveMs
+                    : ScsWorkspace.TotalInitMs + ScsWorkspace.TotalSolveMs + ScsWorkspace.TotalFinishMs;
+                ScvxIteration it = solver.Iterate();
+                double natAfter = ScvxConic.Backend == ScvxConicBackend.Clarabel
+                    ? ClarabelWorkspace.TotalSetupMs + ClarabelWorkspace.TotalSolveMs
+                    : ScsWorkspace.TotalInitMs + ScsWorkspace.TotalSolveMs + ScsWorkspace.TotalFinishMs;
+                double nat = Math.Max(0.0, natAfter - natBefore);
+
+                totalMs.Add(it.ElapsedMs);
+                nativeMs.Add(nat);
+                managedMs.Add(Math.Max(0.0, it.ElapsedMs - nat));
+                innerIters.Add(it.SolverIterations);
+                if (double.IsFinite(it.DefectNorm))
+                    maxDefect = Math.Max(maxDefect, it.DefectNorm);
+            }
+
+            static double Pct(List<double> v, double q)
+            {
+                var s = new List<double>(v);
+                s.Sort();
+                return s[Math.Clamp((int)Math.Round(q * (s.Count - 1)), 0, s.Count - 1)];
+            }
+            static int PctInt(List<int> v, double q)
+            {
+                var s = new List<int>(v);
+                s.Sort();
+                return s[Math.Clamp((int)Math.Round(q * (s.Count - 1)), 0, s.Count - 1)];
+            }
+
+            string reuse = ScvxConic.Backend == ScvxConicBackend.Clarabel
+                ? $"{ClarabelWorkspace.TotalRebuilds - rebuildsBefore} / {(ClarabelWorkspace.TotalCalls - callsBefore) - (ClarabelWorkspace.TotalRebuilds - rebuildsBefore)}"
+                : "n/a (scs)";
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"  {n,2} | {Pct(totalMs, 0.5),6:F2} / {Pct(totalMs, 0.95),6:F2} / {Pct(totalMs, 1.0),6:F2}      | {Pct(nativeMs, 0.5),15:F2} | {Pct(managedMs, 0.5),14:F2} | {PctInt(innerIters, 0.5),4} / {PctInt(innerIters, 0.95),4} | {maxDefect,10:E2} | {reuse}"));
+        }
+    }
+    finally
+    {
+        SixDofRcsCheck.ProbeProx = prevProx;
+    }
+
     return 0;
 }

@@ -45,8 +45,8 @@ public static partial class GuidanceWindow
     /// <summary>Fastest the command may turn, as a guard over the plan's own rate limit, rad/s.</summary>
     private const double ThreeDofSlewMax = 30.0 * Math.PI / 180.0;
 
-    /// <summary>Consecutive refusals before restarting the glide or requesting a touchdown handover during the burn.</summary>
-    private const int ThreeDofGlideRefusalLimit = 20;
+    /// <summary>Consecutive refusals before restarting the glide or requesting a touchdown handover during the burn. The glide's was 20 until 2026-11-21; with the last plan flown through the restart (Drop3Dof) a restart costs little, and 20 refusals left the craft on an ageing open-loop plan for two seconds or more.</summary>
+    private const int ThreeDofGlideRefusalLimit = 10;
     private const int ThreeDofBurnRefusalLimit = 10;
 
     /// <summary>Wait between cold-solve attempts after one fails, s.</summary>
@@ -73,6 +73,7 @@ public static partial class GuidanceWindow
         _s.SixDofCoastScaleState = null;
         _s.LandingGroupWaiting = false;
         _s.LandingGroupRefusal = "";
+        _s.ThreeDofAeroWaiting = false;
         if (!vehicle.IsControllable)
             return RefuseEntry(vehicle, vehicle.NoControlTooltip.ToString());
         IParentBody parent = vehicle.Orbit?.Parent;
@@ -102,7 +103,15 @@ public static partial class GuidanceWindow
         KsaAeroSweep.Result aero = _s.Aero;
         if (aero?.Table == null || aero.Atmosphere == null
             || _s.AeroStale(LiveBoxExtents(vehicle), KsaAeroSweep.LiveMeshHash(vehicle), parent))
+        {
+            // A sweep that runs (started just now on a craft with none, as after a reload) is waited for: the request stays pending, and the engage runs again when the sweep is in. A sweep that failed refuses.
+            if (_s.AeroJob != null)
+            {
+                _s.ThreeDofAeroWaiting = true;
+                return false;
+            }
             return RefuseEntry(vehicle, "AERO MODEL UNAVAILABLE.");
+        }
         double3 site = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
         KsaFrameBridge.SiteFrame engageFrame = KsaFrameBridge.BuildSiteFrame(site);
         KsaPointMassModel model = Ksa3DofSetup.BuildModel(vehicle, parent, engageFrame, aero, out string refusal, ReturnRollRefLocal(vehicle, parent, engageFrame));
@@ -186,6 +195,7 @@ public static partial class GuidanceWindow
         _s.ThreeDofAccelTime = _s.ThreeDofLogTime = double.NaN;
         _s.ThreeDofLastUpdate = _s.ThreeDofColdTime = double.NegativeInfinity;
         _s.ThreeDofPlan = null;
+        _s.ThreeDofKeptPlanUntil = double.NaN;
         _s.ThreeDofCommandLocal = default;
         _s.ThreeDofPlanCommandCci = default;
         _s.ThreeDofTrimCci = default;
@@ -196,6 +206,7 @@ public static partial class GuidanceWindow
         _s.ThreeDofThrottle = _s.ThreeDofPlanThrottle = 0.0;
         _s.ThreeDofSixDofWaiting = false;
         _s.ThreeDofBurnSolveFault = false;
+        _s.ThreeDofEmergencyBrake = false;
         _s.ThreeDofTouchdownHandoff = default;
         _s.ThreeDofHandoffRefusal = "";
         _s.SixDofStandbyPredicted = false;
@@ -256,6 +267,13 @@ public static partial class GuidanceWindow
             if (_s.ThreeDofNominal == null)
                 _s.DiagEntry(error);
         }
+        // The roll the flight holds follows the bearing to the site (ReturnRollRefCci): the model reads the body-axis table at the one held now, so each re-solve plans the roll the craft flies.
+        if (_s.ThreeDofNominal is { } nominal && (nominal.RollRefX != 0.0 || nominal.RollRefY != 0.0 || nominal.RollRefZ != 0.0))
+        {
+            double3 held = ReturnRollRefLocal(vehicle, parent, frame);
+            if (held.Length() > 0.5 && held.X * nominal.RollRefX + held.Y * nominal.RollRefY + held.Z * nominal.RollRefZ < RollRefMoveCos)
+                _s.ThreeDofNominal = nominal with { RollRefX = held.X, RollRefY = held.Y, RollRefZ = held.Z };
+        }
         _s.ThreeDofEstimator ??= new AeroScaleEstimator();
         if (_s.ThreeDofNominal != null)
         {
@@ -309,9 +327,34 @@ public static partial class GuidanceWindow
                 return;   // a handover claimed the craft on this step
             if (_s.ThreeDofPhase == ThreeDofPhase.Burn)
             {
+                if (_s.ThreeDofEmergencyBrake)
+                {
+                    StepThreeDofEmergencyBrake(vehicle, orbit, parent, frame, siteCci, x, dt);
+                    EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: false);
+                    return;
+                }
                 // Lit with no plan for this step: hold the command and the throttle rather than steer on a law the burn does not use.
                 CommandThreeDof(frame, frame.VecToLocal(_s.ThreeDofPlanCommandCci.Length() > 0.5 ? _s.ThreeDofPlanCommandCci : _s.CommandDir), default, dt, smooth: false);
                 TrimThreeDof(vehicle, orbit, parent, dt, integrate: false);
+                EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: false);
+                return;
+            }
+            // Emergency braking backstop: if entry guidance has no live plan and descends to its stopping altitude with propellant, light immediately instead of impacting unpowered.
+            double legsAltM = x[2] - _s.VehicleHeightM;
+            double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
+            double maxThrustN = KsaEnginePerf.ActiveThrustCapability(vehicle, pressure);
+            double gravityMs2 = parent.Mu / orbit.StateVectors.PositionCci.LengthSquared();
+            if (vehicle.IsAnyEnginePropellantAvailable()
+                && Ui.Logic.GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM, x[5], maxThrustN, vehicle.TotalMass, gravityMs2))
+            {
+                _s.ThreeDofStandby = false;
+                _s.ThreeDofPhase = ThreeDofPhase.Burn;
+                _s.ThreeDofEmergencyBrake = true;
+                GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                    $"Entry guidance emergency braking backstop at {legsAltM:F0} m, {-x[5]:F1} m/s sink: no live entry plan."));
+                _s.WarnEntry("NO ENTRY PLAN: EMERGENCY BRAKING.");
+                StepThreeDofEmergencyBrake(vehicle, orbit, parent, frame, siteCci, x, dt);
+                StepEntryTouchdownHandoff(vehicle, parent, siteCci, x14, now);
                 EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: false);
                 return;
             }
@@ -331,6 +374,9 @@ public static partial class GuidanceWindow
         Log3Dof(vehicle, x, att, now);
         EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: true);
     }
+
+    /// <summary>The cosine of the least turn of the held wing direction, 0.1 deg, worth a new model (Step3Dof).</summary>
+    private static readonly double RollRefMoveCos = Math.Cos(0.1 * Math.PI / 180.0);
 
     /// <summary>The held roll's reference in the site frame, for the model (KsaPointMassModel.RollRef), or zero when the roll is not held.</summary>
     private static double3 ReturnRollRefLocal(Vehicle vehicle, IParentBody parent, KsaFrameBridge.SiteFrame frame)
@@ -359,7 +405,7 @@ public static partial class GuidanceWindow
         double3 vAir = orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
         double speed = vAir.Length();
         // Off under AFC's own attitude controller (ThreeDofOwnAttitude): it holds the command against the air itself, where the trim wound out the stock flight computer's standing error.
-        if (!_s.ThreeDofTrim || OwnsGlideAttitude(vehicle, false, true))
+        if (!_s.ThreeDofTrim || OwnsAttitude(vehicle, false, true))
             trim = default;
         else if (integrate && speed > ThreeDofTrimMinSpeedMs)
         {
@@ -448,7 +494,9 @@ public static partial class GuidanceWindow
             double q = 0.5 * rho * speed * speed;
 
             KsaAeroSweep.Result aero = _s.Aero;
-            double mach = aero?.Atmosphere?.Mach(speed) ?? double.NaN;
+            double liveA = vehicle.PhysicsEnvironment.SpeedOfSound;
+            double altAsl = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius;
+            double mach = liveA > 1.0 ? speed / liveA : aero?.Atmosphere?.Mach(speed, altAsl) ?? double.NaN;
             double alphaFlown = AngleBetween(flown, retro);
             double cm = aero?.Moment != null && double.IsFinite(mach) ? aero.MomentAt(Math.Clamp(mach, aero.Moment.MachMin, aero.Moment.MachMax), alphaFlown) : double.NaN;
             double moment = aero != null ? q * aero.ReferenceArea * aero.ReferenceLength * cm : double.NaN;
@@ -560,7 +608,7 @@ public static partial class GuidanceWindow
                 double3 vCci = frame.VecToCci(v);
                 double3 airBody = vCci.Transform(doubleQuat.Inverse(KsaFrameBridge.BodyToCci(vehicle)));
                 float3 comNow = vehicle.CenterOfMassAsmbF;
-                if (!KsaAeroSweep.PredictBodyMoment(aero, airBody, rho, new double3(comNow.X, comNow.Y, comNow.Z), out predMoment))
+                if (!KsaAeroSweep.PredictBodyMoment(aero, airBody, rho, new double3(comNow.X, comNow.Y, comNow.Z), out predMoment, altAsl))
                     predMoment = new double3(double.NaN, double.NaN, double.NaN);
             }
             float3 rcs = fc.RcsTorqueAuthority;
@@ -707,7 +755,10 @@ public static partial class GuidanceWindow
         {
             if (!burning && now - _s.ThreeDofColdTime >= ThreeDofColdRetryS)
                 StartThreeDofCold(vehicle, x, now);
-            return false;
+            // A dropped guidance's plan carries on through the wait for the cold solve (Drop3Dof).
+            if (KeptPlan(now) == null)
+                return false;
+            g = _s.ThreeDofGuidance;
         }
 
         // The command a new plan should open on: the one last sent, or the vehicle's own attitude before the first.
@@ -747,7 +798,8 @@ public static partial class GuidanceWindow
             }
         }
 
-        Plan3Dof plan = g?.Published ?? (burning ? _s.ThreeDofPlan : null);
+        Plan3Dof kept = burning ? null : KeptPlan(now);
+        Plan3Dof plan = g?.Published ?? (burning ? _s.ThreeDofPlan : kept);
         if (plan == null)
         {
             _s.DiagEntry("PID glide while the entry guidance cold solve runs.");
@@ -757,8 +809,12 @@ public static partial class GuidanceWindow
         {
             if (_s.ThreeDofPlan == null)
                 GuidanceLog.Info(vehicle, $"Entry guidance first plan at {x[2] / 1000:F1} km: ignition in {plan.IgnitionTime - now:F1} s, burn {plan.SigmaBurn:F1} s.");
+            else if (double.IsFinite(_s.ThreeDofKeptPlanUntil))
+                GuidanceLog.Info(vehicle, $"Entry guidance new plan at {x[2] / 1000:F1} km (the last one flown meanwhile): ignition in {plan.IgnitionTime - now:F1} s, burn {plan.SigmaBurn:F1} s.");
             _s.ThreeDofPlan = plan;
+            _s.ThreeDofKeptPlanUntil = double.NaN;
             _s.ThreeDofBurnSolveFault = false;
+            _s.ThreeDofEmergencyBrake = false;
             if (_s.ThreeDofTouchdownHandoff.Warning)
                 _s.ThreeDofTouchdownHandoff = default;
         }
@@ -838,7 +894,7 @@ public static partial class GuidanceWindow
         }
 
         // Qualitative only; the figures are the page's own rows, so this line keeps its length frame to frame.
-        _s.DiagEntry(burning ? "Burning on the plan." : "Gliding on the plan.");
+        _s.DiagEntry(burning ? "Burning on the plan." : ReferenceEquals(plan, kept) ? "Gliding on the last plan while the cold solve runs." : "Gliding on the plan.");
         return true;
     }
 
@@ -987,18 +1043,48 @@ public static partial class GuidanceWindow
         _s.ThreeDofAccelVelocity = v;
     }
 
-    /// <summary>Back to the PID glide, and a fresh cold solve after the retry wait.</summary>
+    /// <summary>
+    /// A fresh cold solve after the retry wait, with the last plan flown open loop until it lands (KeptPlan); the PID glide only where there is no plan to keep.
+    ///  WHY. The guidance and its plan were dropped together, and the PID glide flew the 2-10 s until the cold solve published: on 2026-11-21 three flights dropped two or three times each, on refusals of the defect gate, and each new plan began from wherever the PID glide had taken the craft. Touchdown guidance keeps flying its last plan through a restart (FlyLastPlanWhileConverging); entry guidance now does the same.
+    /// </summary>
     private static void Drop3Dof(Vehicle vehicle, string why, double now)
     {
-        GuidanceLog.Info(vehicle, why);
-        _s.DiagEntry(why);
+        Guidance3Dof dropped = _s.ThreeDofGuidance;
         _s.ThreeDofColdTime = now;
         if (!ThreeDofBusy)
         {
             _s.CancelEntrySolve();
             _s.ThreeDofGuidance = null;
-            _s.ThreeDofPlan = null;
+            dropped?.Dispose();
+            // The last plan flies on to its ignition lock at the latest: a dropped guidance cannot lock it or light the engine on it.
+            Plan3Dof last = _s.ThreeDofPlan;
+            double lockLead = dropped?.IgnitionLockLeadS ?? 0.0;
+            if (last != null && _s.ThreeDofPhase == ThreeDofPhase.Glide && now < last.IgnitionTime - lockLead)
+            {
+                if (!double.IsFinite(_s.ThreeDofKeptPlanUntil))
+                    _s.ThreeDofKeptPlanUntil = last.IgnitionTime - lockLead;
+                why = why.Replace("PID GLIDE, COLD RETRY.", "LAST PLAN FLOWN, COLD RETRY.");
+            }
+            else
+            {
+                _s.ThreeDofPlan = null;
+                _s.ThreeDofKeptPlanUntil = double.NaN;
+            }
         }
+        GuidanceLog.Info(vehicle, why);
+        _s.DiagEntry(why);
+    }
+
+    /// <summary>The plan a dropped guidance left (Drop3Dof), while it may still be flown; null when there is none, or it has reached the ignition lock it was kept until, which drops it for the PID glide.</summary>
+    private static Plan3Dof KeptPlan(double now)
+    {
+        if (!double.IsFinite(_s.ThreeDofKeptPlanUntil) || _s.ThreeDofPlan == null)
+            return null;
+        if (now < _s.ThreeDofKeptPlanUntil)
+            return _s.ThreeDofPlan;
+        _s.ThreeDofPlan = null;
+        _s.ThreeDofKeptPlanUntil = double.NaN;
+        return null;
     }
 
     /// <summary>
@@ -1113,17 +1199,51 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// One step of the standby that takes the craft before ignition (SixDofOwnsIgnition): re-solved from the measured state with a coast to entry guidance's ignition, and the hand-over asked for once it is due - ThreeDofTakeoverBeforeIgnitionS before entry's ignition or ThreeDofTakeoverBeforeImpactS before its touchdown, whichever is earlier - and the standby is ready. The claim is the next step's (CheckPendingEntryTouchdownHandoff).
+    /// One step of the standby that takes the craft before ignition (SixDofOwnsIgnition): re-solved from the measured state with a coast to entry guidance's ignition, and the hand-over asked for once it is due - ThreeDofTakeoverBeforeIgnitionS before entry's ignition, ThreeDofTakeoverBeforeImpactS before its touchdown, or a second before touchdown's plan turns 5 deg away from the attitude flown (SixDofTurnAwayDue), whichever is earliest - and the standby is ready. The claim is the next step's (CheckPendingEntryTouchdownHandoff).
     /// </summary>
     private static void StepEntryTouchdownOwn(Vehicle vehicle, IParentBody parent, double3 siteCci, Plan3Dof plan, double[] x14, double now)
     {
         double ignition = plan.IgnitionTime;
         _s.SixDofCoastSeedS = Math.Max(ignition - now, 0.0);
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, Math.Max(plan.SigmaBurn, SixDofStandbyMinSeedS));
-        double due = Math.Min(plan.EndTime - _s.ThreeDofTakeoverBeforeImpactS, ignition - _s.ThreeDofTakeoverBeforeIgnitionS);
-        if (now < due || _s.ThreeDofGlideHandoff != null || !SixDofStandbyReady(now))
+        if (_s.ThreeDofGlideHandoff != null || !SixDofStandbyReady(now))
             return;
-        _s.ThreeDofGlideHandoff = FormattableString.Invariant($"HANDOVER IN THE GLIDE: TOUCHDOWN, {ignition - now:F1} s BEFORE ENTRY'S IGNITION, {plan.EndTime - now:F1} s FROM PAD, {x14[2]:F0} m.");
+        // Or before touchdown's plan turns away from the attitude the glide flies (SixDofTurnAwayDue), as bellyflop's hand-over.
+        double turnAway = SixDofTurnAwayDue(x14, now);
+        double due = Math.Min(Math.Min(plan.EndTime - _s.ThreeDofTakeoverBeforeImpactS, ignition - _s.ThreeDofTakeoverBeforeIgnitionS), turnAway);
+        if (now < due)
+            return;
+        _s.ThreeDofGlideHandoff = FormattableString.Invariant($"HANDOVER IN THE GLIDE: TOUCHDOWN, {ignition - now:F1} s BEFORE ENTRY'S IGNITION, {plan.EndTime - now:F1} s FROM PAD, {x14[2]:F0} m") + (now >= turnAway ? ", ITS PLAN TURNING AWAY." : ".");
+    }
+
+    /// <summary>
+    /// Commands retrograde braking on the vertical stopping curve when entry guidance reaches the ground with no live plan.
+    /// </summary>
+    private static void StepThreeDofEmergencyBrake(Vehicle vehicle, Orbit orbit, IParentBody parent,
+                                                   KsaFrameBridge.SiteFrame frame, double3 siteCci,
+                                                   double[] x, double dt)
+    {
+        double3 pos = orbit.StateVectors.PositionCci;
+        double3 upCci = double3.Normalize(pos);
+        double3 vAir = orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), pos);
+        double speed = vAir.Length();
+        double3 steerCci = speed > 5.0 ? -vAir / speed : upCci;
+        CommandThreeDof(frame, frame.VecToLocal(steerCci), default, dt, smooth: false);
+        TrimThreeDof(vehicle, orbit, parent, dt, integrate: false);
+
+        double legsAltM = x[2] - _s.VehicleHeightM;
+        double gravityMs2 = parent.Mu / pos.LengthSquared();
+        double verticalCos = double3.Dot(KsaFrameBridge.ThrustAxisCci(vehicle), upCci);
+        double minTwr = TerminalMinThrottleTwr(vehicle, orbit, parent.Mu);
+        double demandN = Ui.Logic.GuidanceModeGuards.ComputeEmergencyBrakeDemandN(
+            legsAltM, x[5], vehicle.TotalMass, gravityMs2, verticalCos, minTwr, SixDofHoverMaxMinTwr);
+        double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
+        double minThrustN = KsaEnginePerf.ThrustAtThrottle(vehicle, vehicle.GetMinThrottle(), pressure);
+        bool burn = demandN > 0.0 && (minTwr <= SixDofHoverMaxMinTwr || demandN >= minThrustN * 0.9);
+        double throttle = burn ? Math.Clamp(KsaEnginePerf.ThrottleForThrust(vehicle, demandN, pressure), vehicle.GetMinThrottle(), 1.0) : 0.0;
+        _s.ThreeDofEngineOn = throttle > 0.0;
+        _s.ThreeDofThrottle = throttle;
+        _s.ThreeDofPlanThrottle = throttle;
     }
 
     private static void StepEntryTouchdownHandoff(Vehicle vehicle, IParentBody parent, double3 siteCci,
@@ -1131,7 +1251,9 @@ public static partial class GuidanceWindow
     {
         Plan3Dof plan = _s.ThreeDofGuidance?.Published ?? _s.ThreeDofPlan;
         double burnLeft = plan?.EndTime - now ?? double.NaN;
-        string reason = _s.ThreeDofBurnSolveFault ? "ENTRY SOLVE FAULT IN BURN" : null;
+        string reason = _s.ThreeDofBurnSolveFault ? "ENTRY SOLVE FAULT IN BURN"
+            : _s.ThreeDofEmergencyBrake ? "EMERGENCY BRAKING BACKSTOP"
+            : null;
         if (reason == null && !ThreeDofBusy && _s.ThreeDofGuidance is { } guidance)
         {
             if (guidance.Phase == Phase3Dof.Idle)

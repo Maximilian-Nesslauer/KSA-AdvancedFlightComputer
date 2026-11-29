@@ -11,6 +11,10 @@ public static class AscentProblemFile
 {
     private sealed class StageDto
     {
+        public bool IsCoast { get; set; }
+        public double? CoastMinSeconds { get; set; }
+        public double? CoastMaxSeconds { get; set; }
+        public double? CoastSeedSeconds { get; set; }
         public double Thrust { get; set; }
         public double MassFlow { get; set; }
         public double PropellantMass { get; set; }
@@ -39,6 +43,8 @@ public static class AscentProblemFile
         public double[] Pressure { get; set; } = [];
         public double TopAltitude { get; set; }
         public double SpeedOfSound { get; set; }
+        public double[]? SpeedOfSoundSamples { get; set; }
+        public double[]? DynamicViscositySamples { get; set; }
     }
 
     private sealed class ProblemDto
@@ -57,6 +63,12 @@ public static class AscentProblemFile
         // The whole table, attitude and all, when the problem has one: angles retrograde-first as AeroTable holds them, values row-major Mach by angle. Cd above is its nose-first column, which a file without the table falls back to.
         public double[]? CdAlphaDeg { get; set; }
         public double[]? CdTable { get; set; }
+        // The nose-first body-axis force (#216), as BodyAeroTable holds it: Mach rows, alpha and beta about the nose in degrees, and C_x, C_y, C_z row-major over them. Null for drag alone, as in a file from before it.
+        public double[]? BodyMach { get; set; }
+        public double[]? BodyAlphaDeg { get; set; }
+        public double[]? BodyBetaDeg { get; set; }
+        public double[]? BodyCoefficients { get; set; }
+        public double RollAngleRad { get; set; }
         public double GroundRadius { get; set; }
         public double TargetRadius { get; set; }
         public double TargetSpeed { get; set; }
@@ -110,6 +122,10 @@ public static class AscentProblemFile
             M0 = p.M0,
             Stages = p.Stages.Select(s => new StageDto
             {
+                IsCoast = s.IsCoast,
+                CoastMinSeconds = s.IsCoast ? s.CoastMinSeconds : null,
+                CoastMaxSeconds = s.IsCoast ? s.CoastMaxSeconds : null,
+                CoastSeedSeconds = s.IsCoast && double.IsFinite(s.CoastSeedSeconds) ? s.CoastSeedSeconds : null,
                 Thrust = s.Thrust,
                 MassFlow = s.MassFlow,
                 PropellantMass = s.PropellantMass,
@@ -138,7 +154,15 @@ public static class AscentProblemFile
             PlaneTurnMin = p.PlaneTurnMin != 0.0 ? p.PlaneTurnMin : null,
             PlaneTurnMax = p.PlaneTurnMax != 0.0 ? p.PlaneTurnMax : null,
             PadRoll = p.PadRoll,
+            RollAngleRad = p.RollAngleRad,
         };
+        if (p.Atmosphere.BodyForce is { } body)
+        {
+            dto.BodyMach = body.MachGrid;
+            dto.BodyAlphaDeg = body.AlphaGridDeg;
+            dto.BodyBetaDeg = body.BetaGridDeg;
+            dto.BodyCoefficients = body.Values;
+        }
         if (p.Atmosphere is KsaAscentAtmosphere ksa)
         {
             switch (ksa.Atmosphere)
@@ -154,6 +178,8 @@ public static class AscentProblemFile
                         Pressure = a.PressureSamples,
                         TopAltitude = a.TopAltitude,
                         SpeedOfSound = a.SpeedOfSound,
+                        SpeedOfSoundSamples = a.SpeedOfSoundSamples,
+                        DynamicViscositySamples = a.DynamicViscositySamples,
                     };
                     break;
                 default:
@@ -204,7 +230,8 @@ public static class AscentProblemFile
             ?? throw new InvalidDataException("not an ascent problem");
         AscentAtmosphere air = VacuumAscentAtmosphere.Instance;
         AtmosphereModel? atm = dto.SampledAtmosphere is { } sampled
-            ? new SampledAtmosphere(sampled.Altitude, sampled.Density, sampled.Pressure, sampled.TopAltitude, sampled.SpeedOfSound)
+            ? new SampledAtmosphere(sampled.Altitude, sampled.Density, sampled.Pressure, sampled.TopAltitude, sampled.SpeedOfSound,
+                sampled.SpeedOfSoundSamples, sampled.DynamicViscositySamples)
             : dto.Atmosphere is { Length: 4 } a ? new ExponentialAtmosphere(a[0], a[1], a[2], a[3]) : null;
         if (atm != null)
         {
@@ -223,7 +250,12 @@ public static class AscentProblemFile
                     values[i * 2] = values[i * 2 + 1] = cd[i];
                 table = new AeroTable(mach, alpha, values);
             }
-            air = new KsaAscentAtmosphere(atm, table);
+            BodyAeroTable? body = dto.BodyMach is { Length: >= 2 } bm && dto.BodyAlphaDeg is { Length: >= 2 } ba
+                                  && dto.BodyBetaDeg is { Length: >= 2 } bb && dto.BodyCoefficients is { } bc
+                                  && bc.Length == 3 * bm.Length * ba.Length * bb.Length
+                ? new BodyAeroTable(bm, ba, bb, bc, noseFirst: true)
+                : null;
+            air = new KsaAscentAtmosphere(atm, table, bodyForce: body);
         }
         var recoveries = new List<AscentRecovery>();
         if (air is KsaAscentAtmosphere ka && ka.Table is { } drag)
@@ -259,16 +291,19 @@ public static class AscentProblemFile
             R0 = dto.R0,
             V0 = dto.V0,
             M0 = dto.M0,
-            Stages = dto.Stages.Select(s => new AscentStage(s.Thrust, s.MassFlow, s.PropellantMass, s.JettisonMass,
-                                                            s.DragArea, s.PressureGrid, s.ThrustAtPressure,
-                                                            s.ThrottleMin ?? double.NaN,
-                                                            s.SolidTime is { } st && s.SolidMassFlow is { } sm
-                                                                && s.SolidPressureGrid is { } sg && s.SolidThrust is { } sf
-                                                                ? new AscentSolidBurn(st, sm, sg, sf) : null,
-                                                            s.FixedBurnTime ?? double.NaN, s.LiquidCarriesOver,
-                                                            s.SeedThrottle ?? 1.0,
-                                                            s.AccelerationLimit ?? double.PositiveInfinity,
-                                                            s.PhysicalThrottleMin)).ToArray(),
+            Stages = dto.Stages.Select(s => s.IsCoast
+                ? AscentStage.Coast(s.DragArea, s.CoastMinSeconds ?? 0.0, s.CoastMaxSeconds ?? 1800.0,
+                                    s.JettisonMass, s.CoastSeedSeconds ?? double.NaN, s.LiquidCarriesOver)
+                : new AscentStage(s.Thrust, s.MassFlow, s.PropellantMass, s.JettisonMass,
+                                  s.DragArea, s.PressureGrid, s.ThrustAtPressure,
+                                  s.ThrottleMin ?? double.NaN,
+                                  s.SolidTime is { } st && s.SolidMassFlow is { } sm
+                                      && s.SolidPressureGrid is { } sg && s.SolidThrust is { } sf
+                                      ? new AscentSolidBurn(st, sm, sg, sf) : null,
+                                  s.FixedBurnTime ?? double.NaN, s.LiquidCarriesOver,
+                                  s.SeedThrottle ?? 1.0,
+                                  s.AccelerationLimit ?? double.PositiveInfinity,
+                                  s.PhysicalThrottleMin)).ToArray(),
             Atmosphere = air,
             GroundRadius = dto.GroundRadius,
             TargetRadius = dto.TargetRadius,
@@ -280,6 +315,7 @@ public static class AscentProblemFile
             PlaneTurnMin = dto.PlaneTurnMin ?? 0.0,
             PlaneTurnMax = dto.PlaneTurnMax ?? 0.0,
             PadRoll = dto.PadRoll,
+            RollAngleRad = dto.RollAngleRad,
             Recoveries = recoveries,
         };
     }

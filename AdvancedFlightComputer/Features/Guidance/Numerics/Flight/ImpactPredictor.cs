@@ -60,9 +60,8 @@ public struct DragCoastSystem : IOdeSystem
     /// mean radius even when the impact target radius is not.</summary>
     public double MeanRadius;
 
-    /// <summary>Reference area over mass, m^2/kg. The area must be the one the Cd
-    /// table is referenced to; KsaAeroSweep uses KSA's own nose face.</summary>
-    public double AreaOverMass;
+    /// <summary>Reference area over mass, m^2/kg. Dual so powered-burn cutoff mass sensitivity d(A/m)/d(duration) propagates through the coast.</summary>
+    public Dual AreaOverMass;
 
     /// <summary>Angle of attack held through the coast, radians, retrograde-first.
     /// Zero is engine-first. See the type summary. With a <see cref="LiftTable"/> a
@@ -96,8 +95,8 @@ public struct DragCoastSystem : IOdeSystem
     /// </summary>
     public double RollRefX, RollRefY, RollRefZ;
 
-    /// <summary>Seconds from when <see cref="RollRefX"/> was taken to this coast's t = 0: the burn's duration, for a coast that starts at a burn's cutoff.</summary>
-    public double RollRefTime;
+    /// <summary>Seconds from when <see cref="RollRefX"/> was taken to this coast's t = 0: Dual so burn-duration sensitivity propagates into the held-roll rotation.</summary>
+    public Dual RollRefTime;
 
     /// <summary>Largest tilt off engine first the body table is read at, radians, as KsaPointMassModel.BodyAeroMaxTiltRad.</summary>
     private const double BodyAeroMaxTiltRad = 30.0 * Math.PI / 180.0;
@@ -133,12 +132,13 @@ public struct DragCoastSystem : IOdeSystem
         Dual speed2 = ax * ax + ay * ay + az * az + 1e-18;
         Dual speed = Dual.Sqrt(speed2);
 
-        Dual rho = Atmosphere.Density(rlen - MeanRadius);
+        Dual alt = rlen - MeanRadius;
+        Dual rho = Atmosphere.Density(alt);
         // Above the atmosphere Density returns a hard zero with a zero derivative, so this short-circuits to no drag AND no drag sensitivity - which is correct, not merely convenient: there is no air there to be sensitive to.
         if (rho.V == 0.0)
             return;
 
-        Dual mach = speed / Atmosphere.SpeedOfSound;
+        Dual mach = Atmosphere.Mach(speed, alt);
         // Climbing nose first (ClimbNoseFirst): alpha 180 and no lift until the coast turns down.
         bool noseFirst = ClimbNoseFirst && (rx.V * vx.V + ry.V * vy.V + rz.V * vz.V) > 0.0;
         double alpha = noseFirst ? Math.PI : Alpha;
@@ -204,10 +204,10 @@ public struct DragCoastSystem : IOdeSystem
             by = -(c * hy + s * py / pn);
             bz = -(c * hz + s * pz / pn);
         }
-        double turn = OmegaZ * (t.V + RollRefTime);
-        double ct = Math.Cos(turn), st = Math.Sin(turn);
-        double wx = ct * RollRefX - st * RollRefY, wy = st * RollRefX + ct * RollRefY;
-        if (!BodyAero!.WorldCoefficients(mach, bx, by, bz, hx, hy, hz, wx, wy, RollRefZ, BodyAeroMaxTiltRad,
+        Dual turn = OmegaZ * (t + RollRefTime);
+        Dual ct = Dual.Cos(turn), st = Dual.Sin(turn);
+        Dual wx = ct * RollRefX - st * RollRefY, wy = st * RollRefX + ct * RollRefY;
+        if (!BodyAero!.WorldCoefficients(mach, bx, by, bz, hx, hy, hz, wx, wy, new Dual(RollRefZ), BodyAeroMaxTiltRad,
                                          out Dual cx, out Dual cy, out Dual cz))
             return false;
         Dual k = 0.5 * rho * speed2 * AreaOverMass;

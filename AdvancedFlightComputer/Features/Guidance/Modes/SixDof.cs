@@ -9,6 +9,7 @@ using KSA;
 using System.Collections.Generic;
 using AdvancedFlightComputer.Features.AeroControl;
 using AdvancedFlightComputer.Features.RcsTorque;
+using AdvancedFlightComputer.Guidance.Conic;
 using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 
 // The 6-DOF MPC guidance, built on the frame bridge. Its content on the LAND page is Ui/Gauges/SixDofGauge.cs.
@@ -120,18 +121,22 @@ public static partial class GuidanceWindow
     }
 
 
-    // A coarse cold start must account for the attitude slew during the 92 degree belly-flop entry, because coarse spacing can resolve translation while leaving the attitude part of the problem too stiff to follow.
-    //
-    // The cold count is now derived from the same spacing target as everything else, so there is one criterion rather than two, and it cannot drift away from what the ladder believes.
-    // Cheapness is not a property worth having on its own: a plan the vehicle cannot follow costs a cold restart, and the log shows three of them in ten seconds before it gave up entirely.
+    private static bool ScvxUsesClarabel => ScvxConic.Backend == ScvxConicBackend.Clarabel;
+
+    // Under Clarabel, touchdown uses a two-grid schedule (25 coast+burn, 15 burn-only). Under SCS, the cold count comes from the node spacing target on NodeRungs.
     private static int ColdNodesFor(double sigmaSeed)
     {
+        if (ScvxUsesClarabel)
+            return _s.SixDofCoastPending ? TwoGridCoastNodes : TwoGridBurnNodes;
         int ideal = (int)Math.Ceiling(sigmaSeed / Math.Max(_s.SixDofNodeDtTarget, 0.05)) + 1;
         int nodes = MaxNodes;
         for (int i = NodeRungs.Length - 1; i >= 0; i--)
             if (NodeRungs[i] >= ideal) { nodes = NodeRungs[i]; break; }
         return Math.Clamp(nodes, MinNodes, MaxNodes);
     }
+
+    private static double SixDofProximalForBackend()
+        => ScvxUsesClarabel ? _s.SixDofProximal : (_s.SixDofProximal > 0.0 ? _s.SixDofProximal : 0.05);
     // Tilt cone, in degrees from vertical.
     // 120 degrees suits a booster entry better than 60 degrees.
     // This vehicle arrives in a 92 degree belly-flop.
@@ -221,7 +226,20 @@ public static partial class GuidanceWindow
     /// than continuous because every change of N rebuilds the solver and throws away
     /// the ADMM warm start - a continuously tracked count would pay that every cycle.
     /// </summary>
-    private static readonly int[] NodeRungs = [50, 40, 30, 25, 20, 15, 10, 5];
+    private const int TwoGridCoastNodes = 25;
+    private const int TwoGridBurnNodes = 15;
+    private static readonly int[] TwoGridRungs = [TwoGridCoastNodes, TwoGridBurnNodes];
+    private static readonly int[] NodeRungs = [50, 40, 30, 25, 20, 15, 10];
+    private static int[] ActiveNodeRungs() => ScvxUsesClarabel ? TwoGridRungs : NodeRungs;
+
+    private static void ResetNodeLadderForBackend(bool clarabel)
+    {
+        _s.GateRungsClarabel = clarabel;
+        _s.GateIndex = -1;
+        _s.RungFloor = int.MaxValue;
+        _s.RungFloorSpeed = 0.0;
+        _s.BackedOffTo = -1;
+    }
 
     /// <summary>
     /// Target node SPACING, seconds. This is the quantity the ladder is really
@@ -270,14 +288,7 @@ public static partial class GuidanceWindow
     // The knee is sharp and it sits between 0.79 s and 0.65 s: above it the plan is at or over the 1 m gate and the loop refuses everything it produces, below it there is an order of magnitude of margin. 0.85 s was on the wrong side of that knee, which is why the ladder kept asking for counts whose plans could not be flown.
 
     /// <summary>
-    /// Hard bounds on node count, ladder or configured.
-    ///
-    /// The floor is 5 because the ladder now goes there. That is AGGRESSIVE: the
-    /// binding constraint at low node counts is not accuracy in the abstract but the
-    /// defect gate in Finish - collocation error grows with node SPACING, and a plan
-    /// that trips the gate is refused, which leaves the vehicle flying a stale
-    /// open-loop trajectory. Run `Scvx.Console --nodes` for the measured defect and
-    /// solve time against altitude before changing the ladder.
+    /// Hard bounds on manual and scheduled node counts. The automatic ladders stop at 15 nodes (Clarabel two-grid) or 10 nodes (SCS), while manual configuration keeps 5..50.
     /// </summary>
     private const int MinNodes = 5;
     private const int MaxNodes = 50;
@@ -343,6 +354,13 @@ public static partial class GuidanceWindow
         // Four flights hit it (6dof-faults.log, gate=0 rungFloor=-1 every time); 20260821-093905 died at 360 m on five consecutive refusals of 1.1-1.2x tolerance, RefusalsBeforeBackOff being exactly 5.
         //
         // The guard also protects RungFloor below: with finer = -1 it was set to -1, which as an index floor means no rung is permitted at all, and would have silently disabled the node ladder for the rest of the run had the throw ever been swallowed rather than ending the flight.
+        bool clarabel = ScvxUsesClarabel;
+        if (_s.GateRungsClarabel != clarabel)
+            ResetNodeLadderForBackend(clarabel);
+        int[] rungs = ActiveNodeRungs();
+        if (_s.GateIndex >= rungs.Length)
+            _s.GateIndex = -1;
+
         if (_s.RefusalRun >= RefusalsBeforeBackOff && _s.GateIndex > 0
             && _s.GateIndex > _s.BackedOffTo)
         {
@@ -354,7 +372,7 @@ public static partial class GuidanceWindow
             _s.RungFloorSpeed = Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]);
             _s.RefusalRun = 0;
 
-            bool? backedOff = BeginRebuild(vehicle, parent, siteCci, x, now, NodeRungs[finer], finer, backOff: true);
+            bool? backedOff = BeginRebuild(vehicle, parent, siteCci, x, now, rungs[finer], finer, backOff: true);
             if (backedOff.HasValue)
                 EndBackOff(backedOff.Value, finer, x[2], now);
             return;
@@ -365,20 +383,24 @@ public static partial class GuidanceWindow
         double sigma = _s.Guidance.Sigma;
         if (sigma <= 0.0)
             return;
-        int ideal = (int)Math.Ceiling(sigma / Math.Max(_s.SixDofNodeDtTarget, 0.05)) + 1;
 
-        // Snap to a rung: the COARSEST count that still delivers at least the resolution asked for.
-        // Falls back to the FINEST rung, not the coarsest, when the burn is long enough that no rung reaches the target - wanting more resolution than is on offer must give the most available, and defaulting the other way would hand a 60-node problem 5 nodes.
-        int nodes = MaxNodes;
-        for (int i = NodeRungs.Length - 1; i >= 0; i--)
-            if (NodeRungs[i] >= ideal) { nodes = NodeRungs[i]; break; }
-        nodes = Math.Clamp(nodes, MinNodes, MaxNodes);
-
-        // One-way only: never step back up.
-        // Sigma wobbles cycle to cycle, and rebuilding the solver to add a node the problem does not really need costs a warm start for nothing.
-        int want0 = Array.IndexOf(NodeRungs, nodes);
-        if (want0 < 0)
-            return;
+        int want0;
+        if (clarabel)
+        {
+            // Under Clarabel, burn-only descent stays on TwoGridBurnNodes (15) because StepNodeGates runs only after ignition.
+            want0 = 1;
+        }
+        else
+        {
+            int ideal = (int)Math.Ceiling(sigma / Math.Max(_s.SixDofNodeDtTarget, 0.05)) + 1;
+            int snapped = MaxNodes;
+            for (int i = rungs.Length - 1; i >= 0; i--)
+                if (rungs[i] >= ideal) { snapped = rungs[i]; break; }
+            snapped = Math.Clamp(snapped, MinNodes, MaxNodes);
+            want0 = Array.IndexOf(rungs, snapped);
+            if (want0 < 0)
+                return;
+        }
         // EXPIRE THE FLOOR WHEN THE CONDITIONS THAT SET IT HAVE GONE.
         //
         // A refused rung is evidence about the state it was refused in, not a fact about the descent.
@@ -392,9 +414,10 @@ public static partial class GuidanceWindow
         double speedNow = Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]);
         if (_s.RungFloor != int.MaxValue && speedNow < 0.67 * _s.RungFloorSpeed)
         {
+            int refusedIdx = Math.Clamp(_s.RungFloor + 1, 0, rungs.Length - 1);
             SixDofLog.Event(_s, now,
                 $"NODE FLOOR CLEARED at alt {x[2]:F0} m: speed {speedNow:F0} m/s is well below the "
-                + $"{_s.RungFloorSpeed:F0} m/s that refused {NodeRungs[Math.Min(_s.RungFloor + 1, NodeRungs.Length - 1)]} nodes");
+                + $"{_s.RungFloorSpeed:F0} m/s that refused {rungs[refusedIdx]} nodes");
             _s.RungFloor = int.MaxValue;
             _s.BackedOffTo = -1;
         }
@@ -403,7 +426,7 @@ public static partial class GuidanceWindow
         int want = Math.Min(want0, _s.RungFloor);
         if (want <= _s.GateIndex)
             return;
-        nodes = NodeRungs[want];
+        int nodes = rungs[want];
         if (nodes >= _s.Guidance.Nodes)
         {
             _s.GateIndex = want;   // already at or below this count, nothing to do
@@ -418,18 +441,21 @@ public static partial class GuidanceWindow
     /// <summary>The ladder after a back-off rebuild to rung <paramref name="finer"/>, done in place or landed from the worker.</summary>
     private static void EndBackOff(bool ok, int finer, double altM, double now)
     {
+        int[] rungs = ActiveNodeRungs();
+        int prevNodes = _s.GateIndex >= 0 && _s.GateIndex < rungs.Length ? rungs[_s.GateIndex] : _s.Guidance?.Nodes ?? 0;
+        int finerNodes = finer >= 0 && finer < rungs.Length ? rungs[finer] : _s.Guidance?.Nodes ?? 0;
         if (ok)
         {
             SixDofLog.Event(_s, now,
-                $"NODE BACK-OFF at alt {altM:F0} m: {NodeRungs[_s.GateIndex]} -> " +
-                $"{NodeRungs[finer]} nodes, and no coarser this run");
+                $"NODE BACK-OFF at alt {altM:F0} m: {prevNodes} -> " +
+                $"{finerNodes} nodes, and no coarser this run");
             _s.GateIndex = finer;
             _s.BackedOffTo = finer;
         }
         else
         {
             SixDofLog.Event(_s, now,
-                $"NODE BACK-OFF at alt {altM:F0} m to {NodeRungs[finer]} nodes FAILED; " +
+                $"NODE BACK-OFF at alt {altM:F0} m to {finerNodes} nodes FAILED; " +
                 "not retrying - the node count is not what is wrong");
         }
     }
@@ -456,7 +482,7 @@ public static partial class GuidanceWindow
     /// </summary>
     /// <param name="Why">Where the worker writes why a reseed was refused.</param>
     internal sealed record NodeRebuild(Ksa6DofGuidance Source, int Nodes, int NodesWas, double SigmaWas, int Want,
-                                       bool BackOff, double Speed, double AltM, string[] Why);
+                                       bool BackOff, double Speed, double AltM, string[] Why, bool Clarabel);
 
     /// <summary>Whether a node-count rebuild of the guidance flying now is running on the worker.</summary>
     private static bool NodeRebuildRunning
@@ -478,7 +504,7 @@ public static partial class GuidanceWindow
         if (!_s.Worker.TryDispatchRebuild((source, x0, t) => ApplyRebuild(req, source, x0, t, out why[0]), from, x, now))
             return RebuildAt(vehicle, parent, siteCci, x, now, nodes);
         _s.PendingNodeRebuild = new NodeRebuild(from, nodes, from.Nodes, from.Sigma, want, backOff,
-                                                Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]), x[2], why);
+                                                Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]), x[2], why, ScvxUsesClarabel);
         return null;
     }
 
@@ -491,10 +517,19 @@ public static partial class GuidanceWindow
         _s.PendingNodeRebuild = null;
         // A restart that reused the guidance (converging again) has dropped the plan the rebuild was seeded from.
         if (pending == null || _s.Converging || !ReferenceEquals(result.Source, pending.Source) || !ReferenceEquals(_s.Guidance, pending.Source))
+        {
+            result.Produced?.Dispose();
             return;
+        }
         string why = result.Faulted ? result.Error : pending.Why[0] ?? result.Error;
         bool ok = AdoptRebuild(result.Ok && !result.Faulted ? result.Produced : null, why,
                                pending.Nodes, pending.NodesWas, pending.SigmaWas, pending.AltM, now);
+        bool clarabel = ScvxUsesClarabel;
+        if (pending.Clarabel != clarabel)
+        {
+            ResetNodeLadderForBackend(clarabel);
+            return;
+        }
         if (pending.BackOff)
             EndBackOff(ok, pending.Want, pending.AltM, now);
         else
@@ -530,7 +565,7 @@ public static partial class GuidanceWindow
         if (!Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, nodes, _s.SixDofTiltDeg,
                                    _s.SixDofThrottleFloor, sigmaSeed,
                                    _s.SixDofRateDampShare, _s.SixDofControlSmooth,
-                                   _s.SixDofProximal,
+                                   SixDofProximalForBackend(),
                                    _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled ? _s.SixDofVzMaxMs : -1.0,
                                    x, xf,
                                    out Scvx6DofConfig cfg,
@@ -540,7 +575,11 @@ public static partial class GuidanceWindow
                                    gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                    coastIntervals: _s.SixDofCoastPending ? CoastIntervalsFor(nodes) : 0,
                                    scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
-                                   momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow))
+                                   momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
+                                   momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
+                                   momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
+                                   glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
+                                   accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass()))
         {
             SixDofLog.Event(_s, now, $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
             return null;
@@ -606,8 +645,11 @@ public static partial class GuidanceWindow
         SixDofLog.Event(_s, now, $"NODE STEP at alt {altM:F0} m: {nodesWas} -> {nodes} nodes " +
                              $"(sigma {sigmaWas:F1} s -> dt {sigmaWas / Math.Max(nodes - 1, 1):F2} s, " +
                              $"defect {next.DefectText})");
+        Ksa6DofGuidance previous = _s.Guidance;
         _s.Guidance = next;
         _s.LastReplan = now;
+        if (!ReferenceEquals(previous, next) && (_s.Worker == null || _s.Worker.IsIdle))
+            previous?.Dispose();
         return true;
     }
 
@@ -618,8 +660,11 @@ public static partial class GuidanceWindow
         if (req == null)
             return false;
 
+        Ksa6DofGuidance previous = _s.Guidance;
         _s.Guidance = NewGuidance(req);
         _s.LastReplan = now;
+        if (_s.Worker == null || _s.Worker.IsIdle)
+            previous?.Dispose();
         SixDofLog.Event(_s, now, $"COLD NODE STEP at alt {x[2]:F0} m: {nodes} nodes without a prior plan");
         return true;
     }
@@ -687,6 +732,25 @@ public static partial class GuidanceWindow
     {
         if (!SixDofLog.Enabled)
             return;
+        // A LOG NEVER FAULTS THE FLIGHT: an exception in a readout reached Step6Dof's fault handler, which restarted touchdown guidance 54 m up with no plan (2026-11-28, LastDefectRaw). It goes to the fault log once a touchdown and the row is dropped.
+        try
+        {
+            LogCycleRow(vehicle, parent, siteCci, x, now, thrustN, capability, throttle, torqueModel, ambientPa);
+        }
+        catch (Exception e)
+        {
+            if (!_s.SixDofLogFaulted)
+            {
+                _s.SixDofLogFaulted = true;
+                LogSixDofFault(vehicle, e);
+            }
+        }
+    }
+
+    private static void LogCycleRow(Vehicle vehicle, IParentBody parent, double3 siteCci,
+                                    double[] x, double now, double thrustN, double capability,
+                                    double throttle, double3 torqueModel, double ambientPa)
+    {
 
         double g = parent.Mu / (siteCci.Length() * siteCci.Length());
         double mass = vehicle.TotalMass;
@@ -701,14 +765,12 @@ public static partial class GuidanceWindow
         // Signed distance outside the glideslope cone, same convention the solver enforces: positive means outside.
         double glideViol = 0.0;
         if (_s.SixDofGlideSlopeDeg > 0.0)
-        {
-            double cot = 1.0 / Math.Tan(Math.Clamp(_s.SixDofGlideSlopeDeg, 1e-3, 89.999) * Math.PI / 180.0);
-            glideViol = Math.Sqrt(x[0] * x[0] + x[1] * x[1]) - cot * (x[2] - _s.SixDofTargetComAltM);
-        }
+            glideViol = Math.Sqrt(x[0] * x[0] + x[1] * x[1]) - Scvx6DofConfig.Radius(_s.SixDofGlideSlopeDeg,
+                Ksa6DofSetup.LastGlideFunnelHeightsM, Ksa6DofSetup.LastGlideFunnelHalfAngleDeg, x[2] - _s.SixDofTargetComAltM);
 
         double r22 = 1.0 - 2.0 * (x[7] * x[7] + x[8] * x[8]);
         TvcAllocationResult a = KsaGimbalControl.Diagnostics(vehicle)?.LastAllocation ?? default;
-        KsaGimbalControl.GimbalTrace gimbal = KsaGimbalControl.Diagnostics(vehicle)?.Trace;
+        KsaGimbalControl.GimbalTrace? gimbal = KsaGimbalControl.Diagnostics(vehicle)?.Trace;
         KsaRcsTorqueControl.Report rcs = KsaRcsTorqueControl.Last(vehicle);
 
         AttitudeFeedback6Dof.Result fb = _s.Guidance.AttitudeCorrection;
@@ -770,6 +832,8 @@ public static partial class GuidanceWindow
             FbWantX = fb.Wanted.X, FbWantY = fb.Wanted.Y, FbWantZ = fb.Wanted.Z,
             FbGimX = fb.Gimbal.X, FbGimY = fb.Gimbal.Y, FbGimZ = fb.Gimbal.Z,
             FbRcsX = fb.Rcs.X, FbRcsY = fb.Rcs.Y, FbRcsZ = fb.Rcs.Z, FbShortNm = fb.ShortNm,
+            ToContact = _s.SixDofToContact, LegsM = LegsHeightM(vehicle, _s), CutShortM = _s.CutSup.ShortfallM, CutAction = _s.CutSupAction.ToString(),
+            LatencyS = _s.SolveLatencyLastS, LeadS = _s.SolveDispatchLeadS,
             Error = _s.Error,
         };
         SixDofLog.Cycle(_s, row);
@@ -797,7 +861,7 @@ public static partial class GuidanceWindow
     ///   - a dt window, since the first cycle after engage has no previous sample and
     ///     a paused or warped frame produces a meaningless one.
     /// </summary>
-    private static void UpdateAccelBias(double[] x, double now, double thrustDelivered)
+    private static void UpdateAccelBias(double[] x, double now, double thrustDelivered, double3? thrustDirModel = null, double3 rcsForceModel = default, double[] flownFinDeg = null)
     {
         if (_s.Guidance == null)
             return;
@@ -827,13 +891,26 @@ public static partial class GuidanceWindow
         double zx = 2.0 * (qx * qz + qw * qy);
         double zy = 2.0 * (qy * qz - qw * qx);
         double zz = 1.0 - 2.0 * (qx * qx + qy * qy);
+        // ALONG WHERE THE GIMBALS POINT THE THRUST, model body axes (KsaGimbalControl.Slot.ThrustDirAsmb), rotated into the site frame: the plan models the gimbal's sideways thrust (tdx, tdy), so the estimate must not learn it as a missing force. Along the body axis it did, and on the 2026-11-27 Starship landings 1.6-2.0 m/s^2 of the gimbal's own push to stand the ship up went into every late plan's gravity, 2 s late - phantom sideways braking the plans relied on. AFC_X_BIAS_AXIAL=1 takes the body axis again, for comparison.
+        if (thrustDirModel is double3 d && !BiasAxialOnly)
+        {
+            zx = (1.0 - 2.0 * (qy * qy + qz * qz)) * d.X + 2.0 * (qx * qy - qw * qz) * d.Y + 2.0 * (qx * qz + qw * qy) * d.Z;
+            zy = 2.0 * (qx * qy + qw * qz) * d.X + (1.0 - 2.0 * (qx * qx + qz * qz)) * d.Y + 2.0 * (qy * qz - qw * qx) * d.Z;
+            zz = 2.0 * (qx * qz - qw * qy) * d.X + 2.0 * (qy * qz + qw * qx) * d.Y + (1.0 - 2.0 * (qx * qx + qy * qy)) * d.Z;
+        }
         double m = Math.Max(x[13], 1.0);
         double3 g0 = _s.Guidance.BaseGravity;
 
-        double3 aero = _s.Guidance.ModelAeroAccel(x);
-        double rx = ax - (thrustDelivered / m * zx + g0.X + aero.X);
-        double ry = ay - (thrustDelivered / m * zy + g0.Y + aero.Y);
-        double rz = az - (thrustDelivered / m * zz + g0.Z + aero.Z);
+        // THE AIR FORCE WITH THE FINS WHERE THEY ARE (FlownFinDeg): the plan models each fin's force at its deflection, so taken at rest the flaps' force was learnt again (2026-11-28 audit). AFC_X_BIAS_FINS_REST=1 takes it at rest, for comparison.
+        double3 aero = _s.Guidance.ModelAeroAccel(x, BiasFinsRest || flownFinDeg == null ? default : flownFinDeg);
+        // THE RCS FORCE THE PLAN MODELS, model body axes (RcsForceModel), rotated into the site frame: the plan carries it (Dynamics6Dof's RCS force per N m), so, like the gimbals' sideways thrust, the estimate must not learn it as a missing force (2026-11-27 review). AFC_X_BIAS_NO_RCS=1 leaves it out, for comparison.
+        double3 f = BiasNoRcs ? default : rcsForceModel;
+        double fx = (1.0 - 2.0 * (qy * qy + qz * qz)) * f.X + 2.0 * (qx * qy - qw * qz) * f.Y + 2.0 * (qx * qz + qw * qy) * f.Z;
+        double fy = 2.0 * (qx * qy + qw * qz) * f.X + (1.0 - 2.0 * (qx * qx + qz * qz)) * f.Y + 2.0 * (qy * qz - qw * qx) * f.Z;
+        double fz = 2.0 * (qx * qz - qw * qy) * f.X + 2.0 * (qy * qz + qw * qx) * f.Y + (1.0 - 2.0 * (qx * qx + qy * qy)) * f.Z;
+        double rx = ax - (thrustDelivered / m * zx + fx / m + g0.X + aero.X);
+        double ry = ay - (thrustDelivered / m * zy + fy / m + g0.Y + aero.Y);
+        double rz = az - (thrustDelivered / m * zz + fz / m + g0.Z + aero.Z);
 
         // ~2 s time constant at a 0.02 s step: slow enough to ignore per-frame noise, fast enough to follow drag falling away through the descent.
         double alpha = Math.Clamp(dt / 2.0, 0.0, 1.0);
@@ -960,9 +1037,22 @@ public static partial class GuidanceWindow
         // If stopping ever throws, the mod must still end up disengaged: leaving a live _s.Worker behind means the next engage builds a second one and the first keeps solving into an orphan.
         // Disengage is also reached from the ImGui draw, so nothing here may block or throw - see Ksa6DofSolveWorker.Dispose.
         Ksa6DofSolveWorker worker = _s.Worker;
+        Ksa6DofGuidance guidance = _s.Guidance;
         _s.Worker = null;
         _s.Guidance = null;
-        try { worker?.Dispose(); } catch { /* disengaging must always succeed */ }
+        bool guidanceOwned = worker == null;
+        try
+        {
+            if (worker != null)
+            {
+                guidanceOwned = worker.TryStopWhenIdle();
+                if (!guidanceOwned)
+                    worker.Dispose();
+            }
+        }
+        catch { /* disengaging must always succeed */ }
+        if (guidanceOwned)
+            try { guidance?.Dispose(); } catch { /* disengaging must always succeed */ }
         KsaGimbalControl.Disengage(vehicle);
         KsaRcsTorqueControl.Release(vehicle);
         ReleaseTouchdownFins(vehicle);
@@ -1130,8 +1220,8 @@ public static partial class GuidanceWindow
     // A vertical speed below this is descending, for the stop-short check.
     private const double SixDofDescendingMs = 1.0;
 
-    // A plan lost below this height of the legs over the pad is lost near the ground: a craft that can hold its weight is handed to terminal hover.
-    private const double SixDofLostPlanGateM = 500;
+    // A plan lost below this height of the legs over the pad is lost near the ground: a craft that can hold its weight is handed to terminal hover. Above it FlyWithoutPlan tracks the stopping curve while the solver restarts.
+    private const double SixDofLostPlanGateM = 100;
 
     // A craft no higher than this over the plan end, with no contact, whose plan has run out, or which is no faster than SixDofArrivedMs vertically, has reached the end of its plan in the air.
     private const double SixDofArrivedM = 1.0;
@@ -1154,6 +1244,9 @@ public static partial class GuidanceWindow
     private const double SixDofHoverMaxMinTwr = 0.9;
 
     /// <summary>The end state of every touchdown plan: the centre of mass at the first-contact height over the target, sinking at SixDofTouchdownSinkMs, upright with the current heading and no rates.</summary>
+    /// <summary>The progressive glideslope's half-angles from vertical for the setup: at one craft length, 300 m and 1000 m (Ksa6DofSetup.GlideFunnelKnots).</summary>
+    private static double[] GlideFunnelDeg() => [_s.SixDofFunnelNearDeg, _s.SixDofFunnel300Deg, _s.SixDofFunnel1000Deg];
+
     private static double[] PlanEndState(double[] x)
     {
         var xf = new double[14];
@@ -1175,16 +1268,19 @@ public static partial class GuidanceWindow
     {
         if (_s.SixDofLastPublishedPlan != null && !_s.SixDofToContact)
             KsaGimbalControl.SetLsq(vehicle, default);
-        // Nothing plans an RCS torque either.
-        KsaRcsTorqueControl.Release(vehicle);
-        ReleaseTouchdownFins(vehicle);
+        // Nothing plans an RCS torque either. Flying to contact, the attitude hold after this step owns the RCS and the fins (HoldTouchdownAttitude).
+        if (!_s.SixDofToContact)
+        {
+            KsaRcsTorqueControl.Release(vehicle);
+            ReleaseTouchdownFins(vehicle);
+        }
 
         double3 position = vehicle.Orbit.StateVectors.PositionCci;
         double3 up = double3.Normalize(position);
         double vertical = Math.Max(double3.Dot(KsaFrameBridge.ThrustAxisCci(vehicle), up), 0.5);
         double legs = Math.Max(x[2] - _s.SixDofTargetComAltM, 0.1);
         double sink = Math.Max(-x[5], 0.0);
-        double gravity = parent.Mu / position.LengthSquared();
+        double gravity = parent.Mu / position.LengthSquared() - PostPlanBiasUp();
         double demand = sink > 0.0 ? vehicle.TotalMass * (sink * sink / (2.0 * legs) + gravity) / vertical : 0.0;
 
         double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
@@ -1217,7 +1313,8 @@ public static partial class GuidanceWindow
         if (_s.SixDofSeenDescending && !contact && ManualInputs(vehicle).EngineOn)
         {
             double minTwr = TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu);
-            if (x[5] > SixDofClimbCutMs || (x[5] >= 0.0 && minTwr > SixDofHoverMaxMinTwr))
+            bool hasLivePlan = !lastPlanExpired && _s.SixDofLastPublishedPlan != null;
+            if (Ui.Logic.GuidanceModeGuards.ShouldCutSixDofOnClimb(x[5], minTwr, hasLivePlan, SixDofClimbCutMs, SixDofHoverMaxMinTwr))
             {
                 CutSixDofEngine(vehicle, parent, siteCci, now, x, minTwr);
                 return true;
@@ -1278,6 +1375,9 @@ public static partial class GuidanceWindow
 
     private static void HoldTouchdownAttitude(Vehicle vehicle, IParentBody parent)
     {
+        if (!StockHoldToContact && HoldPlanEndAttitude(vehicle, parent))
+            return;
+        _s.SixDofContactHoldTorque = default;
         // The plan has ended. Let stock TVC and RCS damp the turn until first contact.
         KsaGimbalControl.Disengage(vehicle);
         KsaRcsTorqueControl.Release(vehicle);
@@ -1288,6 +1388,42 @@ public static partial class GuidanceWindow
         double3 heading = double3.UnitY.Transform(KsaFrameBridge.BodyToCci(vehicle));
         CommandAttitude(vehicle, parent, up, !_s.WasEngaged, heading, FlightComputerRollMode.Decoupled);
         _s.WasEngaged = true;
+    }
+
+    /// <summary>AFC_X_STOCK_TO_CONTACT=1: flying to contact, the stock flight computer, TVC and RCS hold the craft upright (before 2026-11-28), for comparison flights.</summary>
+    private static readonly bool StockHoldToContact = Environment.GetEnvironmentVariable("AFC_X_STOCK_TO_CONTACT") == "1";
+
+    /// <summary>
+    /// HOLD THE PLAN END'S ATTITUDE TO CONTACT: after the plan, the last published plan's command past its end - its last node's attitude, zero rates and its own trim torque - flown through the attitude feedback (AttitudeFeedback6Dof) on the gimbals and the RCS, as in the plan. The engine's throttle stays the post-plan law's (SinkToContact, FlyWithoutPlan); with the engine off the RCS takes all of the correction. False, for the stock hold, without a plan or the feedback.
+    ///  WHY (2026-11-28). The stock hold (below) let a Starship whose plan ended 0.5 m short pitch at 1.7 deg/s, its gimbals left where the plan last put them and its RCS handed to the stock computer: the tilt grew 0.2 to 1.2 deg and its off-axis thrust took it from 0.1 to 0.8 m/s sideways in the 1.1 s to the cut. The plan's own feedback holds the trim the engine choice needs (its integral is the moment it found), which the stock computer does not know.
+    /// </summary>
+    private static bool HoldPlanEndAttitude(Vehicle vehicle, IParentBody parent)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        AttitudeFeedback6Dof attitude = SixDofAttitude();
+        if (g?.Published == null || attitude == null)
+            return false;
+        double3 siteCci = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
+        double[] x = KsaFrameBridge.ToModelState(vehicle, KsaFrameBridge.BuildSiteFrame(siteCci));
+        double now = SimNow();
+        ref ManualControlInputs manual = ref ManualInputs(vehicle);
+        bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
+        // NOTHING TO HOLD WITH: the engine off and no RCS in the plan leaves the gimbals and the plan's RCS nothing to give, so the stock hold keeps the stock RCS (review of 94415f8).
+        if (!lit && !g.HasRcs)
+            return false;
+        double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
+        double flownN = lit ? KsaEnginePerf.ThrustAtThrottle(vehicle, manual.EngineThrottle, pressure) : 0.0;
+        if (!g.Command(now, out double3 torqueModel, out _, x, null, attitude, engineOff: !lit, flownThrustN: flownN))
+            return false;
+        HoldManualAttitude(vehicle);
+        KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
+        double3 torqueKsa = torqueModel.X * mx + torqueModel.Y * my + torqueModel.Z * mz;
+        KsaGimbalControl.SetLsq(vehicle, torqueKsa, g.CoupledRollNm * mz);
+        FlyPlanRcs(vehicle, mx, my, mz);
+        ReleaseTouchdownFins(vehicle);
+        // The cut supervisor's contact row logs it (CutSupervisorStep.LogContactCycle), one row a step.
+        _s.SixDofContactHoldTorque = torqueModel;
+        return true;
     }
 
     /// <summary>
@@ -1303,7 +1439,8 @@ public static partial class GuidanceWindow
             manual.EngineOn = false;
             manual.EngineThrottle = 0f;
             _s.LastThrottle = 0.0;
-            string what = FormattableString.Invariant($"TOUCHDOWN AFTER PLAN END, {-x[5]:F1} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m FROM TARGET");
+            string what = FormattableString.Invariant($"TOUCHDOWN AFTER PLAN END, {-x[5]:F1} m/s down, {Math.Sqrt(x[3] * x[3] + x[4] * x[4]):F1} m/s sideways, ")
+                        + FormattableString.Invariant($"tilt {TiltFromUpDeg(vehicle, double3.Normalize(vehicle.Orbit.StateVectors.PositionCci)):F1} deg, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m FROM TARGET") + TipText(vehicle, x);
             SixDofLog.Event(_s, now, what);
             GuidanceLog.Info(vehicle, "Touchdown guidance: " + what + ".");
             ReportLogStop(SixDofLog.Stop(_s));
@@ -1371,7 +1508,7 @@ public static partial class GuidanceWindow
         double3 up = double3.Normalize(position);
         double vertical = Math.Max(double3.Dot(KsaFrameBridge.ThrustAxisCci(vehicle), up), 0.5);
         double rate = Math.Min(SixDofTouchdownSinkMs + SixDofSinkPerM * Math.Max(x[2] - _s.SixDofTargetComAltM, 0.0), SixDofSinkMaxMs);
-        double gravity = parent.Mu / position.LengthSquared();
+        double gravity = parent.Mu / position.LengthSquared() - PostPlanBiasUp();
         double demand = vehicle.TotalMass * (gravity + SixDofSinkGain * (-rate - x[5])) / vertical;
         double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
         KsaEnginePerf.ThrustCommand command = KsaEnginePerf.CommandForThrust(vehicle, demand, pressure);
@@ -1432,6 +1569,16 @@ public static partial class GuidanceWindow
         }
 
         bool firstBrakingCommand = false;
+        // A direct engage waits for the flaps' tables, flying the no-plan law meanwhile (TouchdownWaitsForSurfaces).
+        if (_s.EngagePending && !(_s.SixDofStandby && _s.Guidance != null))
+        {
+            EnsureBoostbackAero(vehicle, parent);
+            if (TouchdownWaitsForSurfaces(vehicle, out string waitWhy))
+            {
+                FlyWithoutPlan(vehicle, parent, siteCci, x, waitWhy);
+                return;
+            }
+        }
         if (_s.EngagePending)
         {
             _s.EngagePending = false;
@@ -1441,8 +1588,12 @@ public static partial class GuidanceWindow
                 firstBrakingCommand = _s.SixDofFromBrakingBurn;
                 PromoteSixDofStandby(vehicle, now, x);
             }
-            else if (!Engage6Dof(vehicle, parent, siteCci, x, now))
-                return;
+            else
+            {
+                StopSixDofStandby();
+                if (!Engage6Dof(vehicle, parent, siteCci, x, now))
+                    return;
+            }
             double speed = Universe.GetSimulationSpeed();
             if (Universe.IsAutoWarpActive || speed > 1.0)
             {
@@ -1519,7 +1670,7 @@ public static partial class GuidanceWindow
             else if (_s.TouchdownArmed)
             {
                 SixDofLog.Event(_s, now, $"TOUCHDOWN at alt {x[2]:F1} m (plan end {_s.SixDofTargetComAltM:F1} m), vz {x[5]:F2} m/s, " +
-                                     $"lateral {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from target");
+                                     $"lateral {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from target, {Math.Sqrt(x[3] * x[3] + x[4] * x[4]):F1} m/s sideways" + TipText(vehicle, x));
                 // In the game log too: without it a landing reads the same there as an abort.
                 GuidanceLog.Info(vehicle, $"Touchdown guidance: touchdown at {-x[5]:F1} m/s down and {Math.Sqrt(x[3] * x[3] + x[4] * x[4]):F1} m/s sideways, " +
                                           $"{Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from the target - engine cut.");
@@ -1660,10 +1811,7 @@ public static partial class GuidanceWindow
             else if (_s.Guidance.NeedsMoreNodes && _s.Guidance.Nodes < MaxNodes)
             {
                 // Increase the node count when the cold solve stops improving above the warm-loop gate, because repeating the same node count repeats the same problem.
-                int finer = NodeRungs.Length - 1;
-                for (int i = NodeRungs.Length - 1; i >= 0; i--)
-                    if (NodeRungs[i] > _s.Guidance.Nodes) { finer = i; break; }
-                int nodes = Math.Clamp(NodeRungs[finer], MinNodes, MaxNodes);
+                int nodes = Math.Clamp(FinerNodeRung(_s.Guidance.Nodes), MinNodes, MaxNodes);
 
                 SixDofLog.Event(_s, now,
                     $"COLD SOLVE stalled at {_s.Guidance.DefectText} with {_s.Guidance.Nodes} nodes " +
@@ -1756,7 +1904,10 @@ public static partial class GuidanceWindow
             ? KsaEnginePerf.ThrustAtThrottle(vehicle, _s.LastThrottle,
                   KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]))
             : 0.0;
-        UpdateAccelBias(x, now, thrustDelivered);
+        UpdateAccelBias(x, now, thrustDelivered, ThrustDirModel(vehicle, thrustDelivered), RcsForceModel(vehicle), FlownFinDeg(vehicle));
+        // NO LATER IGNITION holds for as long as touchdown has the craft, whatever guidance it flies now: a rebuild without a plan (RebuildUnplannedColdAt) or a direct engage starts a fresh guidance unarmed (2026-11-27 review).
+        if (_s.Active && _s.Guidance != null && !_s.Guidance.IgnitionCapArmed)
+            _s.Guidance.ArmIgnitionCap();
 
         // NODE SCHEDULE: drop node count at fixed altitude GATES.
         //
@@ -1787,13 +1938,35 @@ public static partial class GuidanceWindow
         // It changes as propellant drains, and a stale value is a SYSTEMATIC torque error that MPC structurally cannot correct - re-anchoring the state does not fix the model.
         Ksa6DofSetup.Inertia(vehicle, out double ixx, out double iyy, out double izz);
         UpdateMomentLimiter(vehicle, now);
-        _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz).WithMomentLimiter(_s.MomentLimiterPerPa);
+        _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz)
+            .WithArm(Ksa6DofSetup.EngineArm(vehicle))
+            .WithTipGeometry(TipRadiusM(_s), _s.VehicleHeightM)
+            .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
+            .WithMomentBias(UpdateMomentBias(vehicle, x, now));
+        LogAeroCheck(vehicle, x, now, "flying");
+        // Where the gimbals are, for a re-solve's first gimbal command to start from (Ksa6DofGuidance.NoteGimbalLag).
+        NoteGimbalLag(vehicle);
+        // The end height for the next re-solve, as the propellant moves the centre of mass (Ksa6DofGuidance.TargetAltM).
+        _s.Guidance.TargetAltM = _s.SixDofTargetComAltM;
 
         // The first command after braking handover uses the plan the braking mode checked.
         if (!firstBrakingCommand && now - _s.LastReplan >= cadence)
         {
             if (_s.Worker != null)
-                _s.Worker.TryDispatchUpdate(_s.Guidance, x, now, 5);
+            {
+                // DELAY COMPENSATION (AFC_X_SOLVE_LEAD=1): the re-solve is posed where the craft will be when its answer is flown (SolveLeadS), not where it is now.
+                double lead = !_s.Worker.IsBusy ? SolveLeadS(now) : 0.0;
+                double[] from = x;
+                if (lead > 0.0 && _s.Guidance.PredictAlongPlan(x, now, lead, _s.SolveLeadState))
+                    from = _s.SolveLeadState;
+                else
+                    lead = 0.0;
+                if (_s.Worker.TryDispatchUpdate(_s.Guidance, from, now + lead, 5))
+                {
+                    _s.SolveDispatchAt = now;
+                    _s.SolveDispatchLeadS = lead;
+                }
+            }
             else
             {
                 _s.DidSolve = true;
@@ -1812,20 +1985,79 @@ public static partial class GuidanceWindow
             return;
         }
 
+        NoteSolveLatency(now);
         if (!_s.Guidance.Command(now, out double3 torqueModel, out double thrustN, x, SixDofTracker(), SixDofAttitude()))
             return;
 
         ApplyPlanCommand(vehicle, parent, siteCci, x, now, torqueModel, thrustN);
     }
 
+    /// <summary>AFC_X_SOLVE_LEAD=1: warm re-solves are delay-compensated (SolveLeadS). Off by default for now.</summary>
+    private static bool SolveLead => Ksa6DofGuidance.SolveLeadOn;
+
+    /// <summary>The longest lead a re-solve is posed ahead by, s.</summary>
+    private const double SolveLeadMaxS = 0.3;
+
+    /// <summary>
+    /// THE SOLVE'S LATENCY, measured: from a warm re-solve's dispatch to the step its plan is first flown, the last few (VehicleAutopilotState.SolveLatencies), whether or not the lead is on.
+    /// </summary>
+    private static void NoteSolveLatency(double now)
+    {
+        Ksa6DofPlan plan = _s.Guidance?.Published;
+        if (plan == null || ReferenceEquals(plan, _s.SolveLatencyPlan))
+            return;
+        _s.SolveLatencyPlan = plan;
+        // Only the plan the last warm dispatch produced: it carries that dispatch's stamp. A cold or restart plan, or one from a refused dispatch's successor, is not its latency.
+        if (!double.IsFinite(_s.SolveDispatchAt) || Math.Abs(plan.SolveTime - (_s.SolveDispatchAt + _s.SolveDispatchLeadS)) > 1e-6)
+            return;
+        double latency = now - _s.SolveDispatchAt;
+        _s.SolveDispatchAt = double.NaN;
+        if (!(latency >= 0.0 && latency < 2.0))
+            return;
+        _s.SolveLatencyLastS = latency;
+        _s.SolveLatencies[_s.SolveLatencyNext++ % _s.SolveLatencies.Length] = latency;
+    }
+
+    /// <summary>
+    /// HOW FAR AHEAD A WARM RE-SOLVE IS POSED, s: the longest of the last four measured latencies (NoteSolveLatency), at most SolveLeadMaxS and 0.4 of the burn left, while the engine burns the plan; 0 with the switch off, before any measurement, in the coast, or with no plan.
+    ///  WHY (2026-11-28). A warm re-solve started from the state at its dispatch and was stamped with its dispatch time, so the first L seconds of every plan - where it puts its correction for the craft having run behind - had passed by the time it was flown. Late in a booster's burn, with plans arriving 0.13-0.29 s old, only each plan's floor-thrust middle was ever flown: the craft fell at 2.6-4.5 m/s past 2 m and, once in four, met the ground at 1.4 m/s before the brake every plan promised (design review of the 070814 run). Real-time MPC's delay compensation: solve from the state predicted at the time the answer applies.
+    /// </summary>
+    private static double SolveLeadS(double now)
+    {
+        Ksa6DofPlan plan = _s.Guidance?.Published;
+        if (!SolveLead || plan == null || _s.Guidance.InCoast)
+            return 0.0;
+        double worst = 0.0;
+        int n = Math.Min(_s.SolveLatencyNext, _s.SolveLatencies.Length);
+        for (int i = 0; i < n; i++)
+            worst = Math.Max(worst, _s.SolveLatencies[i]);
+        double left = plan.Duration - (now - plan.SolveTime);
+        if (!(left > 0.0))
+            return 0.0;
+        return Math.Clamp(Math.Min(worst, 0.4 * left), 0.0, SolveLeadMaxS);
+    }
+
     /// <summary>How often the game's moment limiter is measured, s (UpdateMomentLimiter).</summary>
     private const double MomentLimiterEveryS = 0.5;
 
     /// <summary>
-    /// Measures the game's moment limiter on the craft now (KsaAeroSweep.TryMomentLimiter) every MomentLimiterEveryS, smoothed, into the state the plans read it from (BodyAero6Dof.MomentLimiterPerPa). Keeps the last value where the air is too thin to read it. Main thread, as the aero probe.
+    /// Updates KSA's aerodynamic moment limiter from closed-form sweep bounds and live inverse inertia every step with zero lag.
+    /// Falls back to polled ComputeDerivatives sampling every MomentLimiterEveryS when closed-form bounds are unavailable.
     /// </summary>
     internal static void UpdateMomentLimiter(Vehicle vehicle, double now)
     {
+        if (KsaAeroSweep.TryComputeMomentLimiterClosedForm(vehicle, _s.Aero,
+                out double stiffPerPa, out double dampPerPaMs, out double perPaNow, out double divisorNow))
+        {
+            _s.MomentLimiterStiffnessPerPa = stiffPerPa;
+            _s.MomentLimiterDampingPerPaMs = dampPerPaMs;
+            _s.MomentLimiterPerPa = perPaNow;
+            _s.MomentLimiterDivisor = divisorNow;
+            _s.MomentLimiterAt = now;
+            return;
+        }
+        _s.MomentLimiterStiffnessPerPa = 0.0;
+        _s.MomentLimiterDampingPerPaMs = 0.0;
         if (now - _s.MomentLimiterAt < MomentLimiterEveryS)
             return;
         _s.MomentLimiterAt = now;
@@ -1835,6 +2067,137 @@ public static partial class GuidanceWindow
         _s.MomentLimiterPerPa = double.IsFinite(_s.MomentLimiterPerPa) && _s.MomentLimiterPerPa > 0.0
             ? 0.7 * _s.MomentLimiterPerPa + 0.3 * perPa
             : perPa;
+    }
+
+    /// <summary>
+    /// THE MOMENT-ERROR INTEGRATOR: the error of touchdown guidance's air moment, learnt in flight and fed back into its model (BodyAero6Dof.MomentBias*PerPa), as the force's is (AccelBias). Every MomentBiasEveryS, at the craft's state with the surfaces where they are: the game's moment as its integrator applies it (KsaAeroSweep.TryLiveAero at its substep) less the model's without the error it already carries, per pascal of dynamic pressure, smoothed over MomentBiasTauS; held to MomentBiasCap times the larger of the two moments. Per pascal, so the plan scales it with the air: none at the end of the burn. Any craft: the tables' error, the limiter's and the flaps' interference alike. A Starship's flip was planned on a moment 0.5 to 1.2 MN m off the game's between 115 and 45 deg of tilt, the flaps credited three times what they gave, and it fell 21 deg behind its plan (2026-11-24). Not below MomentBiasMinPa, where the moment is too small to read. Main thread: it reads the craft.
+    /// </summary>
+    internal static double3 UpdateMomentBias(Vehicle vehicle, double[] x, double now)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        if (g == null || x == null || now - _s.MomentBiasAt < MomentBiasEveryS)
+            return _s.MomentBiasPerPa;
+        // Not learnt for a while (another descent, a reload): start from none.
+        if (!(now - _s.MomentBiasAt <= MomentBiasStaleS))
+            _s.MomentBiasPerPa = default;
+        double dt = double.IsFinite(_s.MomentBiasAt) && now - _s.MomentBiasAt <= MomentBiasStaleS ? Math.Min(now - _s.MomentBiasAt, 1.0) : MomentBiasEveryS;
+        _s.MomentBiasAt = now;
+        try
+        {
+            float3 airF = PhysicsStates.ComputeAirVelocityBody(vehicle.BubbleOrigin, vehicle.KinematicStates, vehicle.PhysicsEnvironment);
+            double3 air = double3.Unpack(in airF);
+            double q = 0.5 * vehicle.PhysicsEnvironment.AtmosphericDensity * air.LengthSquared();
+            if (!(q > MomentBiasMinPa))
+                return _s.MomentBiasPerPa;
+            if (!KsaAeroSweep.TryLiveAero(vehicle, out _, out double3 tGameBody, vehicle.KinematicMeasurements.DeltaTime))
+                return _s.MomentBiasPerPa;
+            var surfaces = new List<ControlSurface>();
+            Ksa6DofSetup.FinsFor(vehicle, _s.Aero, surfaces);
+            var flown = new double[g.FinCount];
+            for (int i = 0; i < Math.Min(flown.Length, surfaces.Count); i++)
+                flown[i] = surfaces[i].DeflectionDeg;
+            Span<double> w = stackalloc double[6];
+            if (!g.ModelAeroWrench(x, flown, w, out double3 modelBiasPerPa))
+                return _s.MomentBiasPerPa;
+            KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
+            var game = new double3(double3.Dot(tGameBody, mx), double3.Dot(tGameBody, my), double3.Dot(tGameBody, mz));
+            // The model's own, without the error it already carries.
+            double3 model = new double3(w[3], w[4], w[5]) - modelBiasPerPa * q;
+            double3 target = (game - model) / q;
+            double3 b = _s.MomentBiasPerPa + Math.Min(dt / MomentBiasTauS, 1.0) * (target - _s.MomentBiasPerPa);
+            double cap = MomentBiasCap * Math.Max(game.Length(), model.Length()) / q;
+            if (b.Length() > cap && cap > 0.0)
+                b *= cap / b.Length();
+            if (double.IsFinite(b.X) && double.IsFinite(b.Y) && double.IsFinite(b.Z))
+                _s.MomentBiasPerPa = b;
+        }
+        catch (Exception)
+        {
+            // A bad read keeps the last estimate.
+        }
+        return _s.MomentBiasPerPa;
+    }
+
+    private const double MomentBiasEveryS = 0.1;
+    private const double MomentBiasTauS = 1.0;
+    private const double MomentBiasMinPa = 300.0;
+    private const double MomentBiasCap = 2.0;
+    private const double MomentBiasStaleS = 10.0;
+
+    /// <summary>
+    /// TOUCHDOWN WAITS FOR THE FLAPS' TABLES: true while the craft has control surfaces and the sweep touchdown would plan on (VehicleAutopilotState.Aero) has not finished sweeping them, up to SurfaceWaitMaxS after it was taken. A sweep hands over its body tables first and its surfaces seconds later (KsaAeroSweep.Result.Surfaces, written when they are all done); planned before then, touchdown had no flaps to trim a belly-flopper's -0.9 MN m with, and every cold solve stalled and started again, every half second, from a bellyflop save (2026-11-24).
+    /// </summary>
+    internal static bool TouchdownWaitsForSurfaces(Vehicle vehicle, out string why)
+    {
+        why = "";
+        KsaAeroSweep.Result aero = _s.Aero;
+        if (aero == null || !ControlSurfaces.Any || System.Threading.Volatile.Read(ref aero.Surfaces).Length > 0)
+            return false;
+        var surfaces = new List<ControlSurface>();
+        ControlSurfaces.Collect(vehicle, surfaces);
+        if (surfaces.Count == 0 || !(SimNow() - aero.SampledAt < SurfaceWaitMaxS))
+            return false;
+        why = FormattableString.Invariant($"TOUCHDOWN WAITING FOR THE {surfaces.Count} CONTROL SURFACES' TABLES");
+        return true;
+    }
+
+    /// <summary>The longest touchdown waits for a sweep's control surfaces, s of sim time after the sweep was taken: past it, one that never finished is planned without them.</summary>
+    private const double SurfaceWaitMaxS = 90.0;
+
+    /// <summary>How often the AERO CHECK is logged, s (LogAeroCheck).</summary>
+    private const double AeroCheckEveryS = 1.0;
+
+    /// <summary>
+    /// AERO CHECK: touchdown guidance's air model against the game's own, at the craft's state as it is, for a craft with whole-sphere tables (a belly-flopper). Every AeroCheckEveryS, in the game log and the 6-DOF event log: the force in model body axes, kN, and the moment, kN m, the model gives (Ksa6DofGuidance.ModelAeroWrench) with the flaps where they are now, and apart, the body's with them at rest and so the flaps' share, against the game's (KsaAeroSweep.TryLiveAero) as the sweep measures it (no moment limiter) and as the integrator applies it (at its substep); the flaps as flown and as the plan commands them. A Starship's touchdown plan held the air and its flaps to about nothing belly first while the craft felt -1.1 to -1.2 MN m on model x, which bellyflop's flaps had been trimming (2026-11-24): this says which of the body's tables and the flaps' is wrong. Main thread: it reads the craft. Not on a predicted state.
+    /// </summary>
+    internal static void LogAeroCheck(Vehicle vehicle, double[] x, double now, string phase)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        if (g == null || x == null || _s.Aero?.SphereBodyAero == null || now - _s.AeroCheckAt < AeroCheckEveryS)
+            return;
+        _s.AeroCheckAt = now;
+        try
+        {
+            if (!KsaAeroSweep.TryLiveAero(vehicle, out double3 fGame, out double3 tGame))
+                return;
+            double dt = vehicle.KinematicMeasurements.DeltaTime;
+            bool applied = KsaAeroSweep.TryLiveAero(vehicle, out _, out double3 tApplied, dt);
+            var surfaces = new List<ControlSurface>();
+            Ksa6DofSetup.FinsFor(vehicle, _s.Aero, surfaces);
+            int nf = g.FinCount;
+            var flown = new double[nf];
+            for (int i = 0; i < Math.Min(nf, surfaces.Count); i++)
+                flown[i] = surfaces[i].DeflectionDeg;
+            Span<double> wFlown = stackalloc double[6], wRest = stackalloc double[6];
+            if (!g.ModelAeroWrenchPair(x, flown, wFlown, wRest, out double3 modelBiasPerPa))
+                return;
+            // The model's force, site frame, into its body axes: R's transpose, R from the state's quaternion (body to site).
+            double qw = x[Dynamics6Dof.IQ], qx = x[Dynamics6Dof.IQ + 1], qy = x[Dynamics6Dof.IQ + 2], qz = x[Dynamics6Dof.IQ + 3];
+            double qn = Math.Sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+            qw /= qn; qx /= qn; qy /= qn; qz /= qn;
+            double r00 = 1 - 2 * (qy * qy + qz * qz), r01 = 2 * (qx * qy - qw * qz), r02 = 2 * (qx * qz + qw * qy);
+            double r10 = 2 * (qx * qy + qw * qz), r11 = 1 - 2 * (qx * qx + qz * qz), r12 = 2 * (qy * qz - qw * qx);
+            double r20 = 2 * (qx * qz - qw * qy), r21 = 2 * (qy * qz + qw * qx), r22 = 1 - 2 * (qx * qx + qy * qy);
+            double3 Body(Span<double> w) => new(r00 * w[0] + r10 * w[1] + r20 * w[2], r01 * w[0] + r11 * w[1] + r21 * w[2], r02 * w[0] + r12 * w[1] + r22 * w[2]);
+            KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
+            double3 Model(double3 v) => new(double3.Dot(v, mx), double3.Dot(v, my), double3.Dot(v, mz));
+            double3 fModel = Body(wFlown), tModel = new(wFlown[3], wFlown[4], wFlown[5]), tBody = new(wRest[3], wRest[4], wRest[5]);
+            static string K(double3 v) => FormattableString.Invariant($"{v.X / 1e3:F0} {v.Y / 1e3:F0} {v.Z / 1e3:F0}");
+            string Deg(double[] d) => d == null || d.Length == 0 ? "none" : string.Join(" ", Array.ConvertAll(d, v => v.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)));
+            double speed = Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]);
+            double tilt = Math.Acos(Math.Clamp(r22, -1.0, 1.0)) * 180.0 / Math.PI;
+            string text = FormattableString.Invariant(
+                $"AERO CHECK ({phase}) at {x[2]:F0} m, {speed:F1} m/s, tilt {tilt:F1} deg: force model {K(fModel)} kN, game {K(Model(fGame))} kN; ")
+                + FormattableString.Invariant($"moment model {K(tModel)} kN m (body {K(tBody)}, flaps {K(tModel - tBody)}), game {K(Model(tGame))} kN m")
+                + (applied ? $" (applied {K(Model(tApplied))})" : "")
+                + $"; flaps flown {Deg(flown)} deg, plan {Deg(g.FinDeflectionDeg)}; model limiter {_s.MomentLimiterPerPa * 1e3:F3} per kPa; moment error learnt {K(modelBiasPerPa * (0.5 * vehicle.PhysicsEnvironment.AtmosphericDensity * speed * speed))} kN m (in the model above).";
+            GuidanceLog.Info(vehicle, text);
+            SixDofLog.Event(_s, now, text);
+        }
+        catch (Exception ex)
+        {
+            GuidanceLog.Info(vehicle, $"AERO CHECK failed: {ex.Message}");
+        }
     }
 
     /// <summary>Pitch and yaw before roll when the RCS cannot give the whole of the plan's torque: model z is the roll axis.</summary>
@@ -1919,6 +2282,133 @@ public static partial class GuidanceWindow
     /// <summary>
     /// Turns one plan command into the throttle and the gimbal torque, and logs the cycle.
     /// </summary>
+    /// <summary>The radius of what the craft stands on, m, for the tip-over line: its NARROWEST reach from the thrust axis over all directions, among the colliders whose lowest point is within half a metre of the deepest (ContactDepth.NarrowestStanceM) - a skirt's rim, or the feet's inscribed circle; NaN with none measured. Not the widest: the Starship's aft flaps reach 3 m past its skirt port and starboard only.</summary>
+    internal static double TipRadiusM(VehicleAutopilotState s)
+        => Features.Ui.Logic.ContactDepth.NarrowestStanceM(s.FootX, s.FootY, s.FootHalfX, s.FootHalfY, s.FootDepthM);
+
+    /// <summary>The touchdown's share of the energy that tips the craft over (TipOver.Share), worst case, for the log: "tip 63 % of what tips it", or empty with nothing measured.</summary>
+    private static string TipText(Vehicle vehicle, double[] x)
+    {
+        double radius = TipRadiusM(_s);
+        Ksa6DofSetup.Inertia(vehicle, out double ixx, out double iyy, out _);
+        double3 r = vehicle.Orbit.StateVectors.PositionCci;
+        double g = vehicle.Orbit.Parent.Mu / r.LengthSquared();
+        double side = Math.Sqrt(x[3] * x[3] + x[4] * x[4]);
+        double rate = Math.Sqrt(x[10] * x[10] + x[11] * x[11]);
+        double tilt = TiltFromUpDeg(vehicle, double3.Normalize(r)) * Math.PI / 180.0;
+        double share = Features.Ui.Logic.TipOver.Share(vehicle.TotalMass, 0.5 * (ixx + iyy), radius, _s.VehicleHeightM, g, side, rate, tilt);
+        return double.IsNaN(radius) ? "" : FormattableString.Invariant($", tip {share * 100.0:F0} % of what tips it (line {Features.Ui.Logic.TipOver.AcceptShare * 100.0:F0} %; stance {radius:F1} m, centre of mass {_s.VehicleHeightM:F1} m up, inertia {0.5 * (ixx + iyy):E2} kg m^2, tilt {tilt * 180.0 / Math.PI:F1} deg, {rate * 180.0 / Math.PI:F1} deg/s)");
+    }
+
+    /// <summary>AFC_X_BIAS_AXIAL=1: the acceleration estimate takes the thrust along the body axis, as it did before 2026-11-27, for comparison flights.</summary>
+    private static readonly bool BiasAxialOnly = Environment.GetEnvironmentVariable("AFC_X_BIAS_AXIAL") == "1";
+
+    /// <summary>The acceleration bias the next plan is built with, up (site frame), m/s^2: the filtered estimate when the bias is on, else none. Ksa6DofSetup.TryBuild draws the floor's hover line on gravity less this.</summary>
+    private static double PlanBiasUp() => _s.SixDofBiasEnabled ? _s.Bias.Z : 0.0;
+
+    /// <summary>The mass at the end of the last published plan, kg, or NaN with none: the weight the next plan's floor must sit under at its end.</summary>
+    private static double PublishedEndMass()
+    {
+        Ksa6DofPlan plan = _s.Guidance?.Published;
+        if (plan == null || plan.Nodes < 1 || plan.X == null || plan.X.Length < plan.Nodes * Dynamics6Dof.NX)
+            return double.NaN;
+        return plan.X[(plan.Nodes - 1) * Dynamics6Dof.NX + Dynamics6Dof.IM];
+    }
+
+    /// <summary>
+    /// The acceleration bias, up, that the post-plan laws (SinkToContact, FlyWithoutPlan) take off gravity, m/s^2: the same estimate the plan flew with, held to +-2. The thrust-to-weight gates that choose between those laws stay on raw gravity, so the route after the plan does not change, only the thrust each law asks for.
+    ///  WHY (2026-11-28 audit). On raw gravity the booster's sink law asked a net 0.54 m/s^2 down and got 0.57 up - its bias of 1.19 - and settled to a hover or a slight climb instead of its sink. AFC_X_SINK_RAW_G=1 flies raw gravity, as before.
+    /// </summary>
+    private static double PostPlanBiasUp() => SinkRawGravity || !_s.SixDofBiasEnabled ? 0.0 : Math.Clamp(_s.Bias.Z, -2.0, 2.0);
+
+    private static readonly bool SinkRawGravity = Environment.GetEnvironmentVariable("AFC_X_SINK_RAW_G") == "1";
+
+    /// <summary>AFC_X_BIAS_FINS_REST=1: the acceleration estimate takes the model's air force with the fins at rest (before 2026-11-28), for comparison flights.</summary>
+    private static readonly bool BiasFinsRest = Environment.GetEnvironmentVariable("AFC_X_BIAS_FINS_REST") == "1";
+
+    // FlownFinDeg's buffers, reused every step: FinsFor fills the list in the plan's fin order.
+    private static readonly List<ControlSurface> FlownFinSurfaces = new();
+    private static double[] _flownFinDeg = [];
+
+    /// <summary>The deflections the plan's fins are flown at now, deg, in the plan's fin order (Ksa6DofSetup.FinsFor), or null with no fins in the plan.</summary>
+    internal static double[] FlownFinDeg(Vehicle vehicle)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        if (g == null || g.FinCount == 0)
+            return null;
+        Ksa6DofSetup.FinsFor(vehicle, _s.Aero, FlownFinSurfaces);
+        if (_flownFinDeg.Length != g.FinCount)
+            _flownFinDeg = new double[g.FinCount];
+        for (int i = 0; i < _flownFinDeg.Length; i++)
+            _flownFinDeg[i] = i < FlownFinSurfaces.Count ? FlownFinSurfaces[i].DeflectionDeg : 0.0;
+        return _flownFinDeg;
+    }
+
+    /// <summary>AFC_X_BIAS_NO_RCS=1: the acceleration estimate leaves the RCS's force out (before 2026-11-27 evening), for comparison flights.</summary>
+    private static readonly bool BiasNoRcs = Environment.GetEnvironmentVariable("AFC_X_BIAS_NO_RCS") == "1";
+
+    /// <summary>
+    /// The RCS force the PLAN models, model body axes (Ksa6DofGuidance.PlanRcsForceModel: ForcePerNm times the plan's own RCS torque), while AFC's RCS flies; zero otherwise. Not the force of the whole command: the attitude feedback's part and the allocator's departure from ForcePerNm are not in the plan's model, so the estimate must go on learning them (2026-11-27 evening review; the delivered force had been taken out whole).
+    /// </summary>
+    private static double3 RcsForceModel(Vehicle vehicle)
+    {
+        KsaRcsTorqueControl.Report rcs = KsaRcsTorqueControl.Last(vehicle);
+        if (!rcs.Active || _s.Guidance == null)
+            return default;
+        double3 f = _s.Guidance.PlanRcsForceModel;
+        return double.IsFinite(f.X) && double.IsFinite(f.Y) && double.IsFinite(f.Z) ? f : default;
+    }
+
+    /// <summary>AFC_X_BIAS_RAWDIR=1: the estimate takes the gimbals' measured direction whole (e3701e9), for comparison flights.</summary>
+    private static readonly bool BiasRawDirection = Environment.GetEnvironmentVariable("AFC_X_BIAS_RAWDIR") == "1";
+
+    /// <summary>AFC_X_KEEP_STANDBY_BIAS=1: touchdown keeps the standby's sideways bias at promotion (before fda30fb), for comparison flights.</summary>
+    internal static readonly bool KeepStandbyBias = Environment.GetEnvironmentVariable("AFC_X_KEEP_STANDBY_BIAS") == "1";
+
+    /// <summary>
+    /// Where the thrust points, model body axes, as far as the plan models it: the thrust axis plus the lit gimbals' deflection (KsaGimbalControl.Slot.ThrustDirAsmb less ThrustRestDirAsmb), that deflection scaled by the gimbals' share of <paramref name="thrustDelivered"/> - engines without a gimbal push along their own axis whatever the gimbals do. A cluster's cant at rest is left to the estimate, which learns it as before. Null when the last pass did not measure it.
+    /// </summary>
+    private static double3? ThrustDirModel(Vehicle vehicle, double thrustDelivered)
+    {
+        KsaGimbalControl.Slot slot = KsaGimbalControl.Diagnostics(vehicle);
+        if (slot == null || !slot.ThrustDirKnown || !(thrustDelivered > 0.0))
+            return null;
+        KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
+        // AFC_X_BIAS_RAWDIR=1: the measured direction whole, as e3701e9 took it (no rest subtracted, no thrust share), for comparison flights.
+        if (BiasRawDirection)
+        {
+            double3 d = slot.ThrustDirAsmb;
+            var raw = new double3(double3.Dot(d, mx), double3.Dot(d, my), double3.Dot(d, mz));
+            return raw.Z > Math.Cos(20.0 * Math.PI / 180.0) ? raw : null;
+        }
+        double3 deflect = slot.ThrustDirAsmb - slot.ThrustRestDirAsmb;
+        // The gimbals' share of the thrust from rated thrusts, theirs against every active engine's: the live gimbal thrust against the delivered estimate lags through a throttle change, and on the 2026-11-27 booster that cut the deflection the estimate took and left part of the phantom force in (1 of 4 landed, against 4 of 4 with the whole deflection).
+        // Active engines only: VacuumThrust totals every engine on the craft, and a Starship landing on one engine of six read a share of a sixth (2026-11-27 review).
+        double allRated = KsaEnginePerf.ActiveVacuumThrust(vehicle);
+        double share = allRated > 0.0 ? Math.Clamp(slot.GimbalRatedThrustN / allRated, 0.0, 1.0) : 1.0;
+        // Above 0.85 it is all gimbals: the gimbals' rated thrust and the engines' vacuum thrust need not be read at the same pressure, and a craft with fixed engines beside the gimballed ones sits well under this.
+        if (share > 0.85)
+            share = 1.0;
+        var model = new double3(share * double3.Dot(deflect, mx), share * double3.Dot(deflect, my), 1.0 + share * double3.Dot(deflect, mz));
+        // A deflection within 20 deg (the gimbals' travel), else not believed: a stale or mis-framed reading must not turn the estimate's thrust.
+        double length = model.Length();
+        return length > 0.0 && model.Z / length > Math.Cos(20.0 * Math.PI / 180.0) ? model / length : null;
+    }
+
+    /// <summary>Hands touchdown guidance the gimbals' lag behind their last command, model body axes (KsaGimbalControl.Slot.LagTorqueNm), or null when the last pass did not measure it.</summary>
+    private static void NoteGimbalLag(Vehicle vehicle)
+    {
+        KsaGimbalControl.Slot slot = KsaGimbalControl.Diagnostics(vehicle);
+        if (slot == null || !slot.LagKnown)
+        {
+            _s.Guidance.NoteGimbalLag(null);
+            return;
+        }
+        KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
+        double3 lag = slot.LagTorqueNm;
+        _s.Guidance.NoteGimbalLag(new double3(double3.Dot(lag, mx), double3.Dot(lag, my), double3.Dot(lag, mz)));
+    }
+
     private static void ApplyPlanCommand(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x,
                                          double now, double3 torqueModel, double thrustN)
     {
@@ -2062,14 +2552,18 @@ public static partial class GuidanceWindow
         return Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, engageNodes, _s.SixDofTiltDeg,
                                       _s.SixDofThrottleFloor, _s.SixDofEntrySigmaSeed,
                                      _s.SixDofRateDampShare, _s.SixDofControlSmooth,
-                                     _s.SixDofProximal,
+                                     SixDofProximalForBackend(),
                                      _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled ? _s.SixDofVzMaxMs : -1.0,
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
                                      floorMargin: _s.LandingPlanFloorMargin, aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
                                      gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
                                      coastIntervals: _s.SixDofCoastPending ? CoastIntervalsFor(engageNodes) : 0,
                                      scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
-                                     momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow);
+                                     momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
+                                     momentLimiterStiffnessPerPa: _s.MomentLimiterStiffnessPerPa,
+                                     momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
+                                     glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
+                                     accelBiasUpMs2: PlanBiasUp());
     }
 
     /// <summary>
@@ -2182,7 +2676,7 @@ public static partial class GuidanceWindow
         if (_s.SixDofSpreadCold && !_s.SixDofFixedTime && !_s.SixDofGfoldSeed)
         {
             _s.Guidance.ColdIterationIntervalS = _s.SixDofThreaded ? 0.0 : _s.SixDofColdIntervalS;
-            _s.Guidance.ColdSeedPath = _s.SixDofCoastPending ? EntrySeedPath(now) : null;
+            _s.Guidance.ColdSeedPath = _s.SixDofCoastPending ? EntrySeedPath(now) ?? BellyflopSeedPath(now) : null;
             _s.Guidance.BeginCold(x, xf, _s.SixDofEntrySigmaSeed, _s.SixDofCoastPending ? _s.SixDofCoastSeedS : double.NaN, now);
             _s.Converging = true;
             _s.Worker = _s.SixDofThreaded ? new Ksa6DofSolveWorker() : null;
@@ -2191,10 +2685,9 @@ public static partial class GuidanceWindow
             _s.TouchdownArmed = false;
             _s.SixDofSeenDescending = _s.SixDofTookBurn;
             _s.SixDofToContact = false;
-            _s.GateIndex = -1;
+            _s.SixDofLogFaulted = false;
+            ResetNodeLadderForBackend(ScvxUsesClarabel);
             _s.RefusalRun = 0;
-            _s.RungFloor = int.MaxValue;
-            _s.RungFloorSpeed = 0.0;
             _s.PrevV = null;
             _s.Bias = default;
             _s.LastReplan = now;
@@ -2240,13 +2733,11 @@ public static partial class GuidanceWindow
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;
         _s.SixDofToContact = false;
-        _s.GateIndex = -1;
+        _s.SixDofLogFaulted = false;
+        ResetNodeLadderForBackend(ScvxUsesClarabel);
         _s.LastReplan = now;
         _s.PrevV = null;
         _s.RefusalRun = 0;
-        _s.RungFloor = int.MaxValue;
-        _s.RungFloorSpeed = 0.0;
-        _s.BackedOffTo = -1;
         _s.Bias = default;
 
         if (_s.SixDofLogging)

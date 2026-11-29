@@ -658,10 +658,11 @@ public static partial class GuidanceWindow
         _separationDrops.Clear();
         _pendingIgnition.Clear();
         bool anySequence = false;
+        FairingJettison.Row[] fairings = DeferredFairingRows(vehicle);
         ReadOnlySpan<Sequence> sequences = sequenceList.Sequences;
         for (int s = 0; s < sequences.Length && _separationDrops.Count == 0; s++)
         {
-            if (sequences[s].Activated || sequences[s].Parts.IsEmpty)
+            if (sequences[s].Activated || sequences[s].Parts.IsEmpty || FairingJettison.IsDeferred(fairings, sequences[s]))
                 continue;
             anySequence = true;
             ReadOnlySpan<Part> parts = sequences[s].Parts;
@@ -740,6 +741,15 @@ public static partial class GuidanceWindow
     private static readonly HashSet<Part> _litLeaving = new HashSet<Part>();
     private static readonly HashSet<Part> _litStaying = new HashSet<Part>();
     private static readonly HashSet<RocketCore> _leavingCores = new HashSet<RocketCore>();
+
+    private static void ClearSeparationScratch()
+    {
+        _separationDrops.Clear();
+        _pendingIgnition.Clear();
+        _litLeaving.Clear();
+        _litStaying.Clear();
+        _leavingCores.Clear();
+    }
 
     /// <summary>The tanks in what the next separation drops (<see cref="_separationDrops"/>, as NextSeparationTakesBurningEngines left it) that feed the engines dropped with them: the side boosters' own propellant, which their reserve is counted in. A pod's tank that only RCS draws on is not one.</summary>
     private static void CollectReserveTanks(Vehicle vehicle, List<Tank> into)
@@ -870,19 +880,27 @@ public static partial class GuidanceWindow
             _s.ReserveNote = "NO SEPARATION IN STAGE MODEL FOR A RESERVE";
             return;
         }
-        if (!NextSeparationTakesBurningEngines(vehicle, out double flowShare, out string why))
+        double flowShare;
+        try
         {
-            _s.ReserveNote = why;
-            return;
-        }
-        if (flowShare < 1.0)
-        {
-            CollectReserveTanks(vehicle, _s.ReserveTanks);
-            if (_s.ReserveTanks.Count == 0)
+            if (!NextSeparationTakesBurningEngines(vehicle, out flowShare, out string why))
             {
-                _s.ReserveNote = "NO TANKS FEED THE SIDE BOOSTERS' ENGINES";
+                _s.ReserveNote = why;
                 return;
             }
+            if (flowShare < 1.0)
+            {
+                CollectReserveTanks(vehicle, _s.ReserveTanks);
+                if (_s.ReserveTanks.Count == 0)
+                {
+                    _s.ReserveNote = "NO TANKS FEED THE SIDE BOOSTERS' ENGINES";
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            ClearSeparationScratch();
         }
         _s.ReserveFlowShare = flowShare;
 
@@ -986,7 +1004,7 @@ public static partial class GuidanceWindow
     /// (6-DOF) and entry guidance (3-DOF) are solver choices on that page but
     /// separate modes.
     /// </summary>
-    private enum GuidanceMode { Ascent, Landing, Boostback, SixDof, ThreeDof }
+    private enum GuidanceMode { Ascent, Landing, Boostback, SixDof, ThreeDof, OrbitalEntry }
 
     /// <summary>
     /// TAKE THE VEHICLE FOR ONE MODE, releasing every other.
@@ -1063,6 +1081,10 @@ public static partial class GuidanceWindow
             _s.ThreeDofPhase = ThreeDofPhase.Idle;
         }
 
+        // Orbital entry flies no engine, so letting go of it cuts nothing either.
+        if (mode != GuidanceMode.OrbitalEntry && _s.OrbitalEntry.Phase != OrbitalEntryPhase.Idle)
+            ResetOrbitalEntry();
+
         // The engine cut is deliberate and is NOT redundant with the incoming mode's own engine handling. A mode can claim the vehicle in a phase that commands nothing yet - LandingPhase.Coast is the case, coasting to a burn point - and in that phase nothing in ApplyAutopilot writes EngineOn at all. Without the cut, a 6-DOF descent handing over to a deorbit coast would leave the engine lit and throttled the whole way round.
         if (mode != GuidanceMode.SixDof && (_s.Active || _s.EngagePending))
             Disengage6Dof(vehicle);
@@ -1100,6 +1122,8 @@ public static partial class GuidanceWindow
     {
 #if DEBUG
         using var _perf = new PerfTracker.Scope("Guidance.ApplyAutopilot");
+        if (ReferenceEquals(vehicle, Program.ControlledVehicle))
+            PerfTracker.Gap("Guidance.StepGap(focused)");
 #endif
         // Do not create state while guidance is disabled. Release each vehicle in its PrepareWorker prefix so cleanup reaches the next worker snapshot.
         if (!ModActive)
@@ -1122,6 +1146,10 @@ public static partial class GuidanceWindow
         {
             Use(vehicle);
             TakeStageEngineChoice(vehicle, createState: false);
+            // The SCvx conic backend is one switch for every craft (Conic.ScvxConic), set from the focused one.
+            AdvancedFlightComputer.Guidance.Conic.ScvxConic.Backend = _s.ScvxClarabel
+                ? AdvancedFlightComputer.Guidance.Conic.ScvxConicBackend.Clarabel
+                : AdvancedFlightComputer.Guidance.Conic.ScvxConicBackend.Scs;
         }
         else if (VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState state))
         {
@@ -1135,6 +1163,7 @@ public static partial class GuidanceWindow
             return;
 
         LogModeChanges(vehicle);
+        PublishIdleEngineParking(vehicle);
 
         // Ahead of the returns below, so a craft whose planning ends releases its hold also when it is not in focus and flies nothing.
         StepRealSpeedHold(vehicle, focused);
@@ -1163,6 +1192,7 @@ public static partial class GuidanceWindow
         // LaunchArmed counts as flying because a vehicle waiting for its launch window must update the window and fire the commit. A booster adopted at separation also counts as flying until boostback engages.
         bool handingOver = _s.HandoverPendingUntil > SimNow();
         bool flying = sixDof || _s.Running || landingActive || BoostbackLive || ThreeDofLive || _s.ThreeDofEngagePending || _s.BoostbackEngagePending
+                   || OrbitalEntryLive || _s.OrbitalEntry.EngagePending
                    || _s.WasEngaged || _s.LandingCutPending || _s.LaunchArmed || handingOver || _s.MoonChain != MoonChainStage.Idle
                    || _s.LandingEngineCommitPending.HasValue;
 
@@ -1179,7 +1209,7 @@ public static partial class GuidanceWindow
         bool engineTaken = _s.ControlAcquired
             && vehicle.FlightComputer.BurnMode == FlightComputerBurnMode.Auto;
         if (_s.ControlAcquired && ((!sixDof && !_s.Engage)
-            || (!sixDof && !_s.Running && !landingActive && !BoostbackLive && !ThreeDofLive && !_s.LaunchArmed)
+            || (!sixDof && !_s.Running && !landingActive && !BoostbackLive && !ThreeDofLive && !OrbitalEntryLive && !_s.LaunchArmed)
             || attitudeTaken || engineTaken))
         {
             // Release after a takeover without changing the engine command. A takeover moves one actuator and nothing else, so an engine cut guidance already decided on still happens, whether it sits in the queued one-shot cut or in a release that shuts down by itself. The reason outlives a failed cleanup, so the retry can say it.
@@ -1217,13 +1247,15 @@ public static partial class GuidanceWindow
             RefreshStageModel(vehicle);
 
         // After the stage model, because both want a part tree that has finished settling after a separation and this is the first point in the frame where that is true. It engages boostback, so a fault here counts as a failed step like a mode's.
-        StepBoosterHandover(vehicle);
+        using (new PerfTracker.Scope("Guidance.StepBoosterHandover"))
+            StepBoosterHandover(vehicle);
 
         // A readout fault costs readouts, never the flight. After one, the readouts wait a second before they try again, so a fault that repeats does not throw on every step.
         if (GuidanceClock.NowMs >= _s.HousekeepingRetryTick)
         {
             try
             {
+                using var _readouts = new PerfTracker.Scope("Guidance.StepReadouts");
                 StepReadouts(vehicle, orbit, parent);
             }
             catch (Exception ex)
@@ -1235,11 +1267,15 @@ public static partial class GuidanceWindow
         }
 
         // Likewise the launch window: tracked, and FIRED, from here rather than from the console. It has to run for a focused vehicle that is not flying yet, which is precisely the state an armed launch sits in. It starts the ascent, so a fault here counts as a failed step like a mode's. See StepLaunchWindow.
-        StepLaunchWindow(vehicle, orbit, parent, parent.MeanRadius);
-        StepMoonTransfer(vehicle, orbit, parent);
+        using (new PerfTracker.Scope("Guidance.StepLaunchWindow+MoonTransfer"))
+        {
+            StepLaunchWindow(vehicle, orbit, parent, parent.MeanRadius);
+            StepMoonTransfer(vehicle, orbit, parent);
+        }
 
         // The convex ascent's Calculate request is built here for the same reason as the stage model: this is the one point in the frame where the part tree is settled and nothing else is reading it. The solve itself runs on its own thread. It catches its own faults, which cost the plan, never the step.
-        StepAscentPlanner(vehicle, orbit, parent);
+        using (new PerfTracker.Scope("Guidance.StepAscentPlanner"))
+            StepAscentPlanner(vehicle, orbit, parent);
 
         // A requested reset runs ahead of everything below: the whole point of the button is to recover when the mod's own state is wrong, so it must not depend on that state saying the autopilot is still active.
         if (_s.FcResetPending)
@@ -1259,10 +1295,16 @@ public static partial class GuidanceWindow
         {
             _s.ThreeDofEngagePending = false;
             bool engaged = Engage3Dof(vehicle, SimNow());
-            if (_s.LandingGroupWaiting)
+            if (_s.LandingGroupWaiting || _s.ThreeDofAeroWaiting)
                 _s.ThreeDofEngagePending = true;
             else
                 FinishLandingGroupReplan(vehicle, engaged);
+        }
+        // Orbital entry engages here for the same reason: its first step is claimed like any other mode's.
+        if (_s.OrbitalEntry.EngagePending)
+        {
+            _s.OrbitalEntry.EngagePending = false;
+            EngageOrbitalEntry(vehicle, SimNow());
         }
 
         // Check the takeover while stock still owns the burn, because its step returns while it is active.
@@ -1275,9 +1317,10 @@ public static partial class GuidanceWindow
 
         CheckPendingBrakingHandover(vehicle, parent);
         CheckPendingEntryTouchdownHandoff(vehicle, parent);
+        CheckPendingBellyflopTouchdownHandoff(vehicle);
         sixDof = _s.Active || _s.EngagePending;
         // Active, not EngagePending: a setup that Engage6Dof rejects never writes control, and must not leave the craft owned. A coast owns nothing either, see StepLandingCoast.
-        if (_s.Active || (_s.Engage && (_s.Running || LandingCommands(_s.LandingPhase) || BoostbackLive || ThreeDofLive)))
+        if (_s.Active || (_s.Engage && (_s.Running || LandingCommands(_s.LandingPhase) || BoostbackLive || ThreeDofLive || OrbitalEntryLive)))
         {
             // A refused claim must not reach command writes or restore the holder's attitude fields.
             if (!TryTakeCraft(vehicle, acquire: true))
@@ -1294,7 +1337,8 @@ public static partial class GuidanceWindow
             LandingPhase landingBefore = _s.LandingPhase;
             bool boostbackBefore = BoostbackLive;
             bool ascentBefore = _s.Running;
-            Step6Dof(vehicle);
+            using (new PerfTracker.Scope("Guidance.Step6Dof"))
+                Step6Dof(vehicle);
             // Touchdown guidance keeps the RCS hold of the burn it took over, and the switch stays the player's there too.
             YieldRcsToThePlayer(vehicle);
 
@@ -1327,10 +1371,16 @@ public static partial class GuidanceWindow
             return;
 
         // Step this vehicle's guidance and apply its command.
-        StepLanding(vehicle, orbit, parent, parent.Mu, parent.MeanRadius);
-        StepAscent(vehicle, orbit, parent, parent.Mu, parent.MeanRadius);
-        StepBoostback(vehicle, orbit, parent);
-        Step3Dof(vehicle, orbit, parent);
+        using (new PerfTracker.Scope("Guidance.StepLanding"))
+            StepLanding(vehicle, orbit, parent, parent.Mu, parent.MeanRadius);
+        using (new PerfTracker.Scope("Guidance.StepAscent"))
+            StepAscent(vehicle, orbit, parent, parent.Mu, parent.MeanRadius);
+        using (new PerfTracker.Scope("Guidance.StepBoostback"))
+            StepBoostback(vehicle, orbit, parent);
+        using (new PerfTracker.Scope("Guidance.Step3Dof"))
+            Step3Dof(vehicle, orbit, parent);
+        using (new PerfTracker.Scope("Guidance.StepOrbitalEntry"))
+            StepOrbitalEntry(vehicle, orbit, parent);
 
         // Read straight off _s, not off the values the bail above was computed from: the flows just ran, and a touchdown, an abort or a handoff can have changed the phase on this very step.
         //
@@ -1340,7 +1390,9 @@ public static partial class GuidanceWindow
         bool boostbackGuides = BoostbackLive;
         // The 3-DOF steers through the flight computer as the boostback does, from its PID glide to the end of its burn.
         bool threeDofGuides = ThreeDofLive;
-        bool shouldCommand = _s.Engage && (_s.Running || landingGuides || boostbackGuides || threeDofGuides)
+        // Orbital entry steers belly first at its trim angle of attack, banked about the velocity, with no engine.
+        bool orbitalEntryGuides = OrbitalEntryLive && _s.OrbitalEntry.Phase != OrbitalEntryPhase.Sweeping;
+        bool shouldCommand = _s.Engage && (_s.Running || landingGuides || boostbackGuides || threeDofGuides || orbitalEntryGuides)
                           && _s.HasCommand;
 
         // Auto engine control: master switch on at full throttle while flying, off for good once the terminal countdown expires. Written here - the prefix runs just before PrepareWorker snapshots _manualControlInputs - so it reaches the sim exactly like the player's ignite/shutdown key. One-shot engine cut when the landing flow ends (cutoff, abort, failure) - after this the player's inputs are untouched, so the final descent below the gate can be flown manually.
@@ -1394,10 +1446,19 @@ public static partial class GuidanceWindow
             else if (_s.Running)
             {
                 ref ManualControlInputs inputs = ref ManualInputs(vehicle);
-                if (_s.Phase == AscentPhase.Terminal && SimNow() >= _s.CutoffTime)
+                if (_s.Phase == AscentPhase.Terminal && !_s.CutoffDone)
                 {
-                    inputs.EngineOn = false;
-                    _s.CutoffDone = true;
+                    double thr = TerminalCutoffThrottle(vehicle, orbit, parent, _s.Upfg.Throttle, out bool cutNow);
+                    if (cutNow)
+                    {
+                        inputs.EngineOn = false;
+                        _s.CutoffDone = true;
+                    }
+                    else
+                    {
+                        inputs.EngineOn = true;
+                        inputs.EngineThrottle = (float)thr;
+                    }
                 }
                 else if (!_s.CutoffDone)
                 {
@@ -1408,8 +1469,8 @@ public static partial class GuidanceWindow
             }
         }
 
-        // AFC's own attitude controller flies entry guidance's glide (ThreeDofOwnAttitude); anywhere else the stock flight computer steers, and the controller's actuators are let go the first step it does not fly.
-        bool ownAttitude = shouldCommand && OwnsGlideAttitude(vehicle, boostbackGuides, threeDofGuides);
+        // AFC's own attitude controller flies the ascent (AscentOwnAttitude) and entry guidance's glide (ThreeDofOwnAttitude); anywhere else the stock flight computer steers, and the controller's actuators are let go the first step it does not fly.
+        bool ownAttitude = shouldCommand && OwnsAttitude(vehicle, boostbackGuides, threeDofGuides);
         if (_s.OwnAttitudeFlying && !ownAttitude)
             StopOwnAttitude(vehicle);
 
@@ -1420,6 +1481,7 @@ public static partial class GuidanceWindow
             bool boosterReturn = boostbackGuides || threeDofGuides;
             bool holdRoll = boosterReturn && _s.BoosterRollHold;
             double3? rollRef = _s.Running ? AscentRollRef(vehicle, _s.CommandDir)
+                : orbitalEntryGuides ? _s.OrbitalEntry.RollRefCci
                 : holdRoll && _s.CommandDir.Length() > 0.5 ? ReturnRollRefCci(vehicle, parent)
                 : null;
             if (ownAttitude)
@@ -1435,7 +1497,7 @@ public static partial class GuidanceWindow
 
             // Publish the attitude and its turning rate together so they describe the same instant.
             KsaAttitudeRate.Set(vehicle,
-                _s.Running || boostbackGuides || threeDofGuides ? _s.CommandRate : default);
+                _s.Running || boostbackGuides || threeDofGuides || orbitalEntryGuides ? _s.CommandRate : default);
             _s.WasEngaged = true;
         }
         // A queued 6-DOF engage keeps the attitude of the mode that handed over, see the 6-DOF branch above.
@@ -1450,7 +1512,7 @@ public static partial class GuidanceWindow
         // A temporary command gap releases attitude but keeps ownership. Release ownership when the mode ends, before the next frame applies player input. A coast that the commit queued while another mode still owned the craft stays through that release, and claims again at Prep.
         // A 6-DOF engage queued on this step is a handover, not an end: the deorbit burn queues one at its handoff, and the next step's 6-DOF dispatch runs it. Releasing here would drop the request and cut the engine the burn left lit, so the craft falls with nothing flying it.
         bool stillNeedsCraft = _s.Active || _s.EngagePending
-            || (_s.Engage && (_s.Running || landingGuides || boostbackGuides || threeDofGuides));
+            || (_s.Engage && (_s.Running || landingGuides || boostbackGuides || threeDofGuides || OrbitalEntryLive));
         if (_s.ControlAcquired && !_s.LaunchArmed && !stillNeedsCraft)
             ReleaseVehicle(vehicle, keepWaitingCoast: true);
     }
@@ -1470,6 +1532,8 @@ public static partial class GuidanceWindow
             ResampleBoostbackAero(vehicle, parent, force: true);
         if (!BoostbackLive && ViewDemand.Wants(vehicle, ViewDemand.Kind.Impact))
             UpdateImpactPrediction(vehicle, orbit, parent, force: false);
+        if (!BoostbackLive && ViewDemand.Wants(vehicle, ViewDemand.Kind.Steer))
+            UpdateSteering(vehicle, orbit, parent);
         if (ViewDemand.Wants(vehicle, ViewDemand.Kind.Passes))
             RefreshPasses(orbit, parent, parent.Mu, parent.MeanRadius);
 
@@ -1487,6 +1551,7 @@ public static partial class GuidanceWindow
         if (!_s.VehicleHeightAuto)
         {
             _s.VehicleHeightStatus = "MANUAL";
+            _s.FootX = _s.FootY = _s.FootHalfX = _s.FootHalfY = _s.FootDepthM = [];
             _s.SiteEarlyContactM = 0.0;
             _s.SiteSlopeDeg = _s.SiteTipDeg = _s.SiteStandDeg = double.NaN;
             return;
@@ -1506,6 +1571,13 @@ public static partial class GuidanceWindow
             return;
         }
         _s.VehicleHeightM = h.DeployedM;
+        // The same colliders, for the contact height at the attitude the craft is in (LandingLegs.LegsHeightM).
+        KsaVehicleHeight.Footprint[] prints = h.Footprints ?? [];
+        _s.FootX = Array.ConvertAll(prints, f => f.X);
+        _s.FootY = Array.ConvertAll(prints, f => f.Y);
+        _s.FootHalfX = Array.ConvertAll(prints, f => f.HalfX);
+        _s.FootHalfY = Array.ConvertAll(prints, f => f.HalfY);
+        _s.FootDepthM = Array.ConvertAll(prints, f => f.DepthM);
         _s.SiteEarlyContactM = SiteEarlyContact(vehicle.Orbit.Parent, h.FootPoints);
         RefreshSiteSlope(vehicle, in h);
         _s.VehicleHeightStowed = h.Stowed > 0;
@@ -1673,6 +1745,29 @@ public static partial class GuidanceWindow
         _s.ForcedBurnTarget = null;
     }
 
+    internal static bool IsStockDeorbitActive(VehicleAutopilotState state)
+        => state != null && IsStockDeorbitPhase(state.LandingPhase);
+
+    /// <summary>
+    /// AFC MANUAL INTERVENTION (HandFlying) takes the craft: whatever AFC programme flies it stops as a takeover stops it, with its engine left as it is, and says why. Main thread, from the guidance step.
+    /// </summary>
+    internal static void StopForManualIntervention(Vehicle vehicle)
+    {
+        VehicleAutopilotState state = VehicleAutopilotState.For(vehicle);
+        if (!HoldsReleasableState(state))
+        {
+            if (VehicleControlOwnership.Holds(vehicle, ControlClaimant.Guidance))
+                VehicleControlOwnership.Release(vehicle, ControlClaimant.Guidance);
+            return;
+        }
+        _s = state;
+        _s.TakeoverStop = true;
+        _s.TakeoverReason = "GUIDANCE STOPPED: AFC MANUAL INTERVENTION.";
+        _s.ReleaseWithoutEngineCut = true;
+        GuidanceLog.Info(vehicle, "AFC manual intervention: the pilot takes the craft; the programme stops, the engine is left as it is.");
+        HandBackVehicle(vehicle);
+    }
+
     // Not inlined, because a harness test patches it by name to fail a release.
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static bool HandBackVehicle(Vehicle vehicle) => ReleaseVehicle(vehicle, keepWaitingCoast: false);
@@ -1726,7 +1821,8 @@ public static partial class GuidanceWindow
             || s.HandoverPendingUntil != double.NegativeInfinity
             || ReferenceEquals(SixDofLog.Owner, s)
             || s.LandingPhase != LandingPhase.Idle || s.BoostbackPhase != BoostbackPhase.Idle
-            || s.ThreeDofPhase != ThreeDofPhase.Idle;
+            || s.ThreeDofPhase != ThreeDofPhase.Idle
+            || s.OrbitalEntry.Phase != OrbitalEntryPhase.Idle || s.OrbitalEntry.EngagePending;
 
     /// <summary>
     /// Releases this vehicle's guidance state, keeping ownership if any cleanup fails.
@@ -1776,6 +1872,8 @@ public static partial class GuidanceWindow
             Reset3Dof();
             _s.ThreeDofPhase = ThreeDofPhase.Idle;
         }
+        if (_s.OrbitalEntry.Phase != OrbitalEntryPhase.Idle || _s.OrbitalEntry.EngagePending)
+            ResetOrbitalEntry();
         _s.LaunchArmed = false;
         _s.HasCommand = false;
         _s.Active = false;
@@ -1800,6 +1898,12 @@ public static partial class GuidanceWindow
         Attempt(() => KsaAttitudeRate.Clear(vehicle));
         Attempt(() => KsaGimbalControl.Disengage(vehicle));
         Attempt(() => KsaRcsTorqueControl.Release(vehicle));
+        // The step that lets the own controller go when it stops flying is not reached once nothing flies, so its surfaces are sent home here.
+        Attempt(() =>
+        {
+            if (_s.OwnAttitudeFlying && _s.OwnAttitudeVehicle is { } flown)
+                StopOwnAttitude(flown);
+        });
         Attempt(() => GiveRcsBack(vehicle));
         Attempt(_s.CancelGfoldSolve);
 
@@ -1977,6 +2081,29 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
+    /// The roll <see cref="AscentRollRef"/> will hold, radians, in its frame about the thrust axis built on the plane <paramref name="normal"/>: the forced roll, the latched one, or the one the vehicle has now, which the latch takes at engagement. For the convex plan's body-axis force (AscentProblem.RollAngleRad); reads nothing it changes.
+    /// </summary>
+    internal static double AscentRollAngle(Vehicle vehicle, double3 normal)
+    {
+        if (_s.ForceRoll)
+            return UpfgTarget.DegToRad(_s.ForceRollDeg);
+        if (_s.RollLatched)
+            return _s.RollOffset;
+        double3 x = KsaFrameBridge.ThrustAxisCci(vehicle);
+        if (!(x.Length() > 0.5))
+            return 0.0;
+        x = double3.Normalize(x);
+        double3 yRef = -normal - double3.Dot(-normal, x) * x;
+        if (!(yRef.Length() > 1e-9))
+            return 0.0;
+        yRef = double3.Normalize(yRef);
+        double3 zRef = double3.Cross(x, yRef);
+        double3 bodyY = new double3(0, 1, 0).Transform(KsaFrameBridge.BodyToCci(vehicle));
+        double c = double3.Dot(bodyY, yRef), s = double3.Dot(bodyY, zRef);
+        return (Math.Abs(c) > 1e-9 || Math.Abs(s) > 1e-9) ? Math.Atan2(s, c) : 0.0;
+    }
+
+    /// <summary>
     /// The body->CCI orientation that points thrust along <paramref name="steerDir"/>,
     /// built exactly as KSA's BurnTarget.ComputeBurnBody2Cci builds it (body X along
     /// thrust, body Y the roll reference, body Z their cross) but with the roll
@@ -1998,30 +2125,17 @@ public static partial class GuidanceWindow
     /// the pad to cutoff, with no discontinuity anywhere in between.
     /// </summary>
     /// <summary>
-    /// A returning booster's roll reference in CCI now (VehicleAutopilotState.ReturnRollRefCcf): the direction its wing, body +y, is held along - up x d, with up the local vertical and d the horizontal direction to the site, set on first use and then frozen in the body's frame. The body's +y is that direction less its part along the axis (SteerBody2Cci, BodyAeroTable.WorldCoefficients).
-    ///  WINGS LEVEL TO THE LOCAL VERTICAL. up x d is the normal of the great circle through the booster and the site, so it is horizontal everywhere along the ground track: the booster pitches in the vertical plane of its track and skids across it, and its roll on the navball stays 0 through the boostback burn, the flip, the glide and entry guidance. It is undefined only for an axis along it, flat and square to the track, which a returning booster never flies.
+    /// A returning booster's roll reference in CCI now (VehicleAutopilotState.ReturnRollRefCcf): the direction its wing, body +y, is held along - up x d, with up the local vertical and d the horizontal direction to the site, both where the booster is NOW (UpdateReturnRollRef). The body's +y is that direction less its part along the axis (SteerBody2Cci, BodyAeroTable.WorldCoefficients).
+    ///  WINGS LEVEL TO THE LOCAL HORIZON, SQUARE TO THE TRACK TO THE SITE. up x d is horizontal, so the booster pitches in the vertical plane through it and the site, and its roll on the navball stays 0 through the boostback burn, the flip, the glide and entry guidance. It is undefined only for an axis along it, flat and square to the track, which a returning booster never flies.
+    ///  LIVE, NOT FROZEN (2026-11-21). Until then w was taken once, at first use, and frozen: the normal of the great circle through the booster and the site at that moment. Once the booster was off that circle its pitch plane no longer pointed at the site, and it could only correct the cross-range by skidding across its own wings. It now follows the bearing to the site, turned at no more than ReturnRollTurnDegS so the craft's roll (and the plan's held roll) keep up with it, and stands still within ReturnRollFreezeM of the site, where the bearing to it swings.
     ///  Until 2026-11-20 the reference was w = (d - up) / sqrt 2, 45 deg below the horizon towards the site, with the wing along axis x w. An engine-first glide's axis is the reverse of its velocity, so a glide path through 45 deg put the axis along -w: there axis x w had no direction and swung with the slightest skid, and either side of it pointed opposite ways - the booster rolled through the boostback glide as if it kept redefining "up".
     /// </summary>
     internal static double3 ReturnRollRefCci(Vehicle vehicle, IParentBody parent)
     {
         doubleQuat cci2Ccf = parent.GetCci2Ccf();
-        if (_s.ReturnRollRefCcf.Length() < 0.5)
-        {
-            double3 r = vehicle.Orbit.StateVectors.PositionCci;
-            double3 up = r.NormalizeOrZero();
-            double3 site = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
-            double3 toSite = site - r;
-            double3 d = toSite - double3.Dot(toSite, up) * up;
-            // Over the site itself there is no direction to it: the horizontal part of the velocity, reversed, is where it came from.
-            if (d.Length() < 1.0)
-            {
-                double3 vAir = vehicle.Orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
-                d = -(vAir - double3.Dot(vAir, up) * up);
-            }
-            if (d.Length() < 1e-6)
-                d = double3.Cross(up, Math.Abs(up.Z) < 0.9 ? new double3(0, 0, 1) : new double3(1, 0, 0));
-            _s.ReturnRollRefCcf = double3.Normalize(double3.Cross(up, double3.Normalize(d))).Transform(cci2Ccf);
-        }
+        double now = SimNow();
+        if (_s.ReturnRollRefCcf.Length() < 0.5 || now > _s.ReturnRollRefAt)
+            UpdateReturnRollRef(vehicle, parent, cci2Ccf, now);
         double3 w = _s.ReturnRollRefCcf.Transform(doubleQuat.Inverse(cci2Ccf));
         // The glide's roll offset (UpdateGlideRoll), about the engine-first axis the airflow sets: zero until entry guidance's glide picks one.
         double phi = _s.ReturnRollOffsetRad;
@@ -2029,6 +2143,54 @@ public static partial class GuidanceWindow
             return w;
         double3 axis = GlideRollAxisCci(vehicle, parent);
         return axis.Length() > 0.5 ? RotateAbout(w, axis, phi) : w;
+    }
+
+    /// <summary>The fastest the held wing direction turns to follow the bearing to the site, deg/s: the glide controller's own roll capture rate (AttitudeController.Settings.CaptureRateDegS), so the craft's roll keeps up with it.</summary>
+    private const double ReturnRollTurnDegS = 5.0;
+
+    /// <summary>Within this horizontal distance of the site, m, the held wing direction stops following the bearing to it: over the site the bearing swings round, and a small miss would roll the craft through it in the last seconds.</summary>
+    private const double ReturnRollFreezeM = 1000.0;
+
+    /// <summary>
+    /// The held wing direction, once a sim step (ReturnRollRefCci): up x d where the booster is now, d the horizontal direction to the site, turned towards from the last at no more than ReturnRollTurnDegS; within ReturnRollFreezeM of the site the last one, laid level to the local horizon. Taken outright the first time; over the site, with no wing direction yet, from the reversed horizontal velocity, where it came from.
+    /// </summary>
+    private static void UpdateReturnRollRef(Vehicle vehicle, IParentBody parent, doubleQuat cci2Ccf, double now)
+    {
+        double dt = double.IsFinite(_s.ReturnRollRefAt) ? Math.Clamp(now - _s.ReturnRollRefAt, 0.0, 1.0) : 0.0;
+        _s.ReturnRollRefAt = now;
+        double3 r = vehicle.Orbit.StateVectors.PositionCci;
+        double3 up = r.NormalizeOrZero();
+        double3 site = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
+        double3 toSite = site - r;
+        double3 d = toSite - double3.Dot(toSite, up) * up;
+        bool held = _s.ReturnRollRefCcf.Length() > 0.5;
+        double3 live = d.Length() >= ReturnRollFreezeM || !held ? d : default;
+        if (!held && live.Length() < 1.0)
+        {
+            double3 vAir = vehicle.Orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
+            live = -(vAir - double3.Dot(vAir, up) * up);
+            if (live.Length() < 1e-6)
+                live = double3.Cross(up, Math.Abs(up.Z) < 0.9 ? new double3(0, 0, 1) : new double3(1, 0, 0));
+        }
+        double3 want = live.Length() > 1e-6 ? double3.Cross(up, double3.Normalize(live)).NormalizeOrZero() : default;
+        if (!held)
+        {
+            _s.ReturnRollRefCcf = want.Transform(cci2Ccf);
+            return;
+        }
+        // The last one, level to the horizon here.
+        double3 last = _s.ReturnRollRefCcf.Transform(doubleQuat.Inverse(cci2Ccf));
+        last = (last - double3.Dot(last, up) * up).NormalizeOrZero();
+        if (last.Length() < 0.5)
+            last = want;
+        if (want.Length() > 0.5 && last.Length() > 0.5)
+        {
+            double turn = Math.Atan2(double3.Dot(double3.Cross(last, want), up), double3.Dot(last, want));
+            double step = ReturnRollTurnDegS * Math.PI / 180.0 * dt;
+            last = RotateAbout(last, up, Math.Clamp(turn, -step, step)).NormalizeOrZero();
+        }
+        if (last.Length() > 0.5)
+            _s.ReturnRollRefCcf = last.Transform(cci2Ccf);
     }
 
     /// <summary>The engine-first axis of a glide, CCI: the reverse of the craft's velocity through the air. Zero when it is not moving through it.</summary>
@@ -2061,8 +2223,9 @@ public static partial class GuidanceWindow
         double3 vAir = vehicle.Orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
         doubleQuat target = SteerBody2Cci(dir, ReturnRollRefCci(vehicle, parent));
         double3 airBody = vAir.Transform(doubleQuat.Inverse(target));
+        double alt = r.Length() - parent.MeanRadius;
         if (!AttitudeController.TryLeastRollMoment(_s.Aero, airBody, vehicle.PhysicsEnvironment.AtmosphericDensity, _s.MomentLimiterPerPa,
-                                                   out double delta, out double nowNm, out double bestNm))
+                                                   out double delta, out double nowNm, out double bestNm, alt))
             return;
         _s.GlideRollMomentNm = nowNm;
         _s.GlideRollBestNm = bestNm;
@@ -2077,10 +2240,16 @@ public static partial class GuidanceWindow
         _s.GlideWingSite = KsaFrameBridge.BuildSiteFrame(siteCci).VecToLocal(ReturnRollRefCci(vehicle, parent)).NormalizeOrZero();
     }
 
-    /// <summary>Whether AFC's own attitude controller flies this step: a returning booster gliding with its engine off - entry guidance's glide, or the boostback's (BoostbackGlideOwnAttitude) - with the setting on and a command to fly.</summary>
-    private static bool OwnsGlideAttitude(Vehicle vehicle, bool boostbackGuides, bool threeDofGuides)
+    /// <summary>Whether AFC's own attitude controller flies this step, with a command to fly: an ascent (AscentOwnAttitude), or a returning booster gliding with its engine off - entry guidance's glide, or the boostback's (BoostbackGlideOwnAttitude) - with the setting on.</summary>
+    private static bool OwnsAttitude(Vehicle vehicle, bool boostbackGuides, bool threeDofGuides)
     {
-        if (!_s.ThreeDofOwnAttitude || _s.CommandDir.Length() <= 0.5)
+        if (_s.CommandDir.Length() <= 0.5)
+            return false;
+        if (_s.Running)
+            return _s.AscentOwnAttitude;
+        if (OrbitalEntryLive)
+            return _s.OrbitalEntryOwnAttitude;
+        if (!_s.ThreeDofOwnAttitude)
             return false;
         if (threeDofGuides)
             return _s.ThreeDofPhase == ThreeDofPhase.Glide;
@@ -2090,20 +2259,29 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// One step of AFC's own attitude controller (AttitudeController) on the commanded direction and roll: the stock flight computer held at Manual so it steers nothing, the target built as CommandAttitude builds it, and the craft's surfaces and RCS driven for it.
+    ///  ON AN ASCENT the gimbals take the torque first and the RCS the rest; the fins only with STEER WITH FINS (AscentAeroControl), held at rest otherwise; the roll held only where the stock flight computer would track it (AscentHoldsRoll), free with its rate damped elsewhere; and the air's moment read off the ascent's nose-first tables (AscentControllerAero).
     /// </summary>
     /// <param name="heldRoll">The roll is the returning booster's held one (ReturnRollRefCci), which the glide may turn to its least rolling moment (UpdateGlideRoll).</param>
+    /// <summary>
+    /// The roll's weight against pitch and yaw's 1 in the flaps' and RCS's allocation under bellyflop (AttitudeController.Settings.RollPriority; a rocket's 0.3 elsewhere). Belly first the roll is the sideslip, and the air's rolling moment grows with it; at 0.3 the saturated flaps served the weak pitch and yaw axes (1-2.4 deg/s^2 spare against the roll's 8-15) and gave the roll away, once 150 kN m the wrong way against 450 asked, and a Starship departed to 47 deg of bank with the plan asking none; half the runs reached 9-46 deg of attitude error after the first 40 s. At 4 (harness, 2026-11-27, 14 runs) the worst was 1-4 deg, the save's 28 deg of bank came out without swinging past 4-19 deg, and the flop's RCS fell from 0.3-0.8 t to 0.03-0.16 t.
+    /// </summary>
+    private const double BellyflopRollPriority = 4.0;
+
     private static void FlyOwnAttitude(Vehicle vehicle, IParentBody parent, double3? rollRef, bool heldRoll)
     {
+        using var _perf = new PerfTracker.Scope("Guidance.FlyOwnAttitude");
         if (!TryTakeCraft(vehicle, acquire: true))
             return;
         FlightComputer fc = vehicle.FlightComputer;
         if (fc.AttitudeMode != FlightComputerAttitudeMode.Manual)
-        {
             KsaAttitudeRate.Clear(vehicle);
-            _s.AttitudeOwnership.BeginWrite(fc);
-            fc.AttitudeMode = FlightComputerAttitudeMode.Manual;
-            _s.AttitudeOwnership.EndWrite(fc, writesRoll: false);
-        }
+        // Record the ownership also when the flight computer is in Manual already, as a new craft's is, because a player attitude selected during the flight is found as a takeover only against this record.
+        _s.AttitudeOwnership.BeginWrite(fc);
+        fc.AttitudeMode = FlightComputerAttitudeMode.Manual;
+        // FlightComputer.UpdateAttitudeTarget also runs in Manual and resets a burn or docking frame by itself once its burn or target is gone, which would read as a takeover. Release gives the frame back.
+        if (fc.AttitudeFrame is VehicleReferenceFrame.BurnBody or VehicleReferenceFrame.Dock)
+            fc.SetInertialNullRot();
+        _s.AttitudeOwnership.EndWrite(fc, writesRoll: false);
         double3 dir = double3.Normalize(_s.CommandDir);
         if (heldRoll && rollRef.HasValue)
         {
@@ -2113,11 +2291,135 @@ public static partial class GuidanceWindow
         doubleQuat target = rollRef.HasValue
             ? SteerBody2Cci(dir, rollRef.Value)
             : BurnTarget.ComputeBurnBody2Cci(float3.Pack(double3.Normalize(vehicle.Orbit.StateVectors.PositionCci)), float3.Pack(dir));
-        var settings = new AttitudeController.Settings(_s.AttitudeBandwidthRadS, AttitudeController.Settings.Default.Damping,
-                                                       _s.AttitudeDeadbandDeg, AttitudeController.Settings.Default.RateDeadbandDegS);
-        AttitudeController.Step(vehicle, target, _s.CommandRate, _s.Aero, _s.MomentLimiterPerPa, settings);
+        bool ascent = _s.Running;
+        // THE ASCENT'S GAINS are its own (AscentAttitudeBandwidthRadS, AscentAttitudeDamping, AscentRateFilterS): a stack unstable nose first under gimbals that lag their command oscillated 2 to 5.5 deg about the command through max q at the glide's 1 rad/s, damping 0.8 and 0.2 s rate filter, with or without the filter, where stock held 0.05 to 0.4; at 2 rad/s, damping 1 and a 0.05 s filter it held 0.04 to 0.35 (harness, Test Vehicle 1, 2026-11-21). The fins' reason for the filter - chasing rate jitter - is not the gimbals'.
+        var settings = new AttitudeController.Settings(ascent ? _s.AscentAttitudeBandwidthRadS : _s.AttitudeBandwidthRadS,
+                                                       ascent ? _s.AscentAttitudeDamping : AttitudeController.Settings.Default.Damping,
+                                                       _s.AttitudeDeadbandDeg, AttitudeController.Settings.Default.RateDeadbandDegS)
+        {
+            UseSurfaces = !ascent || _s.AscentAeroControl,
+            UseGimbals = ascent,
+            RollFree = ascent && !AscentHoldsRoll(vehicle, parent),
+        };
+        if (ascent)
+            settings = settings with { RateFilterS = _s.AscentRateFilterS, RollCaptureRateDegS = _s.AscentRollRateDegS, RollBandwidthRadS = _s.AscentRollBandwidthRadS };
+        // ORBITAL ENTRY catches up at 10 deg/s or its tracker's roll rate, pointing and roll alike: a reversal's slew is fed forward as the target's rate, and the glide's 5 deg/s capture left no margin to catch up once it fell behind. The bank turns about the airflow, not the nose: at 60 deg AoA most of it is the body's yaw, so the pointing cap counts as much as the roll's.
+        else if (OrbitalEntryLive)
+        {
+            double entryCapture = Math.Max(10.0, _s.OrbitalEntryRollRateDegS);
+            // Authority-aware: the square-root capture and conditional integral (AttitudeController's AUTHORITY-AWARE CAPTURE). Each axis flown by the flaps or by the RCS on the stock flight computer's phase plane, whichever has the authority (PHASE-PLANE RCS), or by the flaps alone with ENTRY RCS off.
+            settings = settings with
+            {
+                CaptureRateDegS = entryCapture, RollCaptureRateDegS = entryCapture,
+                AuthorityCapture = true,
+                UseRcs = _s.OrbitalEntryUseRcs,
+                PhasePlaneRcs = true,
+                RcsAngleBandDeg = _s.OrbitalEntryRcsDeadbandDeg,
+            };
+            // BELLYFLOP'S ROLL FIRST: under bellyflop the roll's shortfall weighs BellyflopRollPriority against pitch and yaw's 1 where the flaps fall short (AFC_XBF_RollPriority for experiments).
+            if (_s.OrbitalEntry.Phase == OrbitalEntryPhase.Bellyflop)
+                settings = settings with { RollPriority = BellyflopExperiment.Number("RollPriority", BellyflopRollPriority) };
+        }
+        // RETRO BURN'S GLIDE with NEW ATTITUDE CONTROL: the same authority-aware capture and per-axis flaps or phase-plane RCS as orbital entry, at the glide's own capture rates.
+        else if (_s.ThreeDofNewAttitude && ThreeDofLive && _s.ThreeDofPhase == ThreeDofPhase.Glide)
+        {
+            settings = settings with
+            {
+                AuthorityCapture = true,
+                PhasePlaneRcs = true,
+                RcsAngleBandDeg = _s.ThreeDofRcsDeadbandDeg,
+            };
+        }
+        KsaAeroSweep.Result aero = OrbitalEntryLive ? _s.OrbitalEntry.Aero : _s.Aero;
+        if (ascent)
+        {
+            aero = AscentControllerAero(vehicle, parent);
+            UpdateMomentLimiter(vehicle, SimNow());
+        }
+        AttitudeController.Report report = AttitudeController.Step(vehicle, target, _s.CommandRate, aero, _s.MomentLimiterPerPa, settings);
+        if (OrbitalEntryLive)
+        {
+            _s.OrbitalEntry.Attitude = report;
+            _s.OrbitalEntry.AttitudeOwn = true;
+        }
+        if (ascent)
+            LogAscentAttitude(vehicle, report, settings);
         _s.OwnAttitudeFlying = true;
         _s.OwnAttitudeVehicle = vehicle;
+    }
+
+    /// <summary>
+    /// Whether the ascent holds its roll this step, by the stock flight computer's rule (CommandAttitude): only with FORCE ROLL on, and only clear of the pad (PadHold), or ForceRollMinAltM up for an ascent engaged in flight. Elsewhere the roll is free.
+    /// </summary>
+    private static bool AscentHoldsRoll(Vehicle vehicle, IParentBody parent)
+    {
+        if (!_s.ForceRoll)
+            return false;
+        double3 r = vehicle.Orbit.StateVectors.PositionCci;
+        return double.IsFinite(_s.LiftoffRadius) ? !PadHold(r) : r.Length() - parent.MeanRadius >= ForceRollMinAltM;
+    }
+
+    /// <summary>How long the ascent's controller waits after a failed aero sweep before it asks again, s.</summary>
+    private const double AscentAeroRetryS = 5.0;
+
+    /// <summary>The dynamic pressure under which a new sweep is not worth asking for, Pa: the feedforward reads no air below 50 Pa (AttitudeController.TryAirMoment).</summary>
+    private const double AscentAeroMinQPa = 50.0;
+
+    /// <summary>
+    /// The nose-first aero tables the ascent's controller reads the air's moment from (AscentFlightAero): the plan's sweep while the craft is the craft it swept, then, once staging has changed its aero mesh, a new sweep, nose first, on its own thread. Null - no feedforward, the feedback and integral alone - while none matches the craft.
+    /// </summary>
+    private static KsaAeroSweep.Result AscentControllerAero(Vehicle vehicle, IParentBody parent)
+    {
+        ulong live = KsaAeroSweep.LiveMeshHash(vehicle);
+        KsaAeroSweep.Result have = _s.AscentFlightAero;
+        if (have != null && have.MeshHash == live && ReferenceEquals(have.Parent, parent))
+            return have;
+        double now = SimNow();
+        if (_s.AscentFlightAeroJob != null)
+        {
+            if (!_s.AscentFlightAeroJob.TryTake(out KsaAeroSweep.Result swept, out string error))
+                return null;
+            _s.AscentFlightAeroJob = null;
+            if (swept == null)
+            {
+                _s.AscentFlightAeroRetryAt = now + AscentAeroRetryS;
+                GuidanceLog.Info(vehicle, $"ascent attitude: no aero table ({GuidanceLog.Cut(error, 39)}); steering without the air's moment.");
+                return null;
+            }
+            _s.AscentFlightAero = swept;
+            GuidanceLog.Debug(vehicle, swept.NoseBodyMoment != null
+                ? "ascent attitude: aero tables of the craft as it is now, nose first."
+                : "ascent attitude: the new aero tables have no nose-first moment; steering without the air's moment.");
+            return swept.MeshHash == live && ReferenceEquals(swept.Parent, parent) ? swept : null;
+        }
+        if (now < _s.AscentFlightAeroRetryAt || KsaAeroSweep.MeshRebuilding(vehicle))
+            return null;
+        float3 airF = PhysicsStates.ComputeAirVelocityBody(vehicle.BubbleOrigin, vehicle.KinematicStates, vehicle.PhysicsEnvironment);
+        double airSpeed = double3.Unpack(in airF).Length();
+        if (!(0.5 * vehicle.PhysicsEnvironment.AtmosphericDensity * airSpeed * airSpeed > AscentAeroMinQPa))
+            return null;
+        if (KsaAeroSweep.TryStart(vehicle, parent, now, out KsaAeroSweep.Job job, out _, noseFirst: true))
+            _s.AscentFlightAeroJob = job;
+        else
+            _s.AscentFlightAeroRetryAt = now + AscentAeroRetryS;
+        return null;
+    }
+
+    /// <summary>How often the ascent's controller writes its debug line, s.</summary>
+    private const double AscentAttitudeLogEveryS = 2.0;
+
+    /// <summary>The ascent controller's state every AscentAttitudeLogEveryS, Debug builds: error, and in kN m about the model's axes the demand, the air's moment it is asked against, and what the gimbals, fins and RCS give.</summary>
+    private static void LogAscentAttitude(Vehicle vehicle, in AttitudeController.Report r, in AttitudeController.Settings settings)
+    {
+        if (!GuidanceLog.Enabled)
+            return;
+        double now = SimNow();
+        if (now - _s.AscentAttitudeLogAt < AscentAttitudeLogEveryS)
+            return;
+        _s.AscentAttitudeLogAt = now;
+        static string K(double3 v) => FormattableString.Invariant($"({v.X / 1000.0:F1}, {v.Y / 1000.0:F1}, {v.Z / 1000.0:F1})");
+        GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+            $"ascent attitude: {r.ErrorDeg:F2} deg, {r.RateErrorDegS:F2} deg/s off{(settings.RollFree ? ", roll free" : "")}; kN m demand {K(r.DemandNm)}, air {(r.AirKnown ? K(r.AirNm) : "unknown")}, gimbals {K(r.GimbalsNm)}, fins {(settings.UseSurfaces ? K(r.SurfacesNm) : "off")}, RCS {K(r.RcsNm)} at {r.RcsFlowKgS:F2} kg/s."));
     }
 
     /// <summary>Lets AFC's own attitude controller go: its surfaces home and its RCS released, and the stock flight computer engaged in full on its next command (CommandAttitude's fullEngage).</summary>
@@ -2174,7 +2476,7 @@ public static partial class GuidanceWindow
             return null;
         ReadOnlySpan<Astronomical> all = system.All.AsSpan();
         for (int i = 0; i < all.Length; i++)
-            if (all[i] is Vehicle v && !ReferenceEquals(v, exclude) && v.Id == id)
+            if (all[i] is Vehicle v && !v.IsDisposed && !ReferenceEquals(v, exclude) && v.Id == id)
                 return v;
         return null;
     }
@@ -2226,5 +2528,37 @@ public static partial class GuidanceWindow
             return 90.0;
         double c = Math.Clamp(double3.Dot(up, dir) / len, -1.0, 1.0);
         return 90.0 - UpfgTarget.RadToDeg(Math.Acos(c));
+    }
+
+    private static double TerminalCutoffThrottle(Vehicle vehicle, Orbit orbit, IParentBody parent,
+                                                 double baseThrottle, out bool cutNow)
+    {
+        double rem = _s.CutoffTime - SimNow();
+        double speed = Math.Max(Universe.GetSimulationSpeed(), 1.0);
+        double dtStep = Math.Clamp(speed / 60.0, 1.0 / 120.0, 1.0);
+        double minThr = vehicle.GetMinThrottle();
+
+        bool hasOrbit = parent != null && orbit != null && parent.Mu > 0.0;
+        double mu = hasOrbit ? parent!.Mu : 0.0;
+        double bodyRadius = hasOrbit ? parent!.MeanRadius : 0.0;
+        double rMag = 0.0, vMag = 0.0, vDotU = 0.0, fullVacAccel = 0.0;
+        if (hasOrbit && rem <= AscentTerminalCutoff.EnergyGateSeconds)
+        {
+            double3 r = orbit!.StateVectors.PositionCci;
+            double3 v = orbit.StateVectors.VelocityCci;
+            rMag = r.Length();
+            vMag = v.Length();
+            if (rMag > 0.0 && vMag > 1.0)
+            {
+                double3 uDir = _s.CommandDir.Length() > 0.5 ? double3.Normalize(_s.CommandDir) : (v / vMag);
+                vDotU = double3.Dot(v, uDir);
+                double mass = Math.Max(vehicle.TotalMass, 1.0);
+                fullVacAccel = KsaEnginePerf.AtPressure(vehicle, 0.0).thrust / mass;
+            }
+        }
+
+        return AscentTerminalCutoff.Evaluate(
+            rem, dtStep, minThr, baseThrottle, hasOrbit, mu, bodyRadius,
+            _s.PeKm, _s.ApKm, rMag, vMag, vDotU, fullVacAccel, out cutNow);
     }
 }

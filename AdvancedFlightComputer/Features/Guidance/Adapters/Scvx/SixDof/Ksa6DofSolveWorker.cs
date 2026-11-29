@@ -7,6 +7,7 @@ using System.Threading;
 
 public enum Ksa6DofJob
 {
+    InitCold,
     Update,
     StepCold,
     Rebuild,
@@ -52,12 +53,18 @@ public sealed class Ksa6DofSolveWorker : IDisposable
         _thread.Start();
     }
 
+    /// <summary>AFC_X_SOLVE_DELAY_MS: a wait before each warm re-solve, ms, for harness experiments; 0 (unset) in the game.</summary>
+    private static readonly int SolveDelayMs = int.TryParse(Environment.GetEnvironmentVariable("AFC_X_SOLVE_DELAY_MS"), out int ms) ? Math.Clamp(ms, 0, 1000) : 0;
+
     public bool IsBusy { get { lock (_gate) return _busy; } }
     public bool IsIdle { get { lock (_gate) return !_busy && _result == null; } }
     public int Dispatched { get { lock (_gate) return _dispatched; } }
     public int Completed { get { lock (_gate) return _completed; } }
     public int Skipped { get { lock (_gate) return _skipped; } }
     public double LastSolveMs { get { lock (_gate) return _solveMs; } }
+
+    public bool TryDispatchInitCold(Func<double[], double, Ksa6DofGuidance> init, double[] x0, double now)
+        => Dispatch(Ksa6DofJob.InitCold, null, x0, now, 1, (_, sx, st) => init(sx, st));
 
     public bool TryDispatchUpdate(Ksa6DofGuidance guidance, double[] x0, double now, int maxIterations)
         => Dispatch(Ksa6DofJob.Update, guidance, x0, now, maxIterations, null);
@@ -141,6 +148,9 @@ public sealed class Ksa6DofSolveWorker : IDisposable
                     request = _request;
                 }
 
+                // AFC_X_SOLVE_DELAY_MS (harness experiments only): every warm re-solve waits this long before it starts, as a loaded machine's scheduling does, so the delay compensation can be tried at a latency of the A/B's choosing.
+                if (SolveDelayMs > 0 && request.Job == Ksa6DofJob.Update)
+                    Thread.Sleep(SolveDelayMs);
                 bool ok = false;
                 bool faulted = false;
                 string error = "";
@@ -150,6 +160,11 @@ public sealed class Ksa6DofSolveWorker : IDisposable
                 {
                     switch (request.Job)
                     {
+                        case Ksa6DofJob.InitCold:
+                            produced = request.Rebuild(null, request.X0, request.Now);
+                            ok = produced != null;
+                            if (!ok) error = "cold init failed";
+                            break;
                         case Ksa6DofJob.Update:
                             ok = request.Guidance.Update(request.X0, request.Now, request.MaxIterations);
                             if (!ok) error = request.Guidance.Error;
@@ -177,17 +192,33 @@ public sealed class Ksa6DofSolveWorker : IDisposable
                     error = $"solve threw: {e.Message} ({e.GetType().Name} at {where})";
                 }
 
+                bool abandoned;
                 lock (_gate)
                 {
-                    _solveMs = sw.Elapsed.TotalMilliseconds;
-                    _completed++;
+                    abandoned = !_running;
                     // Dispose abandons both the worker and its guidance. No result from that owner can be collected after a later engagement.
-                    if (_running)
+                    if (!abandoned)
+                    {
+                        _solveMs = sw.Elapsed.TotalMilliseconds;
+                        _completed++;
                         _result = new Ksa6DofSolveResult(request.Job, request.Guidance,
                             ok, error, faulted, produced);
-                    _request = null;
-                    _busy = false;
-                    if (!_running) return;
+                        _request = null;
+                        _busy = false;
+                    }
+                }
+                if (abandoned)
+                {
+                    if (produced is IDisposable disposable)
+                        try { disposable.Dispose(); } catch { }
+                    lock (_gate)
+                    {
+                        _solveMs = sw.Elapsed.TotalMilliseconds;
+                        _completed++;
+                        _request = null;
+                        _busy = false;
+                    }
+                    return;
                 }
             }
         }
@@ -198,13 +229,15 @@ public sealed class Ksa6DofSolveWorker : IDisposable
     }
 
     // Called under the gate. Only the worker disposes the semaphore after it exits.
-    private void Stop()
+    private Ksa6DofGuidance Stop()
     {
-        if (!_running) return;
+        if (!_running) return null;
         _running = false;
+        Ksa6DofGuidance orphan = _result?.Produced;
         _result = null;
         if (_work.CurrentCount == 0)
             _work.Release();
+        return orphan;
     }
 
     /// <summary>
@@ -213,6 +246,9 @@ public sealed class Ksa6DofSolveWorker : IDisposable
     /// </summary>
     public void Dispose()
     {
-        lock (_gate) Stop();
+        Ksa6DofGuidance orphan;
+        lock (_gate) orphan = Stop();
+        if (orphan is IDisposable disposable)
+            try { disposable.Dispose(); } catch { }
     }
 }

@@ -21,6 +21,13 @@ public sealed class VehicleAutopilotState
     internal ManualEngineChange ManualEngineChange;
     internal GuidanceModeId? LandingEngineCommitPending;
     internal LandingEngineActivation EngineActivation;
+
+    /// <summary>A landing burn parks the gimbals of the engines it leaves off away from the lit ones (KsaIdleEngineParking), for looks.</summary>
+    public bool ParkIdleEngines = true;
+    // The plan for the engines as they were at IdleParkingKey (KsaIdleEngineParking.Signature), so it is built again only when an engine is switched.
+    internal KsaIdleEngineParking.Plan IdleParkingPlan;
+    internal int IdleParkingKey;
+    internal bool IdleParkingBuilt;
     internal bool LandingGroupWaiting;
     internal string LandingGroupRefusal = "";
     internal bool LandingGroupReplanPending;
@@ -48,6 +55,7 @@ public sealed class VehicleAutopilotState
     public int RungFloor = int.MaxValue;
     public double RungFloorSpeed;
     public int BackedOffTo = -1;
+    internal bool GateRungsClarabel = true;
 
     // Actuation values used by the telemetry and bias estimator.
     public double LastThrottle;
@@ -207,6 +215,33 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public bool ForceRoll = true;
     public double ForceRollDeg = 180.0;
+
+    /// <summary>
+    /// Steer the ascent with AFC's own attitude controller (AttitudeController), not the stock flight computer: the engines' gimbals take the torque first (KsaGimbalControl.SetLsq), the RCS the rest - roll, and what the gimbals' travel cannot reach - against the air's moment, which the feedforward reads off the ascent's nose-first aero tables (AscentFlightAero). The roll is held where the stock flight computer would track it (FORCE ROLL, clear of the pad) and left free, its rate damped, where stock decoupled it. On by default; off points through the stock flight computer as before.
+    /// </summary>
+    public bool AscentOwnAttitude = true;
+
+    /// <summary>
+    /// Let the ascent's attitude controller use the craft's control surfaces too (KsaAeroTorqueControl, from their nose-first tables). OFF by default: the plan models the bare airframe, and fins turned to steer push the climb with forces it never planned for; off, they are held at rest and the gimbals and RCS steer.
+    /// </summary>
+    public bool AscentAeroControl = false;
+
+    /// <summary>The ascent's attitude controller gains (AttitudeController.Settings): natural frequency, rad/s, damping, and the rate error's filter, s. Stiffer than the glide's (Autopilot.FlyOwnAttitude says why).</summary>
+    public double AscentAttitudeBandwidthRadS = 2.0;
+    public double AscentAttitudeDamping = 1.0;
+    public double AscentRateFilterS = 0.0;
+
+    /// <summary>The fastest the ascent's controller turns the roll onto its target, deg/s (AttitudeController.Settings.RollCaptureRateDegS): the roll program's heads-down roll, up to 180 deg, inside its 10 s. The glide's 5 deg/s took 23 s for 111 deg (harness, 2026-11-21).</summary>
+    public double AscentRollRateDegS = 30.0;
+
+    /// <summary>The ascent's roll gain, rad/s (AttitudeController.Settings.RollBandwidthRadS): softer than its pointing's, since the roll is the axis the gimbals give least of and slew to give.</summary>
+    public double AscentRollBandwidthRadS = 1.0;
+
+    /// <summary>The craft's nose-first aero sweep the ascent's controller reads its feedforward from (KsaAeroSweep.Result.NoseBodyMoment): the plan's, then one swept again whenever the craft's aero mesh changes (staging), on its own thread (AscentFlightAeroJob). Used only while its mesh hash is the craft's.</summary>
+    internal KsaAeroSweep.Result AscentFlightAero;
+    internal KsaAeroSweep.Job AscentFlightAeroJob;
+    internal double AscentFlightAeroRetryAt = double.NegativeInfinity;
+    internal double AscentAttitudeLogAt = double.NegativeInfinity;
 
     public bool CutoffDone;
     public bool StagingActive;
@@ -427,6 +462,8 @@ public sealed class VehicleAutopilotState
     public bool MoonChainCapture;
     /// <summary>Sim time from which the current stage may plan its next burn, s.</summary>
     public double MoonChainAfter = double.NaN;
+    /// <summary>Remaining frame steps to wait after a burn or SOI change so vehicle workers publish the updated flight plan.</summary>
+    public int MoonChainSettleSteps;
     /// <summary>The node the chain made for the current burn, with the burn target stock loaded for it and the time and delta v the node had then. A node that differs from these was changed by the player.</summary>
     public Burn MoonChainNode;
     public BurnTarget MoonChainTarget;
@@ -542,6 +579,8 @@ public sealed class VehicleAutopilotState
     /// <summary>Max-q 195 kPa, just under the 200 kPa KSA itself holds a vehicle to, so the plan uses all the dynamic pressure the game allows and keeps a margin from its limit. A KSA stack lifting off at three to five g cannot hold the script's Saturn V 35 kPa at full throttle, and at 140 the planner often had to retry looser anyway. Q-alpha is the script's 3500 Pa rad. A plan is solved to 98 % of the break-up dynamic pressure at most, rounded down to 5 kPa, and a relaxed retry goes no higher.</summary>
     public double ConvexQMaxKpa = 195.0;
     public double ConvexQAlphaMax = 3500.0;
+    public double FairingAltitudeKm = 30.0;
+    public double FairingQKpa = 3.0;
 
     /// <summary>Above this altitude the open-loop profile hands over to UPFG, unless the target periapsis is low enough to bring the hand-over lower: see <see cref="HandoverAltKm"/>.</summary>
     public double ConvexHandoverAltKm = 80.0;
@@ -598,7 +637,10 @@ public sealed class VehicleAutopilotState
     internal bool RcsGimbalLostAxis;
     public bool DeorbitArrivalAngleEnabled;
     public double DeorbitArrivalDescentDeg = 5;
+    /// <summary>The deorbit ends in the entry burn, and orbital entry guidance takes the craft from there. The LAND page sets it from the body: an orbital entry where there is air, the braking burn where there is none.</summary>
     public bool DeorbitOnly;
+    /// <summary>The braking burn only, from where the craft flies now, with no deorbit burn before it (LAND > ENTRY/BRAKING on a body with no air): the deorbit planner takes only a direct approach and refuses otherwise.</summary>
+    public bool DeorbitBrakingOnly;
     public double DeorbitEntryPeriapsisKm = 30.0;
     internal DeorbitRequest DeorbitRequest;
     internal DeorbitPlanner DeorbitPlanner;
@@ -618,6 +660,7 @@ public sealed class VehicleAutopilotState
     internal double DeorbitNodeTime = double.NaN;
     internal bool DeorbitNodeClaimed;
     internal bool DeorbitAutoArmed;
+    internal bool DeorbitBurnCompleted;
     internal bool DeorbitWarpRequested;
     internal double DeorbitWarpTime = double.NaN;
     internal ProbeWarpRetry DeorbitPowerWarp;
@@ -739,6 +782,9 @@ public sealed class VehicleAutopilotState
     public string VehicleHeightStatus = "";
 
     internal bool VehicleHeightStowed;
+
+    /// <summary>The colliders the touchdown height was measured from (KsaVehicleHeight.Footprint), as columns, for the contact height at any attitude (ContactDepth, LandingLegs.LegsHeightM); empty when the height is typed in.</summary>
+    internal double[] FootX = [], FootY = [], FootHalfX = [], FootHalfY = [], FootDepthM = [];
     internal string VehicleHeightCard = "";
     internal long VehicleHeightNextMs;
 
@@ -876,14 +922,27 @@ public sealed class VehicleAutopilotState
     public bool TermInit;
 
     // 6-DOF SCvx state.
-    public int SixDofNodes = 50;
+    public int SixDofNodes = 25;
     public double SixDofTiltDeg = 120.0;
+    /// <summary>The share of the RCS's torque and the control surfaces' travel touchdown's plans may use (PLAN RCS AND FLAPS; Ksa6DofSetup.TryBuild's surfaceShare).</summary>
+    public double SixDofSurfaceShare = 0.75;
     public double SixDofThrottleFloor = 0.40;
     public bool SixDofFloorAuto = true;    // track the vehicle's real minimum throttle
     public double SixDofSigmaSeed = 20.0;
     // ZERO/ZERO: the plan ends with the legs on the pad and the craft at rest, so it lands the craft itself rather than stopping above the pad for something else to finish. The plan flies the CoM, which sits VehicleHeightM above the legs, and on a slope the first leg meets the ground SiteEarlyContactM before the height of the site centre.
     public double SixDofTargetComAltM => VehicleHeightM + SiteEarlyContactM;
-    public double SixDofGlideSlopeDeg = 10.0;   // 0 = off; degrees above horizontal
+    public double SixDofGlideSlopeDeg = 10.0;
+    /// <summary>
+    /// The progressive glideslope's half-angles from vertical seen from the target, deg (Scvx6DofConfig.GlideFunnelHeightsM, Ksa6DofSetup.GlideFunnelKnots): at one craft length over the target, at 300 m and at 1000 m, so the offset allowed there is the height times tan(half-angle); between them it changes linearly. The user's, 2026-11-27: 20 (0.36 m of offset per metre of height), 30 (173 m at 300 m) and 60 (1732 m at 1000 m). The near one at 0 switches the funnel off, leaving the plain GLIDE SLOPE cone.
+    /// </summary>
+    public double SixDofFunnelNearDeg = 20.0;
+    public double SixDofFunnel300Deg = 30.0;
+    public double SixDofFunnel1000Deg = 60.0;
+    /// <summary>Touchdown's sideways-speed cone, 1/s (Scvx6DofConfig.SideSpeedPerM): the plan's sideways speed at most this times its height over the target, plus 0.3 m/s. 0.3: 3.3 m/s at 10 m, 0.9 m/s at 2 m, where the 2026-11-27 Starships carried 3.4-3.9 m/s. Offline, 0.2 cost the boosters that light low and sideways far more accuracy (14-28 m off against 1-13) and 0.5 barely touched the Starship's speeds. 0 for none.</summary>
+    /// <summary>The last seconds priced for smoothness (Scvx6DofConfig.TerminalPhaseS): 0 off, 1 the tuned weights (two degrees of tilt or 4 deg/s held through the last second about a metre of miss), more is smoother. 0.3 by default (2026-11-27 campaign): headless the booster then landed upright in 4 of 4 (0.1-0.2 deg), where its plans otherwise leaned to the very end and the legs touched first at 3-7 deg; offline it had cost the low-authority boosters 3-29 m of miss even at 0.1, which the flights did not show.</summary>
+    public double SixDofLastSecondsSmooth = 0.3;
+    // The sideways-speed cone, 1/s per metre of height (0 = off). OFF BY DEFAULT since 2026-11-27 evening: at the ground it allows only its 0.3 m/s floor, so a plan with a metre still to go hovered at the contact height to creep it (a lunar lander, 17:16, landed 6 deg over leaning in that pretend hover), and the tip-over line (Scvx6DofConfig.TipLimit) now says how much sideways speed a touchdown can carry.
+    public double SixDofSideSpeedPerM = 0.0;
     public bool SixDofVzEnabled = true;
     public double SixDofVzMaxMs;
 
@@ -893,6 +952,19 @@ public sealed class VehicleAutopilotState
     /// And whether it took a burn over from another mode - the 3-DOF or the braking burn - rather than being engaged directly: such a craft has no plan of its own until the first solve lands, and near the ground the burn's last command it is still flying is as stale as an expired plan.
     /// </summary>
     public bool SixDofSeenDescending, SixDofToContact, SixDofTookBurn;
+
+    /// <summary>The cycle log has faulted once this touchdown and gone to the fault log (SixDof.LogCycle); later faults drop their rows quietly.</summary>
+    public bool SixDofLogFaulted;
+
+    /// <summary>The torque the plan-end attitude hold asked for this step, model body axes, N m; default under the stock hold (SixDof.HoldPlanEndAttitude). For the contact cycle row.</summary>
+    public double3 SixDofContactHoldTorque;
+
+    // DELAY COMPENSATION (SixDof.SolveLeadS, NoteSolveLatency): the last warm dispatch's time and lead, the plan last seen published, the last few latencies and the predicted start state's buffer.
+    public double SolveDispatchAt = double.NaN, SolveDispatchLeadS, SolveLatencyLastS = double.NaN;
+    public Ksa6DofPlan SolveLatencyPlan;
+    public readonly double[] SolveLatencies = new double[4];
+    public int SolveLatencyNext;
+    public readonly double[] SolveLeadState = new double[Dynamics6Dof.NX];
 
     /// <summary>How many times the engine has been relit while flying to contact after the plan (GuidanceWindow.LimitContactRelights), and whether it was lit on the last step.</summary>
     internal int SixDofContactRelights;
@@ -908,7 +980,7 @@ public sealed class VehicleAutopilotState
     public double SixDofReplanSec = 0.1;
     public double SixDofRateDampShare = 0.002;
     public double SixDofControlSmooth = 0.05;
-    public double SixDofProximal = 0.05;
+    public double SixDofProximal = 0.0;
     public bool SixDofFixedTime;
     public int SixDofSigmaSamples = 5;
     public double SixDofNodeDtTarget = 0.60;
@@ -945,6 +1017,9 @@ public sealed class VehicleAutopilotState
     /// left every other craft's worker running while claiming threading was off.
     /// </summary>
     public bool SixDofThreaded = true;
+
+    /// <summary>The 6-DOF and 3-DOF SCvx plans solve with Clarabel; off, with SCS. Process-wide in effect: the focused craft writes Conic.ScvxConic.Backend each frame.</summary>
+    public bool ScvxClarabel = true;
 
     // Per engagement: the first cold solve's seed, raised to the braking burn's time to go on a handoff, and the last plan published, whose expiry is the craft losing its plan.
     public double SixDofEntrySigmaSeed = 20.0;
@@ -989,8 +1064,29 @@ public sealed class VehicleAutopilotState
     /// <summary>Price on touchdown guidance's RCS torque, Scvx6DofConfig.RcsWeight: how much the plan leans on the gimbals, which cost no propellant, before the thrusters.</summary>
     public double SixDofRcsWeight = 0.1;
 
-    /// <summary>Touchdown guidance's turn-rate limit, deg/s, roll included, or 0 for none (Scvx6DofConfig.RateMaxRadS).</summary>
-    public double SixDofRateMaxDegS = 15.0;
+    /// <summary>
+    /// Touchdown guidance's turn-rate limit, deg/s, roll included, or 0 for none (Scvx6DofConfig.RateMaxRadS).
+    ///  40 (was 15, 2026-11-20, set against a booster's plan thrashing on its RCS): 15 paced a Starship's 90 deg powered flip at 12-13 deg/s for 7.5 s, its thrust tilted 40-90 deg the while, and the craft went from 17.5 to 39 m/s sideways and was planned 250 m past the site (2026-11-27, 10:06). Its gimbal alone gives about 8 deg/s^2 at the landing burn's throttle and 20 at full, so a flip is limited by the gimbal near 40 deg/s rather than by this.
+    /// </summary>
+    public double SixDofRateMaxDegS = 40.0;
+
+    /// <summary>
+    /// THE CUT SUPERVISOR (#335, CutSupervisor in Ui/Logic, StepCutSupervisor): a watchdog beside touchdown guidance that cuts the engine when the landing has stopped coming down with the legs within CUT HEIGHT of the ground. It integrates the shortfall below CUT SINK and cuts at CUT SHORTFALL; the engine then stays off to contact. On by default.
+    /// </summary>
+    public bool CutSupervisorOn = true;
+    /// <summary>The sink the supervisor expects near the ground, m/s: slower, a hover or a climb builds the shortfall.</summary>
+    public double CutSupervisorSinkMs = 0.5;
+    /// <summary>The shortfall the supervisor cuts at with the legs at CUT HEIGHT, m (the height not descended at CUT SINK); less in proportion lower down, never under 0.1 m.</summary>
+    public double CutSupervisorShortfallM = 0.3;
+    /// <summary>The highest the legs may be above the ground under the craft for a cut, m. From 2 m a free fall lands at about 6.3 m/s (the user's choice, 2026-11-27).</summary>
+    public double CutSupervisorMaxHeightM = 2.0;
+    /// <summary>The height of the legs above the ground below which the supervisor counts the shortfall, m: above CUT HEIGHT, so a stall just over it is owed by the time the craft sinks into it (2026-11-27, 10:50: a hover 2.4-2.6 m up counted nothing).</summary>
+    public double CutSupervisorWatchHeightM = 5.0;
+    /// <summary>The supervisor's memory (armed, cut, shortfall) and its last step's time, s; cleared whenever touchdown guidance is not flying.</summary>
+    public CutSupervisorState CutSup;
+    public double CutSupLastT = double.NaN;
+    /// <summary>What the supervisor did on its last step, for the cycle log.</summary>
+    public CutSupervisorAction CutSupAction;
 
     /// <summary>Touchdown guidance's plan holds its lateral thrust to the gimbal's slew rate (Scvx6DofConfig.GimbalSlewPerS). On; off flies the plan as before 2026-11-18, free to jump between nodes.</summary>
     public bool SixDofGimbalRateLimit = true;
@@ -1031,8 +1127,13 @@ public sealed class VehicleAutopilotState
     /// <summary>The roll rate about the thrust axis at the last entry log row, rad/s, and when, for the roll monitor's acceleration (EntryLog.EntryRow.RollNetNm).</summary>
     internal double RollMonitorPrevRate = double.NaN, RollMonitorPrevT = double.NegativeInfinity;
 
-    /// <summary>The game's air moment limiter measured on this craft, per Pa (BodyAero6Dof.MomentLimiterPerPa), smoothed; 0 until measured. The divisor it gave at the last reading, and when that was.</summary>
-    internal double MomentLimiterPerPa, MomentLimiterDivisor = double.NaN, MomentLimiterAt = double.NegativeInfinity;
+    /// <summary>The game's air moment limiter on this craft: instantaneous per-Pa value, two-term closed-form coefficients, last divisor, and last sample time.</summary>
+    internal double MomentLimiterPerPa, MomentLimiterStiffnessPerPa, MomentLimiterDampingPerPaMs, MomentLimiterDivisor = double.NaN, MomentLimiterAt = double.NegativeInfinity;
+    /// <summary>When the AERO CHECK was last logged (SixDof.LogAeroCheck).</summary>
+    internal double AeroCheckAt = double.NegativeInfinity;
+    /// <summary>The air moment's measured error per pascal, model body axes, N m/Pa, and when it was last updated (SixDof.UpdateMomentBias).</summary>
+    internal double3 MomentBiasPerPa;
+    internal double MomentBiasAt = double.NegativeInfinity;
 
     /// <summary>The body rates at the last entry log row, assembly axes, rad/s, for the three-axis balance.</summary>
     internal Brutal.Numerics.double3? RollMonitorPrevW;
@@ -1081,6 +1182,8 @@ public sealed class VehicleAutopilotState
     /// to answer a question whose inputs only change when the part tree does.
     /// </summary>
     public KsaAeroSweep.Result Aero;
+    /// <summary>The craft's belly side for its sweep (KsaAeroSweep.BellyAxes index), or -1 for none yet: kept between modes, so a belly-flopper's table is always swept with its belly-first and whole-sphere tables (BoostbackGauge.ResampleBoostbackAero).</summary>
+    public int AeroBellySide = -1;
 
     /// <summary>The sweep running for <see cref="Aero"/> on its own thread (KsaAeroSweep.Job), or null; and when a failed one may be tried again, sim time.</summary>
     public KsaAeroSweep.Job AeroJob;
@@ -1102,7 +1205,8 @@ public sealed class VehicleAutopilotState
     {
         if (Aero == null) return true;
         if (!ReferenceEquals(Aero.Parent, parent)) return true;
-        if (liveMeshHash != 0 && liveMeshHash != Aero.MeshHash) return true;
+        // A published live mesh hash decides even against a hashless fallback table; a flap out can change part bounds when nothing else has.
+        if (liveMeshHash != 0) return liveMeshHash != Aero.MeshHash;
         double3 was = Aero.SampledExtents;
         double tol = 1e-3;
         return System.Math.Abs(was.X - liveExtents.X) > tol
@@ -1566,6 +1670,8 @@ public sealed class VehicleAutopilotState
 
     /// <summary>The page's Engage, consumed by the next step (draw-time writes do not reach the sim), and the sim time of the last step.</summary>
     public bool ThreeDofEngagePending;
+    /// <summary>The last engage of entry guidance waits for the aero sweep it started, so the request stays pending (a reloaded craft has no sweep yet).</summary>
+    public bool ThreeDofAeroWaiting;
 
     /// <summary>The console's BOOSTBACK commit, taken by the next guidance step, because the aero sweep it forces must run where no worker steps the vehicle.</summary>
     public bool BoostbackEngagePending;
@@ -1601,6 +1707,7 @@ public sealed class VehicleAutopilotState
     /// <summary>Set once the burn is inside the hand-over time with 6-DOF not ready yet, so that is logged once.</summary>
     public bool ThreeDofSixDofWaiting;
     public bool ThreeDofBurnSolveFault;
+    public bool ThreeDofEmergencyBrake;
     public (string Status, bool Warning) ThreeDofTouchdownHandoff;
     public double SixDofEntryBlendStart = double.NaN;
     public double SixDofEntryBlendThrottle;
@@ -1629,9 +1736,10 @@ public sealed class VehicleAutopilotState
     public double3 ThreeDofMeasuredAccel;
 
     /// <summary>
-    /// A returning booster's roll reference, body-fixed (CCF): the wing direction up x d, horizontal and square to the ground track to its site, from where it was first commanded, frozen (GuidanceWindow.ReturnRollRefCci says why). The body's +y is held along its part square to the axis, wings level to the local vertical (KsaPointMassModel.RollRef). Zero until set.
+    /// A returning booster's roll reference, body-fixed (CCF): the wing direction up x d, level to the local horizon and square to the track to its site from where the booster is now, turned to follow that at a limited rate and held still near the site (GuidanceWindow.ReturnRollRefCci and UpdateReturnRollRef say why). The body's +y is held along its part square to the axis, wings level to the local vertical (KsaPointMassModel.RollRef). Zero until set; and the sim time it was last moved.
     /// </summary>
     public double3 ReturnRollRefCcf;
+    internal double ReturnRollRefAt = double.NegativeInfinity;
 
     /// <summary>
     /// Roll entry guidance's glide to the nearest roll at which the air's rolling moment is zero and restoring (GuidanceWindow.UpdateGlideRoll), under AFC's own attitude controller. OFF by default since 2026-11-20: on 2stage_KSAero no roll trims (the rolling moment is a near-constant bias), and the search only wandered; the glide flies wings level to the local vertical, as before. The offset it has turned the held wing direction by, rad, about the engine-first axis (ReturnRollRefCci); when it last chose; and the air's rolling moment at the held roll and at the one it heads for then, N m.
@@ -1668,6 +1776,11 @@ public sealed class VehicleAutopilotState
     public double3 ThreeDofCommandLocal;
     public AdvancedFlightComputer.Guidance.Scvx.ThreeDof.Plan3Dof ThreeDofPlan;
 
+    /// <summary>
+    /// The glide plan of a guidance entry guidance dropped (GuidanceWindow.Drop3Dof), flown open loop while the cold solve that replaces it runs, until this sim time: its ignition lock, which a plan from a dropped guidance must not reach. NaN while ThreeDofPlan is the live guidance's own.
+    /// </summary>
+    internal double ThreeDofKeptPlanUntil = double.NaN;
+
     /// <summary>The same command in CCI, before the attitude trim: what the low-pass and the slew guard step from. CommandDir is this plus the trim, which is what the flight computer points. Zero until entry guidance has sent one.</summary>
     public double3 ThreeDofPlanCommandCci;
 
@@ -1680,6 +1793,10 @@ public sealed class VehicleAutopilotState
     /// Fly entry guidance's glide with AFC's own attitude controller (AttitudeController): a feedforward of the air's moment from the sweep's tables plus filtered PD feedback and a slow integral, shared between the control surfaces and the RCS in one programme that spends the RCS only on what the fins cannot give, with an optional deadband (0, off, by default) inside which only the feedforward and integral fly. Off points the craft through the stock flight computer, as before 2026-11-20, which fired the RCS every way against the air it knows nothing of. The controller's natural frequency, rad/s, and its deadband, degrees.
     /// </summary>
     public bool ThreeDofOwnAttitude = true;
+    /// <summary>RETRO BURN's glide flies orbital entry's attitude control: the authority-aware capture, each axis owned by the flaps or the RCS, and the RCS on the stock flight computer's phase plane (AttitudeController). Off flies the joint flap and RCS programme as before.</summary>
+    public bool ThreeDofNewAttitude = true;
+    /// <summary>The band the RCS holds an axis in under NEW ATTITUDE CONTROL, deg (stock's Balanced 1 deg).</summary>
+    public double ThreeDofRcsDeadbandDeg = 1.0;
     public double AttitudeBandwidthRadS = 1.0;
     public double AttitudeDeadbandDeg = 0.0;
 
@@ -1727,6 +1844,120 @@ public sealed class VehicleAutopilotState
     public bool ThreeDofRefusing;
 
     public string GlideStatus = "";
+
+    // ---- Orbital entry (Modes/OrbitalEntry.cs; its window is Ui/Gauges/EntryTrajWindow.cs) ----
+
+    /// <summary>The craft's orbital entry: phase, plan, tracker and the ENTRY TRAJ window's history.</summary>
+    internal OrbitalEntryState OrbitalEntry = new();
+
+    /// <summary>Dynamic pressure limit of the entry plan, kPa. 0 is off.</summary>
+    public double OrbitalEntryQMaxKPa = 16.0;
+    /// <summary>Aerodynamic load limit of the entry plan, g. 0 is off.</summary>
+    public double OrbitalEntryGMax = 2.5;
+    /// <summary>Stagnation heating limit of the entry plan, kW/m^2 (Sutton-Graves on OrbitalEntryNoseRadiusM). 0 is off.</summary>
+    public double OrbitalEntryHeatMaxKWm2 = 440.0;
+
+    /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it.</summary>
+    public double OrbitalEntryBellyflopAimUprangeM = 200.0;
+    /// <summary>How far short of the site the entry aims its hand-over when RETRO BURN follows it, km (RETRO AIM SHORT).</summary>
+    public double OrbitalEntryRetroAimShortKm = 30.0;
+    /// <summary>Nose radius for the heating estimate, m.</summary>
+    public double OrbitalEntryNoseRadiusM = 1.0;
+    /// <summary>Smallest bank the plan uses, deg: side lift kept for the roll reversals.</summary>
+    public double OrbitalEntryBankMinDeg = 15.0;
+    /// <summary>Largest bank the plan uses, deg.</summary>
+    public double OrbitalEntryBankMaxDeg = 100.0;
+    /// <summary>Largest bank the tracker may command, deg: further than the plan's, with nothing else of its own.</summary>
+    public double OrbitalEntryOverbankDeg = 120.0;
+    /// <summary>Roll rate the tracker slews at and the plan leaves room for, deg/s.</summary>
+    public double OrbitalEntryRollRateDegS = 5.0;
+    /// <summary>Hand-over altitude, km, and Mach (airspeed over the sea-level speed of sound, as the aero tables use).</summary>
+    public double OrbitalEntryHandoverAltKm = 38.0;
+    public double OrbitalEntryHandoverMach = 5.0;
+    /// <summary>Fly the terminal descent from the hand-over with bellyflop (docs/guidance/bellyflop-design.md): the entry aims at the ground through its predicted fall.</summary>
+    public bool OrbitalEntryBellyflop = true;
+    /// <summary>Bellyflop hands the craft to touchdown guidance for the flip and the landing burn (BELLYFLOP TO TOUCHDOWN): its standby solves from OrbitalEntryBellyflopTouchdownS before bellyflop's plan reaches the ground, and takes the craft a second before its plan turns away from bellyflop's attitude (SixDofTurnAwayDue).</summary>
+    public bool OrbitalEntryBellyflopTouchdown = true;
+    public double OrbitalEntryBellyflopTouchdownS = 45.0;
+    /// <summary>The Mach bellyflop starts solving from, in the background.</summary>
+    public double OrbitalEntryBellyflopArmMach = 10.0;
+    /// <summary>Bellyflop's largest pitch from belly-first, deg.</summary>
+    public double OrbitalEntryBellyflopAngleMaxDeg = 20.0;
+    /// <summary>Bellyflop's largest pitch nose up from belly-first, deg: the entry's own attitude and a little more, so it can take over from the entry and glide on.</summary>
+    public double OrbitalEntryBellyflopPitchUpDeg = 55.0;
+    /// <summary>Bellyflop's largest bank from belly-first, deg.</summary>
+    public double OrbitalEntryBellyflopBankMaxDeg = 45.0;
+    /// <summary>Seconds between bellyflop's re-solves.</summary>
+    public double OrbitalEntryBellyflopResolveS = 1.0;
+    /// <summary>Drag at which the tracker takes hold, m/s^2. Above it the craft holds its entry attitude lift-up.</summary>
+    public double OrbitalEntryStartDragMs2 = 0.02;
+    /// <summary>Take hold as soon as the craft is below the top of the air.</summary>
+    public bool OrbitalEntryEngageInAir = true;
+    /// <summary>Time constant of the low-pass on the commanded vertical L/D, s.</summary>
+    public double OrbitalEntrySmoothS = 0.0;
+    /// <summary>Fly the pitch-trim angle of attack at each Mach (from the belly-first sweep); off flies OrbitalEntryAoaDeg throughout. Off by default, flying 55 deg for every craft, for now (2026-11-25, the user's call); the flap re-trim (RetrimWithFlaps) is skipped with it.</summary>
+    public bool OrbitalEntryTrimAoa = false;
+    /// <summary>Preferred (and fallback) angle of attack from nose-first, deg, and the band a trim must lie in.</summary>
+    public double OrbitalEntryAoaDeg = 55.0;
+    public double OrbitalEntryAoaMinDeg = 40.0;
+    public double OrbitalEntryAoaMaxDeg = 70.0;
+    /// <summary>Which body axis is the belly: 0 the craft's own (+Z), then -Z, +Z, -Y, +Y, and 5 the best of the four by the sweep.</summary>
+    public double OrbitalEntryBellyAxis = 0.0;
+
+    /// <summary>HAND FLYING (HandFlying): the PILOT panel's choice, AFC flying the pitch, yaw and roll keys through its own attitude controller, and the share of the craft's turning authority the keys ask for (RATE 30 / 50 / 95 %). For this game session.</summary>
+    public bool HandFlyAfc;
+    public double HandFlyShare = 0.5;
+
+    /// <summary>
+    /// The craft's belly side (KsaAeroSweep.BellyAxes index) from BELLY AXIS: orbital entry's once it has chosen one; else 0 is the craft's own belly, +Z (index 1) - -Z had it upside down, and every flight set 2 by hand (2026-11-21); 1 to 4 name a side; 5 lets the sweep choose: -1 with <paramref name="chooseAny"/>, else the side chosen before, if any. Every whole-craft sweep is taken on this side (KsaAeroSweep.TryStart), never on one guessed from the air.
+    /// </summary>
+    public int BellySideWanted(bool chooseAny = false)
+    {
+        if (!chooseAny && OrbitalEntry?.BellyIndex >= 0)
+            return OrbitalEntry.BellyIndex;
+        int choice = (int)System.Math.Round(OrbitalEntryBellyAxis);
+        if (choice is >= 1 and <= 4)
+            return choice - 1;
+        if (choice == 5)
+            return chooseAny ? -1 : AeroBellySide;
+        return 1;
+    }
+    /// <summary>Seconds between re-solves.</summary>
+    public double OrbitalEntryResolveS = 2.0;
+    /// <summary>Natural frequency of the drag-tracking loop, rad/s: higher pulls the drag onto the plan's faster.</summary>
+    public double OrbitalEntryTrackOmega = 0.03;
+    /// <summary>The least drag the tracker's gains are taken at, m/s^2 (EntryConfig.GainDragFloor).</summary>
+    public double OrbitalEntryGainDragFloor = 10.0;
+    /// <summary>The tracker's measurement filter on drag and sink rate, s (EntryConfig.MeasureSmoothS).</summary>
+    public double OrbitalEntryMeasureSmoothS = 4.0;
+    /// <summary>The tracker's bank slew while tracking, deg/s; reversals use OrbitalEntryRollRateDegS.</summary>
+    public double OrbitalEntryTrackRollRateDegS = 5.0;
+    /// <summary>Weight keeping the plan in the middle of the corridor, against the heat load that pushes it to the high-energy edge.</summary>
+    public double OrbitalEntryCorridorWeight = 1.0;
+    /// <summary>The heading error to the site at which the bank reverses, deg, narrowing below 2 km/s.</summary>
+    public double OrbitalEntryReversalBandDeg = 5.0;
+    /// <summary>Take orbital entry guidance at the end of a DEORBIT ONLY burn.</summary>
+    public bool OrbitalEntryAfterDeorbit = true;
+    /// <summary>Time that DEORBIT ONLY burn so the site sits at OrbitalEntryAimFraction of the corridor at the start of the air (OrbitalEntryAim).</summary>
+    public bool OrbitalEntryAimDeorbit = true;
+    /// <summary>LAND NOW's GLIDE row: FLIP LANDING (orbital entry's bellyflop, then touchdown guidance) instead of RETRO BURN (the 3-DOF glide and landing burn, then touchdown guidance).</summary>
+    public bool LandFlip;
+    /// <summary>The GLIDE row after an orbital entry (DEORBIT, ENTRY/BRAKING): FLIP LANDING, else RETRO BURN.</summary>
+    public bool EntryFlip = true;
+    /// <summary>What the orbital entry that flies or is next hands to, set by the LAND page from the way it engages: LAND NOW's FLIP LANDING, or the entry's own GLIDE row. Not kept.</summary>
+    public bool OrbitalEntryFlip = true;
+    /// <summary>Where in the corridor the site is aimed: 0 at its short end (most drag), 1 at its long end (the glide).</summary>
+    public double OrbitalEntryAimFraction = 0.5;
+    /// <summary>The farthest the site may sit off the pass's ground track, km.</summary>
+    public double OrbitalEntryAimMaxCrossKm = 200.0;
+    /// <summary>How far ahead the aimed burn is searched for, h.</summary>
+    public double OrbitalEntryAimHorizonH = 24.0;
+    /// <summary>Fly the entry attitude with AFC's own attitude controller; off steers through the stock flight computer.</summary>
+    public bool OrbitalEntryOwnAttitude = true;
+    /// <summary>Let AFC's own attitude controller fire the RCS during orbital entry; off flies on the surfaces alone.</summary>
+    public bool OrbitalEntryUseRcs = true;
+    /// <summary>The phase-plane RCS's angle band in orbital entry, deg, whole width (the stock flight computer's Balanced is 1): on the RCS's own axes; three times it on the flaps' as their backup.</summary>
+    public double OrbitalEntryRcsDeadbandDeg = 4.0;
 
     #region Status texts and their marks
 

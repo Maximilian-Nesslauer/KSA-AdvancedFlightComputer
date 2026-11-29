@@ -16,11 +16,15 @@ namespace AdvancedFlightComputer.HarnessTests;
 // the thread pool with the public TransferTask.WorkerTask, the session collects it from its tick, the
 // best entry is selected, the binned raster has cells and its lowest value is not above the best
 // departure dV, and the calculation flag of the stock planner is not touched. A cancelled calculation
-// never reports a result, and CancelAll drops everything.
+// never reports a result, and CancelAll drops everything. The best departure depends on where the
+// destination is when the calculation starts, so a second case plans again at a fixed epoch. There the
+// lowest Lambert costs belong to more than eight cells whose arcs pass below the surface of the home body.
 public sealed class TransferSessionTest : AfcTest
 {
     private static readonly TimeSpan CalculationTimeout = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan RefineTimeout = TimeSpan.FromMinutes(1);
+    private const double FixedEpochSeconds = 98589.69;
+    private const double EpochStepSeconds = 10.0;
 
     public override string Name => "afc-transfer-session";
 
@@ -41,6 +45,24 @@ public sealed class TransferSessionTest : AfcTest
             return;
         }
 
+        t.Info($"case: the current epoch {Universe.GetElapsedSeconds():F3} s");
+        PlanOnce(t, home, destination, save, firstCase: true);
+        CheckConcurrencyAndValidationRegressions(t, home, destination, save);
+
+        // The sim clock only runs forward, so the fixed epoch is reachable only when no earlier test passed it.
+        double wait = FixedEpochSeconds - Universe.GetElapsedSeconds();
+        if (wait < 0.0)
+        {
+            t.Skip($"the sim clock is already at {Universe.GetElapsedSeconds():F3} s, after the fixed epoch {FixedEpochSeconds:F3} s");
+            return;
+        }
+        t.Session.CreateDriver().StepFor(wait, EpochStepSeconds);
+        t.Info($"case: the fixed epoch {Universe.GetElapsedSeconds():F3} s");
+        PlanOnce(t, home, destination, save, firstCase: false);
+    }
+
+    private static void PlanOnce(TestContext t, IParentBody home, IOrbiter destination, VehicleSave save, bool firstCase)
+    {
         FieldInfo? stockCalculated = AccessTools.Field(typeof(TransferPlanner), "_transferCalculated");
         object? stockBefore = stockCalculated?.GetValue(null);
         string id = "TransferSession_" + Guid.NewGuid().ToString("N");
@@ -48,12 +70,13 @@ public sealed class TransferSessionTest : AfcTest
         TransferSession.CancelAll();
         try
         {
-            vehicle = VehicleFixtures.SpawnDesign(t.System, home, save.VehicleSaveData.RootPartInstance, id,
+            vehicle = VehicleFixtures.SpawnDesign(t.System, home, save.VehicleSaveData.RootPartInstance!, id,
                 OrbitFixtures.CircularAt(home, 400_000, Universe.GetElapsedTime()));
             t.Info($"planning from {((Astronomical)home).Id} orbit to {((Astronomical)destination).Id}");
 
             TransferSession.SetSource(vehicle);
-            CheckMissionDefault(t, vehicle);
+            if (firstCase)
+                CheckMissionDefault(t, vehicle);
             TransferSession.SetDestination(destination);
             t.Check("the destination has transfer bounds", TransferSession.Info != null
                 && TransferSession.MinTofSec > 0.0 && TransferSession.MaxTofSec > TransferSession.MinTofSec,
@@ -62,7 +85,8 @@ public sealed class TransferSessionTest : AfcTest
             if (!t.Check("CALCULATE is allowed", refusal.Length == 0, refusal))
                 return;
 
-            CheckCancelReportsNothing(t);
+            if (firstCase)
+                CheckCancelReportsNothing(t);
 
             TransferSession.StartCalculation();
             t.Check("the calculation starts", TransferSession.Calculating);
@@ -77,6 +101,7 @@ public sealed class TransferSessionTest : AfcTest
                 return;
 
             OrbitalTransfers.TransferInfo info = TransferSession.Info!;
+            LogPropagated(t, info);
             int2 best = TransferSession.BestDv;
             bool bestValid = best.X >= 0 && best.Y >= 0 && info.PorkChopData?[best.X, best.Y]?.TransferData != null;
             if (!t.Check("a best departure is found", bestValid, $"index {best.X}, {best.Y}"))
@@ -97,7 +122,9 @@ public sealed class TransferSessionTest : AfcTest
             DateTime refineStart = DateTime.UtcNow;
             while (TransferSession.Refining && DateTime.UtcNow - refineStart < RefineTimeout)
                 Thread.Sleep(50);
+            TransferSession.Tick();
             t.Check("the intercept refinement ends", !TransferSession.Refining);
+            CheckDepartureImpactScore(t, info);
 
             if (stockCalculated != null)
                 t.Check("the calculation flag of the stock planner is untouched", Equals(stockCalculated.GetValue(null), stockBefore));
@@ -160,6 +187,228 @@ public sealed class TransferSessionTest : AfcTest
             vehicle.SetTarget(originalTarget, originalTargetPart);
             vehicle.Parts.Mission = originalMission;
             rules.LifeSupport = originalLifeSupport;
+        }
+    }
+
+    private static void LogPropagated(TestContext t, OrbitalTransfers.TransferInfo info)
+    {
+        if (info.PorkChopData == null)
+            return;
+        for (int m = 0; m < TransferSession.Size; m++)
+        {
+            for (int n = 0; n < TransferSession.Size; n++)
+            {
+                if (info.PorkChopData[m, n]?.TransferData is not { } data)
+                    continue;
+                t.Info($"propagated ({m}, {n}): dV {data.TransferDvVlf.Length():F1} m/s, impacts {data.Impacts}, " +
+                       $"bad encounter {data.BadEncounter}, departure infeasible {data.DepartureInfeasible}, " +
+                       $"{info.PorkChopData[m, n].FlightPlan.Patches.Count} patches");
+            }
+        }
+        t.Info($"best {TransferSession.BestDv.X}, {TransferSession.BestDv.Y}, preset unavailable {TransferSession.PresetUnavailable}");
+    }
+
+    // The scorer marks a cell whose Lambert arc passes below the surface without a trajectory. The
+    // cheapest such cell is propagated here, and the stock trajectory check has to find the impact too.
+    private static void CheckDepartureImpactScore(TestContext t, OrbitalTransfers.TransferInfo info)
+    {
+        int2 flagged = new(-1, -1);
+        double lowest = double.MaxValue;
+        for (int m = 0; m < TransferSession.Size; m++)
+        {
+            for (int n = 0; n < TransferSession.Size; n++)
+            {
+                if (TransferSession.ScoreAt(m, n) is { DepartureImpact: true } score && score.DepartureDv < lowest)
+                {
+                    flagged = new int2(m, n);
+                    lowest = score.DepartureDv;
+                }
+            }
+        }
+        if (flagged.X < 0)
+        {
+            t.Info("no scored cell passes below the surface of the departure body");
+            return;
+        }
+        TransferSession.Select(flagged);
+        // A selection without the impact starts a refinement that reads the craft, so it has to end before the craft goes.
+        DateTime start = DateTime.UtcNow;
+        while (TransferSession.Refining && DateTime.UtcNow - start < RefineTimeout)
+            Thread.Sleep(50);
+        TransferSession.Tick();
+        OrbitalTransfers.TransferData? data = info.PorkChopData?[flagged.X, flagged.Y]?.TransferData;
+        t.Check("the cheapest cell scored as a departure impact impacts in its propagated trajectory",
+            data is { Impacts: true }, $"index {flagged.X}, {flagged.Y}, {lowest:F1} m/s");
+    }
+
+    private static void CheckConcurrencyAndValidationRegressions(
+        TestContext t, IParentBody home, IOrbiter destination, VehicleSave save)
+    {
+        CheckBestDvRelTransposeInvariance(t);
+        CheckCorrectionValidation(t);
+        CheckRefineExceptionAndCancellation(t, home, destination, save);
+        CheckNonCelestialOriginGuard(t, home, destination, save);
+    }
+
+    private static void CheckBestDvRelTransposeInvariance(TestContext t)
+    {
+        // Cell (0, 1) has very low arrival speed and huge departure dV, which used to trap coupled running minima.
+        // Cell (1, 0) has strictly lower total (dv + rel) and must win regardless of grid orientation.
+        var grid = new PorkchopScores.Cell[2, 2];
+        var t0 = new UniverseTime(1000.0);
+        var dt = new UniverseTime(500.0);
+        grid[0, 0] = new PorkchopScores.Cell(t0, dt, 4000.0, 2000.0, false);
+        grid[0, 1] = new PorkchopScores.Cell(t0, dt, 9000.0, 50.0, false);
+        grid[1, 0] = new PorkchopScores.Cell(t0, dt, 1500.0, 300.0, false);
+        grid[1, 1] = new PorkchopScores.Cell(t0, dt, 1200.0, 2500.0, false);
+
+        var transposed = new PorkchopScores.Cell[2, 2];
+        for (int r = 0; r < 2; r++)
+            for (int c = 0; c < 2; c++)
+                transposed[c, r] = grid[r, c];
+
+        var (_, bestRel) = TransferSession.SelectBestCells(grid, null);
+        var (_, bestRelT) = TransferSession.SelectBestCells(transposed, null);
+        t.Check("BestDvRel minimizes total departure dV plus arrival speed",
+            bestRel.X == 1 && bestRel.Y == 0, $"got ({bestRel.X}, {bestRel.Y})");
+        t.Check("BestDvRel is invariant under grid transpose",
+            bestRelT.X == bestRel.Y && bestRelT.Y == bestRel.X, $"got ({bestRelT.X}, {bestRelT.Y})");
+    }
+
+    private static void CheckCorrectionValidation(TestContext t)
+    {
+        UniverseTime now = Universe.GetElapsedTime();
+        var nanData = new OrbitalTransfers.TransferData
+        {
+            CorrectionStart = now + 600.0,
+            CorrectionDvVlf = new double3(double.NaN, 0.0, 0.0),
+        };
+        var pastData = new OrbitalTransfers.TransferData
+        {
+            CorrectionStart = now - 10.0,
+            CorrectionDvVlf = new double3(10.0, 0.0, 0.0),
+        };
+        var validData = new OrbitalTransfers.TransferData
+        {
+            CorrectionStart = now + 600.0,
+            CorrectionDvVlf = new double3(10.0, 0.0, 0.0),
+        };
+
+        t.Check("IsValidCorrection rejects NaN delta-V", !TransferSession.IsValidCorrection(nanData, now));
+        t.Check("IsValidCorrection rejects past correction time", !TransferSession.IsValidCorrection(pastData, now));
+        t.Check("IsValidCorrection accepts finite future correction", TransferSession.IsValidCorrection(validData, now));
+
+        TransferSession.CancelAll();
+        try
+        {
+            TransferSession.StartCorrectionForTest(nanData, (_, _) => throw new InvalidOperationException("synthetic correction failure"));
+            DateTime waitStart = DateTime.UtcNow;
+            while (TransferSession.CorrectionCalculating && DateTime.UtcNow - waitStart < TimeSpan.FromSeconds(5))
+                Thread.Sleep(20);
+            TransferSession.Tick();
+            t.Check("correction task recovers cleanly from worker exceptions",
+                !TransferSession.CorrectionCalculating && TransferSession.CorrectionFailed);
+        }
+        finally
+        {
+            TransferSession.CancelAll();
+        }
+    }
+
+    private static void CheckRefineExceptionAndCancellation(
+        TestContext t, IParentBody home, IOrbiter destination, VehicleSave save)
+    {
+        string id = "TransferSessionRefine_" + Guid.NewGuid().ToString("N");
+        Vehicle? vehicle = null;
+        TransferSession.CancelAll();
+        try
+        {
+            vehicle = VehicleFixtures.SpawnDesign(t.System, home, save.VehicleSaveData.RootPartInstance!, id,
+                OrbitFixtures.CircularAt(home, 400_000, Universe.GetElapsedTime()));
+            TransferSession.SetSource(vehicle);
+            TransferSession.SetDestination(destination);
+
+            var dummy = new OrbitalTransfers.PorkChopEntry(
+                new OrbitalTransfers.TransferData(), FlightPlan.CreateUninitialized(vehicle.Hash));
+            TransferSession.StartRefineForTest(dummy, (_, _) => throw new InvalidOperationException("synthetic refine failure"));
+            DateTime waitStart = DateTime.UtcNow;
+            while (TransferSession.Refining && DateTime.UtcNow - waitStart < TimeSpan.FromSeconds(5))
+                Thread.Sleep(20);
+            t.Check("refine clears Refining even when the worker throws", !TransferSession.Refining);
+            TransferSession.Tick();
+            t.Check("session remains usable after a refine exception", !TransferSession.Refining && TransferSession.SelectedEntry == null);
+
+            using var started = new ManualResetEventSlim(false);
+            using var cancelledSeen = new ManualResetEventSlim(false);
+            TransferSession.StartRefineForTest(dummy, (stop, _) =>
+            {
+                started.Set();
+                DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+                while (!stop.IsCancellationRequested && DateTime.UtcNow < deadline)
+                    Thread.Sleep(10);
+                if (stop.IsCancellationRequested)
+                    cancelledSeen.Set();
+                return true;
+            });
+            started.Wait(TimeSpan.FromSeconds(5));
+            TransferSession.CancelAll();
+            t.Check("CancelAll signals cancellation to an in-flight refine worker",
+                cancelledSeen.Wait(TimeSpan.FromSeconds(5)) && !TransferSession.Refining && TransferSession.SelectedEntry == null);
+        }
+        finally
+        {
+            TransferSession.CancelAll();
+            if (vehicle != null)
+                VehicleSpawner.Despawn(vehicle);
+        }
+    }
+
+    private static void CheckNonCelestialOriginGuard(
+        TestContext t, IParentBody home, IOrbiter destination, VehicleSave save)
+    {
+        string id = "TransferSessionOrigin_" + Guid.NewGuid().ToString("N");
+        Vehicle? vehicle = null;
+        try
+        {
+            // Look for an OrbitingStar with a child planet in the loaded system; otherwise exercise same-SOI home->destination.
+            OrbitingStar? orbitingStar = null;
+            IOrbiter? starChild = null;
+            foreach (Astronomical body in t.System.All.AsSpan())
+            {
+                if (body is OrbitingStar star && star.Children.Count > 0)
+                {
+                    orbitingStar = star;
+                    starChild = star.Children[0];
+                    break;
+                }
+            }
+
+            IParentBody spawnParent = orbitingStar ?? home;
+            IOrbiter target = starChild ?? destination;
+            double altitude = orbitingStar != null ? Math.Max(1_000_000.0, orbitingStar.MeanRadius * 2.0) : 400_000.0;
+            vehicle = VehicleFixtures.SpawnDesign(t.System, spawnParent, save.VehicleSaveData.RootPartInstance!, id,
+                OrbitFixtures.CircularAt(spawnParent, altitude, Universe.GetElapsedTime()));
+
+            IOrbiter sourceOrbiter = (spawnParent as IOrbiter) ?? vehicle;
+            var info = new OrbitalTransfers.TransferInfo(sourceOrbiter, target, vehicle, usePorkChopData: false);
+            Exception? error = null;
+            try
+            {
+                TransferSession.PrepareCalculationOrigin(info, Universe.GetElapsedTime());
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+            t.Check("PrepareCalculationOrigin completes without throwing on same-SOI or OrbitingStar origins",
+                error == null, error?.ToString() ?? "ok");
+            if (OrbitalTransfers.SameSoiTransfer(new OrbitalTransfers.TransferInfo(sourceOrbiter, target, vehicle, usePorkChopData: false)))
+                t.Check("PrepareCalculationOrigin switches same-SOI Source to Vehicle", ReferenceEquals(info.Source, vehicle));
+        }
+        finally
+        {
+            if (vehicle != null)
+                VehicleSpawner.Despawn(vehicle);
         }
     }
 

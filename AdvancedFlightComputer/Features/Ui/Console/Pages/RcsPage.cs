@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.AutoRemove;
+using AdvancedFlightComputer.Features.Burns;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTranslation;
@@ -45,6 +46,12 @@ internal static class RcsPage
     }
 
     internal static void Reset() => _focus = null;
+
+    internal static void OnVehicleDisposed(Vehicle vehicle)
+    {
+        if (_focus != null && ReferenceEquals(_focus.Vehicle, vehicle))
+            _focus = null;
+    }
 
     public static CommitSpec Draw(in PageContext ctx)
     {
@@ -199,8 +206,9 @@ internal static class RcsPage
         double timeSec = node.Time.Seconds();
         double dvMs = node.DeltaVVlf.Length();
         RcsBurnOptions? options = exec?.FindOptions(timeSec, dvMs);
-        bool active = exec != null && exec.IsActive && options != null
-            && options.Matches(exec.ActiveBurnTimeSec!.Value, exec.ActiveBurnDvMs!.Value);
+        bool active = exec != null && exec.IsActive
+            && (ReferenceEquals(exec.ActiveBurn, node)
+                || (options != null && options.Matches(exec.ActiveBurnTimeSec!.Value, exec.ActiveBurnDvMs ?? dvMs)));
         bool hooks = SharedVehicleHooks.RcsEnabled;
         bool hasThrusters = hooks && vehicle.Parts.Modules.Get<ThrusterController>().Length > 0;
         RcsEstimates est = default;
@@ -242,7 +250,9 @@ internal static class RcsPage
             double timeSec = burn.Time.Seconds();
             double dvMs = burn.DeltaVVlf.Length();
             RcsBurnOptions? options = exec?.FindOptions(timeSec, dvMs);
-            bool rcsFlies = exec != null && exec.IsActive && options != null && options.Matches(exec.ActiveBurnTimeSec!.Value, exec.ActiveBurnDvMs!.Value);
+            bool rcsFlies = exec != null && exec.IsActive
+                && (ReferenceEquals(exec.ActiveBurn, burn)
+                    || (options != null && options.Matches(exec.ActiveBurnTimeSec!.Value, exec.ActiveBurnDvMs ?? dvMs)));
             bool rcs = BurnList.RcsTakes(rcsFlies, options?.Mode == RcsExecutionMode.Rcs, RcsExecutor.ResolveMode(vehicle, options) == RcsExecutionMode.Rcs, canTranslate);
             bool flies = burnFlies && ReferenceEquals(burn, next);
             double toGo = fc.Burn is BurnTarget loaded && StockBurnIdentity.IsLoaded(loaded, burn) ? loaded.DeltaVToGoCci.Length() : dvMs;
@@ -428,10 +438,11 @@ internal static class RcsPage
         if (refusal.Length == 0)
             refusal = BurnModeInput.FlyRefusal(craft);
         bool pass = passes != null && ReferenceEquals(node, passes.CurrentBurn);
+        PointingCheck pointing = rcs ? PointingCheck.None : BurnPointing.CheckNextNode(craft);
         return new CommitSpec(pass ? PlanVerbs.FlyPass(passes!.PassIndex + 1) : PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, refusal, deleteLine, false,
-            rcs ? PageText.FlyRcsTip : PageText.FlyStockTip,
+            PageKit.WithPointing(rcs ? PageText.FlyRcsTip : PageText.FlyStockTip, in pointing),
             Act: () => BurnModeInput.FlyWithAuto(craft), Owner: rcs ? Owner.Afc : Owner.Stock,
-            Secondary: delete, Quiet: pass, Caution: fuelFact);
+            Secondary: delete, Quiet: pass, Caution: fuelFact.Length > 0 ? fuelFact : pointing.Caution);
     }
 
     private static void DrawPicture(in Picked p)

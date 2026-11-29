@@ -104,13 +104,22 @@ nav:
       - Maneuvers and transfers: user-guide/maneuvers.md
       - Burns and staging: user-guide/burns-and-staging.md
       - Powered guidance: user-guide/powered-guidance.md
+      - Landing sites for mod authors: user-guide/landing-sites.md
       - Compatibility and credits: user-guide/about.md
   - Developer:
       - dev/index.md
       - Control ownership: control-ownership.md
+      - Core subsystems:
+          - AutoStage: dev/autostage.md
+          - Maneuvers and transfers: dev/maneuvers-and-transfers.md
+          - Console and testing: dev/console-and-testing.md
       - Guidance:
           - guidance/README.md
           - Runtime: guidance/runtime.md
+          - UPFG and ascent hand-over: guidance/upfg.md
+          - Boostback and reserve: guidance/boostback.md
+          - Orbital entry and bellyflop: guidance/orbital-entry.md
+          - Bellyflop design: guidance/bellyflop-design.md
           - G-FOLD: guidance/gfold.md
           - Impact steering: guidance/reference-material/impact-steering.md
       - Successive convexification:
@@ -118,6 +127,7 @@ nav:
           - Convex ascent: guidance/scvx/ascent.md
           - Entry (3-DOF): guidance/scvx/entry.md
           - Touchdown (6-DOF): guidance/scvx/touchdown.md
+          - Touchdown terminal phase (design): guidance/touchdown-terminal-design.md
           - Touchdown on the craft: guidance/scvx-bridge.md
           - Dev notes: guidance/scvx-bridge-devnotes.md
       - Tower catch:
@@ -135,6 +145,7 @@ nav:
           - Releasing: releasing.md
       - History:
           - Guidance changelog: guidance/CHANGELOG.md
+          - "Orbital entry branch (PR #304)": guidance/orbital-entry-branch.md
 
 validation:
   links:

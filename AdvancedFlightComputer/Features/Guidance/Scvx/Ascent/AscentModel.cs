@@ -26,6 +26,14 @@ public abstract class AscentAtmosphere
     /// Drag coefficient at a Mach number and an angle of attack, radians from nose-first: the angle between the thrust axis and the air-relative velocity. The drag still acts straight against the relative wind; only its size depends on the attitude. The default ignores the attitude, which is launch3dof.py's law.
     /// </summary>
     public virtual Dual DragCoefficient(Dual mach, Dual angleOfAttack) => DragCoefficient(mach);
+
+    /// <summary>
+    /// The craft's body-axis force nose first (BodyAeroTable.NoseFirst, KsaAeroSweep.Result.NoseBodyAero), referenced like the drag to each stage's <see cref="AscentStage.DragArea"/>, or null for drag alone. Where set, the dynamics fly the whole force - lift and side force too - in place of the drag law (AscentDynamics, #216).
+    /// </summary>
+    public virtual BodyAeroTable? BodyForce => null;
+
+    /// <summary>The same air with drag alone, no body-axis force: the plan job's last fall-back (AscentPlanJob).</summary>
+    public virtual AscentAtmosphere DragOnly() => this;
 }
 
 /// <summary>
@@ -44,7 +52,9 @@ public sealed class VacuumAscentAtmosphere : AscentAtmosphere
 /// <summary>
 /// KSA's air: the game's layered atmosphere as KsaAeroSweep samples it, and the drag table sampled off the vehicle.
 ///
-/// DRAG DEPENDS ON THE ANGLE OF ATTACK. launch3dof.py's drag depends on Mach alone. The game integrates pressure and skin friction over the surface of the craft, so the flanks add drag as soon as the body turns off the airflow, and a planner that treats the attitude as free flies degrees off the airflow wherever q-alpha allows it and meets much more drag there than it planned. So the table is read at the flown angle: alpha from nose-first, which is pi minus the table's retrograde-first angle. The drag acts straight against the relative wind. The lift the game also applies at an angle of attack is not modelled here, and the q-alpha limit is what keeps it small.
+/// DRAG DEPENDS ON THE ANGLE OF ATTACK. launch3dof.py's drag depends on Mach alone. The game integrates pressure and skin friction over the surface of the craft, so the flanks add drag as soon as the body turns off the airflow, and a planner that treats the attitude as free flies degrees off the airflow wherever q-alpha allows it and meets much more drag there than it planned. So the table is read at the flown angle: alpha from nose-first, which is pi minus the table's retrograde-first angle. The drag acts straight against the relative wind.
+///
+/// LIFT AND SIDE FORCE come with a nose-first body-axis table (<see cref="BodyForce"/>, #216): the force the game applies at the pointing and roll flown, kept whole, which the dynamics then fly in place of the drag table. The drag table stays for the readouts and as the law of a problem without one.
 ///
 /// The Mach axis carries what the game's pressure law does with the Mach number. The sweep measures every Mach row at sea level density and temperature, and the Mach number of a lookup is the airspeed over the sea level speed of sound (see AtmosphereModel), so the Reynolds number and the lower speed of sound at altitude are not modelled.
 /// </summary>
@@ -57,12 +67,22 @@ public sealed class KsaAscentAtmosphere : AscentAtmosphere
     /// <param name="atmosphere">The body's atmosphere, as KsaAeroSweep mirrors it.</param>
     /// <param name="table">Sampled drag table, or null to use <paramref name="constantCd"/>.</param>
     /// <param name="constantCd">Drag coefficient when there is no table.</param>
-    public KsaAscentAtmosphere(AtmosphereModel atmosphere, AeroTable? table, double constantCd = 0.0)
+    /// <param name="bodyForce">The nose-first body-axis table (<see cref="AscentAtmosphere.BodyForce"/>), or null for drag alone.</param>
+    public KsaAscentAtmosphere(AtmosphereModel atmosphere, AeroTable? table, double constantCd = 0.0, BodyAeroTable? bodyForce = null)
     {
         _atmosphere = atmosphere ?? throw new ArgumentNullException(nameof(atmosphere));
         _table = table;
         _cd = constantCd;
+        if (bodyForce is { NoseFirst: false })
+            throw new ArgumentException("The ascent's body-axis table must be taken nose first.", nameof(bodyForce));
+        _bodyForce = bodyForce;
     }
+
+    private readonly BodyAeroTable? _bodyForce;
+
+    public override BodyAeroTable? BodyForce => _bodyForce;
+
+    public override AscentAtmosphere DragOnly() => _bodyForce == null ? this : new KsaAscentAtmosphere(_atmosphere, _table, _cd);
 
     public AtmosphereModel Atmosphere => _atmosphere;
 
@@ -70,7 +90,7 @@ public sealed class KsaAscentAtmosphere : AscentAtmosphere
     public AeroTable? Table => _table;
 
     public override Dual Density(Dual altitude) => _atmosphere.Density(altitude);
-    public override Dual SpeedOfSound(Dual altitude) => new(_atmosphere.SpeedOfSound);
+    public override Dual SpeedOfSound(Dual altitude) => _atmosphere.SpeedOfSoundAt(altitude);
     public override Dual Pressure(Dual altitude) => _atmosphere.Pressure(altitude);
 
     public override Dual DragCoefficient(Dual mach)
@@ -173,6 +193,45 @@ public sealed class AscentStage
         }
     }
 
+    private AscentStage(double dragArea, double coastMinSeconds, double coastMaxSeconds,
+                        double jettisonMass, double coastSeedSeconds, bool liquidCarriesOver)
+    {
+        if (!(dragArea >= 0.0) || !double.IsFinite(dragArea))
+            throw new ArgumentOutOfRangeException(nameof(dragArea), dragArea, "Drag area must be finite and non-negative.");
+        if (!(coastMinSeconds >= 0.0) || !double.IsFinite(coastMinSeconds))
+            throw new ArgumentOutOfRangeException(nameof(coastMinSeconds), coastMinSeconds, "Coast minimum duration must be finite and non-negative.");
+        if (!(coastMaxSeconds >= coastMinSeconds) || !double.IsFinite(coastMaxSeconds))
+            throw new ArgumentOutOfRangeException(nameof(coastMaxSeconds), coastMaxSeconds, "Coast maximum duration must be finite and at least the minimum.");
+        if (!(jettisonMass >= 0.0) || !double.IsFinite(jettisonMass))
+            throw new ArgumentOutOfRangeException(nameof(jettisonMass), jettisonMass, "Jettisoned mass must be finite and non-negative.");
+        if (!double.IsNaN(coastSeedSeconds) && (!(coastSeedSeconds >= 0.0) || !double.IsFinite(coastSeedSeconds)))
+            throw new ArgumentOutOfRangeException(nameof(coastSeedSeconds), coastSeedSeconds, "Coast seed duration must be finite and non-negative, or NaN.");
+
+        IsCoast = true;
+        CoastMinSeconds = coastMinSeconds;
+        CoastMaxSeconds = coastMaxSeconds;
+        CoastSeedSeconds = coastSeedSeconds;
+        DragArea = dragArea;
+        JettisonMass = jettisonMass;
+        ThrottleMin = double.NaN;
+        FixedBurnTime = double.NaN;
+        LiquidCarriesOver = liquidCarriesOver;
+        SeedThrottle = 1.0;
+        AccelerationLimit = double.PositiveInfinity;
+    }
+
+    /// <summary>Creates a variable-duration ballistic coast stage with zero thrust and zero propellant flow.</summary>
+    public static AscentStage Coast(double dragArea, double minSeconds = 0.0, double maxSeconds = 1800.0,
+                                    double jettisonMass = 0.0, double seedSeconds = double.NaN,
+                                    bool liquidCarriesOver = false)
+        => new(dragArea, minSeconds, maxSeconds, jettisonMass, seedSeconds, liquidCarriesOver);
+
+    public bool IsCoast { get; }
+    public double CoastMinSeconds { get; }
+    public double CoastMaxSeconds { get; }
+    /// <summary>Seed coast duration, s, or NaN to seed analytically from the Keplerian orbit.</summary>
+    public double CoastSeedSeconds { get; }
+
     public double Thrust { get; }
     public double MassFlow { get; }
     public double PropellantMass { get; }
@@ -204,19 +263,25 @@ public sealed class AscentStage
 
     /// <summary>A copy with another jettison mass, propellant and carry-over: what the planner does to the last stage of a truncated stack.</summary>
     public AscentStage With(double propellantMass, double jettisonMass, bool liquidCarriesOver)
-        => new(Thrust, MassFlow, propellantMass, jettisonMass, DragArea, PressureGrid, ThrustAtPressure,
-               ThrottleMin, Solid, FixedBurnTime, liquidCarriesOver, SeedThrottle, AccelerationLimit, PhysicalThrottleMin);
+        => IsCoast
+            ? Coast(DragArea, CoastMinSeconds, CoastMaxSeconds, jettisonMass, CoastSeedSeconds, liquidCarriesOver)
+            : new(Thrust, MassFlow, propellantMass, jettisonMass, DragArea, PressureGrid, ThrustAtPressure,
+                  ThrottleMin, Solid, FixedBurnTime, liquidCarriesOver, SeedThrottle, AccelerationLimit, PhysicalThrottleMin);
 
     /// <summary>A copy with another throttle floor, a fraction of full thrust. The acceleration limit still scales it down where full thrust would pass the limit.</summary>
     public AscentStage WithThrottleMin(double throttleMin)
-        => new(Thrust, MassFlow, PropellantMass, JettisonMass, DragArea, PressureGrid, ThrustAtPressure,
-               throttleMin, Solid, FixedBurnTime, LiquidCarriesOver, SeedThrottle, AccelerationLimit, PhysicalThrottleMin);
+        => IsCoast
+            ? this
+            : new(Thrust, MassFlow, PropellantMass, JettisonMass, DragArea, PressureGrid, ThrustAtPressure,
+                  throttleMin, Solid, FixedBurnTime, LiquidCarriesOver, SeedThrottle, AccelerationLimit, PhysicalThrottleMin);
 
     /// <summary>Exhaust velocity at the reference thrust, m/s, solids at their mean over the stage - for the dV readout only.</summary>
     public double ExhaustVelocity
     {
         get
         {
+            if (IsCoast)
+                return 0.0;
             if (Solid == null)
                 return Thrust / MassFlow;
             double t = FixedBurnTime;
@@ -224,8 +289,10 @@ public sealed class AscentStage
         }
     }
 
-    /// <summary>Full-throttle burn time, s: the pinned one if there is one.</summary>
-    public double FullBurnTime => IsPinned ? FixedBurnTime : PropellantMass / MassFlow;
+    /// <summary>Full-throttle burn time, s: the pinned one if there is one, or the nominal coast seed for a coast stage.</summary>
+    public double FullBurnTime => IsCoast
+        ? (double.IsFinite(CoastSeedSeconds) ? CoastSeedSeconds : 0.5 * (CoastMinSeconds + CoastMaxSeconds))
+        : (IsPinned ? FixedBurnTime : PropellantMass / MassFlow);
 
     /// <summary>Full-throttle thrust of the liquid engines at a back pressure, N.</summary>
     public Dual MaxThrust(Dual pressure)
@@ -250,6 +317,7 @@ public sealed class AscentStage
 public sealed class AscentSettings
 {
     public int NodesPerStage = 60;
+    public int CoastNodes = 25;
 
     /// <summary>
     /// Throttle floor as a fraction of full thrust, for every stage that does not set its own. The script's 99 %.
@@ -281,7 +349,13 @@ public sealed class AscentSettings
     public double RhoVirtualControl = 1e5;
     public double RhoTerminal = 1e5;
     public double RhoPath = 1.0;
+    /// <summary>Linear penalty weight on thrust-acceleration limit slacks s_g.</summary>
+    public double RhoAccel = 100.0;
     public double SmoothingWeight = 4e-3;
+    /// <summary>Scales per-node control trust box by local throttle cap on high-TWR stages.</summary>
+    public bool ScaleControlTrust = true;
+    /// <summary>Evaluates nonlinear acceleration merit against PathBackoff (s_g only; q and q-alpha stay at 1.0).</summary>
+    public bool ExactBackoffMerit = true;
 
     // Convergence.
     public double PredictedTolerance = 1e-5;
@@ -381,9 +455,13 @@ public sealed class AscentSettings
     /// </summary>
     public int KickWindowSlides = 4;
 
-    /// <summary>Clarabel tolerance and iteration cap per subproblem. CVXPY's defaults for Clarabel, which are Clarabel's own.</summary>
-    public double SubproblemEps = 1e-8;
+    /// <summary>Clarabel tolerance, iteration cap, and persistent workspace settings per subproblem.</summary>
+    public double SubproblemEps = 1e-6;
     public int SubproblemMaxIterations = 200;
+    public bool UseClarabelPersistent = true;
+    public bool ClarabelIterativeRefinement = false;
+    /// <summary>Ruiz equilibration iterations on Clarabel workspace build (-1 for Clarabel default 10, 0 to disable).</summary>
+    public int ClarabelEquilibrateMaxIter = -1;
 }
 
 /// <summary>
@@ -452,7 +530,7 @@ public sealed class AscentProblem
         Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
         Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
         TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, Settings = Settings,
+        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
         Recoveries = recoveries,
     };
 
@@ -474,7 +552,7 @@ public sealed class AscentProblem
             Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = stages,
             Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
             TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-            PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, Settings = Settings,
+            PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
             Recoveries = Recoveries.Select(r => r.Stage == rec.Stage ? r.WithInitialReserve(reserveKg) : r).ToArray(),
         };
     }
@@ -485,7 +563,17 @@ public sealed class AscentProblem
         Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
         Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
         TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-        PlaneTurnMin = min, PlaneTurnMax = max, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, Settings = Settings, Recoveries = Recoveries,
+        PlaneTurnMin = min, PlaneTurnMax = max, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings, Recoveries = Recoveries,
+    };
+
+    /// <summary>This problem with another atmosphere and q-alpha limit, Pa rad: the plan job's fall-backs when lift cannot be solved for (AscentPlanJob). The settings object is shared.</summary>
+    public AscentProblem WithAero(AscentAtmosphere atmosphere, double qAlphaMax) => new()
+    {
+        Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
+        Atmosphere = atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
+        TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = qAlphaMax,
+        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
+        Recoveries = Recoveries,
     };
 
     /// <summary>
@@ -497,6 +585,11 @@ public sealed class AscentProblem
     public sealed record RollProgram(double ClearanceM, double MaxSeconds, double MaxTurnRateDegS = 5.0);
 
     public RollProgram? PadRoll { get; init; }
+
+    /// <summary>
+    /// The roll the ascent holds about its thrust axis, radians, as GuidanceWindow.AscentRollRef builds it: body y is the plane's -n square to the thrust axis, turned by this about it. Only a body-axis force reads it (AscentAtmosphere.BodyForce), and only an airframe that is not symmetric about its axis cares.
+    /// </summary>
+    public double RollAngleRad { get; init; }
 
     public AscentSettings Settings { get; init; } = new();
 
@@ -528,9 +621,20 @@ public sealed class AscentProblem
                 return "the lift-off state is not finite";
         if (Stages == null || Stages.Length == 0)
             return "there are no stages";
+        if (Stages[0].IsCoast)
+            return "the first stage cannot be a coast";
         for (int i = 0; i < Stages.Length; i++)
-            if (Stages[i].LiquidCarriesOver && (i == Stages.Length - 1 || !Stages[i + 1].HasLiquid))
-                return $"stage {i + 1} carries its liquid load into {(i == Stages.Length - 1 ? "nothing" : "a stage with no liquid engines")}";
+        {
+            if (!Stages[i].LiquidCarriesOver)
+                continue;
+            if (Stages[i].IsCoast && (i == 0 || !Stages[i - 1].LiquidCarriesOver))
+                return $"coast stage {i + 1} cannot carry a liquid load without a preceding carry-over stage";
+            int next = i + 1;
+            while (next < Stages.Length && Stages[next].IsCoast && Stages[next].LiquidCarriesOver)
+                next++;
+            if (next >= Stages.Length || !Stages[next].HasLiquid)
+                return $"stage {i + 1} carries its liquid load into {(next >= Stages.Length ? "nothing" : "a stage with no liquid engines")}";
+        }
         if (!(M0 > 0.0))
             return "the lift-off mass is not positive";
         if (!(FinalMassFloor > 0.0))

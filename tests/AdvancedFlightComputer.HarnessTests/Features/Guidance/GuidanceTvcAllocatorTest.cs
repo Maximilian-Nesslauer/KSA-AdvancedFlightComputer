@@ -38,6 +38,44 @@ public sealed class GuidanceTvcAllocatorTest : AfcTest
         TheRollModelTakesACraftWithoutRollTorque(t);
         ASaturatedGimbalLeavesTheRestToTheOthers(t);
         TheCoupledRollGoesWithTheLateralTorque(t);
+        DiagonalSaturationStaysInsideCircularCone(t);
+        OneStepGimbalSlewResidualMatchesStockAxis(t);
+    }
+
+    // From rest, a 1-step gimbal prediction must reflect KSA.GimbalAxis.UpdateState's rate-capped lag and
+    // leave the transient slew deficit for downstream actuators, while converging to steady state once settled.
+    private static void OneStepGimbalSlewResidualMatchesStockAxis(TestContext t)
+    {
+        var com = new float3(0f, 0f, 0f);
+        GimbalController gc = Synthetic(floatQuat.Identity, new float3(-PivotArm, 0f, 0f), new float3(-NozzleOffset, 0f, 0f));
+        gc.Gimbal.NaturalFrequency = Gimbal.DEFAULT_NATURAL_FREQUENCY;
+        gc.Gimbal.ConstrainToCircle = true;
+
+        Columns(gc, com, Thrust, out double3[] torque, out _);
+        double3 fullDemand = torque[0]; // 100% axis-Y command
+        var cmds = new double[2];
+        TvcAllocationResult steady = KsaTvcAllocator.Solve([gc], [Thrust], com, fullDemand, cmds);
+
+        GimbalControllerState rest = GimbalControllerState.Zero;
+        rest.TotalThrust = Thrust;
+        double3 oneStep = KsaGimbalControl.EvaluateStepReachable([gc], [rest], [Thrust], cmds, com, 0.05);
+        double frac = double3.Dot(oneStep, fullDemand) / Math.Max(double3.Dot(fullDemand, fullDemand), 1.0);
+        t.Check("1-step reachable torque from rest is a bounded slew fraction of steady-state torque",
+            frac > 0.05 && frac < 0.25, $"fraction {frac:F4}");
+
+        // Pure-math model matches KSA.GimbalAxis.UpdateState directly.
+        AttitudeControlMath.StepGimbalNormalized(0f, 0f, 0f, 0f, cmds[0], cmds[1],
+            MaxAngle, MaxAngle, gc.Gimbal.NaturalFrequency, 0.05f, true, out double mathY, out double mathZ);
+        double3 mathTorque = torque[0] * mathY + torque[1] * mathZ;
+        double parityErr = (mathTorque - oneStep).Length() / Math.Max(oneStep.Length(), 1.0);
+        t.Check("pure-math gimbal slew matches KSA.GimbalAxis.UpdateState", parityErr < 1e-5, $"rel err {parityErr:E2}");
+
+        // Once settled at the commanded deflection, 1-step reachable torque matches steady-state torque.
+        GimbalControllerState settled = rest;
+        settled.Angles = new float2((float)(cmds[0] * MaxAngle), (float)(cmds[1] * MaxAngle));
+        double3 settledTorque = KsaGimbalControl.EvaluateStepReachable([gc], [settled], [Thrust], cmds, com, 0.05);
+        double settledErr = (settledTorque - steady.AchievedTorque).Length() / Math.Max(steady.AchievedTorque.Length(), 1.0);
+        t.Check("settled gimbal produces zero residual against steady-state torque", settledErr < 1e-5, $"rel err {settledErr:E2}");
     }
 
     // One main gimbal 1 m off the axis, and a gimbal with a hundredth of its thrust beside it that stands for the verniers. A sideways deflection of the main one turns the craft about Y and rolls it by 1/PivotArm of that. Asked for Y torque at zero roll, the small gimbal has to take the roll out and its stops end the allocation early; asked with that roll named as coupled, the main gimbal gives its full travel.
@@ -68,9 +106,60 @@ public sealed class GuidanceTvcAllocatorTest : AfcTest
         int mainAxis = Math.Abs(mainTorque[0].Y) > Math.Abs(mainTorque[1].Y) ? 0 : 1;
         t.Check("with its roll named as coupled, the main gimbal goes to its stop", Math.Abs(coupledCommands[mainAxis]) >= 1.0 - 1e-6 && coupledGot >= (1.0 - 2e-3) * full,
             $"main command {coupledCommands[mainAxis]:F4}, {coupledGot:E3} of the main gimbal's {full:E3} N m");
-        t.CheckRel("and the roll is the one that comes with it", coupled.AchievedTorque.X, rollPerY * coupledGot, 2e-3, 1.0);
-        t.Check("every command stays inside its stop", coupledCommands.All(c => Math.Abs(c) <= 1.0 + 1e-9),
+        // Under KSA.Gimbal.ConstrainStateToCircle (||(u_y, u_z)||_2 <= 1), once the main gimbal sits at its
+        // stop (1, 0), the vernier stays inside its circular cone and the achieved roll matches the main gimbal's
+        // physical coupled roll (rollPerY * full).
+        t.CheckRel("and the roll is the one that comes with it", coupled.AchievedTorque.X, rollPerY * full, 2e-3, 1.0);
+        bool insideCone = true;
+        for (int i = 0; i < coupledCommands.Length; i += 2)
+            if (coupledCommands[i] * coupledCommands[i] + coupledCommands[i + 1] * coupledCommands[i + 1] > 1.0 + 1e-6)
+                insideCone = false;
+        t.Check("every command stays inside its circular gimbal cone", insideCone,
             string.Join(", ", coupledCommands.Select(c => c.ToString("F4"))));
+    }
+
+    // Across saturated diagonal pitch, yaw, and roll demands on an off-centre 3-engine cluster, every gimbal
+    // command must obey u_y^2 + u_z^2 <= 1 so KSA.Gimbal.ConstrainStateToCircle never clips delivered torque.
+    private static void DiagonalSaturationStaysInsideCircularCone(TestContext t)
+    {
+        var com = new float3(0f, 0f, 0f);
+        const float r = 1.6f;
+        GimbalController[] gimbals =
+        [
+            Synthetic(floatQuat.Identity, new float3(-PivotArm, r, 0f), new float3(-NozzleOffset, 0f, 0f)),
+            Synthetic(floatQuat.Identity, new float3(-PivotArm, -0.5f * r, 0.8660254f * r), new float3(-NozzleOffset, 0f, 0f)),
+            Synthetic(floatQuat.Identity, new float3(-PivotArm, -0.5f * r, -0.8660254f * r), new float3(-NozzleOffset, 0f, 0f)),
+        ];
+        double[] thrusts = [Thrust, Thrust, Thrust];
+        var commands = new double[6];
+        double maxNorm = 0.0;
+        double worstTorqueErr = 0.0;
+
+        for (int k = 0; k < 12; k++)
+        {
+            double ang = 2.0 * Math.PI * k / 12.0;
+            foreach (double rollSign in new[] { -1.0, 0.0, 1.0 })
+            {
+                var demand = new double3(rollSign * 2.0e5, 3.0e6 * Math.Cos(ang), 3.0e6 * Math.Sin(ang));
+                TvcAllocationResult res = KsaTvcAllocator.Solve(gimbals, thrusts, com, demand, commands);
+                double3 stockTotal = default;
+                for (int i = 0; i < gimbals.Length; i++)
+                {
+                    double u0 = commands[2 * i], u1 = commands[2 * i + 1];
+                    maxNorm = Math.Max(maxNorm, Math.Sqrt(u0 * u0 + u1 * u1));
+                    float2 angles = new((float)(u0 * MaxAngle), (float)(u1 * MaxAngle));
+                    float3 trq = TvcAllocation.ComputeTorqueAsmb(gimbals[i], (float)thrusts[i], angles, com);
+                    stockTotal += new double3(trq.X, trq.Y, trq.Z);
+                }
+                double relErr = (stockTotal - res.AchievedTorque).Length() / Math.Max(res.AchievedTorque.Length(), 1.0);
+                worstTorqueErr = Math.Max(worstTorqueErr, relErr);
+            }
+        }
+
+        t.Check("36 diagonal saturated demands stay inside the circular gimbal cone",
+            maxNorm <= 1.0 + 1e-6, $"max ||(u_y, u_z)||_2 = {maxNorm:F6}");
+        t.Check("reported torque matches unclipped stock torque across diagonal saturation",
+            worstTorqueErr < 5e-3, $"worst relative error {worstTorqueErr:E2}");
     }
 
     // Two gimbals on the centre line, one with twice the other's range: the min-norm solution gives the wide one the larger command, so it reaches its stop first. Scaled to that, the narrow one gives only half of what it has; redistributed, it carries on to its own stop and the craft gets both gimbals' full torque, in the demanded direction, inside every stop.

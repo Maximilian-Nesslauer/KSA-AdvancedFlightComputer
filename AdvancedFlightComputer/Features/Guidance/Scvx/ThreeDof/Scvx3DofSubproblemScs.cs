@@ -51,7 +51,7 @@ public sealed class Linearisation3Dof
 ///
 /// The structure is fixed at construction and refilled in place every iteration, as the 6-DOF subproblem is. Rows that apply only at some nodes - the angle-of-attack cone and the retrograde row below the speed threshold - are written as vacuous rows with explicit zeros rather than left out, so the sparsity pattern never changes.
 /// </summary>
-public sealed class Scvx3DofSubproblemScs
+public sealed class Scvx3DofSubproblemScs : IDisposable
 {
     private const int NX = PointMass3Dof.NX;
     private const int NU = PointMass3Dof.NU;
@@ -77,7 +77,10 @@ public sealed class Scvx3DofSubproblemScs
     private readonly double[] _b, _c;
     private readonly double[] _colScale;
 
-    private readonly ScsWorkspace _ws = new();
+    // The conic backend (ScvxConic.Backend): SCS or Clarabel, one workspace each, the same problem data for both.
+    private readonly ScvxConicWorkspaces _wss = new();
+    /// <summary>The workspace of the last solve, whose solution and statistics the properties below read.</summary>
+    private IScvxConicWorkspace _ws => _wss.Last;
     private bool _frozen;
 
     public int VariableCount => _nVars;
@@ -85,7 +88,12 @@ public sealed class Scvx3DofSubproblemScs
     public int Iterations => _ws.Iterations;
     public string StatusText => _ws.StatusText;
     public bool HitIterationLimit => _ws.HitIterationLimit;
-    public bool HasWarmStart => _ws.HasWarmStart;
+    public bool HasWarmStart => _wss.Current.HasWarmStart;
+
+    /// <summary>The iteration cap the last solve backend turns a requested budget into (IScvxConicWorkspace.EffectiveIterationCap).</summary>
+    public int EffectiveIterationCap(int requested) => _ws.EffectiveIterationCap(requested);
+
+    public void Dispose() => _wss.Dispose();
 
     private int IX(int node, int i) => _oX + node * NX + i;
     private int IU(int node, int j) => _oU + node * NU + j;
@@ -214,14 +222,15 @@ public sealed class Scvx3DofSubproblemScs
                          double[] xbar, double[] ubar, double sigGBar, double sigBBar, double tr,
                          Linearisation3Dof lin, double[] alphaRadius,
                          ReadOnlySpan<double> anchor, double anchorCos, ReadOnlySpan<double> anchorRate,
-                         double[]? thrustSlope, double[] lossConstant, double[] lossGradient)
+                         double[]? thrustSlope, double[] lossConstant, double[] lossGradient,
+                         double[]? alDual = null, double alRho = 0.0)
     {
         if (_frozen) { _A.BeginRefill(); _P.BeginRefill(); }
         RefreshScales();
         Array.Clear(_b);
         Array.Clear(_c);
 
-        AssembleObjective(x0[PointMass3Dof.IM], xbar);
+        AssembleObjective(x0[PointMass3Dof.IM], xbar, alDual, alRho);
         int row = AssembleEqualities(x0, xf, xbar, ubar, sigGBar, sigBBar, lin);
         if (row != _nEq)
             throw new InvalidOperationException($"equality rows: emitted {row}, expected {_nEq}");
@@ -240,11 +249,11 @@ public sealed class Scvx3DofSubproblemScs
                          double epsAbs = ScsWorkspace.DefaultEps, double epsRel = ScsWorkspace.DefaultEps)
     {
         ThrowIfNotFinite();
-        return _ws.Solve(_A, _b, _c, _P, _nEq, _lDim, _socDims, warmStart, false,
+        return _wss.ForSolve().Solve(_A, _b, _c, _P, _nEq, _lDim, _socDims, warmStart, false,
                          maxIterations, epsAbs, epsRel);
     }
 
-    public void ResetWarmStart() => _ws.ResetWarmStart();
+    public void ResetWarmStart() => _wss.ResetWarmStart();
 
     // ---------------------------------------------------------------- solution
 
@@ -282,7 +291,7 @@ public sealed class Scvx3DofSubproblemScs
 
     // ---------------------------------------------------------------- objective
 
-    private void AssembleObjective(double mInit, double[] xbar)
+    private void AssembleObjective(double mInit, double[] xbar, double[]? alDual, double alRho)
     {
         _c[IX(_n - 1, PointMass3Dof.IM)] = -1.0 / mInit * _colScale[IX(_n - 1, PointMass3Dof.IM)];
 
@@ -318,12 +327,16 @@ public sealed class Scvx3DofSubproblemScs
                 }
 
         // Priced on XScale unless the config prices a channel on its own; see Scvx3DofConfig.VirtualControlScale.
+        double rhoVc = alDual != null && alRho > 0.0 ? alRho : _cfg.RhoVc;
         for (int k = 0; k < _n - 1; k++)
             for (int i = 0; i < NX; i++)
             {
                 double vs = _cfg.VirtualControlScaleOf(i);
-                double w = _cfg.RhoVc / (vs * vs);
-                AddP(IW(k, i), IW(k, i), 2.0 * w);
+                int col = IW(k, i);
+                double w = rhoVc / (vs * vs);
+                AddP(col, col, 2.0 * w);
+                if (alDual != null)
+                    _c[col] += alDual[k * NX + i] * _colScale[col] / vs;
             }
 
         // L1 on the NORMALISED slack, so the weight is dimensionless next to the fuel fraction. See Scvx6DofSubproblemScs.AssembleObjective.

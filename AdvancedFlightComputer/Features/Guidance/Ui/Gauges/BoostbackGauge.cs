@@ -124,6 +124,8 @@ public static partial class GuidanceWindow
                 }
 
                 case BoostbackPhase.Boostback:
+                    if (!TierScope.Show(D))
+                        break;
                     GaugeRowText(D, "DV TO GO", Fmt.Dv(_s.BoostbackDvGo));
                     GaugeRowText(D, "BURN TIME LEFT",
                         double.IsFinite(_s.BoostbackTgo) ? Fmt.TimeFine(_s.BoostbackTgo) : "NO PLAN",
@@ -141,46 +143,52 @@ public static partial class GuidanceWindow
 
                 case BoostbackPhase.Glide:
                 {
-                    // What the PID is driving to zero, what it is commanding, and whether the air lets it.
-                    GaugeRowText(D, "MISS DOWNRANGE", FormattableString.Invariant($"{_s.GlideMissDownM / 1000.0,8:F1} km  (+ LONG)"));
-                    GaugeRowText(D, "MISS CROSSRANGE", FormattableString.Invariant($"{_s.GlideMissCrossM / 1000.0,8:F1} km  (+ LEFT)"));
-                    bool limited = _s.GlideAoaDeg >= Math.Clamp(_s.GlideMaxAoaDeg, 0.0, 60.0) - 1e-6 && _s.GlideAoaDeg > 0.0;
-                    GaugeRowText(D, "AOA COMMAND", FormattableString.Invariant($"{_s.GlideAoaDeg,8:F1} deg"), limited ? warn : live);
-                    double trim = Math.Sqrt(_s.GlideTrimUpDeg * _s.GlideTrimUpDeg + _s.GlideTrimLeftDeg * _s.GlideTrimLeftDeg);
-                    GaugeRowText(D, "AOA FLOWN", FormattableString.Invariant($"{_s.GlideFlownAoaDeg,8:F1} deg   TRIM {trim:F1} deg"), dim);
-                    GaugeRowText(D, "LATERAL ACCEL", FormattableString.Invariant($"{_s.GlideAccelCmd,8:F2} m/s^2")
-                        + (double.IsFinite(_s.GlideTgo) ? FormattableString.Invariant($"   TGO {_s.GlideTgo:F0} s") : ""), dim);
-                    GaugeRowText(D, "Q", FormattableString.Invariant($"{_s.GlideQ / 1000.0,8:F1} kPa"), dim);
-                    GaugeRowText(D, "LIFT", _s.GlideLiftSign > 0 ? "TOWARD ENGINE TILT"
-                        : _s.GlideLiftSign < 0 ? "AWAY FROM ENGINE TILT (BLUNT)"
-                        : "NONE", _s.GlideLiftSign != 0 ? dim : warn);
-                    GaugeRowText(D, "ATTITUDE ERROR",
-                        FormattableString.Invariant($"{vehicle.FlightComputer.ErrorAngles.Length() * 180.0 / Math.PI,8:F1} deg"), dim);
+                    if (TierScope.Show(D))
+                    {
+                        // What the PID is driving to zero, what it is commanding, and whether the air lets it.
+                        GaugeRowText(D, "MISS DOWNRANGE", FormattableString.Invariant($"{_s.GlideMissDownM / 1000.0,8:F1} km  (+ LONG)"));
+                        GaugeRowText(D, "MISS CROSSRANGE", FormattableString.Invariant($"{_s.GlideMissCrossM / 1000.0,8:F1} km  (+ LEFT)"));
+                        bool limited = _s.GlideAoaDeg >= Math.Clamp(_s.GlideMaxAoaDeg, 0.0, 60.0) - 1e-6 && _s.GlideAoaDeg > 0.0;
+                        GaugeRowText(D, "AOA COMMAND", FormattableString.Invariant($"{_s.GlideAoaDeg,8:F1} deg"), limited ? warn : live);
+                        double trim = Math.Sqrt(_s.GlideTrimUpDeg * _s.GlideTrimUpDeg + _s.GlideTrimLeftDeg * _s.GlideTrimLeftDeg);
+                        GaugeRowText(D, "AOA FLOWN", FormattableString.Invariant($"{_s.GlideFlownAoaDeg,8:F1} deg   TRIM {trim:F1} deg"), dim);
+                        GaugeRowText(D, "LATERAL ACCEL", FormattableString.Invariant($"{_s.GlideAccelCmd,8:F2} m/s^2")
+                            + (double.IsFinite(_s.GlideTgo) ? FormattableString.Invariant($"   TGO {_s.GlideTgo:F0} s") : ""), dim);
+                        GaugeRowText(D, "Q", FormattableString.Invariant($"{_s.GlideQ / 1000.0,8:F1} kPa"), dim);
+                        GaugeRowText(D, "LIFT", _s.GlideLiftSign > 0 ? "TOWARD ENGINE TILT"
+                            : _s.GlideLiftSign < 0 ? "AWAY FROM ENGINE TILT (BLUNT)"
+                            : "NONE", _s.GlideLiftSign != 0 ? dim : warn);
+                        GaugeRowText(D, "ATTITUDE ERROR",
+                            FormattableString.Invariant($"{vehicle.FlightComputer.ErrorAngles.Length() * 180.0 / Math.PI,8:F1} deg"), dim);
+                    }
                     if (_s.GlideStatus.Length > 0 && !(_s.GlideStatus == GlideNoLiftStatus && AeroLiftNote(vehicle.Orbit?.Parent).Length > 0))
                         GaugeRowText(P, "", _s.GlideStatus, warn);
                     if (_s.ThreeDofFromGlide && !double.IsFinite(_s.GlideTgo))
-                        GaugeRowText(P, "ENTRY GUIDANCE", "WAITING: IMPACT PREDICTION", dim);
+                        GaugeRowText(P, EntryMethods.GlideBurnLabel, "WAITING: IMPACT PREDICTION", dim);
                     break;
                 }
             }
         }
 
         // THE PLAN. Its own rows because this is what the vehicle is flying, and because the solve time is the number that says whether the cadence is still affordable: it runs on the sim thread, so a plan that starts costing hundreds of milliseconds is a stutter every two seconds and wants moving to the worker thread rather than being left alone.
-        if (_s.BoostbackHasPlan)
+        if (TierScope.Show(D))
         {
-            GaugeRowText(D, "BURN PLAN",
-                FormattableString.Invariant($"PITCH {_s.BoostbackPlan.PitchDeg,8:F1} deg, {_s.BoostbackPlan.Duration:F1} s"));
-            if (Math.Abs(_s.BoostbackPlan.YawDeg) >= 0.05)
-                GaugeRowText(D, "PLAN YAW", FormattableString.Invariant($"{_s.BoostbackPlan.YawDeg,8:F1} deg"), dim);
-            GaugeRowText(D, "PLAN COST",
-                FormattableString.Invariant($"{_s.BoostbackPlanPropellantKg,8:F0} kg   (MISS {_s.BoostbackPlanMissM:F0} m)"), dim);
-            GaugeRowText(D, "SOLVE TIME", FormattableString.Invariant($"{_s.BoostbackPlanSolveMs,8:F1} ms"), dim);
+            if (_s.BoostbackHasPlan)
+            {
+                GaugeRowText(D, "BURN PLAN",
+                    FormattableString.Invariant($"PITCH {_s.BoostbackPlan.PitchDeg,8:F1} deg, {_s.BoostbackPlan.Duration:F1} s"));
+                if (Math.Abs(_s.BoostbackPlan.YawDeg) >= 0.05)
+                    GaugeRowText(D, "PLAN YAW", FormattableString.Invariant($"{_s.BoostbackPlan.YawDeg,8:F1} deg"), dim);
+                GaugeRowText(D, "PLAN COST",
+                    FormattableString.Invariant($"{_s.BoostbackPlanPropellantKg,8:F0} kg   (MISS {_s.BoostbackPlanMissM:F0} m)"), dim);
+                GaugeRowText(D, "SOLVE TIME", FormattableString.Invariant($"{_s.BoostbackPlanSolveMs,8:F1} ms"), dim);
+            }
+            if (_s.BoostbackStatus.Length > 0)
+                GaugeRowText(D, "STATUS", Fmt.Sentence(_s.BoostbackStatus), dim);
+            if (_s.BoostbackPlanError.Length > 0 && BoostbackLive)
+                GaugeRowText(D, "PLAN", _s.BoostbackPlanError
+                    + (_s.BoostbackHasPlan ? " (PREVIOUS PLAN)" : ""), warn);
         }
-        if (_s.BoostbackStatus.Length > 0)
-            GaugeRowText(D, "STATUS", Fmt.Sentence(_s.BoostbackStatus), dim);
-        if (_s.BoostbackPlanError.Length > 0 && BoostbackLive)
-            GaugeRowText(D, "PLAN", _s.BoostbackPlanError
-                + (_s.BoostbackHasPlan ? " (PREVIOUS PLAN)" : ""), warn);
 
         GaugeRow(Specs.BoostbackSlewDegS, ref _s.BoostbackSlewDegS);
 
@@ -245,37 +253,48 @@ public static partial class GuidanceWindow
         }
         else
         {
-            GaugeRowText(D, "IMPACT LAT/LON",
-                FormattableString.Invariant($"{_s.ImpactLatDeg:F3}, {_s.ImpactLonDeg:F3}"));
-            GaugeRowText(D, "TIME TO IMPACT", Fmt.Time(_s.Impact.TimeOfFlight.V));
-            GaugeRowText(D, "IMPACT DOWNRANGE", Fmt.Distance(_s.ImpactDownrangeM));
+            if (TierScope.Show(D))
+            {
+                GaugeRowText(D, "IMPACT LAT/LON",
+                    FormattableString.Invariant($"{_s.ImpactLatDeg:F3}, {_s.ImpactLonDeg:F3}"));
+                GaugeRowText(D, "TIME TO IMPACT", Fmt.Time(_s.Impact.TimeOfFlight.V));
+                GaugeRowText(D, "IMPACT DOWNRANGE", Fmt.Distance(_s.ImpactDownrangeM));
+            }
             GaugeRowText(P, "IMPACT SPEED, NO BURN", Fmt.Speed(ImpactSpeed(_s)));
 
-            double miss = ImpactMissDistance(parent);
-            if (double.IsFinite(miss))
-                GaugeRowText(D, "MISS FROM SITE", Fmt.KmFine(miss / 1000.0));
+            if (TierScope.Show(D))
+            {
+                double miss = ImpactMissDistance(parent);
+                if (double.IsFinite(miss))
+                    GaugeRowText(D, "MISS FROM SITE", Fmt.KmFine(miss / 1000.0));
 
-            GaugeRowText(D, "INTEGRATION", $"{_s.Impact.Steps,8} STEPS");
+                GaugeRowText(D, "INTEGRATION", $"{_s.Impact.Steps,8} STEPS");
+            }
         }
 
         // The steering arrows and the correction behind them. Its own toggle because the Jacobian is three seeded sweeps, about four times the cost of the prediction, and it is only meaningful once there is a site to aim at.
         GaugeRowCheck(D, "STEERING ARROW", "##steerarrow", ref _showSteerArrow);
-        if (_showSteerArrow && _s.HasSteer)
+        if (_showSteerArrow)
+            ViewDemand.Mark(vehicle, ViewDemand.Kind.Steer);
+        if (_showSteerArrow && TierScope.Show(D))
         {
-            GaugeRowText(D, "CORRECTION DV", FormattableString.Invariant($"{_s.SteerDv.Length(),8:F1} m/s"));
-            // How far the greedy direction is from the one that actually nulls the miss. Zero when the miss lies along one of J's singular directions, which is why it reads zero for a purely downrange or purely crossrange miss and grows for anything in between.
-            GaugeRowText(D, "GREEDY OFFSET",
-                FormattableString.Invariant($"{AngleBetweenDeg(_s.SteerDv, _s.SteerGreedy),8:F1} deg"), dim);
+            if (_s.HasSteer)
+            {
+                GaugeRowText(D, "CORRECTION DV", FormattableString.Invariant($"{_s.SteerDv.Length(),8:F1} m/s"));
+                // How far the greedy direction is from the one that actually nulls the miss. Zero when the miss lies along one of J's singular directions, which is why it reads zero for a purely downrange or purely crossrange miss and grows for anything in between.
+                GaugeRowText(D, "GREEDY OFFSET",
+                    FormattableString.Invariant($"{AngleBetweenDeg(_s.SteerDv, _s.SteerGreedy),8:F1} deg"), dim);
 
-            // The shaping split out: how much of the commanded dv is targeting and how much is buying pitch. The pitch itself is in the guidance section, next to the knob that sets it.
-            double shape = _s.SteerShape.Length();
-            if (shape > 0.05)
-                GaugeRowText(D, "SHAPING DV", FormattableString.Invariant($"{shape,8:F1} m/s  (FREE DIRECTION)"), dim);
-            GaugeRowText(D, "COMMANDED DV", FormattableString.Invariant($"{_s.SteerCommand.Length(),8:F1} m/s"));
-        }
-        else if (_showSteerArrow)
-        {
-            GaugeRowText(D, "CORRECTION", "NO SOLUTION", warn);
+                // The shaping split out: how much of the commanded dv is targeting and how much is buying pitch. The pitch itself is in the guidance section, next to the knob that sets it.
+                double shape = _s.SteerShape.Length();
+                if (shape > 0.05)
+                    GaugeRowText(D, "SHAPING DV", FormattableString.Invariant($"{shape,8:F1} m/s  (FREE DIRECTION)"), dim);
+                GaugeRowText(D, "COMMANDED DV", FormattableString.Invariant($"{_s.SteerCommand.Length(),8:F1} m/s"));
+            }
+            else
+            {
+                GaugeRowText(D, "CORRECTION", "NO SOLUTION", warn);
+            }
         }
 
         // The assumption, stated where the numbers are rather than only in the code: it is the model's biggest simplification and the first thing to doubt if a prediction disagrees with what the vehicle does.
@@ -334,11 +353,25 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// Keeps <see cref="VehicleAutopilotState.Aero"/> current, its sweeps on their own thread (KsaAeroSweep.Job, #223): takes a finished one, and starts one when none runs and the table is stale - or <paramref name="force"/> asks, as DIAG's resample does. The old table flies until the new one lands; a table taken from a craft that changed while it was swept is stale again, and the next call sweeps again.
+    ///
+    /// ONE SWEEP FOR A BELLY-FLOPPER, shared with orbital entry and kept between modes. A craft with a belly side (VehicleAutopilotState.AeroBellySide: the side orbital entry's trim chose, or, with none, the craft's own from BELLY AXIS; every whole-craft sweep now takes all the tables on it, KsaAeroSweep.TryStart) is swept with its belly-first and whole-sphere tables (KsaAeroSweep.Result.SphereBodyAero), and never falls back to a plain sweep: one without them is stale for it. Entry's table, where it has them, is taken as it lands (OrbitalEntry shares it the other way). Without the sphere, touchdown guidance had only a roll-averaged drag and no moment past 28 deg off engine first, and planned a Starship's flip in the coast on its RCS against 1.1 MN m of air it did not know about (2026-11-24).
     /// </summary>
     private static void ResampleBoostbackAero(Vehicle vehicle, IParentBody parent, bool force = false)
     {
         // A surface pass finishes after its sweep was taken; its lines are written here.
         KsaAeroSweep.WriteLog();
+        // Orbital entry's sweep, when it has the sphere and is of the craft as it is now.
+        KsaAeroSweep.Result entry = _s.OrbitalEntry?.Aero;
+        if (entry?.SphereBodyAero != null && !ReferenceEquals(_s.Aero, entry)
+            && ReferenceEquals(entry.Parent, parent) && !SweepStale(entry, vehicle))
+        {
+            _s.Aero = entry;
+            _s.AeroBellySide = entry.BellySide;
+            _s.AeroError = "";
+            // A sweep still running here would land over it; it is left to finish on its own thread, unread.
+            _s.AeroJob = null;
+            return;
+        }
         if (_s.AeroJob != null)
         {
             if (!_s.AeroJob.TryTake(out KsaAeroSweep.Result result, out string error))
@@ -357,15 +390,93 @@ public static partial class GuidanceWindow
             }
             return;
         }
-        if (!force && (SimNow() < _s.AeroRetryAt || !_s.AeroStale(LiveBoxExtents(vehicle), KsaAeroSweep.LiveMeshHash(vehicle), parent)))
+        int bellySide = AeroBellySideFor(vehicle);
+        bool hasAir = HasPhysicalAtmosphere(parent);
+        // A belly-flopper's table without the sphere, or on another side, is stale where the body has an atmosphere.
+        bool wrongKind = hasAir && bellySide >= 0 && (_s.Aero?.SphereBodyAero == null || _s.Aero.BellySide != bellySide);
+        bool isStale = _s.AeroStale(LiveBoxExtents(vehicle), KsaAeroSweep.LiveMeshHash(vehicle), parent);
+        bool hasError = _s.AeroError.Length > 0;
+        bool meshActivelyRebuilding = _s.AeroError == KsaAeroSweep.RebuildingError && KsaAeroSweep.MeshRebuilding(vehicle);
+        if (!Ui.Logic.GuidanceModeGuards.ShouldStartAeroSweep(force, SimNow(), _s.AeroRetryAt, hasError, meshActivelyRebuilding, wrongKind, isStale))
             return;
-        if (KsaAeroSweep.TryStart(vehicle, parent, SimNow(), out KsaAeroSweep.Job job, out string startError))
+        if (KsaAeroSweep.TryStart(vehicle, parent, SimNow(), out KsaAeroSweep.Job job, out string startError, bellyFirst: hasAir && bellySide >= 0, bellySide: hasAir ? bellySide : -1, fresh: force))
+        {
             _s.AeroJob = job;
+            if (_s.AeroError != KsaAeroSweep.RebuildingError)
+                _s.AeroError = "";
+        }
         else
+        {
             _s.AeroError = startError;
+            if (startError != KsaAeroSweep.RebuildingError)
+                _s.AeroRetryAt = SimNow() + AeroRetryS;
+        }
+    }
+
+    /// <summary>
+    /// The belly side the craft's sweep is taken on (KsaAeroSweep.BellyAxes index): the side remembered (VehicleAutopilotState.AeroBellySide, orbital entry's choice), else the craft's own (VehicleAutopilotState.BellySideWanted, from BELLY AXIS).
+    /// </summary>
+    private static int AeroBellySideFor(Vehicle vehicle)
+    {
+        int entrySide = _s.OrbitalEntry?.BellyIndex ?? -1;
+        if (entrySide >= 0)
+            _s.AeroBellySide = entrySide;
+        if (_s.AeroBellySide >= 0)
+            return _s.AeroBellySide;
+        // The craft's own belly (BELLY AXIS), as every sweep takes it (KsaAeroSweep.TryStart). Not guessed from the air: in orbit that is only the attitude against the orbital velocity, and guessed +Y on a Starship whose belly is +Z, so the aim swept it all again (2026-11-25).
+        return _s.BellySideWanted();
+    }
+
+    /// <summary>A sweep is not of the craft as it is now: another mesh, or another size (VehicleAutopilotState.AeroStale's test).</summary>
+    private static bool SweepStale(KsaAeroSweep.Result sweep, Vehicle vehicle)
+    {
+        // A published live mesh hash decides even against a hashless fallback table; a flap out can change part bounds when nothing else has.
+        ulong hash = KsaAeroSweep.LiveMeshHash(vehicle);
+        if (hash != 0)
+            return hash != sweep.MeshHash;
+        double3 live = LiveBoxExtents(vehicle), was = sweep.SampledExtents;
+        return Math.Abs(was.X - live.X) > 1e-3 || Math.Abs(was.Y - live.Y) > 1e-3 || Math.Abs(was.Z - live.Z) > 1e-3;
     }
 
     private static bool MachAxisFlat(KsaAeroSweep.Result a) => a.MachSpread < 0.01;
+
+    private static readonly System.Collections.Generic.List<KsaAeroSweep.SweepProgress> _sweepRows = new();
+
+    // The craft's aero sweeps: each one running, and the last few ended. A sweep hands its body table over first and sweeps the control surfaces after, so a mode that starts on the body table flies without its fins or flaps until SURFACES is done.
+    private static void DrawAeroSweepsSection(Vehicle vehicle)
+    {
+        if (!GuidanceRegion.Begin("AERO SWEEPS", GuidanceRegion.Diagnostics))
+            return;
+
+        const UiTier D = UiTier.Diagnostics;
+        KsaAeroSweep.SweepsOf(vehicle.Id, _sweepRows);
+        if (_sweepRows.Count == 0)
+        {
+            GaugeRowText(D, "SWEEPS", "NONE FOR THIS CRAFT SINCE THE GAME LOADED", ConsoleStyle.TextMuted);
+            return;
+        }
+        foreach (KsaAeroSweep.SweepProgress sweep in _sweepRows)
+        {
+            int total = sweep.SurfacesTotal, done = sweep.SurfacesDone, swept = done - sweep.SurfacesMissing;
+            string body = double.IsNaN(sweep.BodyS) ? "" : FormattableString.Invariant($", BODY TABLES IN {sweep.BodyS:F0} S");
+            (string text, float4 ink) = sweep.Now switch
+            {
+                KsaAeroSweep.SweepProgress.Stage.Mesh => (FormattableString.Invariant($"BUILDING ITS MESH, {sweep.ElapsedS:F0} S"), ConsoleUi.WarnInk),
+                KsaAeroSweep.SweepProgress.Stage.Body => (FormattableString.Invariant($"BODY TABLES, {sweep.ElapsedS:F0} S"), ConsoleUi.WarnInk),
+                KsaAeroSweep.SweepProgress.Stage.Surfaces => (FormattableString.Invariant(
+                    $"SURFACE {Math.Min(done + 1, total)} OF {total}: {sweep.Surface}, {sweep.ElapsedS:F0} S{body}; NOT FLOWN YET"), ConsoleUi.WarnInk),
+                KsaAeroSweep.SweepProgress.Stage.Done => (FormattableString.Invariant(
+                    $"DONE IN {sweep.ElapsedS:F0} S{body}, {(total == 0 ? "NO SURFACES" : $"{swept} OF {total} SURFACES")}, {sweep.AgoS:F0} S AGO"),
+                    swept < total ? ConsoleUi.WarnInk : ConsoleStyle.TextPrimary),
+                _ => (FormattableString.Invariant($"FAILED AFTER {sweep.ElapsedS:F0} S, {sweep.AgoS:F0} S AGO"), ConsoleStyle.Danger),
+            };
+            GaugeRowText(D, sweep.Tables, text, ink);
+            if (sweep.Error.Length > 0)
+                GaugeRowText(D, "", sweep.Error, sweep.Now == KsaAeroSweep.SweepProgress.Stage.Failed ? ConsoleStyle.Danger : ConsoleUi.WarnInk);
+            else if (sweep.Now == KsaAeroSweep.SweepProgress.Stage.Done && sweep.SurfacesMissing > 0)
+                GaugeRowText(D, "", FormattableString.Invariant($"{sweep.SurfacesMissing} NOT IN THE AERO MESH, NOT SWEPT"), ConsoleUi.WarnInk);
+        }
+    }
 
     // What was sampled, and the three numbers that say whether it is worth trusting.
     private static void DrawBoostbackSurrogateSection(Vehicle vehicle, float innerW)
@@ -561,7 +672,7 @@ public static partial class GuidanceWindow
         GaugeRowText(D, "ALTITUDE", Fmt.Height(alt));
         GaugeRowText(D, "RHO", FormattableString.Invariant($"{rho:F4} kg/m^3"));
         GaugeRowText(D, "AIRSPEED", FormattableString.Invariant($"{speed,8:F1} m/s"));
-        GaugeRowText(D, "MACH", FormattableString.Invariant($"{atm.Mach(speed),8:F2}"));
+        GaugeRowText(D, "MACH", FormattableString.Invariant($"{atm.Mach(speed, alt),8:F2}"));
         GaugeRowText(D, "Q", FormattableString.Invariant($"{q / 1000.0,8:F2} kPa"));
 
         if (TryLiveAlpha(vehicle, orbit, parent, out double alphaDeg))
@@ -570,7 +681,7 @@ public static partial class GuidanceWindow
             KsaAeroSweep.Result a = _s.Aero;
             if (a?.Table != null)
             {
-                double cd = a.Table.Cd(atm.Mach(speed), alphaDeg * Math.PI / 180.0);
+                double cd = a.Table.Cd(atm.Mach(speed, alt), alphaDeg * Math.PI / 180.0);
                 // The whole chain, end to end: what the surrogate says this vehicle is feeling right now. Comparable against the game by eye.
                 GaugeRowText(D, "DRAG (MODEL)", FormattableString.Invariant($"{cd * a.ReferenceArea * q / 1000.0,8:F1} kN"));
             }

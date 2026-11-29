@@ -4,6 +4,7 @@ using AdvancedFlightComputer.Features.AutoStage;
 using AdvancedFlightComputer.Features.Flyby;
 using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.HyperbolicTargets;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTranslation;
@@ -18,7 +19,7 @@ namespace AdvancedFlightComputer;
 [StarMapMod]
 public sealed class Mod
 {
-    private const string TestedGameVersion = "v2026.11.16.5901";
+    private const string TestedGameVersion = "v2026.11.25.5949";
 
     private static readonly FeaturePatchSet _patches = new("com.maxi.advancedflightcomputer");
 
@@ -26,7 +27,12 @@ public sealed class Mod
     // StarMap hooks [StarMapImmediateLoad] to Mod.PrepareSystems, which KSA 2026.11.10.5801 removed, so the enum goes in before Program.Main.
     // GaugeButtonFlightComputer's static constructor only builds the enum list, so touching it this early is safe.
     [StarMapBeforeMain]
-    public void OnBeforeMain() => AutoStageFeature.InjectGaugeEnumAtLoad();
+    public void OnBeforeMain()
+    {
+        AutoStageFeature.InjectGaugeEnumAtLoad();
+        // The PILOT buttons (hand flying) bind their enum the same way.
+        AdvancedFlightComputer.Features.Guidance.HandFlying.InjectGaugeEnum();
+    }
 
     [StarMapAllModsLoaded]
     public void OnFullyLoaded()
@@ -124,6 +130,15 @@ public sealed class Mod
             ConsoleMenu.Register();
         ModSettingsPage.Register(ConsoleMenu.DrawModsSettingsLine);
         AfcAlerts.History = ConsoleMessages.RecordAlert;
+        // The reader already skips a bad file, so this only keeps an unexpected failure from costing the rest of the load.
+        try
+        {
+            LandingSiteRegistry.Load();
+        }
+        catch (Exception ex)
+        {
+            DefaultCategory.Log.Warning($"[AFC] Landing sites could not be read: {ex.Message}");
+        }
         AfcConsole.LoadPreferences();
         AfcConsole.Enabled = true;
         PlannerRoute.MenuMissing = !guidanceMenu;
@@ -215,6 +230,7 @@ public sealed class Mod
         {
             LogHelper.WarnOnce($"afc-console-entry:{ex.GetType().Name}", $"[AFC] AFC console failed: {ex}");
         }
+        ScreenLog.Apply();
         UiConfig.Tick();
     }
 
@@ -247,11 +263,14 @@ public sealed class Mod
         MultiPassRegistry.Reset();
         AutoStageFeature.Disable();
         AutoStageFeature.RemoveGaugeEnum();
+        HandFlying.RemoveGaugeEnum();
+        ScreenLog.RestoreOnUnload();
         AutoRemoveFeature.Disable();
         ModSettingsPage.Reset();
         SaveLoadObserver.Reset();
         HyperbolicTargets.ResetAlerts();
         UiConfig.Reset();
+        LandingSiteRegistry.Reset();
         LogHelper.Reset();
 #if DEBUG
         PerfTracker.Reset();

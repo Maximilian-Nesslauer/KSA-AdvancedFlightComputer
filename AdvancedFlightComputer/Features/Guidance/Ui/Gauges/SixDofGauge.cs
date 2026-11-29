@@ -57,8 +57,8 @@ public static partial class GuidanceWindow
             return;
         }
 
-        Ksa6DofGuidance g = _s.Guidance;
-        if (g == null || !g.HasPlan)
+        Ksa6DofPlan plan = _s.Guidance?.Published;
+        if (plan == null)
         {
             ConsoleUi.Sentence((_s.Converging ? "SOLVING FIRST PLAN" : "STARTED, NO PLAN").AsSpan(), in ConsoleStyle.TextPrimary);
         }
@@ -78,9 +78,10 @@ public static partial class GuidanceWindow
         if (_s.SixDofStandbyRefusal.Length > 0)
             GaugeRowText(D, "STANDBY REFUSED", _s.SixDofStandbyRefusal, ConsoleUi.WarnInk);
         Ksa6DofGuidance g = _s.Guidance;
-        if (g != null && g.HasPlan)
-            GaugeRowText(D, "BURN TIME", Fmt.TimeFine(g.Sigma));
-        if (_s.SixDofTrack && g != null && g.HasPlan)
+        Ksa6DofPlan plan = g?.Published;
+        if (plan != null)
+            GaugeRowText(D, "BURN TIME", Fmt.TimeFine(plan.Sigma));
+        if (_s.SixDofTrack && plan != null)
             GaugeRowText(D, "OFF PLAN",
                 FormattableString.Invariant($"{g.TrackingError.PositionM:F1} m, {g.TrackingError.VelocityMs:F1} m/s, THRUST {g.TrackingError.ThrustN / 1e3:+0;-0} kN"));
         else
@@ -123,6 +124,7 @@ public static partial class GuidanceWindow
     {
         DrawTuningGroup("LIMITS", "SixDofLimits", true, Specs.TuningSixDofLimits, Specs.TuningSixDofLimitBools, Draw6DofLimitRows, PageText.TouchdownLimitsTip);
         DrawTuningGroup("TRACKING", "SixDofTracking", true, Specs.TuningSixDofTracking, Specs.TuningSixDofTrackingBools, Draw6DofTrackingRows, PageText.TouchdownTrackingTip);
+        DrawTuningGroup("CUT SUPERVISOR", "SixDofCut", true, Specs.TuningSixDofCut, Specs.TuningSixDofCutBools, Draw6DofCutRows, PageText.TouchdownCutTip);
         DrawTuningGroup("SOLVER", "SixDofSolver", false, Specs.TuningSixDofSolver, Specs.TuningSixDofSolverBools, Draw6DofSolverRows, PageText.TouchdownSolverTip);
     }
 
@@ -141,12 +143,33 @@ public static partial class GuidanceWindow
         using (new ImGuiDisabledScope(_s.SixDofFloorAuto))
             GaugeRow(Specs.SixDofThrottleFloor, ref _s.SixDofThrottleFloor);
         GaugeRow(Specs.LandingPlanFloorMargin, ref _s.LandingPlanFloorMargin);
+        GaugeRow(Specs.SixDofSurfaceShare, ref _s.SixDofSurfaceShare);
 
         GaugeRow(Specs.SixDofGlideSlopeDeg, ref _s.SixDofGlideSlopeDeg);
+        GaugeRow(Specs.SixDofFunnelNearDeg, ref _s.SixDofFunnelNearDeg);
+        using (new ImGuiDisabledScope(!(_s.SixDofFunnelNearDeg > 0.0)))
+        {
+            GaugeRow(Specs.SixDofFunnel300Deg, ref _s.SixDofFunnel300Deg);
+            GaugeRow(Specs.SixDofFunnel1000Deg, ref _s.SixDofFunnel1000Deg);
+        }
+        GaugeRow(Specs.SixDofSideSpeedPerM, ref _s.SixDofSideSpeedPerM);
+        GaugeRow(Specs.SixDofLastSecondsSmooth, ref _s.SixDofLastSecondsSmooth);
 
         GaugeRowCheck(Specs.SixDofVzEnabled, ref _s.SixDofVzEnabled);
         using (new ImGuiDisabledScope(!_s.SixDofVzEnabled))
             GaugeRow(Specs.SixDofVzMaxMs, ref _s.SixDofVzMaxMs);
+    }
+
+    private static void Draw6DofCutRows()
+    {
+        GaugeRowCheck(Specs.CutSupervisorOn, ref _s.CutSupervisorOn);
+        using (new ImGuiDisabledScope(!_s.CutSupervisorOn))
+        {
+            GaugeRow(Specs.CutSupervisorSinkMs, ref _s.CutSupervisorSinkMs);
+            GaugeRow(Specs.CutSupervisorShortfallM, ref _s.CutSupervisorShortfallM);
+            GaugeRow(Specs.CutSupervisorMaxHeightM, ref _s.CutSupervisorMaxHeightM);
+            GaugeRow(Specs.CutSupervisorWatchHeightM, ref _s.CutSupervisorWatchHeightM);
+        }
     }
 
     private static void Draw6DofTrackingRows()
@@ -180,11 +203,15 @@ public static partial class GuidanceWindow
         GaugeRowCheck(Specs.SixDofNodeGates, ref _s.SixDofNodeGates);
         using (new ImGuiDisabledScope(!_s.SixDofNodeGates))
             GaugeRow(Specs.SixDofNodeDtTarget, ref _s.SixDofNodeDtTarget);
-        if (_s.SixDofNodeGates && _s.Guidance != null && _s.Guidance.HasPlan)
+        if (_s.SixDofNodeGates && _s.Guidance?.Published is { } plan)
             GaugeRowText(T, "ACTUAL POINT SPACING",
-                FormattableString.Invariant($"{_s.Guidance.Sigma / Math.Max(_s.Guidance.Nodes - 1, 1):F2} s"));
+                FormattableString.Invariant($"{plan.Sigma / Math.Max(plan.Nodes - 1, 1):F2} s"));
 
         // Switching threading mid-flight is the point of having the toggle, so it has to be safe: stop the worker on the way off, start one on the way on.
+        GaugeRowCheck(Specs.ScvxClarabel, ref _s.ScvxClarabel);
+        AdvancedFlightComputer.Guidance.Conic.ScvxConic.Backend = _s.ScvxClarabel
+            ? AdvancedFlightComputer.Guidance.Conic.ScvxConicBackend.Clarabel
+            : AdvancedFlightComputer.Guidance.Conic.ScvxConicBackend.Scs;
         GaugeRowCheck(Specs.SixDofThreaded, ref _s.SixDofThreaded);
         if (_s.SixDofThreaded && _s.Worker != null)
             GaugeRowText(T, "WORKER",

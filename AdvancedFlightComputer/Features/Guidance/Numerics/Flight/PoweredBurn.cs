@@ -64,8 +64,11 @@ public struct PoweredBurnSystem : IOdeSystem
     /// <summary>Reference area the Cd table is written against, m^2.</summary>
     public double ReferenceArea;
 
-    /// <summary>Thrust, N. Constant - boostback runs at full throttle.</summary>
+    /// <summary>Thrust, N (vacuum thrust when <see cref="ThrustPressureSlope"/> is positive, or constant thrust when zero).</summary>
     public double Thrust;
+
+    /// <summary>Ambient back-pressure thrust loss slope (T_vac - T_sl) / P_sl in N/Pa (m^2). Zero holds constant <see cref="Thrust"/>.</summary>
+    public double ThrustPressureSlope;
 
     /// <summary>Propellant mass flow, kg/s.</summary>
     public double MassFlow;
@@ -109,13 +112,21 @@ public struct PoweredBurnSystem : IOdeSystem
         Dual slen = Dual.Sqrt(sx * sx + sy * sy + sz * sz + 1e-18);
         Dual ix = sx / slen, iy = sy / slen, iz = sz / slen;
 
-        // Thrust acceleration.
-        Dual acc = Thrust / m;
+        // Thrust acceleration, with optional altitude-varying ambient back-pressure loss T(h) = Thrust - ThrustPressureSlope * P(h).
+        Dual alt = rlen - MeanRadius;
+        Dual thrust = new Dual(Thrust);
+        if (ThrustPressureSlope > 0.0 && Atmosphere != null)
+        {
+            Dual pa = Atmosphere.Pressure(alt);
+            Dual tAmb = thrust - ThrustPressureSlope * pa;
+            thrust = tAmb.V > 0.0 ? tAmb : default;
+        }
+        Dual acc = thrust / m;
         dx[3] += acc * ix; dx[4] += acc * iy; dx[5] += acc * iz;
 
         dx[6] = new Dual(-MassFlow);
 
-        if (!HasDrag)
+        if (Table == null || Atmosphere == null)
             return;
 
         // Air-relative velocity: the atmosphere co-rotates.
@@ -125,7 +136,7 @@ public struct PoweredBurnSystem : IOdeSystem
         Dual sp2 = ax * ax + ay * ay + az * az + 1e-18;
         Dual sp = Dual.Sqrt(sp2);
 
-        Dual rho = Atmosphere.Density(rlen - MeanRadius);
+        Dual rho = Atmosphere.Density(alt);
         if (rho.V == 0.0)
             return;
 
@@ -139,7 +150,7 @@ public struct PoweredBurnSystem : IOdeSystem
         Dual cross = Dual.Sqrt(cx * cx + cy * cy + cz * cz + 1e-18);
         Dual alpha = Dual.Atan2(cross, dot);
 
-        Dual mach = sp / Atmosphere.SpeedOfSound;
+        Dual mach = Atmosphere.Mach(sp, alt);
         Dual cd = Table.Cd(mach, alpha);
         Dual k = 0.5 * rho * sp * cd * ReferenceArea / m;
         dx[3] -= k * ax; dx[4] -= k * ay; dx[5] -= k * az;
@@ -506,14 +517,14 @@ public static class BoostbackShooter
             Mu = sys.Mu,
             OmegaZ = sys.OmegaZ,
             MeanRadius = sys.MeanRadius,
-            AreaOverMass = sys.ReferenceArea / end[6].V,
+            AreaOverMass = new Dual(sys.ReferenceArea) / end[6],
             Alpha = sys.GlideAlpha,
             Table = sys.Table,
             LiftTable = sys.LiftTable,
             Atmosphere = sys.Atmosphere,
             BodyAero = sys.BodyAero,
             RollRefX = sys.RollRefX, RollRefY = sys.RollRefY, RollRefZ = sys.RollRefZ,
-            RollRefTime = duration.V,
+            RollRefTime = duration,
         };
 
         Span<Dual> cs = stackalloc Dual[ImpactPredictor.N];
@@ -529,10 +540,17 @@ public static class BoostbackShooter
         }
 
         result.Valid = true;
-        result.Fx = p.Fx; result.Fy = p.Fy; result.Fz = p.Fz;
-        result.MissX = p.Fx - target[0];
-        result.MissY = p.Fy - target[1];
-        result.MissZ = p.Fz - target[2];
+        // ImpactPredictor rotates the inertial impact point back by -OmegaZ * t_coast into cutoff-epoch CCF.
+        // Rotate back by -OmegaZ * duration in Dual arithmetic so comparison against the ignition-epoch target
+        // and d(Miss)/d(duration) include planetary rotation during the powered burn.
+        Dual thetaBurn = new Dual(-sys.OmegaZ) * duration;
+        Dual cb = Dual.Cos(thetaBurn), sb = Dual.Sin(thetaBurn);
+        result.Fx = cb * p.Fx - sb * p.Fy;
+        result.Fy = sb * p.Fx + cb * p.Fy;
+        result.Fz = p.Fz;
+        result.MissX = result.Fx - target[0];
+        result.MissY = result.Fy - target[1];
+        result.MissZ = result.Fz - target[2];
         result.CoastTime = p.TimeOfFlight.V;
         result.PropellantUsed = new Dual(mass0) - end[6];
 

@@ -47,7 +47,7 @@ public static class KsaGimbalControl
     /// <summary>
     /// One gimbal's command and state on a control pass, in FRACTIONS OF ITS RANGE (Gimbal.GetCommand's units): the command just written, the angle and rate the game's state had before this pass (per second for the rate), its range in degrees and its slew cap in ranges per second, the thrust through it, and how many gimbals the allocation drove. An angle that trails its command by the slew cap is the gimbal's rate limit; one on its command with the torque still short is the allocation.
     /// </summary>
-    public sealed record GimbalTrace(double CmdY, double CmdZ, double AngleY, double AngleZ, double RateY, double RateZ,
+    public readonly record struct GimbalTrace(double CmdY, double CmdZ, double AngleY, double AngleZ, double RateY, double RateZ,
                                      double MaxAngleDeg, double SlewPerS, double ThrustN, int Count);
 
     public sealed class Slot
@@ -66,11 +66,28 @@ public static class KsaGimbalControl
         /// <summary>Diagnostics from the last Lsq allocation, for the UI readout.</summary>
         public TvcAllocationResult LastAllocation;
 
-        /// <summary>The highest-thrust gimbal on the last Lsq pass: what it was told against where it is. Replaced whole by the worker, read by the sim thread for the log.</summary>
-        public volatile GimbalTrace Trace;
+        /// <summary>The highest-thrust gimbal on the last Lsq pass: what it was told against where it is. Written by the worker and read by the sim thread after worker join.</summary>
+        public GimbalTrace? Trace;
+
+        /// <summary>THE GIMBALS' LAG on the last Lsq pass, N m, VEHICLE assembly frame: the torque the lit gimbals give where they are, less what that pass's commands would give, at that pass's thrusts; and whether it was measured. Touchdown guidance starts a re-solve's gimbal from where the gimbals are (Ksa6DofGuidance.GimbalLagTorqueModel). Written by the worker and read by the sim thread after worker join.</summary>
+        public double3 LagTorqueNm;
+        public bool LagKnown;
+
+        /// <summary>THE LIT GIMBALS' THRUST DIRECTION where they are on the last Lsq pass, a unit vector in the VEHICLE assembly frame (each gimbal's direction at its measured angles, weighted by its thrust), and whether it was measured. Touchdown guidance's acceleration estimate takes the thrust along it (SixDof.UpdateAccelBias): taken along the body axis, the gimbal's own sideways thrust - which the plan already models - was learnt again as a missing force and added to every plan's gravity, 2 s late (2026-11-27).</summary>
+        public double3 ThrustDirAsmb;
+        public bool ThrustDirKnown;
+
+        /// <summary>The same gimbals' thrust direction with every gimbal at rest, a unit vector in the VEHICLE assembly frame: the estimate takes only the deflection, ThrustDirAsmb less this, so a cluster's own cant (which the plan does not model, and the estimate should go on learning) is not taken away from it.</summary>
+        public double3 ThrustRestDirAsmb;
+
+        /// <summary>The rated thrust of the lit gimbals on that pass, N (GimbalController.Data.MaximumThrust): with the rated thrust of every active engine, the gimbals' share of the thrust, which does not lag the way the live thrust does.</summary>
+        public double GimbalRatedThrustN;
 
         /// <summary>The vehicle the demand is for. The worker reads Vehicle.IsControllable through it, which Vehicle.UpdateControl writes on the main thread while no worker runs.</summary>
         internal volatile Vehicle Owner;
+
+        /// <summary>Where the gimbals of the engines a landing burn leaves off are parked (KsaIdleEngineParking), or null outside one. Published whole by the sim thread like the demand, and independent of it: entry guidance's burn steers through stock TVC with the override off.</summary>
+        internal volatile KsaIdleEngineParking.Plan Parking;
     }
 
     /// <summary>
@@ -115,6 +132,14 @@ public static class KsaGimbalControl
             s.Cmd = new Command(GimbalOverrideMode.Direct, y, z, 0, 0, 0);
     }
 
+    /// <summary>Park the gimbals of this vehicle's idle engines as this plan says, or with null slew any it parked back to rest. Only a gimbal whose engine is not activated is ever written, so the live engines and their allocation are untouched.</summary>
+    internal static void SetIdleParking(Vehicle vehicle, KsaIdleEngineParking.Plan plan)
+    {
+        Slot s = plan != null ? SlotFor(vehicle) : Diagnostics(vehicle);
+        if (s != null)
+            s.Parking = plan;
+    }
+
     /// <summary>Hand this vehicle's gimbals back to the game.</summary>
     public static void Disengage(Vehicle vehicle)
     {
@@ -132,17 +157,31 @@ public static class KsaGimbalControl
             return;
 
         FlightComputer.VehicleConfigInfo cfg = flightComputer.VehicleConfig;
-        if (cfg == null || !Slots.TryGetValue(cfg, out Slot st))
+        Slot st = null;
+        if (cfg != null)
+            Slots.TryGetValue(cfg, out st);
+
+        // A craft out of control flies only what stock commands, as with the player's inputs, which ControlsLockout blocks.
+        if (st?.Owner != null && (!st.Owner.IsControllable || VehicleControlOwnership.KfsOwns(st.Owner)))
             return;
 
+        if (st != null)
+            ApplyCommand(st, flightComputer, cfg, ref outputs, ref receipt);
+
+        // LAST, after stock TVC and the allocation, so nothing writes the idle gimbals after it. It runs with no slot too: a flight computer reset (an engine shut off, a split) makes a new VehicleConfigInfo, and a gimbal parked before it still has to come back to rest.
+        KsaIdleEngineParking.Apply(st?.Parking, ref outputs, ref receipt);
+    }
+
+    private static void ApplyCommand(Slot st, FlightComputer flightComputer, FlightComputer.VehicleConfigInfo cfg,
+                                     ref FlightComputerOutput outputs, ref VehicleCommandSink.Receipt receipt)
+    {
         // ONE read of the demand, into a local. Re-reading the field would let a sim thread publish land between two reads and mix two demands together.
         Command cmd = st.Cmd;
         GimbalOverrideMode mode = cmd.Mode;
+        // Measured again by an Lsq pass; nothing else does.
+        st.LagKnown = false;
+        st.ThrustDirKnown = false;
         if (mode == GimbalOverrideMode.Off)
-            return;
-
-        // A craft out of control flies only what stock commands, as with the player's inputs, which ControlsLockout blocks.
-        if (st.Owner != null && (!st.Owner.IsControllable || VehicleControlOwnership.KfsOwns(st.Owner)))
             return;
 
         if (mode == GimbalOverrideMode.Lsq)
@@ -229,10 +268,139 @@ public static class KsaGimbalControl
         return thrust;
     }
 
+    // Main-thread scratch for PredictLsq and PredictLsqReachable, reused across steps to avoid per-step allocations.
+    private static GimbalController[] _predictGimbals = [];
+    private static GimbalControllerState[] _predictStates = [];
+    private static double[] _predictThrusts = [];
+    private static double[] _predictCommands = [];
+    private static readonly double[] _predictColTorque = new double[6];
+    private static readonly double[] _predictColForce = new double[6];
+
+    /// <summary>
+    /// What an Lsq command of <paramref name="torqueNm"/> (KSA body axes, N m) will give, as the worker's allocation will solve it (KsaTvcAllocator.Solve) on the lit gimbals with the thrust of the last step: the torque it delivers once the gimbals reach their commands, and the solve's diagnostics. Zero with no lit gimbal: unlike the worker, no nameplate thrust stands in, because a prediction for a caller sharing the torque with other actuators must not promise torque an unlit engine cannot give. Main thread, between the workers' steps.
+    /// </summary>
+    public static double3 PredictLsq(Vehicle vehicle, double3 torqueNm, out TvcAllocationResult result)
+        => PredictLsqReachable(vehicle, torqueNm, 0.0, out result);
+
+    /// <summary>
+    /// Predicts the torque delivered by an Lsq command after advancing each lit gimbal for <paramref name="stepS"/>
+    /// seconds under KSA's rate-capped second-order gimbal filter (GimbalAxis.UpdateState). When
+    /// <paramref name="stepS"/> is not positive, returns the steady-state achieved torque.
+    /// </summary>
+    public static double3 PredictLsqReachable(Vehicle vehicle, double3 torqueNm, double stepS, out TvcAllocationResult result)
+    {
+        result = default;
+        if (vehicle?.Parts?.States == null
+            || !ModuleStateful<GimbalController, GimbalControllerState, EmptyStruct, EmptyStruct>
+                .TryGetFrom(vehicle.Parts.States, out var gimbals))
+            return default;
+        int count = 0;
+        foreach (var gimbal in gimbals.ModulesAndStates)
+        {
+            Gimbal g = gimbal.Module.Gimbal;
+            if (g == null || !(Math.Max(g.AxisY.MaxAngle, g.AxisZ.MaxAngle) > 0f) || !(gimbal.State.TotalThrust > 0.0))
+                continue;
+            if (count == _predictGimbals.Length)
+            {
+                int next = Math.Max(4, _predictGimbals.Length * 2);
+                Array.Resize(ref _predictGimbals, next);
+                Array.Resize(ref _predictStates, next);
+                Array.Resize(ref _predictThrusts, next);
+                Array.Resize(ref _predictCommands, 2 * next);
+            }
+            _predictGimbals[count] = gimbal.Module;
+            _predictStates[count] = gimbal.State;
+            _predictThrusts[count] = gimbal.State.TotalThrust;
+            count++;
+        }
+        if (count == 0)
+            return default;
+        float3 com = vehicle.CenterOfMassAsmbF;
+        result = KsaTvcAllocator.Solve(
+            _predictGimbals.AsSpan(0, count),
+            _predictThrusts.AsSpan(0, count),
+            com,
+            torqueNm,
+            _predictCommands);
+        if (!(stepS > 0.0) || !double.IsFinite(stepS))
+        {
+            Array.Clear(_predictGimbals, 0, count);
+            return result.AchievedTorque;
+        }
+        double3 reachable = EvaluateStepReachable(
+            _predictGimbals.AsSpan(0, count),
+            _predictStates.AsSpan(0, count),
+            _predictThrusts.AsSpan(0, count),
+            _predictCommands.AsSpan(0, 2 * count),
+            com,
+            stepS);
+        Array.Clear(_predictGimbals, 0, count);
+        return reachable;
+    }
+
+    /// <summary>
+    /// Computes the body torque reachable in one step <paramref name="stepS"/> from each gimbal's current angle and rate
+    /// toward the solved normalized commands, using KSA.GimbalAxis.UpdateState directly.
+    /// </summary>
+    internal static double3 EvaluateStepReachable(
+        ReadOnlySpan<GimbalController> gimbals,
+        ReadOnlySpan<GimbalControllerState> states,
+        ReadOnlySpan<double> thrusts,
+        ReadOnlySpan<double> commands,
+        float3 comAsmb,
+        double stepS)
+    {
+        double3 total = default;
+        float dt = (float)stepS;
+        for (int i = 0; i < gimbals.Length; i++)
+        {
+            GimbalController gc = gimbals[i];
+            Gimbal g = gc.Gimbal;
+            if (g == null)
+                continue;
+            float maxY = g.AxisY.MaxAngle, maxZ = g.AxisZ.MaxAngle;
+            double cmdY = Math.Clamp(commands[2 * i], -1.0, 1.0);
+            double cmdZ = Math.Clamp(commands[2 * i + 1], -1.0, 1.0);
+            double uy, uz;
+            float wn = g.NaturalFrequency;
+            if (dt > 0f && wn > 0f && float.IsFinite(wn))
+            {
+                float ay = states[i].Angles.X, ry = states[i].AngleRates.X;
+                float az = states[i].Angles.Y, rz = states[i].AngleRates.Y;
+                g.AxisY.UpdateState(ref ay, ref ry, (float)(cmdY * maxY), wn, dt);
+                g.AxisZ.UpdateState(ref az, ref rz, (float)(cmdZ * maxZ), wn, dt);
+                if (g.ConstrainToCircle && maxY > 0f && maxZ > 0f)
+                {
+                    float ny = ay / maxY, nz = az / maxZ;
+                    float n2 = ny * ny + nz * nz;
+                    if (n2 > 1.000001f)
+                    {
+                        float inv = 1f / MathF.Sqrt(n2);
+                        ay = ny * inv * maxY;
+                        az = nz * inv * maxZ;
+                    }
+                }
+                uy = maxY > 0f ? ay / maxY : 0.0;
+                uz = maxZ > 0f ? az / maxZ : 0.0;
+            }
+            else
+            {
+                uy = maxY > 0f ? cmdY : 0.0;
+                uz = maxZ > 0f ? cmdZ : 0.0;
+            }
+            KsaTvcAllocator.FillColumns(gc, comAsmb, thrusts[i], _predictColTorque, _predictColForce, 0);
+            total.X += _predictColTorque[0] * uy + _predictColTorque[3] * uz;
+            total.Y += _predictColTorque[1] * uy + _predictColTorque[4] * uz;
+            total.Z += _predictColTorque[2] * uy + _predictColTorque[5] * uz;
+        }
+        return total;
+    }
+
     // Physical allocation: solve for the deflections delivering the commanded N*m.
     //  Two passes over the gimbals because the solve needs every gimbal's thrust before it can produce any command.
     //  FlightComputer.VehicleConfig.Gimbals holds only the gimbals whose engine is activated, so a stage that is not staged yet never enters the solve.
     //  An unlit gimbal enters the solve with zero thrust while another gimbal is lit, as in stock FlightComputer.UpdateTvcThrusts, and stock ComputeTvcControl gives it a zero command. With nameplate thrust in its columns the minimum-norm solve would give it a share of the demand by its moment arm, and that share would produce no torque. Only when no gimbal has thrust does the nameplate maximum stand in, so the allocation can still be inspected on the pad.
+    //  A gimbal whose engine is not activated is not in the solve at all. In a landing burn KsaIdleEngineParking parks it, after this writer, and never touches a gimbal the solve drives.
     private static void ApplyLsq(Slot st, Command cmd, FlightComputer.VehicleConfigInfo cfg,
                                  float3 com, ref FlightComputerOutput outputs,
                                  ref VehicleCommandSink.Receipt receipt)
@@ -277,6 +445,37 @@ public static class KsaGimbalControl
             st.Gimbals.AsSpan(0, n), st.Thrusts.AsSpan(0, n), com,
             new double3(cmd.TorqueXNm, cmd.TorqueYNm, cmd.TorqueZNm), st.Commands,
             coupled: new double3(cmd.CoupledXNm, cmd.CoupledYNm, cmd.CoupledZNm));
+
+        // Where the gimbals are against where they are told (Slot.LagTorqueNm), from the angles the game's state had before this pass.
+        {
+            double3 lag = default, dir = default, rest = default;
+            double rated = 0.0;
+            bool known = false;
+            for (int i = 0; i < n; i++)
+            {
+                GimbalController gc = st.Gimbals[i];
+                Gimbal g = gc.Gimbal;
+                if (g == null || !(st.Thrusts[i] > 0.0))
+                    continue;
+                GimbalControllerState was = outputs.Gimbals.GetModuleAndReadOnlyState(gc).State;
+                double ay = g.AxisY.MaxAngle > 0.0 ? was.Angles.X / g.AxisY.MaxAngle : 0.0;
+                double az = g.AxisZ.MaxAngle > 0.0 ? was.Angles.Y / g.AxisZ.MaxAngle : 0.0;
+                lag += KsaTvcAllocator.Torque(gc, com, st.Thrusts[i], ay, az)
+                       - KsaTvcAllocator.Torque(gc, com, st.Thrusts[i], st.Commands[2 * i], st.Commands[2 * i + 1]);
+                dir += KsaTvcAllocator.ThrustDirection(gc, ay, az) * st.Thrusts[i];
+                rest += KsaTvcAllocator.ThrustDirection(gc, 0.0, 0.0) * st.Thrusts[i];
+                rated += gc.Data.MaximumThrust;
+                known = true;
+            }
+            st.LagTorqueNm = lag;
+            st.LagKnown = known;
+            // Only with a gimbal lit: unlit, the thrusts are the preview's, and an unlit gimbal's angle pushes nothing.
+            double dirLength = dir.Length(), restLength = rest.Length();
+            st.ThrustDirKnown = known && anyLit && dirLength > 0.0 && restLength > 0.0;
+            st.ThrustDirAsmb = st.ThrustDirKnown ? dir / dirLength : default;
+            st.ThrustRestDirAsmb = st.ThrustDirKnown ? rest / restLength : default;
+            st.GimbalRatedThrustN = st.ThrustDirKnown ? rated : 0.0;
+        }
 
         // The log's gimbal: the one with the most thrust through it.
         int lead = 0;

@@ -474,7 +474,11 @@ public static partial class GuidanceWindow
 
         // The new activation switches the dry controllers off and is confirmed like the first one, then the engage request rebuilds entry guidance (FinishLandingGroupReplan).
         double wait = double.IsFinite(_s.GlideTgo) ? Math.Clamp(0.1 * _s.GlideTgo, 0.1, LandingEngineActivationLimitS) : LandingEngineActivationLimitS;
-        _s.EngineActivation = new LandingEngineActivation(activation.Group, remaining, now + wait) { Fallback = activation.Fallback };
+        _s.EngineActivation = new LandingEngineActivation(activation.Group, remaining, now + wait)
+        {
+            Fallback = activation.Fallback,
+            SuppliedRockets = surviving,
+        };
         _s.LandingGroupReplanPending = true;
         _s.ThreeDofEngagePending = true;
         _s.WarnEntry("LANDING GROUP LOST SUPPLY. REPLANNING WITH THE REMAINING ENGINES.");
@@ -518,5 +522,31 @@ public static partial class GuidanceWindow
         _s.LandingGroupWaiting = false;
         _s.LandingGroupRefusal = "";
         _s.LandingGroupReplanPending = false;
+    }
+
+    /// <summary>
+    /// Publishes where the gimbals of the engines that are off are parked (KsaIdleEngineParking): in a landing burn, entry guidance's or touchdown guidance's, with PARK IDLE ENGINES on; otherwise nothing, and the worker slews any it parked back to rest. Touchdown guidance counts from its engage, so the idle nozzles are already out of the way when the engines light. The plan is built again only when an engine is switched on or off.
+    /// </summary>
+    private static void PublishIdleEngineParking(Vehicle vehicle)
+    {
+        bool burn = _s.ThreeDofPhase == ThreeDofPhase.Burn || _s.Active;
+        KsaIdleEngineParking.Plan? plan = null;
+        if (_s.ParkIdleEngines && _s.Engage && burn && vehicle.Parts != null)
+        {
+            int key = KsaIdleEngineParking.Signature(vehicle);
+            if (!_s.IdleParkingBuilt || key != _s.IdleParkingKey)
+            {
+                _s.IdleParkingPlan = KsaIdleEngineParking.Build(vehicle);
+                _s.IdleParkingKey = key;
+                _s.IdleParkingBuilt = true;
+                if (_s.IdleParkingPlan is { } built)
+                    GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                        $"Idle engine parking: {built.Parked} of {built.Gimbals.Length} idle gimbals parked, largest {built.LargestDeg:F1} deg."));
+            }
+            plan = _s.IdleParkingPlan;
+        }
+        else
+            _s.IdleParkingBuilt = false;
+        KsaGimbalControl.SetIdleParking(vehicle, plan);
     }
 }
