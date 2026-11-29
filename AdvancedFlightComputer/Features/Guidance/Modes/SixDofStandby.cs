@@ -106,7 +106,7 @@ public static partial class GuidanceWindow
 
         _s.SixDofEntrySigmaSeed = sigmaSeed;
         if (!TryConfigure6Dof(vehicle, parent, siteCci, x, out double[] xf, out int engageNodes,
-                              out var cfg, out var dyn, out string error, nodes, standby: true))
+                              out var cfg, out var dyn, out CatchLean lean, out string error, nodes, standby: true))
         {
             LogSixDofStandbyRefusal(vehicle, "Touchdown guidance standby cannot plan: " + error);
             return false;
@@ -158,7 +158,7 @@ public static partial class GuidanceWindow
         GuidanceLog.Debug(vehicle, FormattableString.Invariant($"Touchdown guidance model: air moment limiter {_s.MomentLimiterPerPa * 1e3:F3} per kPa (divides by {_s.MomentLimiterDivisor:F2} now), Tmax {cfg.Tmax:F0} N, floor {cfg.ThrottleFloor:F3}, gimbal {cfg.GimbalMaxDeg:F2} deg, roll torque {cfg.TauRollMax:F0} N m{(cfg.TerminalRollFree ? " (roll left free)" : "")}, engine arm {dyn.LArm:F2} m, inertia {dyn.Ixx:F0} {dyn.Iyy:F0} {dyn.Izz:F0} kg m2, Isp {dyn.Isp:F0} s, tilt limit {cfg.TiltMaxDeg:F0} deg, scales {cfg.XScale[0]:F0} m {cfg.XScale[3]:F0} m/s, plan ends {_s.SixDofTargetComAltM:F2} m over the site of which {_s.SiteEarlyContactM:F2} m for the ground under the footprint, which rises {(_s.SiteGround?.Within(_s.SiteGround.ReachM) ?? 0.0):F2} m within {(_s.SiteGround?.ReachM ?? 0.0):F0} m of the site."));
 
         // The catch corridor's numbers for the cold solve, read here on the game thread (tightened: this is the standby).
-        Ksa6DofInputs coldInputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
+        Ksa6DofInputs coldInputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 1.0, lean));
         // Dispatch after all cfg/dyn log reads complete so only the worker accesses them during cold init.
         worker.TryDispatchInitCold((sx, st) =>
         {
@@ -170,6 +170,7 @@ public static partial class GuidanceWindow
                 LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
                 ColdSeedPath = seedPath,
                 Inputs = coldInputs,
+                CatchLean = lean,
             };
             g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
             return g;

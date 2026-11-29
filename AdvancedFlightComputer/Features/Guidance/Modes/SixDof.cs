@@ -558,7 +558,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private sealed record RebuildRequest(
         int Nodes, Scvx6DofConfig Cfg, Dynamics6Dof.Params Dyn, Ksa6DofInputs Inputs, double[] Xf,
-        bool FixedTime);
+        bool FixedTime, CatchLean Lean = default);
 
     /// <summary>
     /// The GAME-THREAD half of a rebuild: read the vehicle and produce a request.
@@ -573,7 +573,8 @@ public static partial class GuidanceWindow
     private static RebuildRequest PrepareRebuild(Vehicle vehicle, IParentBody parent,
                                                  double3 siteCci, double[] x, double now, int nodes, Ksa6DofGuidance sizedOn = null)
     {
-        var xf = PlanEndState(x);
+        // Upright for the build's scales; leaned by the trim of the config built (CatchLeanFor) once there is one.
+        var xf = PlanEndState(x, default);
 
         double sigmaSeed = sizedOn != null ? sizedOn.SigmaScale : _s.Guidance.HasPlan ? SixDofSeedFloor : _s.SixDofEntrySigmaSeed;
         EnsureBoostbackAero(vehicle, parent);
@@ -607,10 +608,12 @@ public static partial class GuidanceWindow
             return null;
         }
 
+        CatchLean lean = CatchLeanFor(vehicle, cfg);
+        LeanCatchEnd(xf, lean);
         Ksa6DofSetup.Inertia(vehicle, out double ixx, out double iyy, out double izz);
         return new RebuildRequest(nodes, cfg, dyn,
-                                  new Ksa6DofInputs(_s.Guidance.AccelBias, ixx, iyy, izz).WithCatch(CatchCorridorNow(vehicle, parent, _s.SixDofStandby ? 1.0 : 0.0)), xf,
-                                  _s.SixDofFixedTime);
+                                  new Ksa6DofInputs(_s.Guidance.AccelBias, ixx, iyy, izz).WithCatch(CatchCorridorNow(vehicle, parent, _s.SixDofStandby ? 1.0 : 0.0, lean)), xf,
+                                  _s.SixDofFixedTime, lean);
     }
 
     /// <summary>
@@ -630,13 +633,18 @@ public static partial class GuidanceWindow
                                                 double[] x, double now, out string why)
     {
         Ksa6DofGuidance next = NewGuidance(req);
-        bool ok = next.SeedFrom(from, x, now, targetAltM: req.Xf[2]);
+        // The rebuild keeps the previous plan's end; a catch whose trim lean moved takes the new end's place across and attitude with it (SeedFrom's endState), so its
+        // end and its corridor (centred on next.CatchLean) still agree.
+        bool ok = next.SeedFrom(from, x, now, targetAltM: req.Xf[2], endState: SameCatchLean(req.Lean, from?.CatchLean ?? default) ? null : req.Xf);
         why = ok ? "" : next.Error;
         return ok ? next : null;
     }
 
     private static Ksa6DofGuidance NewGuidance(RebuildRequest req)
-        => new(req.Cfg, req.Dyn) { FixedTime = req.FixedTime, Inputs = req.Inputs };
+        => new(req.Cfg, req.Dyn) { FixedTime = req.FixedTime, Inputs = req.Inputs, CatchLean = req.Lean };
+
+    /// <summary>Two trim leans within about a hundredth of a degree of each other.</summary>
+    internal static bool SameCatchLean(CatchLean a, CatchLean b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y) < 1e-4;
 
     /// <summary>
     /// Rebuild the guidance at a different node count, prepared and reseeded here, back to back: for a craft with no solve worker, and for the cold solve's retry at more nodes. The node ladder reseeds on the worker (BeginRebuild).
@@ -1233,14 +1241,20 @@ public static partial class GuidanceWindow
         NoteCatchPhantom(plan, now);
     }
 
-    // A catch plan's phantom velocity is said at most this often, s, and whenever its horizontal sum is over the second figure, m/s (the warm gate's 0.5 m/s on one interval).
+    // A catch plan's phantom velocity is said at most this often, s; the first plan since that line whose horizontal sum is over the second figure, m/s (the warm
+    // gate's 0.5 m/s on one interval), is said at once. Every plan over the third figure, m/s, for the fourth, s, is flagged once (until a plan is under it again).
     private const double CatchPhantomEveryS = 1.0;
     private const double CatchPhantomLoudMs = 0.5;
+    private const double CatchPhantomFlagMs = 0.3;
+    private const double CatchPhantomFlagS = 2.0;
 
     /// <summary>
-    /// THE CATCH PLANS' PHANTOM VELOCITY (Ksa6DofPlan.PhantomMs) in the 6-DOF events, at most once a second (the worst since the last line with it), and every plan whose
-    /// horizontal sum is past CatchPhantomLoudMs: "CATCH PLAN PHANTOM at h m: ...". A plan that cannot stand against a side force (the 2026-11-29 trim) makes it up with
+    /// THE CATCH PLANS' PHANTOM VELOCITY (Ksa6DofPlan.PhantomMs) in the 6-DOF events, once a second (the worst since the last line with it), and the first loud plan
+    /// (CatchPhantomLoudMs) in between: "CATCH PLAN PHANTOM at h m: ...". A plan that cannot stand against a side force (the 2026-11-29 trim) makes it up with
     /// velocity it does not have, every interval under the gate, 1-2 m/s summed a plan, and the craft drifts by that much; this is where that shows before the tower.
+    /// Every plan over CatchPhantomFlagMs for CatchPhantomFlagS: "CATCH PLANS INFEASIBLE ..." once, in the events. Log only: nothing is refused or
+    /// waved off on it (not flown yet; offline, 2026-11-29, a loop on leaned windows still built 2 m/s from a flight-like start with every interval under the gate).
+    ///  WHY at most two lines a second (2026-11-29 review): every plan was loud in the failing case, and the line came at the re-solve rate.
     /// </summary>
     private static void NoteCatchPhantom(Ksa6DofPlan plan, double now)
     {
@@ -1248,12 +1262,37 @@ public static partial class GuidanceWindow
             return;
         (double px, double py, double pz, double ph) = plan.PhantomMs;
         aim.PhantomPeakMs = Math.Max(aim.PhantomPeakMs, ph);
-        if (now - aim.PhantomSaidAt < CatchPhantomEveryS && ph <= CatchPhantomLoudMs)
-            return;
         double height = plan.X.Length > 2 ? plan.X[2] - _s.SixDofTargetComAltM : double.NaN;
+        if (ph > CatchPhantomFlagMs)
+        {
+            if (!double.IsFinite(aim.PhantomOverSince))
+                aim.PhantomOverSince = now;
+            if (!aim.PhantomFlagged && now - aim.PhantomOverSince >= CatchPhantomFlagS)
+            {
+                aim.PhantomFlagged = true;
+                string text = FormattableString.Invariant(
+                    $"CATCH PLANS INFEASIBLE at {height:F0} m: every plan for {now - aim.PhantomOverSince:F1} s has summed over {CatchPhantomFlagMs:F1} m/s of velocity it does not have ({ph:F2} m/s now); the craft drifts by it and the catch may wave off");
+                SixDofLog.Event(_s, now, text);
+            }
+        }
+        else
+        {
+            aim.PhantomOverSince = double.NaN;
+            aim.PhantomFlagged = false;
+        }
+        bool due = now - aim.PhantomSaidAt >= CatchPhantomEveryS;
+        bool loud = ph > CatchPhantomLoudMs && !aim.PhantomLoudSaid;
+        if (!due && !loud)
+            return;
         SixDofLog.Event(_s, now, FormattableString.Invariant(
-            $"CATCH PLAN PHANTOM at {height:F0} m: velocity defects summed {px:+0.00;-0.00} {py:+0.00;-0.00} {pz:+0.00;-0.00} m/s (site x y z), {ph:F2} m/s horizontal over {plan.Nodes - 1} intervals; worst since the last line {aim.PhantomPeakMs:F2} m/s; trim lean {aim.Lean.Deg:F2} deg"));
-        aim.PhantomSaidAt = now;
+            $"CATCH PLAN PHANTOM at {height:F0} m: velocity defects summed {px:+0.00;-0.00} {py:+0.00;-0.00} {pz:+0.00;-0.00} m/s (site x y z), {ph:F2} m/s horizontal over {plan.Nodes - 1} intervals; worst since the last line {aim.PhantomPeakMs:F2} m/s; trim lean {(_s.Guidance?.CatchLean ?? default).Deg:F2} deg"));
+        if (due)
+        {
+            aim.PhantomSaidAt = now;
+            aim.PhantomLoudSaid = false;
+        }
+        else
+            aim.PhantomLoudSaid = true;
         aim.PhantomPeakMs = 0.0;
     }
 
@@ -1321,41 +1360,48 @@ public static partial class GuidanceWindow
     /// <summary>The progressive glideslope's half-angles from vertical for the setup: at one craft length, 300 m and 1000 m (Ksa6DofSetup.GlideFunnelKnots).</summary>
     private static double[] GlideFunnelDeg() => [_s.SixDofFunnelNearDeg, _s.SixDofFunnel300Deg, _s.SixDofFunnel1000Deg];
 
-    private static double[] PlanEndState(double[] x)
+    private static double[] PlanEndState(double[] x) => PlanEndState(x, _s.Guidance?.CatchLean ?? default);
+
+    /// <param name="lean">The trim lean of the guidance the end is for (Ksa6DofGuidance.CatchLean, CatchLeanFor): the current one's for a restart, the new config's for a build.</param>
+    private static double[] PlanEndState(double[] x, CatchLean lean)
     {
         var xf = new double[14];
         xf[2] = _s.SixDofTargetComAltM;
         xf[5] = -SixDofTouchdownSinkMs;
         TerminalAttitude(x, xf);
-        LeanCatchEnd(xf);
+        LeanCatchEnd(xf, lean);
         return xf;
     }
 
     /// <summary>
-    /// A CATCH LEANED BY ITS ENGINES' TRIM (CatchAim.Lean, CatchLean): the plan ends at the upright end's heading leaned by the trim, so its trimmed thrust is vertical
-    /// and it hangs still rather than pushed sideways at g tan(trim); and its CoM ends off the catch's vertical by the fitting's lean, so the FITTING (the pins, which the
-    /// catcher measures on its axis) ends on it rather than the CoM. Nothing for a balanced cluster, a landing, or a plan that leaves the roll free (its heading, and so
-    /// the lean's direction in the site, is not its own to choose).
+    /// A CATCH LEANED BY ITS ENGINES' TRIM (CatchLean, CatchLeanFor): the plan ends at the upright end's heading leaned by the trim, so its trimmed thrust is vertical
+    /// and it hangs still rather than pushed sideways at g tan(trim); and its CoM ends off the catch's vertical by the lean, so the hull's axis meets the vertical at the
+    /// FITTING (the pins), or the catch's axisAimBelowFittingM under it, rather than at the CoM. Nothing without a lean: a balanced cluster, a landing, a plan that
+    /// leaves the roll free (CatchLeanFor gives none).
     ///  WHY (2026-11-29, the overfly-0 catches). One Raptor 2.73 deg off the axis on a 3 deg upright window: every plan held tdy/T -0.044 at an upright hull, which pushed
     ///  the ship toward the tower at 0.48 m/s^2 against a window that let it lean back by 0.53, and the ship drifted into the arms at 1 m/s over the last 30 m on plans
     ///  that made up the rest with phantom velocity. An upright end made the last second worse. The fitting is 14.6 m over the CoM: leaned 2.73 deg it is 0.7 m off it.
     ///  The fitting's height is left as upright (1.7 cm lower at 2.73 deg).
+    ///  The axis aim below the fitting (2026-11-29 review): the one catcher so far measures the axis where it meets its datum, 3 m and more under the pins, so with the
+    ///  fitting on the vertical it read (3 + dz) tan(lean) toward the tower, 0.24 m at dz 2, the same way as the bias.
     /// </summary>
-    private static void LeanCatchEnd(double[] xf)
+    private static void LeanCatchEnd(double[] xf, CatchLean lean)
     {
-        if (_s.Catch is not { } aim || aim.Lean.IsIdentity || _s.Guidance?.TerminalRollFree == true)
+        if (_s.Catch is not { } aim || lean.IsIdentity)
             return;
         double qw = xf[6], qz = xf[9], m = Math.Sqrt(qw * qw + qz * qz);
         if (!(m > 1e-9))
             return;
         // The upright end's heading (its tilt is zero, so (w, 0, 0, z) is all of it), leaned.
-        (double w, double lx, double ly, double lz) = aim.Lean.After(qw / m, qz / m);
+        (double w, double lx, double ly, double lz) = lean.After(qw / m, qz / m);
         xf[6] = w; xf[7] = lx; xf[8] = ly; xf[9] = lz;
         if (double.IsFinite(aim.FittingAboveComM))
         {
+            // The CoM this far down the axis from where the axis meets the catch's vertical.
+            double reach = aim.FittingAboveComM - (aim.Spec?.AxisAimBelowFittingM ?? 0.0);
             (double ax, double ay, _) = CatchLean.Axis(w, lx, ly, lz);
-            xf[0] = -aim.FittingAboveComM * ax;
-            xf[1] = -aim.FittingAboveComM * ay;
+            xf[0] = -reach * ax;
+            xf[1] = -reach * ay;
         }
     }
 
@@ -1964,7 +2010,7 @@ public static partial class GuidanceWindow
                     // A rebuild that carried the plan across continues its horizon; one without a plan continues the stalled solve's.
                     double sigma = rebuiltPlan != null
                         ? Math.Max(_s.Guidance.Sigma, SixDofSeedFloor) : retrySigma;
-                    _s.Guidance.BeginCold(x, xfMore,
+                    _s.Guidance.BeginCold(x, PlanEndState(x),   // the end for the guidance rebuilt, leaned by its own trim
                         Math.Clamp(sigma, _s.Guidance.SigmaMin, _s.Guidance.SigmaMax), simNow: now);
                     _s.ColdFrames = 0;
                 }
@@ -2648,7 +2694,7 @@ public static partial class GuidanceWindow
             IParentBody parent = vehicle.Orbit.Parent;
             double3 siteCci = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
             double[] x = KsaFrameBridge.ToModelState(vehicle, KsaFrameBridge.BuildSiteFrame(siteCci));
-            return TryConfigure6Dof(vehicle, parent, siteCci, x, out _, out _, out _, out _, out error);
+            return TryConfigure6Dof(vehicle, parent, siteCci, x, out _, out _, out _, out _, out _, out error);
         }
         catch (Exception e)
         {
@@ -2663,7 +2709,7 @@ public static partial class GuidanceWindow
     /// <param name="nodes">The node count to build with, overriding the engage choice; 0 for that choice.</param>
     private static bool TryConfigure6Dof(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x,
                                          out double[] xf, out int engageNodes,
-                                         out Scvx6DofConfig cfg, out Dynamics6Dof.Params dyn, out string error,
+                                         out Scvx6DofConfig cfg, out Dynamics6Dof.Params dyn, out CatchLean lean, out string error,
                                          int nodes = 0, bool standby = false)
     {
         // THE AUTO THROTTLE FLOOR IS RESOLVED HERE, where it is consumed, and nowhere else.
@@ -2677,7 +2723,8 @@ public static partial class GuidanceWindow
         // Target: the first contact over the pad, sinking at the touchdown rate, upright.
         // Mass is free, so the terminal state carries 13 of the 14 components.
         // Built BEFORE the config because the problem scaling is sized from the x0 -> xf extent.
-        xf = PlanEndState(x);
+        xf = PlanEndState(x, default);   // upright for the scales; leaned by the trim of the config built below (CatchLeanFor)
+        lean = default;
 
         // Spread cold solves engage COARSE; everything else uses the configured count.
         // The ladder takes over from the first cycle, so this is a starting point rather than a choice about how the descent is flown.
@@ -2690,7 +2737,7 @@ public static partial class GuidanceWindow
         EnsureBoostbackAero(vehicle, parent);
         int coast = _s.SixDofCoastPending ? CoastIntervalsFor(engageNodes) : 0;
         (double catchAccel, int catchNodes) = CatchFinalBraking(parent, siteCci, engageNodes, coast, _s.SixDofEntrySigmaSeed);
-        return Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, engageNodes, _s.SixDofTiltDeg,
+        bool built = Ksa6DofSetup.TryBuild(vehicle, parent, siteCci, engageNodes, _s.SixDofTiltDeg,
                                       _s.SixDofThrottleFloor, _s.SixDofEntrySigmaSeed,
                                      _s.SixDofRateDampShare, _s.SixDofControlSmooth,
                                      SixDofProximalForBackend(),
@@ -2707,6 +2754,12 @@ public static partial class GuidanceWindow
                                      catchLayout: CatchLayoutNow(vehicle, parent),
                                      glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                      accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing);
+        if (built)
+        {
+            lean = CatchLeanFor(vehicle, cfg);
+            LeanCatchEnd(xf, lean);
+        }
+        return built;
     }
 
     /// <summary>
@@ -2794,7 +2847,7 @@ public static partial class GuidanceWindow
                                    double[] x, double now)
     {
         if (!TryConfigure6Dof(vehicle, parent, siteCci, x, out double[] xf, out int engageNodes,
-                              out Scvx6DofConfig cfg, out Dynamics6Dof.Params dyn, out string error))
+                              out Scvx6DofConfig cfg, out Dynamics6Dof.Params dyn, out CatchLean lean, out string error))
         {
             if (!FallBackToGfold(vehicle, now, error))
             {
@@ -2810,7 +2863,8 @@ public static partial class GuidanceWindow
         _s.Guidance = new Ksa6DofGuidance(cfg, dyn, Ksa6DofSetup.LateralTorqueLead(vehicle))
         {
             FixedTime = _s.SixDofFixedTime,
-            Inputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 0.0)),
+            Inputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 0.0, lean)),
+            CatchLean = lean,
         };
 
         // SEED FROM G-FOLD.

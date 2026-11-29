@@ -5,6 +5,7 @@ namespace AdvancedFlightComputer.Features.Guidance;
 using System;
 using AdvancedFlightComputer.Api;
 using AdvancedFlightComputer.Features.LandingSites;
+using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 using Brutal.Numerics;
 using KSA;
 
@@ -36,17 +37,15 @@ internal sealed class CatchAim
     /// <summary>The heading the plan ends at, once one was chosen, so the plans of a descent keep the same one of the two (CatchAimRules.NearestLineYaw).</summary>
     public double YawTarget = double.NaN;
 
-    /// <summary>
-    /// The engines' trim lean the plan ends at and its upright window is centred on (CatchLean, within the catch's tilt: CatchCorridorBuilder.LeanWithin), refreshed with the
-    /// hull (RefreshCatchHull); default, upright, for a balanced cluster. TrimX/Y are the gimbal trim it was made from (Ksa6DofSetup.GimbalTrimOf), LineX/Y the fitting
-    /// line in model body axes (NaN without one).
-    /// </summary>
-    public AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchLean Lean;
-    public double TrimX, TrimY, LineX = double.NaN, LineY = double.NaN;
-    public long LeanNextMs;
+    /// <summary>The fitting line in the model's body axes (NaN without one), for the trim lean's limit on tilting it (GuidanceWindow.CatchLeanFor).</summary>
+    public double LineX = double.NaN, LineY = double.NaN;
 
-    /// <summary>The catch plans' phantom velocity line (GuidanceWindow.NoteCatchPhantom): when it was last said, and the worst horizontal sum since.</summary>
-    public double PhantomSaidAt = double.NegativeInfinity, PhantomPeakMs;
+    /// <summary>
+    /// The catch plans' phantom velocity line (GuidanceWindow.NoteCatchPhantom): when it was last said, the worst horizontal sum since, whether a loud plan was said
+    /// since, and since when every plan has been over CatchPhantomFlagMs (NaN while not) and whether that was flagged.
+    /// </summary>
+    public double PhantomSaidAt = double.NegativeInfinity, PhantomPeakMs, PhantomOverSince = double.NaN;
+    public bool PhantomLoudSaid, PhantomFlagged;
 
     /// <summary>The craft's own height settings from before the catch, given back when it ends.</summary>
     public double KeptVehicleHeightM, KeptEarlyContactM;
@@ -242,8 +241,6 @@ public static partial class GuidanceWindow
                 aim.YawBase = baseYaw;
         }
 
-        RefreshCatchLean(vehicle, aim);
-
         // A plan that leaves the roll free (Scvx6DofConfig.TerminalRollFree: too little roll torque to hold one) ends at whatever heading the roll leaves it, not the
         // catch's: the catcher may refuse the roll. Said once, in the status and the log.
         if (double.IsFinite(aim.YawBase) && !aim.RollFreeWarned && _s.Active && _s.Guidance?.TerminalRollFree == true)
@@ -256,32 +253,41 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// The engines' trim lean for the catch (CatchAim.Lean), as often as the hull is measured: from the gimbal trim TryBuild will centre the plan's cone on
-    /// (Ksa6DofSetup.GimbalTrimOf) and the fitting line, held within the catch's tilt (CatchCorridorBuilder.LeanWithin), so the plan's end attitude (TerminalAttitude) and
-    /// the corridor (CatchCorridorNow) lean alike. Said once per tenth of a degree.
+    /// THE ENGINES' TRIM LEAN OF A PLAN (CatchLean): from the gimbal trim the config was built with (Scvx6DofConfig.GimbalTrimX/Y) and the fitting line, held within
+    /// the catch's tilt (CatchCorridorBuilder.LeanWithin). The plan's end (LeanCatchEnd) and its corridor (CatchCorridorNow) both take it from here, once per guidance
+    /// (Ksa6DofGuidance.CatchLean), so they cannot part. None without a catch, for a balanced cluster, and for a plan that leaves the roll free (its heading, and so
+    /// the lean's direction in the site, is not its own: its window stays on vertical at the catch's own tilt).
+    ///  WHY per config (2026-11-29 review): a lean refreshed on its own every 0.5 s and read at different moments by the end state (frozen at the build) and the window
+    ///  (live) could part, and the roll-free test read the guidance being replaced, or none on a standby build; either left an upright end outside a leaned window.
     /// </summary>
-    private static void RefreshCatchLean(Vehicle vehicle, CatchAim aim)
+    internal static CatchLean CatchLeanFor(Vehicle vehicle, Scvx6DofConfig cfg)
     {
-        long now = GuidanceClock.NowMs;
-        if (now < aim.LeanNextMs)
-            return;
-        aim.LeanNextMs = now + CatchHullRefreshMs;
-        (aim.TrimX, aim.TrimY) = Ksa6DofSetup.GimbalTrimOf(vehicle);
-        AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchLean raw = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchLean.FromTrim(aim.TrimX, aim.TrimY, aim.LineX, aim.LineY);
-        aim.Lean = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorBuilder.LeanWithin(aim.Spec?.UprightTiltDeg ?? double.NaN, aim.Spec?.UprightMaxTiltDeg ?? double.NaN, raw, out double radiusDeg);
-        if (aim.Lean.IsIdentity)
-            return;
-        double trimDeg = Math.Atan(Math.Sqrt(aim.TrimX * aim.TrimX + aim.TrimY * aim.TrimY)) * 180.0 / Math.PI;
+        if (_s.Catch is not { } aim || cfg == null || !(cfg.GimbalTrim > 0.0))
+            return default;
+        if (cfg.TerminalRollFree)
+        {
+            CatchNoteOnce(vehicle, aim.NotesSaid, "THE ROLL IS LEFT FREE: NO TRIM LEAN, THE UPRIGHT WINDOW ON VERTICAL");
+            return default;
+        }
+        CatchLean raw = CatchLean.FromTrim(cfg.GimbalTrimX, cfg.GimbalTrimY, aim.LineX, aim.LineY);
+        CatchLean lean = CatchCorridorBuilder.LeanWithin(aim.Spec?.UprightTiltDeg ?? double.NaN, aim.Spec?.UprightMaxTiltDeg ?? double.NaN, raw, out double radiusDeg);
+        if (lean.IsIdentity)
+            return lean;
+        double trimDeg = Math.Atan(cfg.GimbalTrim) * 180.0 / Math.PI;
         // How far the lean tilts the fitting line (the pins) from level: the lean's rotation about the horizontal across the line.
         double lineTiltDeg = 0.0;
         double line = Math.Sqrt(aim.LineX * aim.LineX + aim.LineY * aim.LineY);
         if (line > 0.2)
         {
-            var (_, _, pz) = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchLean.Rotate(aim.Lean.W, aim.Lean.X, aim.Lean.Y, 0.0, aim.LineX / line, aim.LineY / line, 0.0);
+            var (_, _, pz) = CatchLean.Rotate(lean.W, lean.X, lean.Y, 0.0, aim.LineX / line, aim.LineY / line, 0.0);
             lineTiltDeg = Math.Asin(Math.Clamp(Math.Abs(pz), 0.0, 1.0)) * 180.0 / Math.PI;
         }
+        double below = aim.Spec?.AxisAimBelowFittingM ?? 0.0;
+        string where = below != 0.0 ? FormattableString.Invariant($"ITS AXIS ON THE CATCH AXIS {below:F1} m BELOW THE FITTING") : "ITS FITTING ON THE CATCH AXIS";
+        string window = double.IsFinite(radiusDeg) ? FormattableString.Invariant($", UPRIGHT WINDOW {radiusDeg:F1} deg ABOUT IT") : "";
         CatchNoteOnce(vehicle, aim.NotesSaid, FormattableString.Invariant(
-            $"TRIM LEAN {aim.Lean.Deg:F1} deg FOR THE ENGINES' {trimDeg:F1} deg TRIM (THE PLAN ENDS LEANED, ITS FITTING ON THE CATCH AXIS; THE PINS {lineTiltDeg:F1} deg OFF LEVEL), UPRIGHT WINDOW {radiusDeg:F1} deg ABOUT IT"));
+            $"TRIM LEAN {lean.Deg:F1} deg FOR THE ENGINES' {trimDeg:F1} deg TRIM (THE PLAN ENDS LEANED, {where}; THE PINS {lineTiltDeg:F1} deg OFF LEVEL){window}"));
+        return lean;
     }
 
     // The touchdown's heights for a catch: the centre of mass at the plan's end is the fitting's height under it, plus the clearance, and nothing of the ground counts. False when the craft has no fitting any more.

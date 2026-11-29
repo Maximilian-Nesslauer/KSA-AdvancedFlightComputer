@@ -169,7 +169,8 @@ public static partial class GuidanceWindow
     /// The catch corridor's numbers for a dispatch (Ksa6DofInputs.Catch): <paramref name="tighten"/> 1 for the standby, 0 as flown. Null for a landing that is not a catch
     /// and has no wave-off boxes. The notes the build makes (a narrowed funnel, a capped box) are said once.
     /// </summary>
-    internal static CatchCorridorValues CatchCorridorNow(Vehicle vehicle, IParentBody parent, double tighten)
+    /// <param name="lean">The trim lean of the guidance the corridor is for (CatchLeanFor, the one its end is leaned by); null for the current guidance's (Ksa6DofGuidance.CatchLean).</param>
+    internal static CatchCorridorValues CatchCorridorNow(Vehicle vehicle, IParentBody parent, double tighten, CatchLean? lean = null)
     {
         if (vehicle == null || parent == null)
             return null;
@@ -180,10 +181,10 @@ public static partial class GuidanceWindow
         // The mass floor for the approach only: dry plus 1 % of the propellant.
         double floor = _s.Catch != null ? vehicle.TotalMass - vehicle.PropellantMass + 0.01 * vehicle.PropellantMass : 0.0;
         // The upright window at the lower end of each node's interval once touchdown guidance flies (tighten 0), at the node on the standby's (CatchCorridorValues.UprightAtIntervalLow).
-        // Centred on the engines' trim lean for the approach (CatchAim.Lean, which the plan's end attitude leans by: TerminalAttitude); a wave-off's boxes alone take none.
-        CatchLean lean = _s.Catch is { } aim && ReferenceEquals(parent, aim.Body) ? aim.Lean : default;
+        // Centred on the trim lean the guidance's end is leaned by (Ksa6DofGuidance.CatchLean, LeanCatchEnd), never a lean of its own; a wave-off's boxes alone take none.
+        CatchLean centre = _s.Catch is { } aim && ReferenceEquals(parent, aim.Body) ? lean ?? _s.Guidance?.CatchLean ?? default : default;
         CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, _s.SixDofTargetComAltM, _s.SixDofTiltDeg, tighten, floor, notes, CatchAimRules.ApproachClearanceM,
-                                                                uprightAtIntervalLow: tighten <= 0.0, lean: lean);
+                                                                uprightAtIntervalLow: tighten <= 0.0, lean: centre);
         foreach (string note in notes)
             CatchNoteOnce(vehicle, said, note);
         return values;

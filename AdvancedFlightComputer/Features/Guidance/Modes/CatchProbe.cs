@@ -107,6 +107,7 @@ public static partial class GuidanceWindow
             coasts[i] = CatchProbeCoast(x, seeds[i].Xf[2], CatchProbeBurnsS[i]);
         }
         Ksa6DofInputs inputs = _s.Guidance.Inputs;
+        CatchLean incumbentLean = _s.Guidance.CatchLean;
         double leadS = Ksa6DofSetup.LateralTorqueLead(vehicle);
         double incumbentEnd = plan.X[(plan.Nodes - 1) * Dynamics6Dof.NX + Dynamics6Dof.IM];
         // A plan flown that brakes on phantom force somewhere ends heavier than it will (the flying loop takes the phantom out by lighting earlier): its end is no bar.
@@ -128,7 +129,13 @@ public static partial class GuidanceWindow
                     continue;
                 }
                 RebuildRequest req = seeds[i];
-                var g = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS) { FixedTime = false, Inputs = inputs };
+                // The probe's own trim lean (CatchLeanFor); its corridor the incumbent's unless that lean differs, then the one built with the probe's.
+                var g = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS)
+                {
+                    FixedTime = false,
+                    Inputs = SameCatchLean(req.Lean, incumbentLean) ? inputs : inputs.WithCatch(req.Inputs.Catch),
+                    CatchLean = req.Lean,
+                };
                 bool ok;
                 try
                 {

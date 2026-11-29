@@ -437,6 +437,12 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// </summary>
     public bool FixedTime { get; set; } = true;
 
+    /// <summary>
+    /// A catch's trim lean for this guidance's whole life (GuidanceWindow.CatchLeanFor, from this config's trim): the plan's end is leaned by it (LeanCatchEnd) and every
+    /// corridor dispatched to it is centred on it (CatchCorridorNow). Default, none, for anything else.
+    /// </summary>
+    public CatchLean CatchLean { get; init; }
+
     /// <summary>Floor for the counted-down burn time, so the last cycles before arrival cannot divide by ~0.</summary>
     public double MinimumBurnTime { get; init; } = 1.0;
 
@@ -1475,7 +1481,8 @@ public sealed class Ksa6DofGuidance : IDisposable
     ///  The coarser rung is an OPTIMISATION - it exists to make solves cheaper. If it cannot produce a plan the loop will actually fly, declining the step and staying at the finer count costs only solve time, which is the thing the step was trying to save. That is the right way round.
     /// </summary>
     /// <param name="targetAltM">The height of the centre of mass at the end of the plan, measured now. The rest of the terminal state stays the previous one. The centre of mass climbs in the craft as the propellant drains, so the height from the first solve of a long descent is too low at its end. NaN keeps the previous height.</param>
-    public bool SeedFrom(Ksa6DofGuidance prev, double[] x0, double simNow, int maxIterations = 5, double targetAltM = double.NaN)
+    /// <param name="endState">A catch re-leaned by a new trim (GuidanceWindow.ApplyRebuild): the end state whose place across and attitude replace the previous one's; null keeps them.</param>
+    public bool SeedFrom(Ksa6DofGuidance prev, double[] x0, double simNow, int maxIterations = 5, double targetAltM = double.NaN, double[] endState = null)
     {
         // ONE MOMENT AT WHICH THE MODEL CAN CHANGE, and it is here, before anything reads it. Deliberately not inside Finish: a single Update can call Finish twice (the wide-trust-region retry), and committing between them would let the retry run against a different model than the attempt it is retrying.
         CommitInputs();
@@ -1522,6 +1529,29 @@ public sealed class Ksa6DofGuidance : IDisposable
             for (int k = 1; k < _n; k++)
                 xs[k * NX + 2] += shift * k / (_n - 1);
             _xf[2] = targetAltM;
+        }
+        if (endState != null && endState.Length == _xf.Length)
+        {
+            // THE END RE-LEANED: the nodes move across with the end by their share of the plan, as for the height, and the last node takes its attitude (on the seed's
+            // quaternion branch), so the seed still ends on the state the solver pins.
+            double sx = endState[0] - _xf[0], sy = endState[1] - _xf[1];
+            for (int k = 1; k < _n; k++)
+            {
+                xs[k * NX + 0] += sx * k / (_n - 1);
+                xs[k * NX + 1] += sy * k / (_n - 1);
+            }
+            int last = (_n - 1) * NX + Dynamics6Dof.IQ;
+            double dot = 0.0;
+            for (int i = 0; i < 4; i++)
+                dot += xs[last + i] * endState[Dynamics6Dof.IQ + i];
+            double sign = dot < 0.0 ? -1.0 : 1.0;
+            for (int i = 0; i < 4; i++)
+            {
+                _xf[Dynamics6Dof.IQ + i] = sign * endState[Dynamics6Dof.IQ + i];
+                xs[last + i] = _xf[Dynamics6Dof.IQ + i];
+            }
+            _xf[0] = endState[0];
+            _xf[1] = endState[1];
         }
         if (FixedTime) PinSigma(sigma);
         // A rebuild continues a refinement: the stage the previous guidance had reached, not a rough start, at this horizon.
