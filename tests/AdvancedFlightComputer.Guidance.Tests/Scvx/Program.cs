@@ -192,6 +192,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --catch         the catch corridor (funnel, upright window, keep-out boxes, envelope, mass floor) on the 2026-11-28 Starship hand-overs
           --catch-replay  the 2026-11-28 catch flights' standby tracks through the old and new hand-over, on KSAStarship's catch file (--case N, --catch-file path)
           --catch-flown   the 2026-11-29 catch flights replayed on the numbers they planned with: the standby to the hand-over, the flown plan, the late refusal
+          --catch-stall   the 2026-11-29 catch standbys that never published (04:08 p2, 03:58 p6): their cold solves under the restart rule as flown and this build's
           --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
           --defect        defect gate vs range and node count
@@ -356,6 +357,11 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--catch-stall"))
+{
+    return CatchCorridorCheck.Stall(verbose);
 }
 
 if (args.Contains("--catch-flown"))
