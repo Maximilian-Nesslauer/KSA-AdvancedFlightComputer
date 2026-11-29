@@ -139,6 +139,24 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The locked ignition, sim time, or NaN while it is free.</summary>
     public double LockedIgnition => _lockedIgnition;
 
+    /// <summary>
+    /// NO LIGHT ON A POOR PLAN (GuidanceWindow.CatchIgnitionHeld): while set and the engine not lit, the ignition is free on every re-solve, neither locked nor held by
+    /// NO LATER IGNITION, and a coast that has run out is seeded IgnitionLockS * 2 on, so a re-solve may light later; NO LATER IGNITION's anchor starts again on the
+    /// first plan published after the hold. Set by the mode only while the worker is idle (SetIgnitionHold).
+    /// </summary>
+    public bool IgnitionHeld { get; private set; }
+
+    /// <summary>Sets IgnitionHeld (see there); letting go leaves NO LATER IGNITION's anchor to the next plan published.</summary>
+    public void SetIgnitionHold(bool hold)
+    {
+        if (hold && !EngineLit)
+        {
+            _lockedIgnition = double.NaN;
+            _earliestIgnitionAt = double.NaN;
+        }
+        IgnitionHeld = hold && !EngineLit;
+    }
+
     private double _lockedIgnition = double.NaN;
 
     // The coast's upper bound as the setup built it, before NO LATER IGNITION lowered it (Scvx6DofConfig.CoastGrowthCapS); the earliest ignition promised since the cap was armed, sim time; and whether it is (ArmIgnitionCap).
@@ -211,6 +229,16 @@ public sealed class Ksa6DofGuidance : IDisposable
         // An unknown time to ignition (no sim time, or no ignition planned yet) is left free, never locked: locking it at zero would light the engine at once.
         bool known = double.IsFinite(coastLeft) && double.IsFinite(simNow);
         double coast = known ? Math.Max(coastLeft, 0.0) : IgnitionLockS * 2.0;
+        if (IgnitionHeld && !EngineLit)
+        {
+            // NO LIGHT ON A POOR PLAN: free, from at least IgnitionLockS * 2 out, and no NO LATER IGNITION (IgnitionHeld).
+            if (double.IsNaN(_coastMaxBuilt))
+                _coastMaxBuilt = _cfg.CoastSigmaMax;
+            _lockedIgnition = double.NaN;
+            _cfg.CoastSigmaFixed = null;
+            _cfg.CoastSigmaMax = _coastMaxBuilt;
+            return Math.Min(Math.Max(coast, IgnitionLockS * 2.0), _cfg.CoastSigmaMax);
+        }
         if (EngineLit)
             coast = 0.0;
         else if (double.IsFinite(_lockedIgnition) && double.IsFinite(simNow))
@@ -239,7 +267,9 @@ public sealed class Ksa6DofGuidance : IDisposable
         if (!_cfg.HasCoast)
             return (sigma - elapsed, 0.0);
         double newCoast = CoastNow(simNow, coast - elapsed);
-        return (sigma - Math.Max(elapsed - coast, 0.0), newCoast);
+        // A held ignition (IgnitionHeld) has burnt nothing past the plan's ignition.
+        double burnt = IgnitionHeld && !EngineLit ? 0.0 : Math.Max(elapsed - coast, 0.0);
+        return (sigma - burnt, newCoast);
     }
 
     /// <summary>The burn time of the solve in progress, which is not published yet. Read it only while the worker is idle.</summary>
@@ -1217,7 +1247,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     ///  hand-over state, seeded 8 and 10 s, finds the second inside the corridor as flown (14.0-14.6 s, lit at 353-364 m, 3.0-3.2 t over the floor), and the warm
     ///  re-solves keep it to the ignition. Unrefined, at the cold solve's price, the probe's plans carried 7-9.5 m of phantom position in their far tail (--probe-at-handover).
     /// </summary>
-    /// <param name="pastDeadline">True once the probe's wall-clock share of the coast is spent (GuidanceWindow.TryDispatchCatchProbe): the solve gives up between iterations. Null for none.</param>
+    /// <param name="pastDeadline">True once the probe's wall-clock share of the coast is spent (GuidanceWindow.TryDispatchStandbyCatchProbe: its wall budget spent, or cancelled by the hand-over): the solve gives up between iterations. Null for none.</param>
     public bool ProbeCold(double[] x0, double[] xf, double sigmaSeed, double coastSeed, double simNow, int coldIterations, int refineIterations, Func<bool> pastDeadline = null)
     {
         // Unpaced on the worker, and the pacing put back after, so a guidance kept from the probe paces any later cold solve as every other does.
@@ -1825,7 +1855,11 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // Resampled onto the shrinking horizon and re-anchored, as BuildShiftedSeed does for the published plan.
         (double burnLeft, double coast) = Shorten(baseSigma, baseCoast, elapsed, simNow);
-        double sigma = Math.Max(_cfg.SigmaMin, burnLeft);
+        // NO LATER TOUCHDOWN on a standby only once armed there, as a catch probe's plan put in on the standby is (GuidanceWindow.FinishStandbyCatchProbe); never otherwise.
+        bool endCapped = _ignitionCapArmed && _cfg.EndGrowthCapS >= 0.0;
+        if (endCapped)
+            KeepEndNoLater(simNow, coast);
+        double sigma = endCapped ? Math.Min(Math.Max(_cfg.SigmaMin, burnLeft), _cfg.SigmaMax) : Math.Max(_cfg.SigmaMin, burnLeft);
         var xs = new double[_n * NX];
         var us = new double[_n * NU];
         ResamplePlan(baseX, baseU, _n, _cfg.CoastIntervals, baseSigma, baseCoast, elapsed,
@@ -2005,7 +2039,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             _ignitionAt = simNow + _planCoast;
             // NO LATER IGNITION's anchor: the earliest ignition a published plan has promised since the cap was armed (CoastNow). A lit engine's plan has no coast to promise.
-            if (_ignitionCapArmed && !EngineLit && !(_ignitionAt >= _earliestIgnitionAt))
+            if (_ignitionCapArmed && !EngineLit && !IgnitionHeld && !(_ignitionAt >= _earliestIgnitionAt))
                 _earliestIgnitionAt = _ignitionAt;
         }
         // NO LATER TOUCHDOWN's anchor: the earliest end a published plan has promised since the cap was armed (KeepEndNoLater).
@@ -2016,7 +2050,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals)
         {
             CatchExcess = _solver.CatchExcessOf(_planX),
-            // A catch's: whether the plan is physical over all of it, for the catch probe (GuidanceWindow.TryDispatchCatchProbe). NaN otherwise.
+            // A catch's: whether the plan is physical over all of it, for the catch probe (GuidanceWindow.TryDispatchStandbyCatchProbe). NaN otherwise.
             WholeDefect = _cfg.HasCatch ? WholePlanDefect() : double.NaN,
         };
         Error = "";

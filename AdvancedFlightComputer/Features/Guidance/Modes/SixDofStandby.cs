@@ -194,6 +194,9 @@ public static partial class GuidanceWindow
         _s.SixDofStandby = false;
         _s.SixDofStandbyEngines = null;
         _s.Converging = false;
+        // A catch probe on the standby goes with its worker.
+        CancelStandbyCatchProbe();
+        _s.CatchStandbyProbeRunning = false;
         // Reference first, as Disengage6Dof does: a dispose that throws must still leave no live worker behind.
         Ksa6DofSolveWorker worker = _s.Worker;
         Ksa6DofGuidance guidance = _s.Guidance;
@@ -274,6 +277,12 @@ public static partial class GuidanceWindow
             {
                 // A node step reseeded on the worker (BeginRebuild).
                 FinishNodeRebuild(result, now);
+                result = null;
+            }
+            else if (result.Job == Ksa6DofJob.Probe)
+            {
+                // A catch probe on the standby (TryDispatchStandbyCatchProbe).
+                FinishStandbyCatchProbe(vehicle, result, x, now);
                 result = null;
             }
         }
@@ -376,8 +385,9 @@ public static partial class GuidanceWindow
             || (holdForEntryHandoff && SixDofStandbyReady(now, SixDofStandbyMaxPlanAgeS, x)))
             return;
 
-        // Nothing published for too long, or the craft far off the last plan: start again from here.
-        double age = published != null ? now - published.SolveTime : double.PositiveInfinity;
+        // Nothing published for too long, or the craft far off the last plan: start again from here. Not for the time a catch probe on the standby held the worker
+        // (StandbyStaleAge): the plan it kept or put in is as fresh as the probe's landing.
+        double age = StandbyStaleAge(published, now);
         if (age > SixDofStandbyMaxPlanAgeS && now - _s.SixDofStandbyLogTime >= SixDofStandbyStaleLogS)
         {
             _s.SixDofStandbyLogTime = now;
@@ -423,6 +433,9 @@ public static partial class GuidanceWindow
             .WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         if (!_s.SixDofStandbyPredicted)
             LogAeroCheck(vehicle, x, now, "standby");
+        // A CATCH PROBE ON THE STANDBY in place of this re-solve when one is due (TryDispatchStandbyCatchProbe), on the inputs just set.
+        if (TryDispatchStandbyCatchProbe(vehicle, parent, siteCci, x, now))
+            return;
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.
         _s.Worker.TryDispatchTrack(_s.Guidance, x, now, SixDofStandbyTrackIterations);
     }
@@ -550,8 +563,10 @@ public static partial class GuidanceWindow
         if (!KeepStandbyBias && KsaGimbalControl.Diagnostics(vehicle) is { ThrustDirKnown: true })
             _s.Bias = new Brutal.Numerics.double3(0.0, 0.0, _s.Bias.Z);
         _s.RefusalRun = 0;
-        // A catch taken in its coast is probed cold once from the flying loop (TryDispatchCatchProbe).
-        _s.SixDofCatchProbePending = _s.Catch != null && !converging && plan != null && plan.HasCoast;
+        // NO PROBE IN PLACE OF THE PLAN FLOWN'S RE-SOLVES: a catch probe on the standby still running is cancelled here and hands the worker back at its next iteration
+        // (CancelStandbyCatchProbe; what it found by then is judged by FinishCatchProbe), and none runs after the hand-over (2026-11-29 19:24: one held the worker 5.2 s,
+        // the plan flown went 7.2 s stale and the ship was lost).
+        CancelStandbyCatchProbe();
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;
         _s.SixDofToContact = false;

@@ -12,7 +12,7 @@ public enum Ksa6DofJob
     StepCold,
     Rebuild,
     Track,
-    /// <summary>A catch's cold probe (GuidanceWindow.TryDispatchCatchProbe): a better plan from scratch, or none.</summary>
+    /// <summary>A catch's cold probe on the standby (GuidanceWindow.TryDispatchStandbyCatchProbe): a better plan from scratch, or none.</summary>
     Probe,
 }
 

@@ -15,6 +15,7 @@ internal static class Program
             DisposedWorkerCannotReturnLateResults,
             ConcurrentDispatchHasOneWinner,
             DisposeBeforePickupIsSafe,
+            HandoverCancelledProbeKeepsResolveCadence,
         ];
         try
         {
@@ -254,6 +255,68 @@ internal static class Program
             Finished(worker);
             Require(!worker.TryCollect(out _), "immediately disposed result discarded");
         }
+    }
+
+    // THE PLAN FLOWN RE-SOLVES EVERY CYCLE WHILE A CATCH PROBE RUNS (GuidanceWindow.CancelStandbyCatchProbe at PromoteSixDofStandby; 2026-11-29 19:24). A probe on the
+    // standby is on the worker at the hand-over with a long wall budget; the hand-over cancels its deadline, the probe gives up at its next iteration, and the flying
+    // loop's warm re-solves dispatch on their cadence as they do with no probe at all. The control, not cancelled, shows the defect the cancel removes.
+    private static void HandoverCancelledProbeKeepsResolveCadence()
+    {
+        const int iterationMs = 35, iterations = 55, frameMs = 20, cadenceMs = 100, solveMs = 30, flyMs = 1200, standbyMs = 150;
+        (double First, double MaxGap, int ProbeIterations, bool ProbeLanded) Fly(bool cancel, bool probe)
+        {
+            using var worker = new Ksa6DofSolveWorker();
+            var guidance = new Ksa6DofGuidance { Solve = (_, _, _) => { Thread.Sleep(solveMs); return true; } };
+            var deadline = new AdvancedFlightComputer.Features.LandingSites.CatchProbeDeadline(5.0);
+            int ran = 0;
+            if (probe)
+                Require(worker.TryDispatchProbe((_, _, _) =>
+                {
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    for (int i = 0; i < iterations && !deadline.Late(clock.Elapsed.TotalSeconds); i++)
+                    {
+                        Thread.Sleep(iterationMs);
+                        ran++;
+                    }
+                    return null;
+                }, guidance, [0], 0), "standby probe dispatch");
+            Thread.Sleep(standbyMs);
+            var wall = System.Diagnostics.Stopwatch.StartNew();
+            if (cancel)
+                deadline.Cancel();
+            var dispatches = new List<double>();
+            double lastReplan = double.NegativeInfinity;
+            bool landed = false;
+            while (wall.ElapsedMilliseconds < flyMs)
+            {
+                double now = wall.Elapsed.TotalMilliseconds;
+                if (worker.TryCollect(out var r) && r.Job == Ksa6DofJob.Probe)
+                    landed = true;
+                if (now - lastReplan >= cadenceMs && worker.TryDispatchUpdate(guidance, [now], now, 5))
+                {
+                    dispatches.Add(now);
+                    lastReplan = now;
+                }
+                Thread.Sleep(frameMs);
+            }
+            Finished(worker);
+            double maxGap = 0.0;
+            for (int i = 1; i < dispatches.Count; i++)
+                maxGap = Math.Max(maxGap, dispatches[i] - dispatches[i - 1]);
+            return (dispatches.Count > 0 ? dispatches[0] : double.PositiveInfinity, maxGap, ran, landed);
+        }
+
+        var baseline = Fly(cancel: false, probe: false);
+        var cancelled = Fly(cancel: true, probe: true);
+        var control = Fly(cancel: false, probe: true);
+        Console.WriteLine(FormattableString.Invariant(
+            $"  re-solve cadence: no probe first {baseline.First:F0} ms, gap {baseline.MaxGap:F0} ms; probe cancelled at the hand-over first {cancelled.First:F0} ms, gap {cancelled.MaxGap:F0} ms, probe {cancelled.ProbeIterations} iterations; not cancelled first {control.First:F0} ms"));
+        Require(cancelled.ProbeLanded && cancelled.ProbeIterations < iterations, "the cancelled probe gives up and lands");
+        // Within the cadence the loop has with no probe, plus one probe iteration to give up in (and a frame either side of slack).
+        Require(cancelled.First <= baseline.First + iterationMs + 2 * frameMs, "the first re-solve after the hand-over comes within one probe iteration");
+        Require(cancelled.MaxGap <= Math.Max(baseline.MaxGap, cadenceMs) + 2 * frameMs, "the re-solve cadence is unchanged while the probe is cancelled");
+        Require(control.First >= flyMs - 2 * frameMs || control.First >= (iterations * iterationMs - standbyMs) * 0.8,
+            "control: an uncancelled probe holds the worker from the plan flown's re-solves");
     }
 
     private static void Wait(ManualResetEventSlim signal, string label)

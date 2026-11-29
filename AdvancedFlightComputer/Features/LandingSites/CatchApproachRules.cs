@@ -24,12 +24,10 @@ internal enum CatchPlanHold
     /// <summary>Nothing holds it.</summary>
     None = 0,
     /// <summary>
-    /// Its ignition is more than CatchIgnitionAgreeS from the one CatchIgnitionLookbackS before it, or there is no plan that far back yet: its ignition rule waits
-    /// for CatchSwungHandoverLeadS before the ignition, not THREE-DOF TAKEOVER BEFORE IGNITION.
+    /// Its plans do not show a COMMITTED IGNITION (CatchIgnitionCommit.Committed): over the window, the time to their ignition has not been falling at about a second
+    /// a second, or there are not yet enough plans to tell. Both plan rules wait for one.
     /// </summary>
-    Swung = 1,
-    /// <summary>It is more than CatchPlanHandoverEarliestS before the handing-over mode's ground.</summary>
-    TooEarly = 2,
+    Uncommitted = 1,
 }
 
 /// <summary>What a catch does when its standby has no plan for the hand-over (CatchApproachRules.NoPlanBackstop).</summary>
@@ -79,66 +77,41 @@ internal static class CatchApproachRules
     public const double CatchMarginHandoverLeadMaxS = 10.0;
 
     /// <summary>
-    /// THE EARLIEST A CATCH IS HANDED OVER ON ITS STANDBY PLAN'S OWN RULES (the ignition less THREE-DOF TAKEOVER BEFORE IGNITION, and the turn-away), s before the
-    /// handing-over mode's ground (HandoverDue's planEarliestS). The backstops are not held to it: the corridor margin (CatchMarginHandoverLeadMaxS before the
-    /// ignition), the mode's ground less THREE-DOF TAKEOVER BEFORE IMPACT, and the no-plan backstop (NoPlanBackstop).
-    ///  WHY (2026-11-29 15:01, 15:09, 15:11). Bellyflop handed the Starship over at 1773, 1793 and 1559 m, 36, 37 and 33 s before its ground, on standby plans whose
-    ///  burns had grown to 59-63, 55 and 43 s and which lit about 5 s out. The catch probe then found plans lit 29 s and 25.5 s later (15:01, 15:11), which left
-    ///  touchdown a 26-30 s coast from 1.5-1.7 km (15:01 swung 224 m west past the tower and lit 68 m off), or found none and the 55 s burn lit at 1537 m (15:09).
-    ///  Every catch handed over by bellyflop's rules earlier that day (sixteen, 09:02-13:36) came 12-21 s before bellyflop's ground, at 517-981 m, on 12-18 s burns.
-    ///  25 s leaves those 4 s, and holds the three above 8-12 s.
+    /// A COMMITTED IGNITION (CatchIgnitionCommit): the window of standby plans its rate is measured over, in hand-over leads (THREE-DOF TAKEOVER BEFORE IGNITION):
+    /// twice the lead, so a plan handed over at its ignition less the lead has shown that ignition holding from three leads out.
+    ///  WHY (2026-11-29 17:29-18:44). The 25 s floor (CatchPlanHandoverEarliestS, gone) held six of nine catches to 23-25 s before bellyflop's ground on plans that
+    ///  lit about 5 s ahead with 35-56 s burns, their ignition sliding along with the clock; three crashed. Over one lead, 17:32:25's plans looked committed at
+    ///  74144-74148 (the ignition held at 74152-74153 while the time to it fell from 8.8 s to 5 s) and then slid on; over two the window takes in the 4.6 s jump
+    ///  before that, and every replay in CatchHandoverGuardChecks comes out as below.
     /// </summary>
-    public const double CatchPlanHandoverEarliestS = 25.0;
+    public const double CommitWindowLeads = 2.0;
 
     /// <summary>
-    /// A SWUNG catch standby plan's ignition rule (CatchPlanHold.Swung): its hand-over waits for this long before its ignition, s, not THREE-DOF TAKEOVER BEFORE
-    /// IGNITION (whichever is shorter), so the standby has a second more to settle, and never longer: the catch probe runs only with CatchProbeMinCoastS (3 s,
-    /// CatchProbe.cs) left to the ignition, and its dispatch comes a step or two after the hand-over (0.1-0.2 s in the 2026-11-29 flights), so held to the ignition
-    /// itself the hand-over would skip the probe and fly the swung plan unprobed. The turn-away rule is not held by a swing.
-    ///  NO WHOLE-PLAN DEFECT BAR: standby plans at the hand-over are routinely not physical over the whole plan, which is what the probe replaces (its "its end no
-    ///  bar"): 09:08 2.04x, 09:12 1.34x, 09:32-09:38 1.36-5.31x, 10:51 1.42x, 13:29 1.02x, 13:36 1.05x, all handed over 12-21 s before bellyflop's ground and the
-    ///  probe's plan flown; a defect bar held those to bellyflop's ground less 12 s, past their ignition or inside the probe's 3 s (2026-11-29 review).
+    /// A COMMITTED IGNITION's rate tolerance (CatchIgnitionCommit), s of ignition drift per s of plan time: the midpoint between a committed ignition (it stays put,
+    /// the time to it falls a second a second) and a sliding one (it moves with the clock, the time to it holds). The measured drift must be inside it by
+    /// CommitSigmas of its uncertainty.
     /// </summary>
-    public const double CatchSwungHandoverLeadS = 4.0;
+    public const double CommitRateTolerance = 0.5;
 
     /// <summary>
-    /// A catch's standby plan has SWUNG (CatchIgnitionSwing.Settled) when its ignition is more than this many seconds from the ignition of the plan published at
-    /// least CatchIgnitionLookbackS before it. Settled plans move theirs about a second a second or less: 13:20's standby lit at 74169.5-74175.6 over 34 s, each
-    /// logged plan within 1.3 s of the one a second before; in the thirteen catches logged that were handed over 12-21 s before bellyflop's ground (09:08-13:36), the logged plans of the
-    /// last 8 s before the hand-over moved theirs 1.9 s at most. 15:01's plan handed over lit 18.6 s before the plan a second earlier's; 15:11's lit 9 s and then
-    /// 4.2 s earlier than the plan a second before (the logged plans, one a second).
+    /// How many of the measured drift's uncertainties (CatchIgnitionCommit.RateUncertainty) must fit inside CommitRateTolerance: the larger of the fit's own standard
+    /// error (the scatter of the plans' ignitions about it) and the window's sampling resolution, one re-solve spacing over the window.
     /// </summary>
-    public const double CatchIgnitionAgreeS = 3.0;
+    public const double CommitSigmas = 2.0;
 
-    /// <summary>How far back, s of plan time, a catch standby plan's ignition is compared (CatchIgnitionAgreeS): about the logged plans' spacing, and ten re-solves.</summary>
-    public const double CatchIgnitionLookbackS = 1.0;
+    /// <summary>What holds a catch's standby plan's own hand-over rules now (the ignition less the lead, the turn-away): an ignition not committed (CatchIgnitionCommit.Committed).</summary>
+    public static CatchPlanHold CatchPlanHoldWhy(bool committed) => committed ? CatchPlanHold.None : CatchPlanHold.Uncommitted;
 
-    /// <summary>
-    /// What holds a catch's standby plan's own hand-over rules now (the ignition less the lead, the turn-away): a swung ignition (<paramref name="settled"/> false:
-    /// CatchIgnitionSwing.Settled; the ignition rule waits for CatchSwungHandoverLeadS), or earlier than <paramref name="earliestS"/> before the handing-over mode's
-    /// ground <paramref name="modeEnd"/> (both rules wait for it).
-    /// </summary>
-    public static CatchPlanHold CatchPlanHoldWhy(double now, double modeEnd, bool settled, double earliestS = CatchPlanHandoverEarliestS)
+    /// <summary>The hold's reasons for the log, e.g. "ITS IGNITION NOT COMMITTED: THE TIME TO IT FELL 0.04 s A SECOND (+-0.12) OVER 9.8 s OF 48 PLANS, NOT ABOUT 1".</summary>
+    public static string CatchPlanHoldText(CatchPlanHold why, CatchIgnitionCommit commit)
     {
-        CatchPlanHold why = CatchPlanHold.None;
-        if (!settled)
-            why |= CatchPlanHold.Swung;
-        if (double.IsFinite(modeEnd) && now < modeEnd - Math.Max(earliestS, 0.0))
-            why |= CatchPlanHold.TooEarly;
-        return why;
-    }
-
-    /// <summary>The hold's reasons for the log, e.g. "ITS IGNITION SWUNG 18.6 s EARLIER IN 1.0 s, 36 s FROM BELLYFLOP'S GROUND (EARLIEST 25 s)".</summary>
-    public static string CatchPlanHoldText(CatchPlanHold why, double swingS, double swingOverS, double toEndS, double earliestS, string modeGround)
-    {
-        var parts = new List<string>();
-        if ((why & CatchPlanHold.Swung) != 0)
-            parts.Add(double.IsFinite(swingS)
-                ? FormattableString.Invariant($"ITS IGNITION SWUNG {Math.Abs(swingS):F1} s {(swingS < 0 ? "EARLIER" : "LATER")} IN {swingOverS:F1} s")
-                : "NO EARLIER PLAN TO CHECK ITS IGNITION AGAINST");
-        if ((why & CatchPlanHold.TooEarly) != 0)
-            parts.Add(FormattableString.Invariant($"{toEndS:F0} s FROM {modeGround} (EARLIEST {earliestS:F0} s)"));
-        return string.Join(", ", parts);
+        if ((why & CatchPlanHold.Uncommitted) == 0)
+            return "";
+        if (commit == null || !double.IsFinite(commit.Rate))
+            return FormattableString.Invariant(
+                $"ITS IGNITION NOT COMMITTED: {commit?.WindowCount ?? 0} PLANS OVER {(commit != null && double.IsFinite(commit.WindowSpanS) ? commit.WindowSpanS : 0.0):F1} s, TOO FEW TO TELL");
+        return FormattableString.Invariant(
+            $"ITS IGNITION NOT COMMITTED: THE TIME TO IT FELL {1.0 - commit.Rate:F2} s A SECOND (+-{commit.RateUncertainty:F2}) OVER {commit.WindowSpanS:F1} s OF {commit.WindowCount} PLANS, NOT ABOUT 1");
     }
 
     /// <summary>
@@ -146,27 +119,18 @@ internal static class CatchApproachRules
     /// less <paramref name="impactLeadS"/> (relative to that mode's own plan, so never a fixed height) and <paramref name="turnAway"/>; for a catch whose corridor margin
     /// runs low (<paramref name="marginLow"/>), now, but no earlier than <paramref name="marginLeadMaxS"/> before the ignition (CatchMarginHandoverLeadMaxS). Without a
     /// catch this is today's rule exactly.
-    /// A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) come no earlier than <paramref name="planEarliestS"/> before <paramref name="modeEnd"/>
-    /// (CatchPlanHandoverEarliestS), and on a plan whose ignition has swung (<paramref name="planSettled"/> false, CatchIgnitionSwing.Settled) the ignition rule's
-    /// lead is <paramref name="swungLeadS"/> where that is shorter (CatchSwungHandoverLeadS); the margin and the mode's ground less the lead are backstops and are
-    /// not held. The defaults (settled, no earliest) are the rule as it was before 2026-11-29 15:11 exactly.
+    /// A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) only on a COMMITTED IGNITION (<paramref name="planCommitted"/>: CatchIgnitionCommit.Committed);
+    /// the margin and the mode's ground less the lead are backstops and are never held. The default (committed) is the rule as it was before 2026-11-29 15:11 exactly.
     /// </summary>
     public static (double Due, HandoverReason Reason) HandoverDue(double now, double ignition, double leadS, double modeEnd, double impactLeadS, double turnAway,
                                                                 bool isCatch, bool marginLow, double marginLeadMaxS = CatchMarginHandoverLeadMaxS,
-                                                                bool planSettled = true, double planEarliestS = double.PositiveInfinity,
-                                                                double swungLeadS = CatchSwungHandoverLeadS)
+                                                                bool planCommitted = true)
     {
         double byIgnition = ignition - Math.Max(leadS, 0.0), byImpact = modeEnd - Math.Max(impactLeadS, 0.0);
-        if (isCatch)
+        if (isCatch && !planCommitted)
         {
-            if (!planSettled)
-                byIgnition = ignition - Math.Max(Math.Min(leadS, swungLeadS), 0.0);
-            double earliest = modeEnd - Math.Max(planEarliestS, 0.0);
-            if (double.IsFinite(earliest))
-            {
-                byIgnition = Math.Max(byIgnition, earliest);
-                turnAway = Math.Max(turnAway, earliest);
-            }
+            byIgnition = double.PositiveInfinity;
+            turnAway = double.PositiveInfinity;
         }
         double due = Math.Min(Math.Min(byIgnition, byImpact), turnAway);
         if (isCatch && marginLow && now < due && !(now < ignition - marginLeadMaxS))
@@ -511,76 +475,108 @@ internal sealed class CatchMarginTracker
 
 /// <summary>
 /// A catch standby's plans' ignitions, for the hand-over (CatchApproachRules.CatchPlanHoldWhy): each published plan noted once, by its node 0's time and its
-/// ignition, and SETTLED while the newest's ignition is within CatchIgnitionAgreeS of the ignition of the newest plan at least CatchIgnitionLookbackS older than
-/// it. With no plan that far back it is not settled: one plan alone says nothing about a swing.
-///  WHY (2026-11-29 15:01): the standby plans' burns went 17.5, 7.3, 9.5, 20.9, 19.1 s and then 59.3 and 62.9 s lit 5-6 s out, while bellyflop yawed 25 deg and
-///  pitched 26 deg in 6 s, and the hand-over took the last of them at its ignition less the lead.
+/// ignition, and COMMITTED while, over the plans of the last window (CatchApproachRules.CommitWindowLeads hand-over leads of plan time, filled to within one re-solve
+/// spacing), the time to their ignition falls at about a second a second: the least-squares drift of the ignition against plan time (Rate: 0 committed, 1 sliding
+/// with the clock) inside CatchApproachRules.CommitRateTolerance by CatchApproachRules.CommitSigmas of its uncertainty (RateUncertainty: the larger of the fit's
+/// standard error and one re-solve spacing over the window). A rate on plan time, so it reads the same under time warp; fewer than three plans say nothing.
+///  WHY (2026-11-29 18:19:47, 18:43:58): the standby's plans lit about 5 s ahead for 15-20 s, the ignition moving with the clock (74143.5, 146.4, 147.4, 150.6,
+///  153.5, 155.7), and the hand-over took them at the 25 s floor; 18:21:39's plans moved theirs 0.5-1 s a second and were handed over by bellyflop's ground less the
+///  lead; 17:32:25's probe plan held its ignition at 74172.48 to the second.
 /// </summary>
-internal sealed class CatchIgnitionSwing
+internal sealed class CatchIgnitionCommit
 {
-    /// <summary>Plans kept, s of plan time behind the newest: well past the lookback.</summary>
-    public const double KeepS = 10.0;
-
     private readonly List<(double At, double Ignition)> _plans = new();
     private object? _last;
 
-    /// <summary>Plans noted since the last Reset.</summary>
+    /// <summary>Plans noted since the last Reset, within the window.</summary>
     public int Count => _plans.Count;
 
-    /// <summary>The newest plan's ignition less the reference's (CatchIgnitionLookbackS back), s; NaN with no reference. Negative: the ignition came earlier.</summary>
-    public double Shift { get; private set; } = double.NaN;
+    /// <summary>The ignition's least-squares drift against plan time over the window, s per s (1 less the rate the time to it falls); NaN with too few plans.</summary>
+    public double Rate { get; private set; } = double.NaN;
 
-    /// <summary>The plan time between the newest plan and its reference, s; NaN with none.</summary>
-    public double ShiftOverS { get; private set; } = double.NaN;
+    /// <summary>The drift's uncertainty: the larger of the fit's standard error and the mean re-solve spacing over the window; NaN with too few plans.</summary>
+    public double RateUncertainty { get; private set; } = double.NaN;
 
-    /// <summary>Whether the newest plan's ignition agrees with its reference's (CatchIgnitionAgreeS).</summary>
-    public bool Settled { get; private set; }
+    /// <summary>The plans in the window.</summary>
+    public int WindowCount { get; private set; }
 
-    /// <summary>Starts again: a new standby, or a refused hand-over that restarts it.</summary>
+    /// <summary>The plan time the window's plans span, s.</summary>
+    public double WindowSpanS { get; private set; } = double.NaN;
+
+    /// <summary>Whether the newest plans show a committed ignition.</summary>
+    public bool Committed { get; private set; }
+
+    /// <summary>Starts again: a new standby, a plan the catch probe put in (CatchProbe.cs), or a refused hand-over that restarts it.</summary>
     public void Reset()
     {
         _plans.Clear();
         _last = null;
-        Shift = ShiftOverS = double.NaN;
-        Settled = false;
+        Rate = RateUncertainty = WindowSpanS = double.NaN;
+        WindowCount = 0;
+        Committed = false;
     }
 
     /// <summary>
     /// One published standby plan (<paramref name="plan"/>, compared by reference so a plan read on every step counts once), its node 0 at <paramref name="at"/> and
-    /// its ignition at <paramref name="ignition"/>, sim s. False when it was noted already.
+    /// its ignition at <paramref name="ignition"/>, sim s, judged over the last <paramref name="windowS"/> s of plan time. False when it was noted already.
     /// </summary>
-    public bool Note(object? plan, double at, double ignition, double agreeS = CatchApproachRules.CatchIgnitionAgreeS, double lookbackS = CatchApproachRules.CatchIgnitionLookbackS)
+    public bool Note(object? plan, double at, double ignition, double windowS)
     {
         if (plan != null && ReferenceEquals(plan, _last))
             return false;
         _last = plan;
         if (!double.IsFinite(at) || !double.IsFinite(ignition))
         {
-            Settled = false;
-            Shift = ShiftOverS = double.NaN;
+            Committed = false;
+            Rate = RateUncertainty = double.NaN;
             return true;
         }
         // A plan older than the newest (a restart's) starts the history again.
         if (_plans.Count > 0 && at < _plans[^1].At)
             _plans.Clear();
         _plans.Add((at, ignition));
-        _plans.RemoveAll(p => p.At < at - KeepS);
-        int reference = -1;
-        for (int i = _plans.Count - 2; i >= 0; i--)
-            if (_plans[i].At <= at - lookbackS)
-            {
-                reference = i;
-                break;
-            }
-        if (reference < 0)
-        {
-            Shift = ShiftOverS = double.NaN;
-            Settled = false;
-            return true;
-        }
-        Shift = ignition - _plans[reference].Ignition;
-        ShiftOverS = at - _plans[reference].At;
-        Settled = Math.Abs(Shift) <= Math.Max(agreeS, 0.0);
+        double window = Math.Max(windowS, 0.0);
+        _plans.RemoveAll(p => p.At < at - window - 1e-9);
+        Judge(window);
         return true;
+    }
+
+    private void Judge(double window)
+    {
+        int n = _plans.Count;
+        WindowCount = n;
+        WindowSpanS = n > 0 ? _plans[^1].At - _plans[0].At : double.NaN;
+        Committed = false;
+        Rate = RateUncertainty = double.NaN;
+        if (n < 3 || !(WindowSpanS > 0.0))
+            return;
+        double tm = 0.0, ym = 0.0;
+        foreach (var p in _plans)
+        {
+            tm += p.At;
+            ym += p.Ignition;
+        }
+        tm /= n;
+        ym /= n;
+        double sxx = 0.0, sxy = 0.0;
+        foreach (var p in _plans)
+        {
+            sxx += (p.At - tm) * (p.At - tm);
+            sxy += (p.At - tm) * (p.Ignition - ym);
+        }
+        if (!(sxx > 0.0))
+            return;
+        double rate = sxy / sxx, sse = 0.0;
+        foreach (var p in _plans)
+        {
+            double e = p.Ignition - (ym + rate * (p.At - tm));
+            sse += e * e;
+        }
+        double spacing = WindowSpanS / (n - 1);
+        Rate = rate;
+        RateUncertainty = Math.Max(Math.Sqrt(sse / (n - 2) / sxx), window > 0.0 ? spacing / window : double.PositiveInfinity);
+        // Filled: the oldest plan kept within one re-solve spacing of the window's start.
+        bool filled = WindowSpanS + spacing >= window - 1e-9;
+        Committed = filled && Math.Abs(rate) + CatchApproachRules.CommitSigmas * RateUncertainty <= CatchApproachRules.CommitRateTolerance;
     }
 }

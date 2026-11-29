@@ -685,8 +685,8 @@ public sealed class VehicleAutopilotState
     /// <summary>A catch standby's restarts of a stalled cold solve since its last cold solve converged (GuidanceWindow.RestartCatchStandbyIfStalled; CatchApproachRules.CatchIterateSeedFromRestart).</summary>
     internal int CatchColdRestarts;
 
-    /// <summary>A catch standby's plans' ignitions, for whether the hand-over may take its plan on its own rules (CatchIgnitionSwing; GuidanceWindow.StepBellyflopTouchdown).</summary>
-    internal AdvancedFlightComputer.Features.LandingSites.CatchIgnitionSwing CatchStandbyIgnitions = new();
+    /// <summary>A catch standby's plans' ignitions, for whether the hand-over may take its plan on its own rules (CatchIgnitionCommit; GuidanceWindow.StepBellyflopTouchdown).</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchIgnitionCommit CatchStandbyIgnitions = new();
 
     /// <summary>What last held a catch's hand-over by its standby plan's rules (CatchApproachRules.CatchPlanHoldWhy), so each change is said once; None when nothing did.</summary>
     internal AdvancedFlightComputer.Features.LandingSites.CatchPlanHold CatchHandoverHeldWhy;
@@ -1167,11 +1167,42 @@ public sealed class VehicleAutopilotState
     /// <summary>Touchdown guidance's plans open with a coast: set when its standby starts before ignition, cleared once it lights the engine or entry guidance does.</summary>
     internal bool SixDofCoastPending;
 
-    /// <summary>A catch handed to touchdown guidance in its coast: the cold probe (GuidanceWindow.TryDispatchCatchProbe) is still to run.</summary>
-    internal bool SixDofCatchProbePending;
 
     /// <summary>What each of the running catch probe's seeds found, written by the solve worker, for the log when it lands.</summary>
     internal string[] CatchProbeNotes;
+
+    /// <summary>The standby guidance whose plan a catch probe on the standby put in (GuidanceWindow.FinishStandbyCatchProbe), or null: the hand-over's probe is then not armed.</summary>
+    internal Ksa6DofGuidance CatchStandbyProbeAdoptedOf;
+
+    /// <summary>The standby guidance a catch probe on the standby ran against last (GuidanceWindow.TryDispatchStandbyCatchProbe), or null: it runs once on each.</summary>
+    internal Ksa6DofGuidance CatchStandbyProbeRanOn;
+
+    /// <summary>A catch probe on the standby is on the worker (GuidanceWindow.TryDispatchStandbyCatchProbe), dispatched at CatchStandbyProbeAt, sim s.</summary>
+    internal bool CatchStandbyProbeRunning;
+
+    /// <inheritdoc cref="CatchStandbyProbeRunning"/>
+    internal double CatchStandbyProbeAt = double.NaN;
+
+    /// <summary>The running catch probe on the standby's deadline, which the hand-over cancels (GuidanceWindow.CancelStandbyCatchProbe); null with none running.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchProbeDeadline CatchStandbyProbeDeadline;
+
+    /// <summary>The seed (index into GuidanceWindow.CatchProbeBurnsS) the next catch probe on the standby tries: one a dispatch, in turn.</summary>
+    internal int CatchStandbyProbeSeedNext;
+
+    /// <summary>When the last catch probe on the standby landed, sim s, and how long it took, sim s: the standby's plan is not stale for the time it held the worker, and the next waits as long.</summary>
+    internal double CatchStandbyProbeDoneAt = double.NegativeInfinity;
+
+    /// <inheritdoc cref="CatchStandbyProbeDoneAt"/>
+    internal double CatchStandbyProbeTookS;
+
+    /// <summary>The wall time per SCvx iteration the last catch probe measured, ms (NaN before one ran): its next is sized on it.</summary>
+    internal double CatchProbeMsPerIteration = double.NaN;
+
+    /// <summary>Iterations the running catch probe has run, written by the solve worker: with its wall time, CatchProbeMsPerIteration.</summary>
+    internal int CatchProbeIterationsRun;
+
+    /// <summary>Touchdown guidance holds a catch's ignition as of its last flying step, its plan not physical over the whole of it (GuidanceWindow.StepCatchIgnitionHold); each change is said once.</summary>
+    internal bool CatchIgnitionHolding;
 
     /// <summary>The time to ignition the coast's cold solve starts from, s: entry guidance's, as of the last standby step.</summary>
     internal double SixDofCoastSeedS;

@@ -102,10 +102,15 @@ internal static partial class CatchCorridorCheck
         // --probe-burns a,b and --probe-coasts a,b: the probe's seeds (burn s; coast past the rule, s).
         public double[] ProbeBurns = [8.0, 10.0], ProbeCoastsPast = [0.0, 2.0];
         public int ProbeRefine = 40;
+        // --standby-probe: the catch probe ON THE STANDBY (GuidanceWindow.TryDispatchStandbyCatchProbe): once at its first plan and again while its plan is not physical
+        // over the whole of it, spaced by its own measured time, ONE SEED A PROBE in turn; a plan kept is the standby's, NO LATER TOUCHDOWN 0.5 s and NO LATER IGNITION
+        // 0.2 s on it, and committed by that cap; the hand-over rule on a committed ignition (CatchIgnitionCommit); no probe after the hand-over (2026-11-29 19:24).
+        public bool StandbyProbe;
 
         /// <summary>
-        /// THIS BUILD, as the flight now flies a catch: the standby as flown (it keeps its floor margin: GuidanceWindow.PlanFloorMarginFor); the cold probe once in
-        /// the flying loop at the hand-over (GuidanceWindow.TryDispatchCatchProbe: burns 8, 10 and 12 s on the coast rule, the cold solve then 15 iterations at the refined
+        /// THE PROBE AFTER THE HAND-OVER, as the builds of 2026-11-29 up to 19:24 flew a catch (the flight no longer runs it: the plan flown must re-solve every cycle, and
+        /// the probe runs on the standby, --standby-probe): the standby as flown (it keeps its floor margin: GuidanceWindow.PlanFloorMarginFor); the cold probe once in
+        /// the flying loop at the hand-over (then GuidanceWindow.TryDispatchCatchProbe: burns 8, 10 and 12 s on the coast rule, the cold solve then 15 iterations at the refined
         /// price, kept when physical over the whole plan, inside the corridor and heavier than a plan flown that is physical over all of it), its problem sized on the
         /// guidance flown and on the engines' own floor, flown on its own problem with NO LATER TOUCHDOWN 0.5 s (CatchProbeEndCapS); the upright window at the lower
         /// end of each node's interval once touchdown guidance flies (CatchCorridorValues.UprightAtIntervalLow).
@@ -453,6 +458,43 @@ internal static partial class CatchCorridorCheck
         if (cold.Ok && FlightGate(s, first[13], out double[]? st0, out _) <= 1.0)
             published = Publish(s, track[0][0], st0!);
         var margin = new CatchMarginTracker();
+        // --standby-probe (GuidanceWindow.TryDispatchStandbyCatchProbe, FinishStandbyCatchProbe): the probe offered the standby each step; its plan's end and ignition the
+        // anchors of NO LATER TOUCHDOWN and NO LATER IGNITION on the standby's re-solves from then on (Ksa6DofGuidance.Track once armed, CoastNow).
+        var commit = new CatchIgnitionCommit();
+        bool standbyKept = false;
+        double endAnchor = double.NaN, ignitionAnchor = double.NaN, sigmaMaxBuilt0 = cold.Cfg.SigmaMax, coastMaxBuilt0 = cold.Cfg.CoastSigmaMax;
+        if (o.StandbyProbe && probe == null)
+        {
+            double probeDoneAt = double.NegativeInfinity, probeTookS = 0.0;
+            bool probedOnce = false;
+            int seedNext = 0;
+            probe = (x0, tp, values, pub) =>
+            {
+                if (probedOnce && (pub.WholeDefect <= 1.0 || tp - probeDoneAt < probeTookS || pub.T < probeDoneAt))
+                    return null;
+                probedOnce = true;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                ProbeIterations = 0;
+                double[] seed = [o.ProbeBurns[seedNext++ % o.ProbeBurns.Length]];
+                var better = ColdProbe(dyn, x0, tp, values, o.Floor, pub.EndMass, seed, [0.0], o.ProbeRefine,
+                                       new ProblemSizing(cold.Cfg.SigmaScale, pub.Sigma, cold.Cfg.XScale), pub.WholeDefect);
+                // Its own measured time, as the flight's next probe waits as long as the last took (here wall seconds stand for sim seconds at 1x).
+                probeTookS = clock.Elapsed.TotalSeconds;
+                probeDoneAt = tp;
+                r.Probes++;
+                r.ProbeIterations += ProbeIterations;
+                r.Steps.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"standby probe (seed {seed[0]:F0} s) at {x0[2]:F0} m against coast {pub.Coast:F2} burn {pub.Sigma:F2}, whole-plan defect {pub.WholeDefect:F2}x: {ProbeIterations} iterations in {probeTookS:F2} s, {(better is { } bk ? $"KEPT coast {bk.Plan.Coast:F2} burn {bk.Plan.Sigma:F2} lit at {bk.Plan.X[c * NX + 2]:F0} m, end {bk.Plan.EndMass - massFloor:+0;-0} kg over the floor" : "none kept")}"));
+                if (better is not { } b)
+                    return null;
+                b.S.Dispose();
+                commit.Reset();
+                standbyKept = true;
+                endAnchor = b.Plan.T + b.Plan.Coast + b.Plan.Sigma;
+                ignitionAnchor = b.Plan.T + b.Plan.Coast;
+                return (b.Plan.X, b.Plan.U, b.Plan.Sigma, b.Plan.Coast);
+            };
+        }
         double t = track[0][0], end = track[^1][0];
         double solverT = t;
         while (t < end - 1e-9)
@@ -463,6 +505,14 @@ internal static partial class CatchCorridorCheck
             double elapsed = t - solverT;
             double coastOld = s.CoastSigma, burnOld = s.Sigma;
             double coastNew = Math.Max(coastOld - elapsed, 0.0), burnNew = Math.Max(burnOld - Math.Max(elapsed - coastOld, 0.0), 0.15 * burnOld);
+            if (standbyKept)
+            {
+                // NO LATER TOUCHDOWN 0.5 s and NO LATER IGNITION 0.2 s on the kept plan's anchors (CatchProbeEndCapS, Ksa6DofSetup's CoastGrowthCapS).
+                cold.Cfg.SigmaMax = Math.Max(Math.Min(sigmaMaxBuilt0, endAnchor + 0.5 - t - coastNew), cold.Cfg.SigmaMin + 1e-3);
+                cold.Cfg.CoastSigmaMax = Math.Max(Math.Min(coastMaxBuilt0, ignitionAnchor + 0.2 - t), cold.Cfg.CoastSigmaMin + 1e-3);
+                burnNew = Math.Min(burnNew, cold.Cfg.SigmaMax);
+                coastNew = Math.Min(coastNew, cold.Cfg.CoastSigmaMax);
+            }
             var xs = new double[n * NX];
             var us = new double[s.ReferenceU.Length];
             Resample(s.ReferenceX, s.ReferenceU, n, c, coastOld, burnOld, elapsed, coastNew, burnNew, xs, us);
@@ -478,7 +528,14 @@ internal static partial class CatchCorridorCheck
             if (ok || status is ScvxStatus.Failed or ScvxStatus.TrustRegionCollapsed)
                 pricing.Stage = Math.Clamp(pricing.Stage + (ok ? 1 : -1), 0, FlightPricing.Stages);
             if (ok)
+            {
                 published = Publish(s, t, state!);
+                if (standbyKept)
+                {
+                    endAnchor = Math.Min(endAnchor, t + published.Coast + published.Sigma);
+                    ignitionAnchor = Math.Min(ignitionAnchor, t + published.Coast);
+                }
+            }
             else
                 r.Refused++;
             if (probe != null && published != null)
@@ -500,7 +557,12 @@ internal static partial class CatchCorridorCheck
             margin.Note(CatchApproachRules.MarginReading(published.Excess));
             double turnAway = TurnAway(published.X, n, c, published.Coast, published.Sigma, x0, t);
             double modeEnd = t + Math.Max(x0[2], 0.0) / Math.Max(-x0[5], 1.0);
-            (double due, HandoverReason why) = CatchApproachRules.HandoverDue(t, ignitionT, LeadS, modeEnd, ImpactLeadS, turnAway, true, margin.Low);
+            if (o.StandbyProbe)
+                commit.Note(published, published.T, ignitionT, CatchApproachRules.CommitWindowLeads * LeadS);
+            (double due, HandoverReason why) = o.StandbyProbe
+                ? CatchApproachRules.HandoverDue(t, ignitionT, LeadS, modeEnd, ImpactLeadS, commit.Committed ? turnAway : double.PositiveInfinity, true, margin.Low,
+                    CatchApproachRules.CatchMarginHandoverLeadMaxS, commit.Committed || standbyKept)
+                : CatchApproachRules.HandoverDue(t, ignitionT, LeadS, modeEnd, ImpactLeadS, turnAway, true, margin.Low);
             if (_verbose && r.Tracks % 10 == 0)
                 r.Steps.Add(string.Create(CultureInfo.InvariantCulture,
                     $"t {t:F2} z {x0[2],5:F0}: plan defect {RawDefect(s, s.CopyReferenceWithMassBalance(), first[13])}, {(ok ? "published" : "refused ")} coast {published.Coast,5:F2} burn {published.Sigma,5:F2} lit at {published.X[c * NX + 2],5:F0} m, end {published.EndMass:F0} kg ({published.EndMass - massFloor:+0;-0} over the floor), stage {pricing.Stage}, due {due - t:+0.0;-0.0} s"));
@@ -557,7 +619,8 @@ internal static partial class CatchCorridorCheck
         {
         for (int step = 0; step < 400; step++)
         {
-            if (o.ProbePeriodS > 0.0 && now >= probeAt - 1e-9 && flying.Coast - (now - flying.T) > o.ProbeMinCoastS)
+            // No probe after the hand-over with --standby-probe: the plan flown re-solves every cycle (GuidanceWindow.CancelStandbyCatchProbe).
+            if (o.ProbePeriodS > 0.0 && !o.StandbyProbe && now >= probeAt - 1e-9 && flying.Coast - (now - flying.T) > o.ProbeMinCoastS)
             {
                 probeAt = now + o.ProbePeriodS;
                 double e0 = now - flying.T;
@@ -903,6 +966,20 @@ internal static partial class CatchCorridorCheck
             $"  {spec.Boxes.Length} boxes from KSAStarship's file; Tmax {FlownTmax / 1e3:F0} kN, the plans' floor {FlownFloorBuilt:F4} ({FlownFloorBuilt * FlownTmax / 1e3:F0} kN), the engine's {FlownFloorEngine:F4} ({FlownFloorEngine * FlownTmax / 1e3:F0} kN), Isp {FlownIsp:F0} s + {FlownMdot0:F1} kg/s"));
         foreach (string note in notes.Distinct())
             Console.WriteLine("    corridor note: " + note);
+        if (argv.Contains("--standby-probe"))
+        {
+            Console.WriteLine();
+            Console.WriteLine("THE CATCH PROBE ON THE STANDBY (this build, with the probe while bellyflop flies; the hand-over as flown, the committed-ignition rule's due said)");
+            FlownOptions so = FlownOptions.ThisBuild();
+            so.StandbyProbe = true;
+            FlownRun(spec, placed.Open, so, out List<FlownResult> withStandby, out _);
+            int keptOnStandby = withStandby.Count(r => r.ProbesKept >= 1);
+            bool standbyOk = withStandby.Count > 0 && keptOnStandby == withStandby.Count;
+            Console.WriteLine(standbyOk
+                ? $"      PASS the probe on the standby kept a plan on {keptOnStandby} of {withStandby.Count}"
+                : $"      FAIL the probe on the standby kept a plan on {keptOnStandby} of {withStandby.Count}");
+            return standbyOk ? 0 : 1;
+        }
         if (argv.Any(a => FlownKnobs.Contains(a)))
         {
             Console.WriteLine();
@@ -925,7 +1002,7 @@ internal static partial class CatchCorridorCheck
             : "      NOT SHOWN: the late re-solve needs under half its gate of phantom force");
 
         Console.WriteLine();
-        Console.WriteLine("THIS BUILD (the standby as flown; the catch probe in the flying loop, its problem on the engines' own floor and sized on the guidance flown)");
+        Console.WriteLine("THE PROBE AFTER THE HAND-OVER (the standby as flown; the catch probe in the flying loop as flown up to 2026-11-29 19:24, its problem on the engines' own floor and sized on the guidance flown; the flight now probes on the standby, --standby-probe)");
         FlownRun(spec, placed.Open, FlownOptions.ThisBuild(), out List<FlownResult> now, out double lateNow);
         // Held, on every case: the flying loop's plan at the ignition inside the funnel (1 m), out of the boxes, within FlownUprightOverDeg of the upright window between
         // its nodes, and at least FlownSpareGainKg further over the mass floor than as flown.

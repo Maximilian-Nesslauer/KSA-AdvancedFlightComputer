@@ -567,7 +567,7 @@ public static partial class GuidanceWindow
     /// Does no solving and mutates nothing, so a failure here costs only the node
     /// change.
     /// </summary>
-    /// <param name="sizedOn">A catch probe's (TryDispatchCatchProbe): the problem sized as this guidance's is, so only the probe's seed differs - its sigma scale, and
+    /// <param name="sizedOn">A catch probe's (TryDispatchStandbyCatchProbe): the problem sized as this guidance's is, so only the probe's seed differs - its sigma scale, and
     /// with it the burn-time bounds and the rate damping, and its state scales (XScale, the loose price on virtual control). Null for a rebuild of the plan's own.
     ///  WHY (2026-11-29 review of a0369ef8). Sized on the probe's 8 or 10 s seed and the hand-over state, the probe's problem was not the one the craft had been flying
     ///  (sized on a 15 s seed from 2 km), and it flew the rest of the coast: offline (--catch-flown, flown on the probe's own problem as the flight flies it) its warm
@@ -1054,7 +1054,10 @@ public static partial class GuidanceWindow
         _s.Converging = false;
         _s.SixDofConvergingSince = double.NaN;
         _s.PendingNodeRebuild = null;
-        _s.SixDofCatchProbePending = false;
+        _s.CatchIgnitionHolding = false;
+        CancelStandbyCatchProbe();
+        _s.CatchStandbyProbeRunning = false;
+        _s.CatchStandbyProbeSeedNext = 0;
         _s.SixDofEntryBlendStart = double.NaN;
         _s.SixDofRestartOpenLoop = false;
         _s.SixDofStandby = false;
@@ -1278,6 +1281,8 @@ public static partial class GuidanceWindow
                                    _s.SixDofRestartOpenLoop ? null : SixDofTracker(),
                                    _s.SixDofRestartOpenLoop ? null : SixDofAttitude()))
         {
+            // A held catch's light (StepCatchIgnitionHold) is judged on this step too, while the cold solve runs.
+            StepCatchIgnitionHold(vehicle, parent, siteCci, x, now);
             ApplyPlanCommand(vehicle, parent, siteCci, x, now, torqueModel, thrustN);
             return;
         }
@@ -2152,14 +2157,14 @@ public static partial class GuidanceWindow
         //  PlanEndState's, on (0, 0) without a cradle, so for every other landing this moves nothing (FollowTargetHorizontal: within 1 cm).
         _s.Guidance.TargetHorizontal = CatchCradle(vehicle, x, now) ?? NoCradle;
 
+        // NO LIGHT ON A POOR PLAN (StepCatchIgnitionHold): a catch in its coast on a plan not physical over the whole of it coasts on, its next re-solve's ignition free.
+        StepCatchIgnitionHold(vehicle, parent, siteCci, x, now);
+
         // The first command after braking handover uses the plan the braking mode checked.
         if (!firstBrakingCommand && now - _s.LastReplan >= cadence)
         {
-            // A catch handed over in its coast: the cold probe, once, in place of this re-solve (TryDispatchCatchProbe).
-            if (_s.Worker != null && TryDispatchCatchProbe(vehicle, parent, siteCci, x, now))
-            {
-            }
-            else if (_s.Worker != null)
+            // Never a catch probe in place of this re-solve: the plan flown re-solves every cycle (CatchProbe.cs; a probe on the standby is cancelled at the hand-over).
+            if (_s.Worker != null)
             {
                 // DELAY COMPENSATION (AFC_X_SOLVE_LEAD=1): the re-solve is posed where the craft will be when its answer is flown (SolveLeadS), not where it is now.
                 double lead = !_s.Worker.IsBusy ? SolveLeadS(now) : 0.0;
@@ -2232,7 +2237,7 @@ public static partial class GuidanceWindow
     private static double SolveLeadS(double now)
     {
         Ksa6DofPlan plan = _s.Guidance?.Published;
-        if (!SolveLead || plan == null || _s.Guidance.InCoast)
+        if (!SolveLead || plan == null || _s.Guidance.InCoast || _s.CatchIgnitionHolding)
             return 0.0;
         double worst = 0.0;
         int n = Math.Min(_s.SolveLatencyNext, _s.SolveLatencies.Length);
@@ -2644,7 +2649,8 @@ public static partial class GuidanceWindow
         throttle = EntryHandoffThrottle(throttle, now - _s.SixDofEntryBlendStart, _s.SixDofEntryBlendThrottle);
 
         // THE COAST BEFORE IGNITION (SixDofOwnsIgnition): the engine off, nothing on the gimbals, the plan's RCS torque alone. From the plan's ignition on, the engine is lit below and the coast is over for good.
-        bool coasting = _s.Guidance.InCoast;
+        // NO LIGHT ON A POOR PLAN (StepCatchIgnitionHold): a held catch coasts on past its plan's ignition until a re-solve lights it or the coast runs out.
+        bool coasting = _s.Guidance.InCoast || (_s.CatchIgnitionHolding && _s.Guidance.HasCoast && !_s.Guidance.EngineLit);
         if (coasting)
             throttle = 0.0;
         else if (_s.Guidance.HasCoast && !_s.Guidance.EngineLit)
