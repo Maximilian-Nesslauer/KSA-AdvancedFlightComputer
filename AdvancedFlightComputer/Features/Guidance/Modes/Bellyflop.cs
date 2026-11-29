@@ -463,8 +463,10 @@ public static partial class GuidanceWindow
             double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
             double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
             bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
+            // The margin's hand-over no earlier than CatchMarginHandoverLeadMaxS before the ignition (AFC_XBF_CatchMarginHandoverLeadMaxS for an A/B).
+            double marginLeadMax = BellyflopExperiment.Number("CatchMarginHandoverLeadMaxS", CatchApproachRules.CatchMarginHandoverLeadMaxS);
             (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway,
-                _s.Catch != null, marginLow);
+                _s.Catch != null, marginLow, marginLeadMax);
             if (now >= due)
                 bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")
                     + (reason == HandoverReason.CatchMargin ? CatchMarginText(td) : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");

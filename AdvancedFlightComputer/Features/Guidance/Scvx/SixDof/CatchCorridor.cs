@@ -560,4 +560,15 @@ public static class CatchCorridorBuilder
 public sealed record CatchExcess(double Worst, string Family, int Node, double FunnelM, double KeepOutM, double UprightDeg, double EnvelopeMs, double MassKg)
 {
     public static readonly CatchExcess None = new(0.0, "", -1, 0.0, 0.0, 0.0, 0.0, 0.0);
+
+    /// <summary>
+    /// The worst normalised excess of the corridor's geometry alone (funnel, boxes, tilt, speed), the mass floor left out: what the hand-over's margin rule reads
+    /// (CatchApproachRules.MarginReading). <see cref="Worst"/> counts a plan that ends under the mass floor as 1 (PROPELLANT), a flag rather than a margin: the
+    /// standby's warm plans from 2 km swing their burn while they settle, and two of them in a row under the floor handed 2026-11-29 catches over 23-27 s before
+    /// their ignition, where handing over can win nothing back.
+    /// </summary>
+    public double GeometryWorst { get; init; }
+
+    /// <summary>The family of <see cref="GeometryWorst"/>; empty when the geometry is within its floors.</summary>
+    public string GeometryFamily { get; init; } = "";
 }

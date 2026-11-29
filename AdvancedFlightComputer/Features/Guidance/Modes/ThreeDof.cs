@@ -1211,8 +1211,10 @@ public static partial class GuidanceWindow
         // Or before touchdown's plan turns away from the attitude the glide flies (SixDofTurnAwayDue), as bellyflop's hand-over.
         double turnAway = SixDofTurnAwayDue(x14, now);
         double due = Math.Min(Math.Min(plan.EndTime - _s.ThreeDofTakeoverBeforeImpactS, ignition - _s.ThreeDofTakeoverBeforeIgnitionS), turnAway);
-        // A booster catch: due at once when the standby's plans use up the corridor's margin while the glide flies on (CatchMarginTracker), as bellyflop's hand-over.
-        bool marginLow = _s.Guidance?.Published is { } td && NoteCatchMargin(vehicle, td, x14[2]);
+        // A booster catch: due at once when the standby's plans use up the corridor's margin while the glide flies on (CatchMarginTracker), as bellyflop's hand-over, and
+        // as there no earlier than CatchMarginHandoverLeadMaxS before entry's ignition (CatchApproachRules.HandoverDue).
+        bool marginLow = _s.Guidance?.Published is { } td && NoteCatchMargin(vehicle, td, x14[2])
+                         && !(now < ignition - AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.CatchMarginHandoverLeadMaxS);
         if (marginLow)
             due = Math.Min(due, now);
         if (now < due)

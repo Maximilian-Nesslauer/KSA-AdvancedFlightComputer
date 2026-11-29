@@ -12,6 +12,7 @@ internal static partial class Program
         CatchApproachParseRules();
         CatchCorridorGeometryRules();
         CatchHandoverRules();
+        CatchEarlyHandoverRules();
         CatchAimOffsetRules();
         CatchWaveOffRules();
         KsaStarshipCatchFileRules();
@@ -275,8 +276,8 @@ internal static partial class Program
             same &= due == today && (now >= today) == (why != HandoverReason.None) && why != HandoverReason.CatchMargin;
         }
         Check("without a catch the hand-over is due exactly when it was", same);
-        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(100, 130, 5, 150, 12, double.PositiveInfinity, true, true);
-        Check("a catch whose margin runs low is due now", d == 100 && r == HandoverReason.CatchMargin);
+        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(115, 130, 5, 150, 12, double.PositiveInfinity, true, true);
+        Check("a catch whose margin runs low within CatchMarginHandoverLeadMaxS of its ignition is due now", d == 115 && r == HandoverReason.CatchMargin);
         (d, r) = CatchApproachRules.HandoverDue(126, 130, 5, 150, 12, double.PositiveInfinity, true, false);
         Check("a catch is otherwise due at its plan's ignition less the lead", d == 125 && r == HandoverReason.Ignition);
 
@@ -299,6 +300,45 @@ internal static partial class Program
         m.Note(0.6);
         m.Note(0.62);
         Check("a margin past half that has not grown by a quarter does not hand over", !m.Low);
+    }
+
+    // THE EARLY HAND-OVERS of 2026-11-29 03:31-04:08: two standby plans in a row under the mass floor (PROPELLANT, a flag that reads 1.00) or a 0.5 m funnel excess
+    // handed catches over 23-27 s before their ignition. The margin rule reads the geometry alone (CatchApproachRules.MarginReading), and no earlier than
+    // CatchMarginHandoverLeadMaxS before the ignition.
+    private static void CatchEarlyHandoverRules()
+    {
+        static CatchExcess Excess(double worst, string family, double geometry, string geometryFamily, double massKg)
+            => new(worst, family, 24, geometryFamily == "FUNNEL" ? 0.5 : 0.0, 0.0, 0.0, 0.0, massKg) { GeometryWorst = geometry, GeometryFamily = geometryFamily };
+        // The 03:39:09 p2 flight's plans after its cold solve converged at 2036 m: inside the corridor, then two in a row under the floor (the log's 1.00 PROPELLANT).
+        CatchExcess[] plans = [Excess(0.0, "", 0.0, "", 0.0), Excess(1.0, "PROPELLANT", 0.0, "", 640.0), Excess(1.0, "PROPELLANT", 0.0, "", 910.0)];
+        var byWorst = new CatchMarginTracker();
+        var byReading = new CatchMarginTracker();
+        foreach (CatchExcess e in plans)
+        {
+            byWorst.Note(e.Worst);
+            byReading.Note(CatchApproachRules.MarginReading(e));
+        }
+        (double d, HandoverReason r) = CatchApproachRules.HandoverDue(214.93, 214.93 + 26.1, 5, 214.93 + 44, 12, double.PositiveInfinity, true, byReading.Low);
+        Check("a PROPELLANT-only margin (two plans under the mass floor) does not hand a catch over: the rule reads the geometry, 0.00",
+            byWorst.Low && !byReading.Low && r == HandoverReason.None && Math.Abs(d - (214.93 + 21.1)) < 1e-9, $"by Worst {byWorst.Low}, by the reading {byReading.Low}, {r} due {d - 214.93:F1} s on");
+        (d, r) = CatchApproachRules.HandoverDue(214.93, 214.93 + 26.1, 5, 214.93 + 44, 12, double.PositiveInfinity, true, true);
+        Check("even read low, a margin 26 s before the ignition waits for the rule", r == HandoverReason.None);
+
+        // A funnel margin eroding (the 03:32:14 p4 flight: 0.77 FUNNEL, 23 s before its ignition).
+        var m = new CatchMarginTracker();
+        m.Note(0.1);
+        m.Note(0.6);
+        m.Note(0.77);
+        (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
+        Check("a FUNNEL margin run low 25 s before the ignition does not hand over: due at the ignition less the lead", m.Low && r == HandoverReason.None && d == 120, $"{m.Low} {r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(115, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
+        Check("the same margin 10 s before the ignition hands over now", r == HandoverReason.CatchMargin && d == 115, $"{r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(105, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low);
+        Check("and exactly CatchMarginHandoverLeadMaxS before it, now", CatchApproachRules.CatchMarginHandoverLeadMaxS == 20.0 && r == HandoverReason.CatchMargin && d == 105, $"{r} {d}");
+        (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, true, m.Low, double.PositiveInfinity);
+        Check("with no cap (an A/B) the margin hands over at once, as before", r == HandoverReason.CatchMargin && d == 100);
+        (d, r) = CatchApproachRules.HandoverDue(100, 125, 5, 150, 12, double.PositiveInfinity, false, true);
+        Check("a landing that is not a catch never hands over on a margin", r == HandoverReason.None && d == 120);
     }
 
     private static void CatchAimOffsetRules()

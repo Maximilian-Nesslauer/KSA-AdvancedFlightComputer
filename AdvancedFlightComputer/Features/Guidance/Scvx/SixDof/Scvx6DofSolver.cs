@@ -890,13 +890,20 @@ public sealed class Scvx6DofSolver : IDisposable
                     Note(over / margin, "SPEED", node);
             }
         }
+        // The geometry's own worst, before the mass floor's flag: what the hand-over's margin rule reads (CatchExcess.GeometryWorst).
+        double geometryWorst = worst;
+        string geometryFamily = family;
         if (v.MassFloorKg > 0.0)
         {
             massKg = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
             if (massKg > 1.0)
                 Note(1.0, "PROPELLANT", _n - 1);
         }
-        return new CatchExcess(worst, family, worstNode, Math.Max(funnelM, 0.0), Math.Max(keepM, 0.0), Math.Max(upDeg, 0.0), Math.Max(envMs, 0.0), massKg);
+        return new CatchExcess(worst, family, worstNode, Math.Max(funnelM, 0.0), Math.Max(keepM, 0.0), Math.Max(upDeg, 0.0), Math.Max(envMs, 0.0), massKg)
+        {
+            GeometryWorst = geometryWorst,
+            GeometryFamily = geometryFamily,
+        };
     }
 
     /// <summary>A coast duration for the reference: none without a coast, the pinned one when locked (Scvx6DofConfig.CoastSigmaFixed), otherwise the seed inside the bounds.</summary>

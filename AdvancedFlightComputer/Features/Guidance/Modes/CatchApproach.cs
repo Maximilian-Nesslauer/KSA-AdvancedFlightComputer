@@ -236,7 +236,8 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// The standby's corridor margin for the hand-over: each standby plan published once into the aim's tracker (CatchMarginTracker), the first said when the corridor is
-    /// not met from here at all. True when the margin runs low. False without a catch.
+    /// not met from here at all. True when the margin runs low. False without a catch. The tracker reads the corridor's geometry alone (CatchApproachRules.MarginReading):
+    /// a plan under the mass floor is a flag, not a margin, and hands nothing over by itself.
     /// </summary>
     private static bool NoteCatchMargin(Vehicle vehicle, Ksa6DofPlan plan, double heightM)
     {
@@ -246,21 +247,21 @@ public static partial class GuidanceWindow
         if (!ReferenceEquals(plan, aim.MarginPlan))
         {
             aim.MarginPlan = plan;
-            if (aim.Margin.Note(plan.CatchExcess.Worst))
+            if (aim.Margin.Note(CatchApproachRules.MarginReading(plan.CatchExcess)))
             {
                 CatchExcess e = plan.CatchExcess;
                 CatchNoteOnce(vehicle, aim.NotesSaid, FormattableString.Invariant(
-                    $"THE CATCH CORRIDOR IS NOT MET FROM HERE ({heightM:F0} m): {e.Family} AT NODE {e.Node}, FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT"));
+                    $"THE CATCH CORRIDOR IS NOT MET FROM HERE ({heightM:F0} m): {e.GeometryFamily} AT NODE {e.Node}, FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT"));
             }
         }
         return aim.Margin.Low;
     }
 
-    /// <summary>The hand-over's reason when the corridor margin ran low, for the log.</summary>
+    /// <summary>The hand-over's reason when the corridor margin ran low, for the log: the geometry's share used, and the mass floor's shortfall beside it.</summary>
     private static string CatchMarginText(Ksa6DofPlan plan)
     {
         CatchExcess e = plan?.CatchExcess ?? CatchExcess.None;
-        return FormattableString.Invariant($"ITS CATCH MARGIN LOW ({e.Worst:F2} OF IT USED, {e.Family}: FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s).");
+        return FormattableString.Invariant($"ITS CATCH MARGIN LOW ({e.GeometryWorst:F2} OF IT USED, {e.GeometryFamily}: FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT).");
     }
 
     /// <summary>The corridor's pattern for a solver build (Ksa6DofSetup.TryBuild): null for none, which builds exactly a landing's problem.</summary>

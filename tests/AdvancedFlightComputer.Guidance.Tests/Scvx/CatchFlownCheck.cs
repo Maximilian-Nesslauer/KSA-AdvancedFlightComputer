@@ -491,7 +491,7 @@ internal static partial class CatchCorridorCheck
                 continue;
             // The hand-over rule on the published plan (Bellyflop.StepBellyflopTouchdown).
             double ignitionT = published.T + published.Coast;
-            margin.Note(published.Excess.Worst);
+            margin.Note(CatchApproachRules.MarginReading(published.Excess));
             double turnAway = TurnAway(published.X, n, c, published.Coast, published.Sigma, x0, t);
             double modeEnd = t + Math.Max(x0[2], 0.0) / Math.Max(-x0[5], 1.0);
             (double due, HandoverReason why) = CatchApproachRules.HandoverDue(t, ignitionT, LeadS, modeEnd, ImpactLeadS, turnAway, true, margin.Low);
@@ -502,7 +502,7 @@ internal static partial class CatchCorridorCheck
             {
                 r.DueZ = x0[2];
                 r.DueReason = why == HandoverReason.CatchMargin
-                    ? string.Create(CultureInfo.InvariantCulture, $"{why}: {published.Excess.Family} {published.Excess.Worst:F2} at node {published.Excess.Node}")
+                    ? string.Create(CultureInfo.InvariantCulture, $"{why}: {published.Excess.GeometryFamily} {published.Excess.GeometryWorst:F2} at node {published.Excess.Node}")
                     : why.ToString();
                 if (o.ByRule)
                 {

@@ -573,8 +573,12 @@ internal static partial class CatchCorridorCheck
         Print("2 t left", r);
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"     first plan's margin used {r.Excess.Worst:F2} ({r.Excess.Family} at node {r.Excess.Node}; funnel {r.Excess.FunnelM:F2} m, boxes {r.Excess.KeepOutM:F2} m, tilt {r.Excess.UprightDeg:F2} deg, sink {r.Excess.EnvelopeMs:F2} m/s); merit {(r.MeritOk ? "consistent" : r.MeritNote)}"));
-        // Its excess is there from the first plan: the hand-over's growth rule (CatchAimRules.CatchMarginTracker, UiLogic --catch checks) does not fire on it.
-        bool ok = r.MeritOk && r.Excess.Family == "PROPELLANT" && r.Excess.Worst >= 1.0;
+        // Its excess is there from the first plan: the hand-over's growth rule (CatchAimRules.CatchMarginTracker, UiLogic --catch checks) does not fire on it. And the
+        // margin the rule reads is the geometry's alone (CatchApproachRules.MarginReading): a plan short of propellant hands nothing over by itself.
+        double reading = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.MarginReading(r.Excess);
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     the margin the hand-over reads (the geometry alone): {reading:F2} ({(r.Excess.GeometryFamily.Length > 0 ? r.Excess.GeometryFamily : "-")}), {r.Excess.MassKg:F0} kg short"));
+        bool ok = r.MeritOk && r.Excess.Family == "PROPELLANT" && r.Excess.Worst >= 1.0 && r.Excess.MassKg > 1.0 && reading < 1.0;
         Console.WriteLine(ok ? "     PASS" : "     FAIL");
         return ok;
     }

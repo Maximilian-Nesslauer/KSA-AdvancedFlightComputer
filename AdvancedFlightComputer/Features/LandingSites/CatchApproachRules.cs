@@ -17,6 +17,7 @@ internal enum HandoverReason
     CatchMargin,
 }
 
+
 /// <summary>
 /// The catch approach's rules that do not need the game (CatchCorridor.cs has the solver's side): where bellyflop aims a catch's fall, when touchdown guidance takes
 /// the craft, whether a wave-off climbs first, and where it climbs and lands. NO FIXED GATE: a catch is handed over when the standby's own plan says so, its ignition
@@ -39,16 +40,27 @@ internal static class CatchApproachRules
     public static double AlongTrack((double X, double Y) offset, double bearingX, double bearingY) => offset.X * bearingX + offset.Y * bearingY;
 
     /// <summary>
+    /// THE EARLIEST A CATCH'S MARGIN HAND-OVER COMES, s before the standby plan's ignition (HandoverDue's marginLeadMaxS): a corridor margin that runs low further out
+    /// waits until then; the hand-over by ignition (THREE-DOF TAKEOVER BEFORE IGNITION) comes after it.
+    ///  WHY (harness 2026-11-29 03:31-04:08). Right after the standby's cold solve converged near 2 km its warm plans swung their burn while they settled, and the
+    ///  margin rule handed catches over there, 23-27 s before the ignition, on two plans in a row under the mass floor or a 0.5 m funnel excess. Handing over early
+    ///  wins nothing back: those ships planned 32-34 s burns and ran dry, where the ones handed over at the latest (5 s before the ignition, 740-840 m) did not. The
+    ///  margin is the standby's tightening, so a hand-over 20 s out still has the flown corridor to meet. (The same cap as the catch-harness line's 18308542.)
+    /// </summary>
+    public const double CatchMarginHandoverLeadMaxS = 20.0;
+
+    /// <summary>
     /// When the hand-over to touchdown guidance is due, and why: the earliest of the standby plan's ignition less <paramref name="leadS"/>, the handing-over mode's ground
     /// less <paramref name="impactLeadS"/> (relative to that mode's own plan, so never a fixed height) and <paramref name="turnAway"/>; for a catch whose corridor margin
-    /// runs low (<paramref name="marginLow"/>), now. Without a catch this is today's rule exactly.
+    /// runs low (<paramref name="marginLow"/>), now, but no earlier than <paramref name="marginLeadMaxS"/> before the ignition (CatchMarginHandoverLeadMaxS). Without a
+    /// catch this is today's rule exactly.
     /// </summary>
     public static (double Due, HandoverReason Reason) HandoverDue(double now, double ignition, double leadS, double modeEnd, double impactLeadS, double turnAway,
-                                                                bool isCatch, bool marginLow)
+                                                                bool isCatch, bool marginLow, double marginLeadMaxS = CatchMarginHandoverLeadMaxS)
     {
         double byIgnition = ignition - Math.Max(leadS, 0.0), byImpact = modeEnd - Math.Max(impactLeadS, 0.0);
         double due = Math.Min(Math.Min(byIgnition, byImpact), turnAway);
-        if (isCatch && marginLow && now < due)
+        if (isCatch && marginLow && now < due && !(now < ignition - marginLeadMaxS))
             return (now, HandoverReason.CatchMargin);
         if (!(now >= due))
             return (due, HandoverReason.None);
@@ -56,6 +68,9 @@ internal static class CatchApproachRules
             : byIgnition <= byImpact ? HandoverReason.Ignition : HandoverReason.Impact;
         return (due, why);
     }
+
+    /// <summary>What the margin rule reads off a standby plan's excess (CatchMarginTracker.Note): the geometry alone, never the mass floor's PROPELLANT flag.</summary>
+    public static double MarginReading(CatchExcess excess) => excess?.GeometryWorst ?? 0.0;
 
     // ---------------------------------------------------------------- the wave-off
 

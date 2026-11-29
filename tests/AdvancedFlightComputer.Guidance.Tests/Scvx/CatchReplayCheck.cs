@@ -318,7 +318,7 @@ internal static partial class CatchCorridorCheck
                 bool low = false;
                 if (isCatch)
                 {
-                    margin.Note(e.Worst);
+                    margin.Note(CatchApproachRules.MarginReading(e));
                     low = margin.Low;
                 }
                 step.MarginLow = low;
