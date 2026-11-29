@@ -8,8 +8,12 @@ namespace AdvancedFlightComputer.Features.LandingSites;
 /// </summary>
 internal static class CatchAimRules
 {
-    /// <summary>The plan ends with the fitting this far above the catch point, m. The touchdown sink then carries it down onto the catch.</summary>
-    public const double ApproachClearanceM = 0.3;
+    /// <summary>
+    /// The plan ends with the fitting this far above the catch point, m: 0, zero/zero as a ground landing ends with its legs on the pad, so the pins
+    /// meet the rails at the touchdown sink under thrust. At 0.3 m the plan ended above the rails, the to-contact rule cut the engine there, and the
+    /// ship fell the last 0.3 m onto the rigid pins at about 2.3 m/s and broke up (2026-11-29 07:31, five of five).
+    /// </summary>
+    public const double ApproachClearanceM = 0.0;
 
     /// <summary>The largest deceleration of the plan's final braking, m/s^2 above gravity.</summary>
     public const double FinalDecelMs2 = 5.0;
