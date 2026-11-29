@@ -431,6 +431,12 @@ public sealed record CatchCorridorSpec
     public double UprightTiltDeg { get; init; } = double.NaN;
     /// <summary>The most the hull's axis may lean from vertical where the upright window holds, deg, when the window is centred on a trim lean (CatchCorridorBuilder.LeanWithin); NaN for CatchCorridorBuilder.DefaultUprightMaxTiltDeg.</summary>
     public double UprightMaxTiltDeg { get; init; } = double.NaN;
+    /// <summary>
+    /// Where a plan leaned by its trim ends with the hull's axis on the catch's vertical, m below the fitting (0: at the fitting, the pins on it). The one catcher so far
+    /// (KSAStarbase) measures the axis where it meets its datum, 3 m and more under the pins, so a fitting on the vertical reads (3 + dz) tan(lean) toward the side the
+    /// tail leans to.
+    /// </summary>
+    public double AxisAimBelowFittingM { get; init; }
     public double UprightAboveM { get; init; }
     public double UprightRampM { get; init; } = 30.0;
     public double ApproachDecelMs2 { get; init; }
@@ -472,30 +478,68 @@ public static class CatchCorridorBuilder
     /// THE TRIM LEAN WITHIN THE CATCH'S TILT (CatchLean): the lean the plan's end and its upright window are centred on, and the window's radius about it, deg. The window's
     /// radius is the catch's upright tilt, cut so the lean plus it stays within the hull's limit (<see cref="CatchCorridorSpec.UprightMaxTiltDeg"/>, else
     /// <see cref="DefaultUprightMaxTiltDeg"/>); a lean that would leave under <see cref="MinLeanWindowDeg"/> is cut to leave that, and the rest of its trim is the plan's to
-    /// hold. Idempotent, so the guidance's end attitude (GuidanceWindow.TerminalAttitude) and the corridor (Build) read the same lean. No lean, or no window: the lean
-    /// as given, and the catch's own tilt.
+    /// hold. A catch with no window (no uprightTiltDeg) still holds the lean itself within the hull's limit; one whose window is 0 deg keeps no radius about it.
+    /// Idempotent, so the guidance's end attitude (GuidanceWindow.CatchLeanFor, LeanCatchEnd) and the corridor (Build) read the same lean and the same radius. No lean:
+    /// the catch's own tilt, held within an uprightMaxTiltDeg the catch states (never the default, so a balanced craft's window is what it always was).
     /// </summary>
     public static CatchLean LeanWithin(CatchCorridorSpec spec, CatchLean lean, out double radiusDeg, List<string>? notes = null)
         => LeanWithin(spec.UprightTiltDeg, spec.UprightMaxTiltDeg, lean, out radiusDeg, notes);
 
     public static CatchLean LeanWithin(double uprightTiltDeg, double uprightMaxTiltDeg, CatchLean lean, out double radiusDeg, List<string>? notes = null)
     {
-        radiusDeg = uprightTiltDeg;
-        if (lean.IsIdentity || !double.IsFinite(uprightTiltDeg) || !(uprightTiltDeg > 0.0))
-            return lean;
-        double maxDeg = double.IsFinite(uprightMaxTiltDeg) && uprightMaxTiltDeg > 0.0 ? uprightMaxTiltDeg : DefaultUprightMaxTiltDeg;
-        double leanDeg = lean.Deg, asked = leanDeg;
-        if (maxDeg - leanDeg < MinLeanWindowDeg)
+        bool window = double.IsFinite(uprightTiltDeg) && uprightTiltDeg >= 0.0;
+        bool stated = double.IsFinite(uprightMaxTiltDeg) && uprightMaxTiltDeg > 0.0;
+        double maxDeg = stated ? uprightMaxTiltDeg : DefaultUprightMaxTiltDeg;
+        if (lean.IsIdentity)
         {
-            leanDeg = Math.Max(maxDeg - MinLeanWindowDeg, 0.0);
+            // WHY the stated limit here too (2026-11-29 review): a lean cut to nothing by a limit under MinLeanWindowDeg came back on the next call as no lean at the
+            // catch's full tilt, past the limit the first call had held it to.
+            radiusDeg = window && stated ? Math.Min(uprightTiltDeg, maxDeg) : uprightTiltDeg;
+            return lean;
+        }
+        // The window's least radius about the lean, and the lean at most the limit less it.
+        double keepDeg = window ? Math.Min(uprightTiltDeg, MinLeanWindowDeg) : 0.0;
+        double leanDeg = lean.Deg, asked = leanDeg;
+        if (leanDeg > maxDeg - keepDeg + 1e-9)
+        {
+            leanDeg = Math.Max(maxDeg - keepDeg, 0.0);
             lean = lean.WithDeg(leanDeg);
             leanDeg = lean.Deg;
         }
+        string cut = leanDeg < asked - 1e-6 ? FormattableString.Invariant($" (NOT {asked:F1}: THE HULL'S LIMIT IS {maxDeg:F1} deg)") : "";
+        if (!window)
+        {
+            // WHY (2026-11-29 review): a catch with no window returned the lean as given, so a 5 deg trim ended the hull past the catcher's 5 deg axis-tilt wave-off.
+            radiusDeg = uprightTiltDeg;
+            notes?.Add(FormattableString.Invariant($"THE PLAN ENDS ON THE ENGINES' TRIM: THE HULL LEANS {leanDeg:F1} deg{cut}"));
+            return lean;
+        }
         radiusDeg = Math.Min(uprightTiltDeg, Math.Max(maxDeg - leanDeg, 0.0));
         notes?.Add(FormattableString.Invariant(
-            $"UPRIGHT WINDOW ON THE ENGINES' TRIM: THE HULL LEANS {leanDeg:F1} deg{(leanDeg < asked - 1e-6 ? FormattableString.Invariant($" (NOT {asked:F1}: THE HULL'S LIMIT IS {maxDeg:F1} deg)") : "")}, {radiusDeg:F1} deg ABOUT IT, AT MOST {leanDeg + radiusDeg:F1} deg FROM VERTICAL"));
+            $"UPRIGHT WINDOW ON THE ENGINES' TRIM: THE HULL LEANS {leanDeg:F1} deg{cut}, {radiusDeg:F1} deg ABOUT IT, AT MOST {leanDeg + radiusDeg:F1} deg FROM VERTICAL"));
         return lean;
     }
+
+    /// <summary>The yaw error the capture check allows a leaned craft, deg: the heading swings the leaned axis, and the pins with it by |fitting above CoM| sin(lean) sin(this). The one catcher so far waves off on a roll over 8 deg below 3 m.</summary>
+    public const double CaptureYawAllowanceDeg = 10.0;
+
+    /// <summary>
+    /// How far a plan leaned by <paramref name="lean"/> ends its CoM off the catch's vertical, m (GuidanceWindow.LeanCatchEnd): the hull's axis meets the vertical
+    /// <see cref="CatchCorridorSpec.AxisAimBelowFittingM"/> under the fitting, so the CoM is |fitting above CoM - that| sin(lean) off it. 0 without a lean.
+    /// </summary>
+    public static double LeanEndOffsetM(CatchCorridorSpec spec, CatchHull hull, CatchLean lean)
+        => lean.IsIdentity ? 0.0 : Math.Abs(hull.FittingAboveComM - AimBelow(spec)) * Math.Sin(lean.Deg * Math.PI / 180.0);
+
+    /// <summary>How far the leaned plan's fitting (the pins) ends off the catch's vertical, plus their swing with a heading error (CaptureYawAllowanceDeg), m. 0 without a lean.</summary>
+    public static double LeanPinsOffsetM(CatchCorridorSpec spec, CatchHull hull, CatchLean lean)
+    {
+        if (lean.IsIdentity)
+            return 0.0;
+        double s = Math.Sin(lean.Deg * Math.PI / 180.0);
+        return Math.Abs(AimBelow(spec)) * s + Math.Abs(hull.FittingAboveComM) * s * Math.Sin(CaptureYawAllowanceDeg * Math.PI / 180.0);
+    }
+
+    private static double AimBelow(CatchCorridorSpec spec) => double.IsFinite(spec.AxisAimBelowFittingM) ? spec.AxisAimBelowFittingM : 0.0;
 
     public static double[] Cross(double[] a, double[] b)
         => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -557,7 +601,8 @@ public static class CatchCorridorBuilder
     /// smaller capture half-width. When it is not, r0 and s0 are scaled down (c follows, still flaring) until it is. Returns the scale (1 when it held).
     /// </summary>
     /// <param name="tiltDeg">The tilt the pins swing through about the plan's end attitude, deg: the upright window's radius about the trim lean (LeanWithin); NaN for the spec's own.</param>
-    public static FunnelWall? CaptureChecked(CatchCorridorSpec spec, CatchHull hull, out double scale, out double etaBand, double tiltDeg = double.NaN)
+    /// <param name="pinsOffsetM">How far the plan's end puts the pins off the catch's vertical, m, and their swing with a heading error: LeanPinsOffsetM for a leaned plan, 0 otherwise.</param>
+    public static FunnelWall? CaptureChecked(CatchCorridorSpec spec, CatchHull hull, out double scale, out double etaBand, double tiltDeg = double.NaN, double pinsOffsetM = 0.0)
     {
         scale = 1.0;
         etaBand = double.NaN;
@@ -569,7 +614,8 @@ public static class CatchCorridorBuilder
         double belowFitting = hull.LDownM + hull.FittingAboveComM;
         etaBand = spec.CaptureBandTopM + Math.Max(belowFitting, 0.0);
         double tilt = double.IsFinite(tiltDeg) ? tiltDeg : double.IsFinite(spec.UprightTiltDeg) ? spec.UprightTiltDeg : 0.0;
-        double limit = Math.Min(spec.CaptureAlongM, spec.CaptureAcrossM) - Math.Abs(hull.FittingAboveComM) * Math.Sin(tilt * Math.PI / 180.0) - CaptureAllowanceM;
+        double limit = Math.Min(spec.CaptureAlongM, spec.CaptureAcrossM) - Math.Abs(hull.FittingAboveComM) * Math.Sin(tilt * Math.PI / 180.0) - CaptureAllowanceM
+                       - Math.Max(pinsOffsetM, 0.0);
         double eb = etaBand;
         double Width(double k) => FunnelWall.From(spec.FunnelR0 * k, spec.FunnelS0 * k, spec.FunnelNeckM, spec.FunnelTopM, spec.FunnelRTopM)?.F(eb) ?? double.PositiveInfinity;
         if (Width(1.0) <= limit)
@@ -602,7 +648,9 @@ public static class CatchCorridorBuilder
         // The window about the trim lean (LeanWithin): its radius about the lean for the window and the pins' swing, the lean plus it for the hull's reach into the boxes.
         lean = LeanWithin(spec, lean, out double uprightDeg, notes);
         double reachDeg = !lean.IsIdentity && double.IsFinite(uprightDeg) ? lean.Deg + uprightDeg : uprightDeg;
-        FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand, uprightDeg);
+        // A leaned plan's CoM ends off the catch's vertical (LeanEndOffsetM), and the funnel with it: its wall reaches that much further toward a box. Its pins end off it too (LeanPinsOffsetM).
+        double endOffM = LeanEndOffsetM(spec, hull, lean);
+        FunnelWall? loose = CaptureChecked(spec, hull, out double scale, out double etaBand, uprightDeg, LeanPinsOffsetM(spec, hull, lean));
         if (loose != null && scale < 1.0)
             notes?.Add(FormattableString.Invariant($"FUNNEL NARROWED TO {loose.F(etaBand):F1} m AT THE ARMS ({scale:P0} of the declared radius, at {etaBand:F0} m above the catch point)"));
 
@@ -615,7 +663,8 @@ public static class CatchCorridorBuilder
             double[] faces = InflatedFaces(raw, hull, reachDeg, craftTiltDeg);
             var box = new KeepOutBox(raw.Name, raw.Center, raw.Along, across, raw.Up, faces, raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM);
             double etaTop = box.TopZ - zf + etaOffsetM;
-            double keep = (loose?.F(Math.Max(etaTop, 0.0)) ?? 0.0) + CapClearanceM;
+            // WHY endOffM (2026-11-29 review): the funnel is centred on the plan's end, 0.6 m off the vertical toward the tower for the Starship's trim, and a cap from the vertical left its wall 0.45 m inside the grown box.
+            double keep = (loose?.F(Math.Max(etaTop, 0.0)) ?? 0.0) + CapClearanceM + endOffM;
             double[] rawHalf = [raw.HalfAlong, raw.HalfAlong, raw.HalfAcross, raw.HalfAcross, raw.HalfUp, raw.HalfUp];
             for (int j = 0; j < 6; j++)
             {
@@ -632,7 +681,7 @@ public static class CatchCorridorBuilder
                     double capped = Math.Max(cap, rawHalf[j]);
                     string inside = cap < rawHalf[j] + raw.MarginM ? " (INSIDE THE BOX'S MARGIN)" : "";
                     notes?.Add(FormattableString.Invariant(
-                        $"{raw.Name.ToUpperInvariant()}: GROWN {capped - rawHalf[j]:F1} m TOWARD THE CATCH, NOT {faces[j] - rawHalf[j]:F1} m: THE GAP FOR THE COM IS {axisOut - capped:F1} m{inside}"));
+                        $"{raw.Name.ToUpperInvariant()}: GROWN {capped - rawHalf[j]:F1} m TOWARD THE CATCH, NOT {faces[j] - rawHalf[j]:F1} m: THE GAP FOR THE COM IS {axisOut - capped - endOffM:F1} m{inside}"));
                     faces[j] = capped;
                 }
             }

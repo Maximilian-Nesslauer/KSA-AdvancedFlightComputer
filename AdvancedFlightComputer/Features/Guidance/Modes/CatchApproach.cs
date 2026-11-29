@@ -149,6 +149,7 @@ public static partial class GuidanceWindow
                 CaptureBandTopM = s.Capture?.BandTopM ?? double.NaN,
                 UprightTiltDeg = s.UprightTiltDeg,
                 UprightMaxTiltDeg = s.UprightMaxTiltDeg,
+                AxisAimBelowFittingM = s.AxisAimBelowFittingM,
                 UprightAboveM = s.UprightAboveM,
                 UprightRampM = s.UprightRampM,
                 ApproachDecelMs2 = s.ApproachDecelMs2,

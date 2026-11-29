@@ -67,6 +67,8 @@ internal sealed record CatchPointSpec(
     public double UprightTiltDeg { get; init; } = double.NaN;
     /// <summary>The most the hull's axis may lean from vertical in the upright window, deg, for a craft whose engines hold a trim and lean by it (CatchCorridorSpec.UprightMaxTiltDeg); NaN for AFC's default.</summary>
     public double UprightMaxTiltDeg { get; init; } = double.NaN;
+    /// <summary>Where a plan leaned by its engines' trim ends with the hull's axis on the catch's vertical, m below the fitting (CatchCorridorSpec.AxisAimBelowFittingM); 0 at the fitting.</summary>
+    public double AxisAimBelowFittingM { get; init; }
     public double UprightAboveM { get; init; }
     public double UprightRampM { get; init; } = 30.0;
 
@@ -169,6 +171,7 @@ internal sealed record KeepOutSpec(
 /// captureBandTopM = 2.5
 /// uprightTiltDeg = 3          # the tilt limit where the hull can reach a keep-out box
 /// uprightMaxTiltDeg = 4.5     # optional: the most the hull may lean from vertical, for a craft leaned by its engines' trim (4.5 by default)
+/// axisAimBelowFittingM = 0    # optional: a craft leaned by its trim ends with its axis on the catch's vertical this far below the fitting (0: at it)
 /// uprightAboveM = 0           # that height, CoM above the plan's end; 0: from the boxes
 /// uprightRampM = 30           # the limit opens to the craft's own over this many metres above it
 /// approachDecelMs2 = 5        # the sink allowed is sqrt(v^2 + 2 a h) from the plan's floor; 0 = off
@@ -209,7 +212,7 @@ internal static class CatchPointFile
         "openX", "openY", "openZ", "overflyM", "waveOffM", "waveOffAcrossM", "waveOffLateM", "waveOffHoverUpM", "waveOffHoverOutM",
         "funnelRadiusM", "funnelSlope", "funnelNeckM", "funnelTopM", "funnelRadiusTopM",
         "captureAlongM", "captureAcrossM", "captureBandBottomM", "captureBandTopM",
-        "uprightTiltDeg", "uprightMaxTiltDeg", "uprightAboveM", "uprightRampM", "approachDecelMs2", "approachEndSpeedMs",
+        "uprightTiltDeg", "uprightMaxTiltDeg", "axisAimBelowFittingM", "uprightAboveM", "uprightRampM", "approachDecelMs2", "approachEndSpeedMs",
     };
 
     private static readonly HashSet<string> KnownFittingKeys = new(StringComparer.Ordinal)
@@ -432,23 +435,26 @@ internal static class CatchPointFile
         }
 
         // The upright window.
-        string[] uprightKeys = ["uprightTiltDeg", "uprightMaxTiltDeg", "uprightAboveM", "uprightRampM"];
+        string[] uprightKeys = ["uprightTiltDeg", "uprightMaxTiltDeg", "axisAimBelowFittingM", "uprightAboveM", "uprightRampM"];
         if (Has(uprightKeys))
         {
             var why = new List<string>();
             double tilt = Number(entry, "uprightTiltDeg", double.NaN, why, required: false), above = Number(entry, "uprightAboveM", 0.0, why);
             double ramp = Number(entry, "uprightRampM", spec.UprightRampM, why);
             double maxTilt = Number(entry, "uprightMaxTiltDeg", double.NaN, why, required: false);
+            double aimBelow = Number(entry, "axisAimBelowFittingM", 0.0, why);
             if (why.Count == 0 && !(tilt >= 0.0 && tilt < 45.0))
                 why.Add("an uprightTiltDeg not from 0 to under 45");
             if (why.Count == 0 && !double.IsNaN(maxTilt) && !(maxTilt > 0.0 && maxTilt < 45.0))
                 why.Add("an uprightMaxTiltDeg not above 0 and under 45");
+            if (why.Count == 0 && !(Math.Abs(aimBelow) <= 50.0))
+                why.Add("an axisAimBelowFittingM not within 50 m");
             if (why.Count == 0 && (!(above >= 0.0) || !(ramp > 0.0)))
                 why.Add("a negative uprightAboveM or an uprightRampM not above 0");
             if (why.Count > 0)
                 Drop("upright window", why);
             else
-                spec = spec with { UprightTiltDeg = tilt, UprightMaxTiltDeg = maxTilt, UprightAboveM = above, UprightRampM = ramp };
+                spec = spec with { UprightTiltDeg = tilt, UprightMaxTiltDeg = maxTilt, AxisAimBelowFittingM = aimBelow, UprightAboveM = above, UprightRampM = ramp };
         }
 
         // The speed envelope.
