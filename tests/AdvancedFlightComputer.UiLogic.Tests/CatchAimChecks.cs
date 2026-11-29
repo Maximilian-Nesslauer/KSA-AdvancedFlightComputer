@@ -6,8 +6,8 @@ internal static partial class Program
 {
     private static void CatchAimRuleChecks()
     {
-        Check("a fitting 21 m above the centre of mass plans the centre of mass 20.7 m under the catch point",
-            Math.Abs(CatchAimRules.VehicleHeightM(21.0) - (-20.7)) < 1e-12, $"{CatchAimRules.VehicleHeightM(21.0)}");
+        Check("a fitting 21 m above the centre of mass plans the centre of mass 21 m under the catch point (zero/zero: the fitting on the catch)",
+            Math.Abs(CatchAimRules.VehicleHeightM(21.0) - (-21.0)) < 1e-12, $"{CatchAimRules.VehicleHeightM(21.0)}");
         Check("the final braking limit is gravity plus 5 m/s^2", Math.Abs(CatchAimRules.FinalThrustAccelMs2(9.81) - 14.81) < 1e-12);
         Check("the final window covers its seconds of burn", CatchAimRules.FinalWindowNodes(30, 0, 29.0) == 5, $"{CatchAimRules.FinalWindowNodes(30, 0, 29.0)}");
         Check("the final window counts burn intervals only", CatchAimRules.FinalWindowNodes(31, 10, 10.0) == 9, $"{CatchAimRules.FinalWindowNodes(31, 10, 10.0)}");
