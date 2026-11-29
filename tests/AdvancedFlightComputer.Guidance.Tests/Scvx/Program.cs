@@ -191,6 +191,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --path          path constraints bind, and stay solvable when violated
           --catch         the catch corridor (funnel, upright window, keep-out boxes, envelope, mass floor) on the 2026-11-28 Starship hand-overs
           --catch-replay  the 2026-11-28 catch flights' standby tracks through the old and new hand-over, on KSAStarship's catch file (--case N, --catch-file path)
+          --catch-flown   the 2026-11-29 catch flights replayed on the numbers they planned with: the standby to the hand-over, the flown plan, the late refusal
           --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
           --defect        defect gate vs range and node count
@@ -355,6 +356,11 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--catch-flown"))
+{
+    return CatchCorridorCheck.Flown(verbose);
 }
 
 if (args.Contains("--catch-replay"))

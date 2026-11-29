@@ -161,7 +161,11 @@ internal static partial class CatchCorridorCheck
 
     private static CatchCorridorValues Values(CatchCorridorSpec spec, double tighten, double massFloor, List<string>? notes = null)
     {
-        CatchCorridorValues v = CatchCorridorBuilder.Build(spec, Hull, Zf, 120.0, tighten, massFloor, notes);
+        return Families(CatchCorridorBuilder.Build(spec, Hull, Zf, 120.0, tighten, massFloor, notes));
+    }
+
+    private static CatchCorridorValues Families(CatchCorridorValues v)
+    {
         // --families fuekm: only these of the funnel, upright window, envelope, keep-out boxes and mass floor (for finding which one a plan fights).
         string[] argv = Environment.GetCommandLineArgs();
         int at = Array.IndexOf(argv, "--families");
@@ -309,8 +313,9 @@ internal static partial class CatchCorridorCheck
         return xf;
     }
 
-    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax)
+    private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN)
     {
+        double throttleFloor = double.IsFinite(floor) ? floor : Floor;
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
         double speed = Math.Sqrt(x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]);
         double velocity = Math.Max(Math.Max(speed, Math.Sqrt(length * G)), 1.0);
@@ -324,19 +329,19 @@ internal static partial class CatchCorridorCheck
             CoastIntervals = c,
             CoastSigmaMax = 60.0,
             Tmax = tmax,
-            ThrottleFloor = Floor,
+            ThrottleFloor = throttleFloor,
             GimbalMaxDeg = GimbalDeg,
             GimbalArm = Arm,
             TauRollMax = 1011.0,
             RollTorqueFollowsThrust = true,
             RcsMaxPosNm = [RcsPitchNm, RcsPitchNm, 3.0e4],
             RcsMaxNegNm = [RcsPitchNm, RcsPitchNm, 3.0e4],
-            RcsWeight = 0.1,
+            RcsWeight = Arg("--rcs-weight", 0.1),
             RateMaxRadS = 15.0 * Math.PI / 180.0,
             RateLimitIncludesRoll = c == 0,
             TiltMaxDeg = Math.Min(Math.Max(120.0, tilt + 5.0), 175.0),
             GroundFloor = Scvx6DofConfig.GroundFloorFor(xf[2]),
-            TerminalAccelMax = Math.Max(G + 5.0, 1.05 * Floor * tmax / x0[13]),
+            TerminalAccelMax = Math.Max(G + 5.0, 1.05 * throttleFloor * tmax / x0[13]),
             TerminalAccelNodes = window,
             WW = 0.002 / (n * 3.0 * omega * omega),
             WDu = 0.05,
