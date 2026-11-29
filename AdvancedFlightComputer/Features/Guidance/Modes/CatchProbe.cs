@@ -50,8 +50,14 @@ public static partial class GuidanceWindow
     /// </summary>
     private const double CatchProbeEndCapS = 0.5;
 
-    /// <summary>AFC_X_CATCH_PROBE=0 turns the probe off, for a harness A/B.</summary>
-    private static readonly bool CatchProbeOff = Environment.GetEnvironmentVariable("AFC_X_CATCH_PROBE") == "0";
+    /// <summary>
+    /// OFF unless AFC_X_CATCH_PROBE=1 (a harness A/B).
+    ///  WHY (2026-11-29, f92f3d55's catches). The probe keeps the heaviest plan it finds, which is the latest lit: from the 520 m hand-overs it kept a 9.9 s burn lit
+    ///  at 238 m with the hull still at 71 deg, 2.4 s stale when it was installed, NO LATER TOUCHDOWN on it, and the flip in the burn threw the craft 20 m past the
+    ///  axis. With the catch's hand-over lead (CatchApproachRules.CatchHandoverLeadS) the coast is what turns the hull, and a probe lighting later takes that coast
+    ///  back: the probe-off flights showed the same throw-off without it, so the probe was never what held the axis.
+    /// </summary>
+    private static readonly bool CatchProbeOff = Environment.GetEnvironmentVariable("AFC_X_CATCH_PROBE") != "1";
 
     /// <summary>The coast a probe's burn seed lights after, s: at the sink the craft has, the flip held and the burn braking from the speed it has to the plan's end.</summary>
     private static double CatchProbeCoast(double[] x, double endZ, double burnS)

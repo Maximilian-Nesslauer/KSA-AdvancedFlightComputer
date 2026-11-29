@@ -194,6 +194,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --catch-flown   the 2026-11-29 catch flights replayed on the numbers they planned with: the standby to the hand-over, the flown plan, the late refusal
           --catch-trim    the catch on an engine choice's 2.73 deg gimbal trim and a bias toward the tower: the window on vertical drifts, on the trim lean it holds
                           (--trim-deg --trim-bias --trim-bias-truth --trim-side-n --trim-above --trim-sink --trim-x0 --trim-v0 --trim-start-lean --trim-flip --trim-rcs --trim-aim-below)
+          --catch-flip    the 2026-11-29 trim build's catch from its hand-over to the arms, the craft turning on the torque its thrusters deliver (--flip-one and knobs)
           --catch-trim-set  the trim lean flown on the flight-like cases of the 2026-11-29 physics review, the RCS at what the flights delivered
           --problem-hash  a landing that is not a catch assembles bit for bit the problem it did before the catch corridor (--print: the hashes)
           --gates         node-ladder transitions carry the plan across
@@ -359,6 +360,11 @@ if (args.Contains("--shoot"))
 if (args.Contains("--gates"))
 {
     return NodeGateCheck.Run(FindFile("loop_ref.csv"));
+}
+
+if (args.Contains("--catch-flip"))
+{
+    return CatchCorridorCheck.Flip(verbose);
 }
 
 if (args.Contains("--catch-flown"))
