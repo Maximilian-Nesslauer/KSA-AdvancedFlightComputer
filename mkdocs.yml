@@ -120,6 +120,11 @@ nav:
           - Touchdown (6-DOF): guidance/scvx/touchdown.md
           - Touchdown on the craft: guidance/scvx-bridge.md
           - Dev notes: guidance/scvx-bridge-devnotes.md
+      - Tower catch:
+          - guidance/catch/index.md
+          - Approach: guidance/catch/approach.md
+          - The last metres: guidance/catch/contact.md
+          - The tower: guidance/catch/tower.md
       - Attitude control:
           - guidance/attitude/index.md
           - Gimbal mixing: guidance/attitude/gimbals.md

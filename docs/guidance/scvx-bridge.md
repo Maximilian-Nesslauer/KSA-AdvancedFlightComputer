@@ -9,6 +9,8 @@ For the development history and the specific traps encountered along the way, se
 !!! note "Older than the problem page"
     Some details below predate the current code. Where they differ, [Touchdown guidance (6-DOF)](scvx/touchdown.md) is current. In particular: a thrust tracker and an attitude feedback now act between re-solves; the defect gate now judges each state channel in its own units, weighted by how far ahead the interval is; the node count now follows a node-spacing target rather than altitude gates; and there is no planned hand-off to a hover controller, only fallback rules after the plan.
 
+    A landing on a tower's arms has its own section, [Tower catch](catch/index.md): its approach corridor, the post-plan rules that end it, and the tower's side.
+
 ---
 
 ## Contents
@@ -141,6 +143,8 @@ It is a ladder rather than a continuously tracked value because changing `N` cha
 ### Hand-off to a hover controller
 
 The last few metres are the worst case for this solver and the easiest for a simple controller. The horizon has collapsed to a handful of nodes over a second or two, so the trust region rather than the physics is what binds; meanwhile the terminal state - near-zero velocity, upright, holding a point - is exactly what a hover PID is for. Optimising a descent is the wrong question by then, so the guidance hands over.
+
+The flight code no longer does this: the plan runs to its end, and fallback rules fly the rest (see the note at the top, and [After the plan](scvx/touchdown.md#after-the-plan)). On a tower catch those rules, not the plan, cut the engine; see [The last metres of a catch](catch/contact.md).
 
 ---
 
