@@ -381,22 +381,35 @@ internal static partial class Program
         Check("a gate falling 2 % an iteration from 1.18 gets through in the 24 left: falling", CatchApproachRules.ColdGateStillFalling(twoPercent, 24));
         Check("one falling 1 % from 1.38 would need 32: not", !CatchApproachRules.ColdGateStillFalling(onePercent, 24));
 
-        (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, first, 1.25, 23.34, 25.52, 15.0, 29.6);
+        (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, first, 23.34, 25.52, 15.0, 29.6);
         Check("a still-falling gate is not restarted at twelve iterations, though the guidance calls it stalled", !restart, $"{restart}");
-        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, fifty, 1.44, 29.15, 16.14, 14.8, 23.1);
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 12, 40, fifty, 29.15, 16.14, 14.8, 23.1);
+        Check("a flat gate NEAR the gate (1.44x, under ColdGateNearRatio 1.5) runs on at twelve: the 04:24 50-node solves sat at 1.46-1.47 and then dropped through",
+            !restart && !CatchApproachRules.ColdGateStillFalling(fifty, 28) && !CatchApproachRules.CatchColdStalled(true, fifty, 28));
+        double[] fiftyFlat = [.. fifty, 1.44, 1.45, 1.44, 1.44];
+        Check("for ColdGateNearExtraIterations (4) past the stall count: flat at its fifteenth it still runs on, at its sixteenth it has stalled",
+            !CatchApproachRules.CatchColdStalled(true, fiftyFlat[..15], 25) && CatchApproachRules.CatchColdStalled(true, fiftyFlat, 24));
+        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 16, 40, fiftyFlat, 29.15, 16.14, 14.8, 23.1);
         Check("a stalled gate restarts, seeded from its iterate (29.15 s burn, 16.14 s coast), not the formula's 14.8 s",
             restart && fromIterate && sigma == 29.15 && coast == 16.14, $"{restart} {fromIterate} {sigma} {coast}");
-        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, diverging, 75.9, 25.37, 0.79, 14.6, 14.5);
+        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 16, 40, fiftyFlat, 29.15, 16.14, 14.8, 23.1, iterateSeeds: false);
+        Check("but the run's first restart (CatchIterateSeedFromRestart 2) is the formula's, as flown", CatchApproachRules.CatchIterateSeedFromRestart == 2
+            && restart && !fromIterate && sigma == 14.8 && coast == 23.1, $"{restart} {fromIterate} {sigma} {coast}");
+        (restart, sigma, coast, fromIterate) = CatchApproachRules.CatchColdRestart(true, 12, 40, diverging, 25.37, 0.79, 14.6, 14.5);
         Check("an iterate far off the gate seeds nothing: the formula's seed", restart && !fromIterate && sigma == 14.6 && coast == 14.5, $"{restart} {fromIterate} {sigma} {coast}");
-        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 12, 40, p6, 1.16, 23.0, 26.0, 15.0, 29.0);
+        double[] refusedLast = [.. fiftyFlat[..15], double.PositiveInfinity];
+        (restart, _, _, fromIterate) = CatchApproachRules.CatchColdRestart(true, 16, 40, refusedLast, 29.15, 16.14, 14.8, 23.1);
+        Check("an iteration refused before the gate (+infinity) seeds nothing, whatever the gate before it read", restart && !fromIterate, $"{restart} {fromIterate}");
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 12, 40, p6, 23.0, 26.0, 15.0, 29.0);
         Check("p6's first cold solve runs on past twelve", !restart);
         double[] closing = [5.0, 4.0, 3.0, 2.5, 2.2, 2.0, 1.8, 1.6, 1.45, 1.3, 1.2, 1.12, 1.06];
-        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 13, 40, closing, 1.06, 24.0, 10.0, 15.0, 20.0);
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(true, 13, 40, closing, 24.0, 10.0, 15.0, 20.0);
         Check("a gate closing on 1.0 runs on under the cold limit", !restart);
-        (restart, _, _, fromIterate) = CatchApproachRules.CatchColdRestart(false, 40, 40, closing, 1.06, 24.0, 10.0, 15.0, 20.0);
+        (restart, _, _, fromIterate) = CatchApproachRules.CatchColdRestart(false, 40, 40, closing, 24.0, 10.0, 15.0, 20.0);
         Check("and restarts at the cold limit (SixDofStandbyColdLimit) whatever, from its iterate", restart && fromIterate);
-        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(false, 5, 40, [9.0, 8.0, 8.0, 8.0, 8.0], 8.0, 24.0, 10.0, 15.0, 20.0);
+        (restart, _, _, _) = CatchApproachRules.CatchColdRestart(false, 5, 40, [9.0, 8.0, 8.0, 8.0, 8.0], 24.0, 10.0, 15.0, 20.0);
         Check("a solve not called stalled, under the limit, runs on", !restart);
+        Check("nothing is stalled without the guidance's own flag", !CatchApproachRules.CatchColdStalled(false, fiftyFlat, 24));
     }
 
     // NO TOUCHDOWN PLAN: a catch whose standby has none the hand-over can take is waved off NoPlanWaveOffLeadS before bellyflop's ground, and handed over anyway at

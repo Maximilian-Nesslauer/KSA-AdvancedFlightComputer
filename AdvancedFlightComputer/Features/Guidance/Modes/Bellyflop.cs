@@ -450,6 +450,7 @@ public static partial class GuidanceWindow
             _s.SixDofCoastPending = true;
             bf.TouchdownStandby = true;
             bf.TouchdownStandbyAt = now;
+            _s.CatchColdRestarts = 0;
             _s.Catch?.Margin.Reset();
         }
         _s.SixDofCoastSeedS = coast;

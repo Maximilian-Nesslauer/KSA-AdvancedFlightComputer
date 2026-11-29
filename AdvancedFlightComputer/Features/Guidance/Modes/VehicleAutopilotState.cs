@@ -682,6 +682,9 @@ public sealed class VehicleAutopilotState
     /// <summary>A waved-off catch's legs, after its aim has ended (GuidanceWindow.BeginWaveOff), or null.</summary>
     internal CatchWaveOff CatchWaveOff;
 
+    /// <summary>A catch standby's restarts of a stalled cold solve since its last cold solve converged (GuidanceWindow.RestartCatchStandbyIfStalled; CatchApproachRules.CatchIterateSeedFromRestart).</summary>
+    internal int CatchColdRestarts;
+
     public double DownrangeFactor = 1.2;   // light the burn this x predicted distance out
     public double AimAltKm = 0.1;          // high-gate altitude above the site
     public double DescentRate = 20.0;      // sink rate at the gate

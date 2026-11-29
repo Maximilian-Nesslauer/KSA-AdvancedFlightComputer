@@ -14,12 +14,14 @@ using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 /// bellyflop's catch-envelope seeds (Bellyflop.cs) at each start.
 /// </para>
 /// AS FLOWN: restarted once twelve iterations have run above the gate (NeedsMoreNodes), 25 nodes to 50 and 50 back to 25, or at 40, always from the formula's seeds.
-/// THIS BUILD: restarted only once the gate stops falling fast enough to get through by 40 (ColdGateStillFalling), or at 40, seeded from the stalled iterate's burn
-/// and coast while it is within 5x the gate.
+/// THIS BUILD: restarted only once the gate stops falling fast enough to get through by 40 (ColdGateStillFalling) and is not near it (within 1.5x, four more
+/// iterations: CatchColdStalled), or at 40; the node rung as flown; the run's first restart from the formula's seeds, later ones from the stalled iterate's burn and
+/// coast while it is within 5x the gate (CatchIterateSeedFromRestart).
 /// <para>
 /// Two parts. 1. THE LOGGED COLD SOLVES through both rules: every one of the two standbys' cold solves that ran its twelve iterations (the gates the events log
 /// has), which the flights restarted, and what this build does at its twelfth: run on, or restart from its iterate. Held: the first solve of each, its gate
-/// still falling, runs on; p2's 50-node solve at 1.44x restarts from its iterate's 29.15 s burn. 2. THE SAME TRACKS ON THE OFFLINE MODEL: it is not the flight's
+/// still falling, runs on; p2's 50-node solve at 1.44x runs on, near the gate, and flat four more restarts from its iterate's 29.15 s burn (a run's second
+/// restart on). 2. THE SAME TRACKS ON THE OFFLINE MODEL: it is not the flight's
 /// (no flaps, drag-only belly air) and its cold solves go through in a few iterations from 2 km under either rule, so the flights' stall is NOT reproduced here:
 /// held only that this build publishes above the no-plan wave-off (NoPlanWaveOffLeadS before bellyflop's ground) and no later than the rule as flown.
 /// </para>
@@ -94,10 +96,13 @@ internal static partial class CatchCorridorCheck
             for (int j = 0; j < solves.Length; j++)
             {
                 var v = solves[j];
-                (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(true, v.Gates.Length, StallLimit, v.Gates, v.Gates[^1], v.Burn, v.Coast, 15.0, double.NaN);
+                // The flights' j-th logged solve was their j-th restart's: from the second on, a restart of it seeds from its iterate.
+                (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(true, v.Gates.Length, StallLimit, v.Gates, v.Burn, v.Coast, 15.0, double.NaN,
+                    iterateSeeds: j + 1 >= CatchApproachRules.CatchIterateSeedFromRestart);
                 runOn += restart ? 0 : 1;
-                string verdict = !restart ? "RUNS ON (its gate still falling)" : fromIterate ? string.Create(CultureInfo.InvariantCulture, $"restarts from its iterate: a {coast:F1} s coast, a {sigma:F1} s burn")
-                    : "restarts from the formula (its iterate far off the gate)";
+                string verdict = !restart ? (CatchApproachRules.ColdGateStillFalling(v.Gates, StallLimit - v.Gates.Length) ? "RUNS ON (its gate still falling)" : "RUNS ON (near the gate)")
+                    : fromIterate ? string.Create(CultureInfo.InvariantCulture, $"restarts from its iterate: a {coast:F1} s coast, a {sigma:F1} s burn")
+                    : j + 1 < CatchApproachRules.CatchIterateSeedFromRestart ? "restarts from the formula (the run's first restart)" : "restarts from the formula (its iterate far off the gate)";
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"    {name} {v.StartM,4:F0} m, {v.Nodes} nodes, twelfth at {v.EndM,4:F0} m: gates {string.Join(" ", v.Gates.Skip(6).Select(g => g.ToString("G3", CultureInfo.InvariantCulture)))}: {verdict}"));
                 if (j == 0)
@@ -106,10 +111,13 @@ internal static partial class CatchCorridorCheck
             Console.WriteLine($"    {name}: {runOn} of {solves.Length} run on that the flight restarted");
         }
         var fifty = StallGatesP2[1];
-        (bool r50, double s50, _, bool it50) = CatchApproachRules.CatchColdRestart(true, 12, StallLimit, fifty.Gates, fifty.Gates[^1], fifty.Burn, fifty.Coast, 15.0, double.NaN);
-        bool stalledOk = r50 && it50 && s50 == fifty.Burn;
+        (bool r12, _, _, _) = CatchApproachRules.CatchColdRestart(true, 12, StallLimit, fifty.Gates, fifty.Burn, fifty.Coast, 15.0, double.NaN);
+        // Flat four more at its last gate, its sixteenth: stalled, near or not.
+        double[] flat = [.. fifty.Gates, .. Enumerable.Repeat(fifty.Gates[^1], CatchApproachRules.ColdGateNearExtraIterations)];
+        (bool r50, double s50, _, bool it50) = CatchApproachRules.CatchColdRestart(true, flat.Length, StallLimit, flat, fifty.Burn, fifty.Coast, 15.0, double.NaN);
+        bool stalledOk = !r12 && r50 && it50 && s50 == fifty.Burn;
         Console.WriteLine($"      {(ok ? "PASS" : "FAIL")} each standby's first cold solve, its gate still falling at its twelfth, runs on");
-        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"      {(stalledOk ? "PASS" : "FAIL")} p2's 50-node solve, stalled at 1.44x, restarts from its iterate's {fifty.Burn:F2} s burn, not the formula's 15 s"));
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture, $"      {(stalledOk ? "PASS" : "FAIL")} p2's 50-node solve, at 1.44x, runs on near the gate at its twelfth; flat to its sixteenth, it restarts from its iterate's {fifty.Burn:F2} s burn, not the formula's 15 s"));
         return ok && stalledOk;
     }
 
@@ -184,11 +192,12 @@ internal static partial class CatchCorridorCheck
                     bool fromIterate = false;
                     if (thisBuild)
                     {
-                        (restart, double sg, double cs, fromIterate) = CatchApproachRules.CatchColdRestart(needsMoreNodes, k, StallLimit, gates, gate, s.Sigma, s.CoastSigma, seedBurn, seedCoast);
+                        (restart, double sg, double cs, fromIterate) = CatchApproachRules.CatchColdRestart(needsMoreNodes, k, StallLimit, gates, s.Sigma, s.CoastSigma, seedBurn, seedCoast,
+                            iterateSeeds: r.Restarts.Count + 1 >= CatchApproachRules.CatchIterateSeedFromRestart, StallIterations);
                         if (restart)
                         {
-                            bool stalled = needsMoreNodes && k < StallLimit;
-                            nodes = stalled && n == ReplayNodes ? 2 * ReplayNodes : ReplayNodes;
+                            // The node rung as flown (RestartCatchStandbyIfStalled): finer on NeedsMoreNodes, the cold limit's too; the catch's own count at the finest.
+                            nodes = needsMoreNodes && n == ReplayNodes ? 2 * ReplayNodes : ReplayNodes;
                             (coast0, burn0) = (cs, Math.Max(sg, 2.0));
                         }
                     }

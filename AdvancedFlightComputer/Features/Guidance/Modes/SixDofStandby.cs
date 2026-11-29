@@ -303,6 +303,7 @@ public static partial class GuidanceWindow
                     _s.Converging = false;
                     _s.Error = "";
                     _s.LastReplan = now;
+                    _s.CatchColdRestarts = 0;
                     string what = $"{_s.Guidance.LastIterations} ITERATIONS IN {now - _s.SixDofStandbyStart:F1} s, "
                                 + $"SIGMA {_s.Guidance.Sigma:F1} s, {_s.Guidance.Nodes} NODES, DEFECT {_s.Guidance.DefectText}";
                     GuidanceLog.Info(vehicle, $"Touchdown guidance standby converged at {x[2]:F0} m: {what}.");
@@ -473,10 +474,11 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// A catch standby's cold solve, after an iteration short of the gate (CatchApproachRules.CatchColdRestart): restarted once the guidance says it stalled
-    /// (NeedsMoreNodes) AND its gate has stopped falling over the last CatchApproachRules.ColdGateWindow iterations, or at SixDofStandbyColdLimit iterations whatever;
-    /// otherwise run on. A restart takes the node rung as before (a finer one if there is, else the standby's own) and is seeded with the stalled iterate's burn and
-    /// coast while that iterate is near the gate, the formula's otherwise. True when it restarted.
+    /// A catch standby's cold solve, after an iteration short of the gate (CatchApproachRules.CatchColdRestart): restarted once it has stalled (CatchColdStalled: the
+    /// guidance's NeedsMoreNodes, its gate no longer falling fast enough over the last CatchApproachRules.ColdGateWindow iterations, and not near the gate), or at
+    /// SixDofStandbyColdLimit iterations whatever; otherwise run on. A restart takes the node rung exactly as before (a finer one if there is; at the finest, for the
+    /// catch itself, the standby's own) and is seeded with the stalled iterate's burn and coast from the run's CatchIterateSeedFromRestart-th restart while that iterate
+    /// is near the gate, the formula's otherwise. True when it restarted.
     ///  WHY (harness 2026-11-29 04:08 p2, 03:58 p6): restarted at twelve iterations with the gate still falling (2.59 to 1.25), each time from bellyflop's 15 s seed, the
     ///  standbys restarted eleven times from 2 km to 63 m and never published.
     /// </summary>
@@ -485,29 +487,37 @@ public static partial class GuidanceWindow
         Ksa6DofGuidance g = _s.Guidance;
         double formulaCoast = _s.SixDofCoastSeedS;
         double iterCoast = g.HasCoast && double.IsFinite(g.WorkingIgnitionAt) ? Math.Max(g.WorkingIgnitionAt - now, 0.0) : formulaCoast;
+        int iterateFrom = (int)BellyflopExperiment.Number("CatchIterateSeedFromRestart", CatchApproachRules.CatchIterateSeedFromRestart);
+        bool iterateSeeds = _s.CatchColdRestarts + 1 >= iterateFrom;
+        int iterationsLeft = SixDofStandbyColdLimit - _s.ColdFrames;
         (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(
-            g.NeedsMoreNodes, _s.ColdFrames, SixDofStandbyColdLimit, g.ColdGates, g.LastGatedRatio, g.WorkingSigma, iterCoast, sigmaSeed, formulaCoast);
+            g.NeedsMoreNodes, _s.ColdFrames, SixDofStandbyColdLimit, g.ColdGates, g.WorkingSigma, iterCoast, sigmaSeed, formulaCoast, iterateSeeds, g.ColdStallIterations);
+        double gate = g.ColdGates.Count > 0 ? g.ColdGates[^1] : double.PositiveInfinity;
         if (!restart)
         {
             // Said once a solve, at the iteration the guidance first calls it stalled.
             if (g.NeedsMoreNodes && g.LastIterations == g.ColdStallIterations)
             {
-                string runOn = FormattableString.Invariant($"standby cold solve runs on at {x[2]:F0} m after {g.LastIterations} iterations: its gate is still falling ({g.LastGatedRatio:G3}x)");
+                string why = CatchApproachRules.ColdGateStillFalling(g.ColdGates, iterationsLeft) ? "still falling" : "near the gate";
+                string runOn = FormattableString.Invariant($"standby cold solve runs on at {x[2]:F0} m after {g.LastIterations} iterations: its gate is {why} ({gate:G3}x)");
                 GuidanceLog.Info(vehicle, "Touchdown guidance " + runOn + ".");
                 SixDofLog.Event(_s, now, runOn.ToUpperInvariant());
             }
             return false;
         }
-        bool stalled = g.NeedsMoreNodes && _s.ColdFrames < SixDofStandbyColdLimit;
+        _s.CatchColdRestarts++;
+        bool stalled = _s.ColdFrames < SixDofStandbyColdLimit;
+        // The node rung as the plain standby's restart takes it (and as it did before a catch's restart waited for a stall): finer on NeedsMoreNodes, at the cold
+        // limit too; at the finest rung, the standby's own count for a catch, the finest again for its wave-off.
         int finer = FinerNodeRung(g.Nodes);
-        int nodes = stalled && finer > g.Nodes ? finer : 0;
+        int nodes = g.NeedsMoreNodes && (finer > g.Nodes || _s.Catch == null) ? finer : 0;
         string seed = fromIterate
             ? FormattableString.Invariant($"seeded from its iterate: a {coast:F1} s coast and a {sigma:F1} s burn")
-            : FormattableString.Invariant($"seeded from the formula: a {coast:F1} s coast and a {sigma:F1} s burn (its iterate at {g.LastGatedRatio:G3}x the gate)");
+            : FormattableString.Invariant($"seeded from the formula: a {coast:F1} s coast and a {sigma:F1} s burn ({(iterateSeeds ? FormattableString.Invariant($"its iterate at {gate:G3}x the gate") : "its first restart")})");
         GuidanceLog.Info(vehicle, (stalled
-                ? FormattableString.Invariant($"Touchdown guidance standby cold solve stalled at {g.DefectText} with {g.Nodes} nodes, its gate {g.LastGatedRatio:G3}x and no longer falling")
+                ? FormattableString.Invariant($"Touchdown guidance standby cold solve stalled at {g.DefectText} with {g.Nodes} nodes, its gate {gate:G3}x and no longer falling")
                 : $"Touchdown guidance standby cold solve not converged in {_s.ColdFrames} iterations")
-            + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes" : stalled ? " at the standby's own node count" : "") + ", " + seed + ".");
+            + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes" : g.NeedsMoreNodes ? " at the standby's own node count" : "") + ", " + seed + ".");
         _s.SixDofCoastSeedS = coast;
         StartSixDofStandby(vehicle, parent, siteCci, x, now, Math.Max(sigma, SixDofStandbyMinSeedS), nodes);
         return true;

@@ -133,6 +133,25 @@ internal static class CatchApproachRules
     public const double ColdIterateSeedMaxGate = 5.0;
 
     /// <summary>
+    /// A cold solve whose best gate in the last ColdGateWindow iterations is within this many times the tolerances is NEAR (CatchColdStalled): it runs on
+    /// ColdGateNearExtraIterations past the guidance's stall count before a flat gate restarts it.
+    ///  WHY (harness 2026-11-29). The 50-node solves that published sat flat at 1.46-1.47 and then dropped straight through: 04:24:08 went 1.47, 1.46, then 0.63
+    ///  at its tenth; 04:24:44 1.47 three times, 1.46, then 0.633 at its twelfth. The never flights' 50-node solves were restarted at their twelfth after five
+    ///  iterations at 1.44-1.48, which the fall alone (ColdGateStillFalling) restarts the same.
+    /// </summary>
+    public const double ColdGateNearRatio = 1.5;
+
+    /// <summary>The iterations a NEAR cold solve (ColdGateNearRatio) runs on past the guidance's stall count.</summary>
+    public const int ColdGateNearExtraIterations = 4;
+
+    /// <summary>
+    /// The restart of a catch standby's run of stalled cold solves from which the stalled iterate seeds the next (CatchColdRestart's iterateSeeds), 1-based: the first
+    /// restart is the formula's seed as flown, which converged the 2026-11-29 03:52:22 p5 and 03:57:56 p2 restarts in 8-10 iterations; the iterate's seed, there for
+    /// the never flights' eleven formula restarts, is not flown. AFC_XBF_CatchIterateSeedFromRestart overrides it (1: every restart).
+    /// </summary>
+    public const int CatchIterateSeedFromRestart = 2;
+
+    /// <summary>
     /// Whether a cold solve's gate (the warm gate's ratio after each iteration, in order; one not finite counts as +infinity) is still falling fast enough to be worth
     /// running on: the best within the last <paramref name="window"/> iterations under the best before them, by a ratio that, kept up, brings it through the gate (1.0)
     /// within <paramref name="iterationsLeft"/> more iterations, its latest iterate not run off from that best (ColdGateRunOffShare). True while there are no more
@@ -170,23 +189,48 @@ internal static class CatchApproachRules
     }
 
     /// <summary>
+    /// Whether a catch's cold solve (the standby's, or touchdown guidance's after it took the standby) has stalled: the guidance's own flag
+    /// (<paramref name="needsMoreNodes"/>: its stall count of iterations run, the gate not met), its gate no longer falling fast enough to get through within
+    /// <paramref name="iterationsLeft"/> (ColdGateStillFalling), and not NEAR the gate (ColdGateNearRatio) within ColdGateNearExtraIterations past
+    /// <paramref name="stallIterations"/>.
+    /// </summary>
+    public static bool CatchColdStalled(bool needsMoreNodes, IReadOnlyList<double> gates, int iterationsLeft, int stallIterations = 12)
+    {
+        if (!needsMoreNodes || ColdGateStillFalling(gates, iterationsLeft))
+            return false;
+        if (gates != null && gates.Count < stallIterations + ColdGateNearExtraIterations)
+        {
+            double best = double.PositiveInfinity;
+            for (int i = Math.Max(gates.Count - ColdGateWindow, 0); i < gates.Count; i++)
+                if (double.IsFinite(gates[i]))
+                    best = Math.Min(best, gates[i]);
+            if (best <= ColdGateNearRatio)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
     /// A catch standby's cold solve after an iteration that did not reach the gate: whether to restart it, and from what. <paramref name="needsMoreNodes"/> is the
-    /// guidance's own stall flag (twelve iterations run, the gate not met), which restarts it only once the gate has stopped falling fast enough to get through it
-    /// by the limit (ColdGateStillFalling);
-    /// <paramref name="coldLimit"/> iterations restart it whatever. A restart is seeded with the stalled iterate's burn and coast (<paramref name="iterSigma"/>,
-    /// <paramref name="iterCoast"/>) while its <paramref name="lastGate"/> is under ColdIterateSeedMaxGate, else with the formula's (<paramref name="seedSigma"/>,
+    /// guidance's own stall flag (twelve iterations run, the gate not met), which restarts it only once it has stalled (CatchColdStalled: the gate no longer falling
+    /// fast enough to get through it by the limit, and not near it); <paramref name="coldLimit"/> iterations restart it whatever. A restart is seeded with the stalled
+    /// iterate's burn and coast (<paramref name="iterSigma"/>, <paramref name="iterCoast"/>) when <paramref name="iterateSeeds"/> (CatchIterateSeedFromRestart) and
+    /// the gate its last iteration reached (<paramref name="gates"/>' last) is under ColdIterateSeedMaxGate, else with the formula's (<paramref name="seedSigma"/>,
     /// <paramref name="seedCoast"/>).
     ///  WHY (2026-11-29 04:08 p2). Every restart went back to bellyflop's 15 s seed, and the burn the solve had grown from it, about 1.5 s an iteration toward the 23-29 s
     ///  its iterates reached, was thrown away each time: eleven restarts from 2 km to 63 m, and no plan.
     /// </summary>
     public static (bool Restart, double Sigma, double Coast, bool FromIterate) CatchColdRestart(bool needsMoreNodes, int coldIterations, int coldLimit,
-                                                                                        IReadOnlyList<double> gates, double lastGate, double iterSigma, double iterCoast,
-                                                                                        double seedSigma, double seedCoast)
+                                                                                        IReadOnlyList<double> gates, double iterSigma, double iterCoast,
+                                                                                        double seedSigma, double seedCoast, bool iterateSeeds = true,
+                                                                                        int stallIterations = 12)
     {
-        bool stalled = needsMoreNodes && !ColdGateStillFalling(gates, coldLimit - coldIterations);
+        bool stalled = CatchColdStalled(needsMoreNodes, gates, coldLimit - coldIterations, stallIterations);
         if (!stalled && coldIterations < coldLimit)
             return (false, seedSigma, seedCoast, false);
-        bool usable = double.IsFinite(lastGate) && lastGate <= ColdIterateSeedMaxGate && double.IsFinite(iterSigma) && iterSigma > 0.0
+        // The gate of the iteration just run, not the guidance's last gated ratio, which an iteration refused before the gate leaves at an earlier one's.
+        double lastGate = gates is { Count: > 0 } ? gates[^1] : double.PositiveInfinity;
+        bool usable = iterateSeeds && double.IsFinite(lastGate) && lastGate <= ColdIterateSeedMaxGate && double.IsFinite(iterSigma) && iterSigma > 0.0
                       && double.IsFinite(iterCoast) && iterCoast >= 0.0;
         return usable ? (true, iterSigma, iterCoast, true) : (true, seedSigma, seedCoast, false);
     }
