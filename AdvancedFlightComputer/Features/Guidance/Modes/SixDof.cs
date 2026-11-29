@@ -1248,10 +1248,20 @@ public static partial class GuidanceWindow
         return true;
     }
 
-    // The last plan published, whose expiry is the craft losing its plan; see NoPlanNearGround.
-    private static void NotePublishedPlan(Ksa6DofPlan plan, double now)
+    // The last plan published, whose expiry is the craft losing its plan; see NoPlanNearGround. solved: a solve's plan, not one a node rebuild carried across from
+    // before it.
+    private static void NotePublishedPlan(Ksa6DofPlan plan, double now, bool solved = true)
     {
         _s.SixDofLastPublishedPlan = plan;
+        // The re-solve toward the axis after a cut the arms' gate held has its plan (CatchOffTheArms): it is flown to ITS end, where the post-plan rules judge it. That
+        // end is kept: the warm re-solves after it each publish a plan at least SigmaMin long, so the plan flown never runs out while they succeed, and a ship stopped
+        // there would hover on, lit, for as long as they did (the 2026-11-29 review's finding 2).
+        if (_s.CatchOffArmsSolving && !_s.CatchOffArmsColdPending && solved && plan != null)
+        {
+            _s.CatchOffArmsSolving = false;
+            _s.CatchOffArmsFlying = true;
+            _s.CatchOffArmsFlyEndAt = plan.SolveTime + plan.Duration;
+        }
     }
 
     /// <summary>
@@ -1369,8 +1379,15 @@ public static partial class GuidanceWindow
         double minimum = KsaEnginePerf.ThrustAtThrottle(vehicle, vehicle.GetMinThrottle(), pressure);
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
-        bool burn = demand >= minimum * (lit ? SixDofNoPlanCutShare : SixDofNoPlanLightShare);
-        double throttle = burn ? Math.Clamp(KsaEnginePerf.ThrottleForThrust(vehicle, demand, pressure), 0.0, 1.0) : 0.0;
+        // NOT CUT BESIDE THE ARMS: a catch solving again toward the axis after a cut the arms' gate held (CatchOffTheArms), or a wave-off's climb off the structure,
+        // keeps a lit engine lit, at no less than the thrust that holds its weight (its floor when that is less): this law's cut would drop the ship beside the arms
+        // while the plan is solved (a climb's no-plan law asked for nothing as the ship rose, its end above it).
+        // So does a catch's wave-off in the sink to contact waiting for the solver before its divert's cold solve (SixDofDivertPending).
+        bool keepLit = lit && (CatchWaveOffClimbing || _s.SixDofDivertPending || (_s.Catch != null && (_s.CatchOffArmsSolving || _s.CatchOffArmsFlying)));
+        if (keepLit)
+            demand = Math.Max(demand, vehicle.TotalMass * gravity / vertical);
+        bool burn = keepLit || demand >= minimum * (lit ? SixDofNoPlanCutShare : SixDofNoPlanLightShare);
+        double throttle = burn ? Math.Clamp(KsaEnginePerf.ThrottleForThrust(vehicle, demand, pressure), keepLit ? vehicle.GetMinThrottle() : 0.0, 1.0) : 0.0;
         manual.EngineOn = throttle > 0.0;
         manual.EngineThrottle = (float)throttle;
         _s.LastThrottle = throttle;
@@ -1398,12 +1415,28 @@ public static partial class GuidanceWindow
             _s.SixDofToContact = true;
             return true;
         }
+        // A catch solving again toward the axis after a cut the arms' gate held (CatchOffTheArms): no post-plan rule runs until its plan lands (the cold solve's
+        // branch flies the no-plan law meanwhile, the engine held lit: FlyWithoutPlan), nor while that plan flies: it starts at its end's height, stopped, so the
+        // plan-end and climb rules would take it at once. Its end is judged at that first plan's end (CatchOffArmsFlyEndAt), whatever the warm re-solves after it
+        // publish, or sooner if the plans run out.
+        if (_s.Catch != null && (_s.CatchOffArmsSolving || _s.CatchOffArmsFlying))
+        {
+            if (_s.CatchOffArmsSolving || (!lastPlanExpired && now < _s.CatchOffArmsFlyEndAt))
+                return false;
+            _s.CatchOffArmsFlying = false;
+            CatchPinsAt(_s.Catch, x, out double endAbove, out double endOff, out double endTwist);
+            SixDofLog.Event(_s, now, FormattableString.Invariant(
+                $"CATCH: THE RE-SOLVE TO THE AXIS FLOWN TO ITS PLAN'S END{(lastPlanExpired ? " (ITS PLANS RAN OUT)" : "")}: pins {endAbove:F2} m over the rails, {endOff:F2} m off the axis, {endTwist:F1} deg off the line, {x[5]:F2} m/s; the post-plan rules judge it"));
+        }
         if (_s.SixDofSeenDescending && !contact && ManualInputs(vehicle).EngineOn)
         {
             double minTwr = TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu);
             bool hasLivePlan = !lastPlanExpired && _s.SixDofLastPublishedPlan != null;
             if (Ui.Logic.GuidanceModeGuards.ShouldCutSixDofOnClimb(x[5], minTwr, hasLivePlan, SixDofClimbCutMs, SixDofHoverMaxMinTwr, climbIntended: CatchWaveOffClimbing))
             {
+                // Not beside the arms: a catch whose pins are off the axis or twisted keeps its engine lit (CatchOffTheArms).
+                if (CatchOffTheArms(vehicle, parent, siteCci, x, now, FormattableString.Invariant($"STOPPED SHORT {x[2] - _s.SixDofTargetComAltM:F1} m ABOVE PLAN END, RISING {x[5]:F1} m/s")))
+                    return true;
                 CutSixDofEngine(vehicle, parent, siteCci, now, x, minTwr);
                 return true;
             }
@@ -1414,6 +1447,9 @@ public static partial class GuidanceWindow
         if (_s.SixDofLastPublishedPlan != null && _s.SixDofSeenDescending && !contact && aboveEnd <= SixDofArrivedM && !CatchWaveOffClimbing
             && (lastPlanExpired || aboveEnd <= 0.0 || Math.Abs(x[5]) <= SixDofArrivedMs))
         {
+            // Not flown to contact beside the arms (CatchOffTheArms).
+            if (CatchOffTheArms(vehicle, parent, siteCci, x, now, FormattableString.Invariant($"AT PLAN END WITHOUT CONTACT, {aboveEnd:F1} m OVER IT")))
+                return true;
             string why = FormattableString.Invariant($"TOUCHDOWN AT PLAN END WITHOUT CONTACT, {aboveEnd:F1} m OVER IT, {x[5]:F1} m/s. FLYING TO CONTACT.");
             SixDofLog.Event(_s, now, why);
             GuidanceLog.Info(vehicle, why);
@@ -1547,6 +1583,9 @@ public static partial class GuidanceWindow
         // its weight there (2026-11-29 13:24: 1.1 s lit at its floor, 0.1 m over the strips; that one was still sinking faster each step, so not a stall).
         if (StopIfStalledOnCatch(vehicle, now, x))
             return;
+        // Every rule below can cut the engine or set the ship down where it is: not with the pins beside the arms (CatchOffTheArms).
+        if (CatchOffTheArms(vehicle, parent, siteCci, x, now, "FLYING TO CONTACT"))
+            return;
 
         if (!(TerminalMinThrottleTwr(vehicle, vehicle.Orbit, parent.Mu) > SixDofHoverMaxMinTwr))
         {
@@ -1592,16 +1631,7 @@ public static partial class GuidanceWindow
         CatchAim aim = _s.Catch;
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
-        // The pins against the catch point: their height above it and their distance off its vertical, the fitting's along the thrust axis from the centre of mass
-        // (CatchAim.FittingAboveComM, NaN without a catch, which never stalls); and their twist off the catch's line (CatchAim.YawBase; none to keep without one).
-        double pinsAbove = double.NaN, offAxis = double.NaN, twist = double.NaN;
-        if (aim != null)
-        {
-            // Off the catcher's centre: the axis, or the pins' place once the catcher re-centred on the hull (CatchAim.CradleAt, the fitting's place as this measures it).
-            double cx = aim.CradleAt?[0] ?? 0.0, cy = aim.CradleAt?[1] ?? 0.0;
-            CatchAimRules.FittingOffsets(x[0] - cx, x[1] - cy, x[2], x[6], x[7], x[8], x[9], aim.FittingAboveComM, out pinsAbove, out offAxis);
-            twist = double.IsFinite(aim.YawBase) ? CatchAimRules.LineTwistDeg(CatchAimRules.BodyXHeading(x[6], x[7], x[8], x[9]), aim.YawBase) : 0.0;
-        }
+        CatchPinsAt(aim, x, out double pinsAbove, out double offAxis, out double twist);
         GuidanceModeGuards.CatchStall state = GuidanceModeGuards.CatchStallState(aim != null, Api.ExternalContact.IsHeld(vehicle),
             _s.CatchWaveOff != null, lit, x[5], pinsAbove, CatchAimRules.StripStrokeM, offAxis, twist, now, ref _s.CatchStalledSince, ref _s.CatchStalledFromM);
         GuidanceModeGuards.CatchStall was = _s.CatchStallLast;
@@ -1634,6 +1664,146 @@ public static partial class GuidanceWindow
         GuidanceLog.Info(vehicle, "Touchdown guidance: " + why + " " + where + ".");
         _s.WarnError(why);
         return true;
+    }
+
+    /// <summary>
+    /// The pins against the catch point: their height above it and their distance off its vertical, the fitting's along the thrust axis from the centre of mass
+    /// (CatchAim.FittingAboveComM; all NaN without a catch); and their twist off the catch's line (CatchAim.YawBase; none to keep without one). Off the catcher's
+    /// centre: the axis, or the pins' place once the catcher re-centred on the hull (CatchAim.CradleAt, the fitting's place as this measures it).
+    /// </summary>
+    private static void CatchPinsAt(CatchAim aim, double[] x, out double pinsAbove, out double offAxis, out double twist)
+    {
+        pinsAbove = offAxis = twist = double.NaN;
+        if (aim == null)
+            return;
+        double cx = aim.CradleAt?[0] ?? 0.0, cy = aim.CradleAt?[1] ?? 0.0;
+        CatchAimRules.FittingOffsets(x[0] - cx, x[1] - cy, x[2], x[6], x[7], x[8], x[9], aim.FittingAboveComM, out pinsAbove, out offAxis);
+        twist = double.IsFinite(aim.YawBase) ? CatchAimRules.LineTwistDeg(CatchAimRules.BodyXHeading(x[6], x[7], x[8], x[9]), aim.YawBase) : 0.0;
+    }
+
+    /// <summary>
+    /// NEVER DROP THE SHIP BESIDE THE ARMS (GuidanceModeGuards.CatchHoldsPostPlanCut, CatchOffArmsAction): called where a post-plan rule would cut a catch's lit engine
+    /// or fly it to contact - the climb cut and the plan end's hand-over (NoPlanNearGround), and every step of the flight to contact (StepSixDofToContact), whose sink,
+    /// drop rule, no-plan law and last relight all cut. With the pins outside the arms' gate (off the axis or twisted, the gate the stall rule holds its own cut by) the
+    /// engine stays lit, and:
+    ///  - the first time (CatchOffArmsReSolves), touchdown guidance solves again from here to the catch's end on the axis (KeepFlyingWithoutPlan), flying the no-plan
+    ///    law meanwhile with the engine held lit (FlyWithoutPlan); no post-plan cut rule runs until that plan lands;
+    ///  - after that, or when that solve gives no plan in SixDofGfoldAfterS, the catch is waved off (DivertFromCatch: a late wave-off climbs off the structure on the
+    ///    open side first).
+    /// False when nothing is held: the caller's rule runs as before. <paramref name="what"/> names that rule for the log.
+    /// </summary>
+    private static bool CatchOffTheArms(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, string what)
+    {
+        CatchAim aim = _s.Catch;
+        if (aim == null)
+            return false;
+        ref ManualControlInputs manual = ref ManualInputs(vehicle);
+        bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
+        CatchPinsAt(aim, x, out double pinsAbove, out double offAxis, out double twist);
+        bool held = GuidanceModeGuards.CatchHoldsPostPlanCut(true, Api.ExternalContact.IsHeld(vehicle), _s.CatchWaveOff != null, lit, offAxis, twist);
+        GuidanceModeGuards.CatchOffArms action = GuidanceModeGuards.CatchOffArmsAction(held, _s.CatchOffArmsSolving, aim.OffArmsReSolves, pinsAbove);
+        if (action is GuidanceModeGuards.CatchOffArms.None or GuidanceModeGuards.CatchOffArms.Solving)
+            return false;
+        string gate = GuidanceModeGuards.CatchPinsState(offAxis, twist) == GuidanceModeGuards.CatchPins.Twisted
+            ? FormattableString.Invariant($"MORE THAN {GuidanceModeGuards.CatchStallTwistDeg:F0} deg OFF THE LINE")
+            : FormattableString.Invariant($"MORE THAN {GuidanceModeGuards.CatchStallOffAxisM:F1} m OFF THE AXIS");
+        string where = FormattableString.Invariant($"pins {pinsAbove:F2} m over the rails, {offAxis:F2} m off the axis, {twist:F1} deg off the line, {x[5]:F2} m/s");
+        _s.CatchStalledSince = double.NaN;
+        if (action == GuidanceModeGuards.CatchOffArms.ReSolve)
+        {
+            aim.OffArmsReSolves++;
+            string why = $"CATCH: {what} WITH THE PINS {gate}: NOT CUT. ENGINE KEPT LIT, SOLVING AGAIN TO THE AXIS";
+            SixDofLog.Event(_s, now, why + ": " + where + ".");
+            GuidanceLog.Info(vehicle, "Touchdown guidance: " + why + " (" + where + ").");
+            _s.WarnError(why + ".");
+            // Out of the flight to contact (its sink and drop rule are what this holds); the descent was seen, so the new plan's end is met by the rules as before.
+            _s.SixDofToContact = false;
+            _s.CatchOffArmsSolving = true;
+            // Not while the worker still solves on this guidance: BeginCold reinitialises the solver out from under it (the restart branch's GuidanceIdle). The cold
+            // solve starts once it is idle (StepCatchOffArmsColdPending), the no-plan law flying meanwhile with the engine held lit.
+            if (!GuidanceIdle)
+            {
+                _s.CatchOffArmsColdPending = true;
+                FlyWithoutPlan(vehicle, parent, siteCci, x, "PINS OFF THE ARMS, SOLVER BUSY");
+                return true;
+            }
+            if (KeepFlyingWithoutPlan(vehicle, parent, siteCci, x, now, "PINS OFF THE ARMS"))
+                return true;
+            _s.CatchOffArmsSolving = false;
+            CatchOffArmsWaveOff(vehicle, parent, aim, now, $"{what} WITH THE PINS {gate}, AND NOTHING TO SOLVE WITH", where);
+            return true;
+        }
+        CatchOffArmsWaveOff(vehicle, parent, aim, now,
+            pinsAbove > 0.0 ? $"{what} WITH THE PINS {gate} AGAIN, AFTER ITS RE-SOLVE" : $"{what} WITH THE PINS {gate}, NOT ABOVE THE RAILS", where);
+        return true;
+    }
+
+    /// <summary>
+    /// The off-arms re-solve's cold solve held back while the worker was solving on the guidance (CatchOffTheArms, CatchOffArmsColdPending): started once it is idle,
+    /// the no-plan law flying meanwhile with the engine held lit. Called after this step collected the worker's result. True when it took the step.
+    /// </summary>
+    private static bool StepCatchOffArmsColdPending(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now)
+    {
+        if (!_s.CatchOffArmsColdPending)
+            return false;
+        if (!_s.Active || _s.Catch == null || !_s.CatchOffArmsSolving || _s.Guidance == null)
+        {
+            _s.CatchOffArmsColdPending = false;
+            return false;
+        }
+        if (!GuidanceIdle)
+        {
+            FlyWithoutPlan(vehicle, parent, siteCci, x, "PINS OFF THE ARMS, SOLVER BUSY");
+            return true;
+        }
+        _s.CatchOffArmsColdPending = false;
+        if (KeepFlyingWithoutPlan(vehicle, parent, siteCci, x, now, "PINS OFF THE ARMS"))
+            return true;
+        _s.CatchOffArmsSolving = false;
+        CatchPinsAt(_s.Catch, x, out double pinsAbove, out double offAxis, out double twist);
+        CatchOffArmsWaveOff(vehicle, parent, _s.Catch, now, "PINS OFF THE ARMS, AND NOTHING TO SOLVE WITH",
+            FormattableString.Invariant($"pins {pinsAbove:F2} m over the rails, {offAxis:F2} m off the axis, {twist:F1} deg off the line, {x[5]:F2} m/s"));
+        return true;
+    }
+
+    /// <summary>
+    /// Collects the worker's last result before a cold solve from the sink to contact (which collects none): true once the guidance is idle, so BeginCold does not
+    /// reinitialise the solver out from under a solve. A node rebuild or a probe is finished as the step's own collection does; a re-solve's answer is dropped, the
+    /// cold solve after this replacing whatever it would publish.
+    /// </summary>
+    private static bool CollectForColdSolve(Vehicle vehicle, double[] x, double now)
+    {
+        if (_s.Worker == null)
+            return true;
+        if (_s.Worker.IsBusy)
+            return false;
+        if (_s.Worker.TryCollect(out Ksa6DofSolveResult result))
+        {
+            if (result.Job == Ksa6DofJob.Rebuild)
+                FinishNodeRebuild(result, now);
+            else if (result.Job == Ksa6DofJob.Probe)
+                FinishCatchProbe(vehicle, result, x, now);
+        }
+        return GuidanceIdle;
+    }
+
+    /// <summary>
+    /// The off-arms rule's wave-off (CatchOffTheArms): the engine as it is (lit), and DivertFromCatch's path. A catch with an open side climbs off the structure first
+    /// (BeginWaveOff, which engages touchdown guidance again for the climb); one without has its divert solved from the sink-to-contact branch, as a wave-off there is
+    /// (SixDofDivertPending).
+    /// </summary>
+    private static void CatchOffArmsWaveOff(Vehicle vehicle, IParentBody parent, CatchAim aim, double now, string what, string where)
+    {
+        _s.CatchOffArmsSolving = _s.CatchOffArmsFlying = _s.CatchOffArmsColdPending = false;
+        string why = $"CATCH: {what}. NOT CUT: WAVING OFF";
+        SixDofLog.Event(_s, now, why + ": " + where + ".");
+        GuidanceLog.Info(vehicle, "Touchdown guidance: " + why + " (" + where + ").");
+        DivertFromCatch(vehicle, parent, aim, "PINS OFF THE ARMS");
+        if (_s.Active && _s.CatchWaveOff == null && !HasTouchedDown(vehicle))
+        {
+            _s.SixDofToContact = true;
+            _s.SixDofDivertPending = true;
+        }
     }
 
     /// <summary>Relights allowed while flying to contact after the plan.</summary>
@@ -1731,6 +1901,13 @@ public static partial class GuidanceWindow
         // cold solve to the divert site, the engine kept as it is and the no-plan law holding the craft until the plan lands (KeepFlyingWithoutPlan).
         if (_s.SixDofDivertPending)
         {
+            // Not while the worker still solves on this guidance: BeginCold reinitialises the solver out from under it (the restart branch's GuidanceIdle). The sink to
+            // contact collects no results, so its last one is collected here; the no-plan law holds the craft meanwhile, a lit engine kept lit (FlyWithoutPlan).
+            if (_s.Active && _s.SixDofToContact && !HasTouchedDown(vehicle) && !CollectForColdSolve(vehicle, x, now))
+            {
+                FlyWithoutPlan(vehicle, parent, siteCci, x, "CATCH WAVE-OFF, SOLVER BUSY");
+                return;
+            }
             _s.SixDofDivertPending = false;
             if (_s.Active && _s.SixDofToContact && !HasTouchedDown(vehicle))
             {
@@ -1875,6 +2052,10 @@ public static partial class GuidanceWindow
             }
         }
 
+        // The off-arms re-solve's cold solve held back for the worker (CatchOffTheArms): started once it is idle.
+        if (StepCatchOffArmsColdPending(vehicle, parent, siteCci, x, now))
+            return;
+
         // The UI changes the requested mode.
         // Keep the worker until its current result is collected, so inline work cannot share the same mutable solver.
         if (!_s.SixDofThreaded && _s.Worker != null && _s.Worker.TryStopWhenIdle())
@@ -1953,6 +2134,15 @@ public static partial class GuidanceWindow
             {
                 if (FallBackToGfold(vehicle, now, FormattableString.Invariant($"no plan after {SixDofGfoldAfterS:F0} s")))
                     return;
+                // A catch solving again toward the axis (CatchOffTheArms) that has no plan by now cannot get there: waved off, not dropped beside the arms. So is one
+                // whose re-solve's plan was flying when a drift or refusal restart began converging again (FallBackToGfold refuses a catch, so this clock only resets).
+                if (_s.Catch is { } offArms && (_s.CatchOffArmsSolving || _s.CatchOffArmsFlying))
+                {
+                    CatchPinsAt(offArms, x, out double pinsAbove, out double offAxis, out double twist);
+                    CatchOffArmsWaveOff(vehicle, parent, offArms, now, FormattableString.Invariant($"NO PLAN BACK TO THE AXIS AFTER {SixDofGfoldAfterS:F0} s"),
+                        FormattableString.Invariant($"pins {pinsAbove:F2} m over the rails, {offAxis:F2} m off the axis, {twist:F1} deg off the line, {x[5]:F2} m/s"));
+                    return;
+                }
                 _s.SixDofConvergingSince = now;
             }
             if (!GuidanceIdle)
@@ -2027,7 +2217,7 @@ public static partial class GuidanceWindow
                 {
                     Ksa6DofPlan rebuiltPlan = _s.Guidance.Published;
                     if (rebuiltPlan != null && !ReferenceEquals(rebuiltPlan, _s.SixDofLastPublishedPlan))
-                        NotePublishedPlan(rebuiltPlan, now);
+                        NotePublishedPlan(rebuiltPlan, now, solved: false);
                     _s.Guidance.ColdIterationIntervalS = _s.SixDofThreaded ? 0.0 : _s.SixDofColdIntervalS;
                     // A rebuild that carried the plan across continues its horizon; one without a plan continues the stalled solve's.
                     double sigma = rebuiltPlan != null

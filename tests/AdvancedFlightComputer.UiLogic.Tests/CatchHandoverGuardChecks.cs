@@ -104,6 +104,39 @@ internal static partial class Program
         Check("plans whose ignitions jump about are not committed whatever the fit's drift (18:19:47, 74151.8-74155.9 over a 5 s window)",
             !jumpy.Committed && Math.Abs(jumpy.Rate) < 0.5, $"{jumpy.Rate:F2} +- {jumpy.RateUncertainty:F2}");
 
+        // 2026-11-29 20:50 p4: the standby's plans' ignitions fell 14 s in 2 s (74145.65-74147.79) and then slid along at about 0.8 s a second. Re-solved every
+        // 0.12 s in flight (83 plans over 9.9 s), here the plan.csv rows a second apart joined by straight lines at that spacing. At 74154.90 the hold said "FELL 1.56
+        // s A SECOND (+-0.15)"; half a second later, the jump leaving the window, the window-wide fit passed through a fall of 1.22 (+-0.14), inside the tolerance by
+        // its uncertainty, and the ship was handed over on it (HANDOVER FROM BELLYFLOP at 74155.41, by its ignition). Each half of the window says otherwise.
+        {
+            var p4 = new CatchIgnitionCommit();
+            double[] t = P4Logged.Select(p => p.At).ToArray(), y = P4Logged.Select(p => p.Ignition).ToArray();
+            double at = t[0];
+            bool heldAt490 = false, rateAt490 = false, wouldPass = false, committedAny = false;
+            string at490 = "", at541 = "";
+            for (; at <= 74155.41 + 1e-9; at += 0.12)
+            {
+                p4.Note(new object(), at, Interp(t, y, at), CatchApproachRules.CommitWindowLeads * 5.0);
+                if (Math.Abs(at - 74154.90) < 0.06)
+                {
+                    heldAt490 = !p4.Committed;
+                    rateAt490 = Math.Abs(1.0 - p4.Rate - 1.56) < 0.05 && Math.Abs(p4.RateUncertainty - 0.15) < 0.02;
+                    at490 = FormattableString.Invariant($"fell {1.0 - p4.Rate:F2} +- {p4.RateUncertainty:F2}");
+                }
+                if (at > 74155.30)
+                {
+                    wouldPass |= Math.Abs(p4.Rate) + CatchApproachRules.CommitSigmas * p4.RateUncertainty <= CatchApproachRules.CommitRateTolerance;
+                    at541 = FormattableString.Invariant($"fell {1.0 - p4.Rate:F2} +- {p4.RateUncertainty:F2}; halves {1.0 - p4.OlderRate:F2} +- {p4.OlderRateUncertainty:F2}, {1.0 - p4.NewerRate:F2} +- {p4.NewerRateUncertainty:F2}");
+                }
+                committedAny |= p4.Committed;
+            }
+            Check("p4 (20:50): the reconstruction reads the hold's own numbers at 74154.90 (fell 1.56 s a second +-0.15), not committed", heldAt490 && rateAt490, at490);
+            Check("p4 (20:50): by the hand-over at 74155.41 the window-wide drift alone passes (the hand-over that was flown)", wouldPass, at541);
+            Check("p4 (20:50): its halves do not drift alike, so it is NOT committed at any plan through the flown hand-over", !committedAny && !p4.Steady, at541);
+            string said = CatchApproachRules.CatchPlanHoldText(CatchApproachRules.CatchPlanHoldWhy(p4.Committed), p4);
+            Check("p4 (20:50): the hold says the halves", said.Contains(", NOT STEADY: ") && said.EndsWith(" OVER THE NEWER"), said);
+        }
+
         jumpy.Note(new object(), 74150.0, 74160.0, 5.0);
         Check("a plan older than the newest (a restarted standby's) starts the history again", !jumpy.Committed && jumpy.Count == 1);
         jumpy.Reset();
@@ -169,6 +202,34 @@ internal static partial class Program
 
     private static GuardPlan[] Logged(params (double At, double Ignition)[] plans) => plans.Select(p => new GuardPlan(p.At, p.Ignition)).ToArray();
 
+    // 2026-11-29 20:50 p4's standby plans as plan.csv logged them (node 0's time, the ignition), one a second; bellyflop's ground 27 s after the 74155.41 hand-over.
+    private static readonly GuardPlan[] P4Logged = Logged((74143.59, 74171.49), (74144.60, 74170.03), (74145.65, 74168.67), (74146.67, 74161.85), (74147.79, 74154.17),
+        (74148.87, 74154.23), (74149.92, 74156.12), (74150.97, 74157.34), (74152.02, 74158.23), (74153.09, 74159.16), (74154.15, 74160.10), (74155.26, 74160.28));
+
+    // Straight lines through (t, y), held at the ends.
+    private static double Interp(double[] t, double[] y, double at)
+    {
+        if (at <= t[0])
+            return y[0];
+        for (int i = 1; i < t.Length; i++)
+            if (at <= t[i])
+                return y[i - 1] + (y[i] - y[i - 1]) * (at - t[i - 1]) / (t[i] - t[i - 1]);
+        return y[^1];
+    }
+
+    // p4's plans at the flight's re-solve spacing (0.12 s), joined as above; the last at the last logged plan.
+    private static GuardPlan[] P4AtFlightSpacing() => AtFlightSpacing(P4Logged);
+
+    // Logged plans (plan.csv, about a second apart) at the flight's re-solve spacing (0.12 s), joined by straight lines; the last at the last logged plan.
+    private static GuardPlan[] AtFlightSpacing(GuardPlan[] logged)
+    {
+        double[] t = logged.Select(p => p.At).ToArray(), y = logged.Select(p => p.Ignition).ToArray();
+        var plans = new List<GuardPlan>();
+        for (double at = t[0]; at <= t[^1] + 1e-9; at += 0.12)
+            plans.Add(new GuardPlan(at, Interp(t, y, at)));
+        return plans.ToArray();
+    }
+
     private static void CatchHandoverGuardReplays()
     {
         // 17:32:25's standby to its hand-over; then, as the standby probe now does, the probe's plan put in where the flight's landed (74159.72; its node 0 74157.23,
@@ -201,6 +262,8 @@ internal static partial class Program
             new GuardReplay("17:32:25", 74157.12 + 24.0, p1732, 74157.12, "slides"),
             new GuardReplay("17:32:25 with the probe's plan", 74157.12 + 24.0, p1732Probe, 74157.12, "probe"),
             new GuardReplay("17:32:25 with the probe's plan put in 8 s before its ignition", 74157.12 + 24.0, p1732Late, 74157.12, "probe"),
+            new GuardReplay("20:50 p4 (plan.csv, a second apart)", 74155.41 + 27.0, P4Logged, 74155.41, "slides"),
+            new GuardReplay("20:50 p4 (at the flight's 0.12 s re-solve spacing)", 74155.41 + 27.0, P4AtFlightSpacing(), 74155.41, "slides"),
             new GuardReplay("15:01", 74178.64, Logged((74136.35, 74172.15), (74137.37, 74176.71), (74138.42, 74173.79), (74139.45, 74165.50), (74140.48, 74166.64),
                 (74141.51, 74148.01), (74142.24, 74147.26)), 74142.36, "slides"),
             new GuardReplay("15:09", 74179.94, Logged((74135.34, 74167.63), (74136.35, 74162.61), (74137.36, 74155.36), (74138.37, 74151.29), (74139.42, 74146.45),
@@ -228,6 +291,10 @@ internal static partial class Program
                 (74148.81, 74159.90), (74149.85, 74159.75), (74150.90, 74160.52), (74151.93, 74161.18), (74152.97, 74161.61), (74154.04, 74162.32), (74155.13, 74162.40),
                 (74156.20, 74163.00), (74157.27, 74163.84), (74158.33, 74164.54), (74159.08, 74164.10)), 74159.20, "drifts"),
         };
+        // THE AS-FLOWN HAND-OVERS AT THE FLIGHT'S RE-SOLVE SPACING too: the committed-ignition rule's steadiness test must keep them there as well, not only on rows a
+        // second apart whose coarse sampling floor makes any two halves agree (the 2026-11-29 review's finding 1: 09:12 was lost at 0.12 s).
+        flights = flights.Concat(flights.Where(f => f.Expect == "as flown").Select(f => f with { Name = f.Name + " (at the flight's 0.12 s re-solve spacing)", Plans = AtFlightSpacing(f.Plans) }))
+            .ToArray();
         foreach (GuardReplay f in flights)
         {
             (double oldAt, HandoverReason oldWhy, double newAt, HandoverReason newWhy, double ignAt) = ReplayGuard(f, continued: false);

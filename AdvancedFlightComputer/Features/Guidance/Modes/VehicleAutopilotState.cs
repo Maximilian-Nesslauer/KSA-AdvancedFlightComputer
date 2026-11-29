@@ -1019,6 +1019,19 @@ public sealed class VehicleAutopilotState
     /// <summary>When the stall rule last said a cut was held by its gates, sim s (GuidanceWindow.StopIfStalledOnCatch).</summary>
     internal double CatchStallGateSaidAt = double.NegativeInfinity;
 
+    /// <summary>A catch's post-plan cut was held by the arms' gate and touchdown guidance is solving again toward the axis, the engine kept lit, until a plan lands
+    /// (GuidanceWindow.CatchOffTheArms, GuidanceModeGuards.CatchOffArmsAction).</summary>
+    internal bool CatchOffArmsSolving;
+
+    /// <summary>That re-solve's plan has landed and is being flown to its end, where the post-plan rules judge it (GuidanceWindow.NoPlanNearGround).</summary>
+    internal bool CatchOffArmsFlying;
+
+    /// <summary>The end of that re-solve's first plan, sim s (its SolveTime plus Duration): the flight ends there whatever the warm re-solves after it publish.</summary>
+    internal double CatchOffArmsFlyEndAt = double.NaN;
+
+    /// <summary>That re-solve's cold solve is held back until the worker is idle (GuidanceWindow.StepCatchOffArmsColdPending): BeginCold would reinitialise the solver under it.</summary>
+    internal bool CatchOffArmsColdPending;
+
     /// <summary>
     /// Set while a COLD restart converges: the last plan is flown open loop, without the tracker, until the new plan lands. A cold restart means the plan was abandoned - the vehicle drifted off it, or the target moved, which moves the frame so the plan reads as hundreds of metres off - and tracking an abandoned plan pushes the vehicle around for an error that is not one (throttle 0.01 then 1.0 after a 250 m move, 2026-10-13 08:40). A warm restart keeps the plan it is refining, and keeps tracking it.
     /// </summary>

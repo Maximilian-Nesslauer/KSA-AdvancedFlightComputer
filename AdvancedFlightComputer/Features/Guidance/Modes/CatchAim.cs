@@ -48,6 +48,9 @@ internal sealed class CatchAim
     /// <summary>The catcher has reported the craft held at least once; the aim ends when that lapses (the craft released, or caught on a path that did not end it).</summary>
     public bool HeldSeen;
 
+    /// <summary>The re-solves toward the axis this catch has had after a post-plan cut was held by the arms' gate (GuidanceModeGuards.CatchOffArmsReSolves).</summary>
+    public int OffArmsReSolves;
+
     /// <summary>The warning that the plan cannot hold the catch's heading (no roll authority) has been given.</summary>
     public bool RollFreeWarned;
 
@@ -134,6 +137,7 @@ public static partial class GuidanceWindow
             aim.Target = target;
             _s.Catch = aim;
             _s.CatchWaveOff = null;
+            _s.CatchOffArmsSolving = _s.CatchOffArmsFlying = _s.CatchOffArmsColdPending = false;
             _s.CatchColdRestarts = 0;
             _s.CatchNoPlanDivertAt = double.NaN;
             RetargetVehicleSite(target.LatDeg, target.LonDeg);
@@ -309,6 +313,7 @@ public static partial class GuidanceWindow
         if (aim == null)
             return;
         _s.Catch = null;
+        _s.CatchOffArmsSolving = _s.CatchOffArmsFlying = _s.CatchOffArmsColdPending = false;
         if (!_s.VehicleHeightAuto)
         {
             _s.VehicleHeightM = aim.KeptVehicleHeightM;

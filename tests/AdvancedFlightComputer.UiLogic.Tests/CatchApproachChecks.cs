@@ -14,6 +14,7 @@ internal static partial class Program
         CatchHandoverRules();
         CatchEarlyHandoverRules();
         CatchHandoverGuardChecks();
+        CatchOffArmsChecks();
         CatchStandbyColdRules();
         CatchNoPlanRules();
         CatchAimOffsetRules();

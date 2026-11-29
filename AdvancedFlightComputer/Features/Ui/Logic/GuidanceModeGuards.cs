@@ -101,15 +101,11 @@ public static class GuidanceModeGuards
             stalledSinceS = double.NaN;
             return CatchStall.No;
         }
-        if (!(double.IsFinite(pinsOffAxisM) && pinsOffAxisM <= CatchStallOffAxisM))
+        CatchPins pins = CatchPinsState(pinsOffAxisM, twistDeg);
+        if (pins != CatchPins.OverRails)
         {
             stalledSinceS = double.NaN;
-            return CatchStall.OffAxis;
-        }
-        if (!(double.IsFinite(twistDeg) && Math.Abs(twistDeg) <= CatchStallTwistDeg))
-        {
-            stalledSinceS = double.NaN;
-            return CatchStall.Twisted;
+            return pins == CatchPins.OffAxis ? CatchStall.OffAxis : CatchStall.Twisted;
         }
         // Moved more than CatchStallMoveM since the clock started (or no clock yet): restart it here.
         if (!double.IsFinite(stalledSinceS) || !double.IsFinite(stalledFromM) || Math.Abs(pinsAboveCatchM - stalledFromM) > CatchStallMoveM)
@@ -118,6 +114,79 @@ public static class GuidanceModeGuards
             stalledFromM = pinsAboveCatchM;
         }
         return now - stalledSinceS >= CatchStallForS ? CatchStall.Cut : CatchStall.Waiting;
+    }
+
+    /// <summary>Where a catch's pins are against what the arms can hold (CatchPinsState).</summary>
+    public enum CatchPins
+    {
+        /// <summary>Within CatchStallOffAxisM of the catch's vertical and CatchStallTwistDeg of its line: a rail under each pin.</summary>
+        OverRails,
+        /// <summary>More than CatchStallOffAxisM off the catch's vertical (or not known).</summary>
+        OffAxis,
+        /// <summary>Twisted more than CatchStallTwistDeg off the catch's line (or not known).</summary>
+        Twisted,
+    }
+
+    /// <summary>
+    /// THE ARMS' GATE: whether the pins are where the arms can hold them, a rail under each pin: within <see cref="CatchStallOffAxisM"/> of the catch's vertical (the
+    /// catcher's centre, or where it re-centred on the hull once it reported Cradled) and <see cref="CatchStallTwistDeg"/> of its line. One gate for every engine cut a
+    /// catch makes after (or at the end of) its plan: the stall rule (CatchStallState) and the post-plan cuts (CatchHoldsPostPlanCut). Not known is outside it.
+    /// </summary>
+    public static CatchPins CatchPinsState(double pinsOffAxisM, double twistDeg)
+    {
+        if (!(double.IsFinite(pinsOffAxisM) && pinsOffAxisM <= CatchStallOffAxisM))
+            return CatchPins.OffAxis;
+        if (!(double.IsFinite(twistDeg) && Math.Abs(twistDeg) <= CatchStallTwistDeg))
+            return CatchPins.Twisted;
+        return CatchPins.OverRails;
+    }
+
+    /// <summary>
+    /// NEVER DROP THE SHIP BESIDE THE ARMS: whether a post-plan engine cut of a catch (the climb cut, the plan end's hand-over to the flight to contact, the drop rule,
+    /// the no-plan law's cut, the last relight's) is held because the pins are outside the arms' gate (CatchPinsState): a catch aim, not held by the tower, not in a
+    /// wave-off, the engine lit, the pins off the axis or twisted. The engine stays lit and the plan is solved again toward the axis, or the catch is waved off when it
+    /// cannot get there (GuidanceWindow.CatchOffTheArms).
+    ///  WHY (2026-11-29 20:50 p4). The plan ended 0.4 m short with the pins 4.3 m across the arms (ey -4.28); the climb cut took the engine off at 0.03 m/s up, and the
+    ///  ship fell past the arms and was destroyed. The stall rule's gates held its own cut there; the climb cut had none.
+    /// </summary>
+    public static bool CatchHoldsPostPlanCut(bool catchAim, bool held, bool waveOff, bool engineLit, double pinsOffAxisM, double twistDeg)
+        => catchAim && !held && !waveOff && engineLit && CatchPinsState(pinsOffAxisM, twistDeg) != CatchPins.OverRails;
+
+    /// <summary>What a catch does about a post-plan cut held by the arms' gate (CatchHoldsPostPlanCut).</summary>
+    public enum CatchOffArms
+    {
+        /// <summary>Nothing held: the cut rules run as before.</summary>
+        None,
+        /// <summary>A re-solve toward the axis is under way: no post-plan cut rule runs until its plan lands.</summary>
+        Solving,
+        /// <summary>Solve again toward the axis, the engine kept lit.</summary>
+        ReSolve,
+        /// <summary>The re-solve has had its go and the pins ended outside the gate again: wave the catch off.</summary>
+        WaveOff,
+    }
+
+    /// <summary>
+    /// The plan's re-solves toward the axis a catch gets after a post-plan cut is held by the arms' gate, before it is waved off: one. A plan from where the ship stopped
+    /// ends on the axis by construction; one that ends outside the gate again shows the flight cannot follow it there, and every further try burns the propellant the
+    /// wave-off's climb and divert are sized on.
+    /// </summary>
+    public const int CatchOffArmsReSolves = 1;
+
+    /// <summary>
+    /// The off-arms rule's choice (CatchHoldsPostPlanCut, CatchOffArmsReSolves): nothing when the cut is not held; while a re-solve toward the axis is under way
+    /// (<paramref name="reSolving"/>), keep flying it; otherwise solve again toward the axis while <paramref name="reSolvesTried"/> is under CatchOffArmsReSolves
+    /// and the pins are above the rails (<paramref name="pinsAboveCatchM"/> over the catch point, the rails' top), and wave off after that, or at once with the pins
+    /// at or below the rails (or not known): the catch's end is above them there, and a plan up into the arms from beside or under them is no way back to the axis
+    /// (the 2026-11-29 review's finding 4: the no-plan law's relight after a drop past the arms). The re-solve's own time limit (no plan after SixDofGfoldAfterS)
+    /// waves off too (GuidanceWindow).
+    /// </summary>
+    public static CatchOffArms CatchOffArmsAction(bool cutHeld, bool reSolving, int reSolvesTried, double pinsAboveCatchM)
+    {
+        if (reSolving)
+            return CatchOffArms.Solving;
+        if (!cutHeld)
+            return CatchOffArms.None;
+        return reSolvesTried < CatchOffArmsReSolves && pinsAboveCatchM > 0.0 ? CatchOffArms.ReSolve : CatchOffArms.WaveOff;
     }
 
     /// <summary>Whether the stall rule cuts the engine this step: CatchStallState is Cut.</summary>

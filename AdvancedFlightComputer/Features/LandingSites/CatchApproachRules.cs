@@ -110,8 +110,12 @@ internal static class CatchApproachRules
         if (commit == null || !double.IsFinite(commit.Rate))
             return FormattableString.Invariant(
                 $"ITS IGNITION NOT COMMITTED: {commit?.WindowCount ?? 0} PLANS OVER {(commit != null && double.IsFinite(commit.WindowSpanS) ? commit.WindowSpanS : 0.0):F1} s, TOO FEW TO TELL");
-        return FormattableString.Invariant(
-            $"ITS IGNITION NOT COMMITTED: THE TIME TO IT FELL {1.0 - commit.Rate:F2} s A SECOND (+-{commit.RateUncertainty:F2}) OVER {commit.WindowSpanS:F1} s OF {commit.WindowCount} PLANS, NOT ABOUT 1");
+        string text = FormattableString.Invariant(
+            $"ITS IGNITION NOT COMMITTED: THE TIME TO IT FELL {1.0 - commit.Rate:F2} s A SECOND (+-{commit.RateUncertainty:F2}) OVER {commit.WindowSpanS:F1} s OF {commit.WindowCount} PLANS");
+        if (!commit.Steady && double.IsFinite(commit.OlderRate) && double.IsFinite(commit.NewerRate))
+            return text + FormattableString.Invariant(
+                $", NOT STEADY: {1.0 - commit.OlderRate:F2} (+-{commit.OlderRateUncertainty:F2}) OVER THE OLDER HALF, {1.0 - commit.NewerRate:F2} (+-{commit.NewerRateUncertainty:F2}) OVER THE NEWER");
+        return text + ", NOT ABOUT 1";
     }
 
     /// <summary>
@@ -478,7 +482,9 @@ internal sealed class CatchMarginTracker
 /// ignition, and COMMITTED while, over the plans of the last window (CatchApproachRules.CommitWindowLeads hand-over leads of plan time, filled to within one re-solve
 /// spacing), the time to their ignition falls at about a second a second: the least-squares drift of the ignition against plan time (Rate: 0 committed, 1 sliding
 /// with the clock) inside CatchApproachRules.CommitRateTolerance by CatchApproachRules.CommitSigmas of its uncertainty (RateUncertainty: the larger of the fit's
-/// standard error and one re-solve spacing over the window). A rate on plan time, so it reads the same under time warp; fewer than three plans say nothing.
+/// standard error and one re-solve spacing over the window), and STEADY: the drift over the window's older half and over its newer half apart by no more than
+/// CatchApproachRules.CommitRateTolerance beyond CatchApproachRules.CommitSigmas of their combined uncertainty (each measured as the window's is), so a window-wide drift that only averages a jump and a slide is
+/// not taken for one that holds (2026-11-29 20:50 p4). A rate on plan time, so it reads the same under time warp; fewer than three plans (in either half) say nothing.
 ///  WHY (2026-11-29 18:19:47, 18:43:58): the standby's plans lit about 5 s ahead for 15-20 s, the ignition moving with the clock (74143.5, 146.4, 147.4, 150.6,
 ///  153.5, 155.7), and the hand-over took them at the 25 s floor; 18:21:39's plans moved theirs 0.5-1 s a second and were handed over by bellyflop's ground less the
 ///  lead; 17:32:25's probe plan held its ignition at 74172.48 to the second.
@@ -511,9 +517,9 @@ internal sealed class CatchIgnitionCommit
     {
         _plans.Clear();
         _last = null;
-        Rate = RateUncertainty = WindowSpanS = double.NaN;
+        Rate = RateUncertainty = WindowSpanS = OlderRate = NewerRate = OlderRateUncertainty = NewerRateUncertainty = double.NaN;
         WindowCount = 0;
-        Committed = false;
+        Committed = Steady = false;
     }
 
     /// <summary>
@@ -527,8 +533,8 @@ internal sealed class CatchIgnitionCommit
         _last = plan;
         if (!double.IsFinite(at) || !double.IsFinite(ignition))
         {
-            Committed = false;
-            Rate = RateUncertainty = double.NaN;
+            Committed = Steady = false;
+            Rate = RateUncertainty = OlderRate = NewerRate = OlderRateUncertainty = NewerRateUncertainty = double.NaN;
             return true;
         }
         // A plan older than the newest (a restart's) starts the history again.
@@ -541,42 +547,95 @@ internal sealed class CatchIgnitionCommit
         return true;
     }
 
+    /// <summary>The ignition's drift over the older half of the window and over the newer half (CatchApproachRules.CommitWindowLeads leads: a lead each), s per s; NaN with too few plans in either.</summary>
+    public double OlderRate { get; private set; } = double.NaN;
+
+    /// <inheritdoc cref="OlderRate"/>
+    public double NewerRate { get; private set; } = double.NaN;
+
+    /// <summary>Their uncertainties, each as RateUncertainty is for the window (its fit's standard error, or its own sampling resolution: one spacing over the half).</summary>
+    public double OlderRateUncertainty { get; private set; } = double.NaN;
+
+    /// <inheritdoc cref="OlderRateUncertainty"/>
+    public double NewerRateUncertainty { get; private set; } = double.NaN;
+
+    /// <summary>
+    /// The window's two halves drift alike: their rates differ by no more than CatchApproachRules.CommitRateTolerance beyond CatchApproachRules.CommitSigmas of their
+    /// combined uncertainty. False with too few plans
+    /// in a half to fit (three).
+    /// </summary>
+    public bool Steady { get; private set; }
+
     private void Judge(double window)
     {
         int n = _plans.Count;
         WindowCount = n;
         WindowSpanS = n > 0 ? _plans[^1].At - _plans[0].At : double.NaN;
-        Committed = false;
-        Rate = RateUncertainty = double.NaN;
+        Committed = Steady = false;
+        Rate = RateUncertainty = OlderRate = NewerRate = OlderRateUncertainty = NewerRateUncertainty = double.NaN;
         if (n < 3 || !(WindowSpanS > 0.0))
             return;
-        double tm = 0.0, ym = 0.0;
-        foreach (var p in _plans)
+        if (!Fit(0, n, out double rate, out double se))
+            return;
+        double spacing = WindowSpanS / (n - 1);
+        Rate = rate;
+        RateUncertainty = Math.Max(se, window > 0.0 ? spacing / window : double.PositiveInfinity);
+        // Filled: the oldest plan kept within one re-solve spacing of the window's start.
+        bool filled = WindowSpanS + spacing >= window - 1e-9;
+
+        // STEADY: one straight line describes the window, the drift over its older half the drift over its newer half within their uncertainties. A drift through
+        // zero is not a committed ignition when it is the average of a jump and a slide: at 2026-11-29 20:50 p4 the plans' ignitions fell 14 s in 2 s and then slid
+        // along with the clock at 0.8 s a second, and as the jump left the window the whole window's fit passed through a fall of 1.2 s a second (+-0.14), inside the
+        // tolerance by its uncertainty; each half's drift was nothing of the kind.
+        double mid = _plans[0].At + WindowSpanS / 2.0;
+        int split = _plans.FindIndex(p => p.At > mid);
+        double half = window / 2.0;
+        if (split >= 3 && n - split >= 3 && Fit(0, split, out double ro, out double so) && Fit(split, n, out double rn, out double sn))
         {
-            tm += p.At;
-            ym += p.Ignition;
+            OlderRate = ro;
+            NewerRate = rn;
+            OlderRateUncertainty = Math.Max(so, half > 0.0 ? spacing / half : double.PositiveInfinity);
+            NewerRateUncertainty = Math.Max(sn, half > 0.0 ? spacing / half : double.PositiveInfinity);
+            // Unsteady when the halves are apart by more than the tolerance the window's drift is judged against, beyond their uncertainty; not by their precision
+            // alone: re-solved every 0.12 s in flight a half's sampling floor is 0.024, and 09:12's halves (0.07 and 0.16, both well inside the tolerance) read as
+            // unsteady on a gentle curve, its as-flown hand-over lost (2026-11-29 review). p4's (about -3.1 and +0.8) are nothing like it.
+            Steady = Math.Abs(ro - rn) <= CatchApproachRules.CommitRateTolerance + CatchApproachRules.CommitSigmas
+                     * Math.Sqrt(OlderRateUncertainty * OlderRateUncertainty + NewerRateUncertainty * NewerRateUncertainty);
+        }
+        Committed = filled && Steady && Math.Abs(rate) + CatchApproachRules.CommitSigmas * RateUncertainty <= CatchApproachRules.CommitRateTolerance;
+    }
+
+    // The least-squares drift of the ignition against plan time over plans [from, to), and its standard error (the scatter about it); false when it cannot be fitted.
+    private bool Fit(int from, int to, out double rate, out double se)
+    {
+        rate = se = double.NaN;
+        int n = to - from;
+        if (n < 3)
+            return false;
+        double tm = 0.0, ym = 0.0;
+        for (int i = from; i < to; i++)
+        {
+            tm += _plans[i].At;
+            ym += _plans[i].Ignition;
         }
         tm /= n;
         ym /= n;
         double sxx = 0.0, sxy = 0.0;
-        foreach (var p in _plans)
+        for (int i = from; i < to; i++)
         {
-            sxx += (p.At - tm) * (p.At - tm);
-            sxy += (p.At - tm) * (p.Ignition - ym);
+            sxx += (_plans[i].At - tm) * (_plans[i].At - tm);
+            sxy += (_plans[i].At - tm) * (_plans[i].Ignition - ym);
         }
         if (!(sxx > 0.0))
-            return;
-        double rate = sxy / sxx, sse = 0.0;
-        foreach (var p in _plans)
+            return false;
+        rate = sxy / sxx;
+        double sse = 0.0;
+        for (int i = from; i < to; i++)
         {
-            double e = p.Ignition - (ym + rate * (p.At - tm));
+            double e = _plans[i].Ignition - (ym + rate * (_plans[i].At - tm));
             sse += e * e;
         }
-        double spacing = WindowSpanS / (n - 1);
-        Rate = rate;
-        RateUncertainty = Math.Max(Math.Sqrt(sse / (n - 2) / sxx), window > 0.0 ? spacing / window : double.PositiveInfinity);
-        // Filled: the oldest plan kept within one re-solve spacing of the window's start.
-        bool filled = WindowSpanS + spacing >= window - 1e-9;
-        Committed = filled && Math.Abs(rate) + CatchApproachRules.CommitSigmas * RateUncertainty <= CatchApproachRules.CommitRateTolerance;
+        se = Math.Sqrt(sse / (n - 2) / sxx);
+        return true;
     }
 }
