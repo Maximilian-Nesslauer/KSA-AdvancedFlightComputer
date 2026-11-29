@@ -500,6 +500,7 @@ public static partial class GuidanceWindow
         if (action == NoPlanAction.WaveOff && _s.Catch is { } aim)
         {
             bf.NoPlanWavedOff = true;
+            _s.CatchNoPlanDivertAt = now;
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Touchdown guidance has no plan {plan.EndTime - now:F0} s before bellyflop's ground at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
             if (_s.SixDofLogging)

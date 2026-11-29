@@ -310,9 +310,9 @@ public static partial class GuidanceWindow
                     SixDofLog.Event(_s, now, "STANDBY COLD SOLVE CONVERGED: " + what);
                     SixDofLog.PlanSnapshot(_s, now, _s.Guidance.Published);
                 }
-                else if (_s.Catch != null || _s.CatchWaveOff != null)
+                else if (CatchColdSolveRules)
                 {
-                    // A catch's standby (or its wave-off's) is restarted only once its gate has stopped falling, and from its own iterate (RestartCatchStandbyIfStalled).
+                    // A catch's standby (or its wave-off's, or its no-plan divert's) is restarted only once it has stalled, and later in a run from its own iterate (RestartCatchStandbyIfStalled).
                     if (RestartCatchStandbyIfStalled(vehicle, parent, siteCci, x, now, sigmaSeed))
                         return;
                     _s.DiagError($"standby: converging... {_s.Guidance.LastIterations} iterations, defect {_s.Guidance.DefectText}");
@@ -472,6 +472,15 @@ public static partial class GuidanceWindow
                 return NodeRungs[i];
         return MaxNodes;
     }
+
+    /// <summary>
+    /// The cold solves that keep a catch's rules (RestartCatchStandbyIfStalled in the standby, the node step of a solve touchdown guidance took running in Step6DofCore):
+    /// a catch's, its wave-off's, and for CatchWaveOffMaxS its no-plan divert's (VehicleAutopilotState.CatchNoPlanDivertAt), which a divert with no open side leaves
+    /// with neither. Any other landing's are as they were.
+    /// </summary>
+    private static bool CatchColdSolveRules
+        => _s.Catch != null || _s.CatchWaveOff != null
+           || (double.IsFinite(_s.CatchNoPlanDivertAt) && SimNow() - _s.CatchNoPlanDivertAt < CatchWaveOffMaxS);
 
     /// <summary>
     /// A catch standby's cold solve, after an iteration short of the gate (CatchApproachRules.CatchColdRestart): restarted once it has stalled (CatchColdStalled: the

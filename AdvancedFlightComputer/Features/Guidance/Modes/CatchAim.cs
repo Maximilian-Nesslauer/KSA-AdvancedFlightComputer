@@ -121,6 +121,7 @@ public static partial class GuidanceWindow
             _s.Catch = aim;
             _s.CatchWaveOff = null;
             _s.CatchColdRestarts = 0;
+            _s.CatchNoPlanDivertAt = double.NaN;
             RetargetVehicleSite(target.LatDeg, target.LonDeg);
             aim.SetLatDeg = _s.SiteLatDeg;
             aim.SetLonDeg = _s.SiteLonDeg;

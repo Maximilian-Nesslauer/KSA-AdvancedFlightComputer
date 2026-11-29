@@ -685,6 +685,15 @@ public sealed class VehicleAutopilotState
     /// <summary>A catch standby's restarts of a stalled cold solve since its last cold solve converged (GuidanceWindow.RestartCatchStandbyIfStalled; CatchApproachRules.CatchIterateSeedFromRestart).</summary>
     internal int CatchColdRestarts;
 
+    /// <summary>
+    /// Sim time a catch was waved off for want of a touchdown plan (GuidanceWindow.StepBellyflopNoPlanBackstop), NaN for none: its divert's cold solves keep the
+    /// catch's rules (GuidanceWindow.CatchColdSolveRules) for CatchWaveOffMaxS though a divert with no open side leaves neither a catch nor a wave-off record.
+    /// </summary>
+    internal double CatchNoPlanDivertAt = double.NaN;
+
+    /// <summary>Sim time touchdown guidance last said a catch's cold solve runs on (GuidanceWindow.CatchColdRunsOn), for its once-a-second events line.</summary>
+    internal double CatchRunOnLogTime = double.NegativeInfinity;
+
     public double DownrangeFactor = 1.2;   // light the burn this x predicted distance out
     public double AimAltKm = 0.1;          // high-gate altitude above the site
     public double DescentRate = 20.0;      // sink rate at the gate

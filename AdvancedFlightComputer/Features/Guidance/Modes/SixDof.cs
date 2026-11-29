@@ -1226,6 +1226,27 @@ public static partial class GuidanceWindow
         return stalled.HasPlan ? Math.Max(sigma, SixDofSeedFloor) : sigma;
     }
 
+    /// <summary>
+    /// A catch's cold solve that touchdown guidance took running from its standby (PromoteSixDofStandby; the no-plan backstop's forced hand-over), with no plan
+    /// published yet, runs on at its node count while it has not stalled (CatchApproachRules.CatchColdStalled, the standby's own rule, to the standby's cold limit),
+    /// rather than the node step the stall flag asks for: on Clarabel that step is a fresh 50-node cold start, the rung the 2026-11-29 04:08 p2 standby stalled on.
+    /// Every other cold solve, and this one once it has published or stalled, steps as before. Said in the events log at most once a second.
+    /// </summary>
+    private static bool CatchColdRunsOn(double now)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        if (g == null || !CatchColdSolveRules || _s.SixDofLastPublishedPlan != null
+            || AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.CatchColdStalled(g.NeedsMoreNodes, g.ColdGates, SixDofStandbyColdLimit - _s.ColdFrames, g.ColdStallIterations))
+            return false;
+        if (!(now - _s.CatchRunOnLogTime < 1.0))
+        {
+            _s.CatchRunOnLogTime = now;
+            SixDofLog.Event(_s, now, FormattableString.Invariant(
+                $"COLD SOLVE RUNS ON (CATCH) at {g.Nodes} nodes after {g.LastIterations} iterations: gate {(g.ColdGates.Count > 0 ? g.ColdGates[^1] : double.NaN):G3}x, not stalled"));
+        }
+        return true;
+    }
+
     // The last plan published, whose expiry is the craft losing its plan; see NoPlanNearGround.
     private static void NotePublishedPlan(Ksa6DofPlan plan, double now)
     {
@@ -1886,6 +1907,13 @@ public static partial class GuidanceWindow
                     $"{_s.ColdFrames} frames, defect {_s.Guidance.DefectText}, " +
                     $"sigma {_s.Guidance.Sigma:F1} s");
                 SixDofLog.PlanSnapshot(_s, now, _s.Guidance.Published);
+            }
+            else if (_s.Guidance.NeedsMoreNodes && _s.Guidance.Nodes < MaxNodes && CatchColdRunsOn(now))
+            {
+                // A catch's cold solve taken running from its standby, no plan yet, runs on at its node count while it is not stalled (CatchColdRunsOn).
+                _s.DiagError($"converging... {_s.Guidance.LastIterations} iterations, defect {_s.Guidance.DefectText}");
+                FlyLastPlanWhileConverging(vehicle, parent, siteCci, x, now);
+                return;
             }
             else if (_s.Guidance.NeedsMoreNodes && _s.Guidance.Nodes < MaxNodes)
             {
