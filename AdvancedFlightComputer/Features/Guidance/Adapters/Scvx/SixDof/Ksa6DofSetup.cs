@@ -204,6 +204,22 @@ public static class Ksa6DofSetup
     }
 
     /// <summary>
+    /// The gimbal trim TryBuild centres the plan's cone on (Scvx6DofConfig.GimbalTrimX/Y: tdx/T, tdy/T, model body axes), from the craft as it is now: the deflection that
+    /// holds the engines' own moment, (m_y / L, -m_x / L). Zero for a craft with no gimbal or no arm. For a catch's trim lean (CatchLean), which the plan's end attitude
+    /// needs before TryBuild has made the config.
+    /// </summary>
+    public static (double X, double Y) GimbalTrimOf(Vehicle vehicle)
+    {
+        if (vehicle == null || GimbalLimitDeg(vehicle) <= 0.0)
+            return (0.0, 0.0);
+        double arm = EngineArm(vehicle);
+        if (!(arm > 0.0))
+            return (0.0, 0.0);
+        double3 m = ThrustMomentPerNewton(vehicle);
+        return (m.Y / arm, -m.X / arm);
+    }
+
+    /// <summary>
     /// The thrust the capability figures below are evaluated at: every planning gimbal at its Data.MaximumThrust. KSA computes that at full throttle and in vacuum (GimbalController.RecomputeStaticData), more than the engines deliver in air or throttled down, so a capability is only meaningful per newton of this - the gimbals deliver torque in proportion to the thrust actually through them.
     /// </summary>
     public static double PlanningThrust(Vehicle vehicle)

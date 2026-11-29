@@ -1232,6 +1232,7 @@ public static partial class GuidanceWindow
         _s.SixDofLastPublishedPlan = plan;
     }
 
+
     /// <summary>
     /// Keeps the actuators on the last published plan while a restart converges.
     /// The gimbal override keeps its last torque until it gets a new one, so without this a restart flies a constant torque that spins the craft up for as long as the new solve takes. Once a plan has been published the flight computer attitude is held in Manual and nothing else steers, so the old plan is the best command there is until it expires. After that the no-plan law flies it (FlyWithoutPlan). Before any plan exists the attitude and engine from the previous mode still steer and nothing is written here.
@@ -1302,7 +1303,36 @@ public static partial class GuidanceWindow
         xf[2] = _s.SixDofTargetComAltM;
         xf[5] = -SixDofTouchdownSinkMs;
         TerminalAttitude(x, xf);
+        LeanCatchEnd(xf);
         return xf;
+    }
+
+    /// <summary>
+    /// A CATCH LEANED BY ITS ENGINES' TRIM (CatchAim.Lean, CatchLean): the plan ends at the upright end's heading leaned by the trim, so its trimmed thrust is vertical
+    /// and it hangs still rather than pushed sideways at g tan(trim); and its CoM ends off the catch's vertical by the fitting's lean, so the FITTING (the pins, which the
+    /// catcher measures on its axis) ends on it rather than the CoM. Nothing for a balanced cluster, a landing, or a plan that leaves the roll free (its heading, and so
+    /// the lean's direction in the site, is not its own to choose).
+    ///  WHY (2026-11-29, the overfly-0 catches). One Raptor 2.73 deg off the axis on a 3 deg upright window: every plan held tdy/T -0.044 at an upright hull, which pushed
+    ///  the ship toward the tower at 0.48 m/s^2 against a window that let it lean back by 0.53, and the ship drifted into the arms at 1 m/s over the last 30 m on plans
+    ///  that made up the rest with phantom velocity. An upright end made the last second worse. The fitting is 14.6 m over the CoM: leaned 2.73 deg it is 0.7 m off it.
+    ///  The fitting's height is left as upright (1.7 cm lower at 2.73 deg).
+    /// </summary>
+    private static void LeanCatchEnd(double[] xf)
+    {
+        if (_s.Catch is not { } aim || aim.Lean.IsIdentity || _s.Guidance?.TerminalRollFree == true)
+            return;
+        double qw = xf[6], qz = xf[9], m = Math.Sqrt(qw * qw + qz * qz);
+        if (!(m > 1e-9))
+            return;
+        // The upright end's heading (its tilt is zero, so (w, 0, 0, z) is all of it), leaned.
+        (double w, double lx, double ly, double lz) = aim.Lean.After(qw / m, qz / m);
+        xf[6] = w; xf[7] = lx; xf[8] = ly; xf[9] = lz;
+        if (double.IsFinite(aim.FittingAboveComM))
+        {
+            (double ax, double ay, _) = CatchLean.Axis(w, lx, ly, lz);
+            xf[0] = -aim.FittingAboveComM * ax;
+            xf[1] = -aim.FittingAboveComM * ay;
+        }
     }
 
     // The no-plan law lights the engine once stopping on the pad needs this share of the minimum thrust, and cuts it below the lower share, so a demand sitting on the minimum does not toggle the engine every step.

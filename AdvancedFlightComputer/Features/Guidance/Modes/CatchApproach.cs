@@ -148,6 +148,7 @@ public static partial class GuidanceWindow
                 CaptureBandBottomM = s.Capture?.BandBottomM ?? double.NaN,
                 CaptureBandTopM = s.Capture?.BandTopM ?? double.NaN,
                 UprightTiltDeg = s.UprightTiltDeg,
+                UprightMaxTiltDeg = s.UprightMaxTiltDeg,
                 UprightAboveM = s.UprightAboveM,
                 UprightRampM = s.UprightRampM,
                 ApproachDecelMs2 = s.ApproachDecelMs2,
@@ -178,8 +179,10 @@ public static partial class GuidanceWindow
         // The mass floor for the approach only: dry plus 1 % of the propellant.
         double floor = _s.Catch != null ? vehicle.TotalMass - vehicle.PropellantMass + 0.01 * vehicle.PropellantMass : 0.0;
         // The upright window at the lower end of each node's interval once touchdown guidance flies (tighten 0), at the node on the standby's (CatchCorridorValues.UprightAtIntervalLow).
+        // Centred on the engines' trim lean for the approach (CatchAim.Lean, which the plan's end attitude leans by: TerminalAttitude); a wave-off's boxes alone take none.
+        CatchLean lean = _s.Catch is { } aim && ReferenceEquals(parent, aim.Body) ? aim.Lean : default;
         CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, _s.SixDofTargetComAltM, _s.SixDofTiltDeg, tighten, floor, notes, CatchAimRules.ApproachClearanceM,
-                                                                uprightAtIntervalLow: tighten <= 0.0);
+                                                                uprightAtIntervalLow: tighten <= 0.0, lean: lean);
         foreach (string note in notes)
             CatchNoteOnce(vehicle, said, note);
         return values;
