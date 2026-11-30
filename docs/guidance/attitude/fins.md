@@ -194,6 +194,14 @@ Otherwise the controller reads what the fins will give and fires the RCS through
 With the phase-plane RCS (orbital entry, bellyflop, the retro burn's glide under **NEW ATTITUDE CONTROL**, hand flying) there are no backup columns.
 The fins are asked, alone, for the demand on the axes they own and for the trim alone on the RCS's, that trim including the RCS's steady torque moved onto them over 10 s ([Per-axis ownership](index.md#per-axis-ownership)).
 
+### Frequency split (unused)
+
+`AttitudeController.Settings.SurfaceSmoothS` (default 0) can split the demand by frequency instead: slow torque to the fins, fast to the RCS (`KsaAeroTorqueControl.Command`'s `smoothS`).
+No mode has set it since 2026-11-22, when orbital entry went back to one programme: the split spent the RCS on the jitter, at 2.4 times the propellant, where the flaps alone held the attitude.
+It needs the RCS as backup columns, so it never runs with the phase-plane RCS, and the RCS's measured reach (authority-aware capture); without that reach the RCS takes none of the fast part.
+Each step the torque demand is lagged, $\bar{\boldsymbol\tau} \leftarrow \bar{\boldsymbol\tau} + \frac{\Delta t}{T + \Delta t}\,(\boldsymbol\tau - \bar{\boldsymbol\tau})$, the RCS is given the fast part $\boldsymbol\tau - \bar{\boldsymbol\tau}$ axis by axis up to half its pure-axis reach (`BackupFastShare`), the fins are asked for the rest alone within one step's reach, and the lag restarts from what the fins gave (back-calculation), so it never winds up past their reach.
+It lags the torque, not the deflections: a lag of the deflections held 30°/s flaps to about 1°/s (2026-11-21), and one over the fins' whole range cost 140 to 700 ms a step on the main thread (2026-11-22).
+
 ## What the fins can reach
 
 `AeroTorqueAllocator.Characterise(axis, sign)` is the common characterise step, run from rest over each fin's whole range on the straightened segments.
