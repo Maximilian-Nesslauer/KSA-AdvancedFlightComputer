@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+- **Catch: the reserve shapes the ignition only, and a turning-authority limit** (2026-11-30, after the 12:15 and 12:17 catches: the flip lagged its plan by up to 16 deg, and after ignition every re-solve stayed capped at 1 - r, so the throttle never passed ~0.77 and the ship reached the rails at 8 m/s). Catches only; ground landings, boosters and landers unchanged.
+  - **Thrust after ignition** (`CatchThrustReserve.LitShare`): the 1 - r ceiling holds until the engine is lit; from then on the re-solves may plan up to 90 % of the lit group's thrust, never more, 10 % kept for the feedback. MAX BURN ACCEL stays the smaller of the user's and the ceiling in force.
+  - **Turning authority** (`CatchTurnAuthority`): the plan uses at most 60 % of the torque (gimbal cone, gimbal roll, RCS, fins; the landing's is 80 %) and turns at most 15 deg/s (0.7 of the 20-23 deg/s the plans flipped at), with the gimbal slew limit always on. A slower flip lights earlier; the ignition search finds it.
+  - Offline: build 0 warnings, UiLogic 5881 pass (new checks for both rules), Scvx `--catch` and `--problem-hash` pass, hashes unchanged. Not flown.
+
 - **Catch: a hard thrust reserve, and keep-outs for the whole hull** (2026-11-30, after the 11:27 catch: one engine, ~2.4 g; the plan ran the floor through the flip and 100 % for the last 50 m, the ship lagged ~0.5 s and arrived at 25 m at 40 m/s; the tower's box kept out the CoM alone).
   - **Thrust reserve** (`CatchThrustReserve`, catches only): every burning node's thrust is held to 1 - r of the lit group's, hard (`PlanThrustShare`, no slack). r is what lets full thrust still stop the ship when the final braking starts 0.5 s late: 1/a_n = 1/(a - g) + 2 tau / v_b, r = 1 - (a_n + g)/a, v_b the speed where the last plan's final braking starts, held to 0.10-0.30 (0.20 with no plan). On the 11:27 numbers (a 23.5 m/s^2, v_b 37 m/s, tau 0.5 s) r = 0.16. MAX BURN ACCEL is held to (1 - r) of the thrust at the lightest the plan gets, so the user's limit binds when it is lower.
   - FFI's candidates must leave the reserve unused (thrust and acceleration within their bounds, 1 % tolerance); when none does, the search keeps the earliest such ignition instead of the latest.

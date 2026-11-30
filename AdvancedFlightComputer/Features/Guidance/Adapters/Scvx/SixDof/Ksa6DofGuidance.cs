@@ -130,8 +130,22 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The published plan's coast at its solve, s: its time to ignition then.</summary>
     public double Coast => _planCoast;
 
-    /// <summary>Set by the mode once the engine is lit: the coast is over and pinned at zero from then on.</summary>
-    public bool EngineLit { get; set; }
+    /// <summary>
+    /// Set by the mode once the engine is lit: the coast is over and pinned at zero from then on. For a catch it also lifts the plan's thrust ceiling from 1 - r to
+    /// CatchThrustReserve.LitShare (0.90), so the re-solves after ignition may catch up: the reserve shapes the ignition only. A node rebuild carries it across.
+    /// </summary>
+    public bool EngineLit
+    {
+        get => _engineLit;
+        set
+        {
+            _engineLit = value;
+            if (value && _cfg is { HasCatch: true })
+                _cfg.PlanThrustShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(1.0 - _cfg.PlanThrustShare, engineLit: true);
+        }
+    }
+
+    private bool _engineLit;
 
     /// <summary>Time to ignition, s, under which the ignition time is locked.</summary>
     public double IgnitionLockS { get; set; } = 1.0;

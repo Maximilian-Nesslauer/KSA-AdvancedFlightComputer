@@ -15,6 +15,19 @@ public static class CatchThrustReserve
     /// <summary>The tracking lag the reserve is sized for, s: the 11:27 catch's, measured, and the floor on any other.</summary>
     public const double LagS = 1.5;
 
+    /// <summary>
+    /// THE RESERVE SHAPES THE IGNITION ONLY (2026-11-30, the user's): the 1 - r ceiling holds until the engine is lit (standby, search, hand-over, coast); from
+    /// ignition on, the catch's re-solves may plan up to this share of the lit group's thrust, never more, the last 10 % kept as headroom for the feedback.
+    ///  WHY (12:15 and 12:17 catches). Every re-solve after ignition stayed capped at 1 - r (~0.69): the ship fell behind, the throttle never passed ~0.77, and it
+    ///  reached the rails at 8 m/s instead of ~0.3. The reserve's job is to light the engine early enough; once lit, the plan must be free to catch up.
+    ///  Never under 1 - r (MinShare is 0.10), so lighting never lowers the ceiling.
+    /// </summary>
+    public const double LitShare = 0.90;
+
+    /// <summary>The plan's thrust ceiling, a share of full thrust: 1 - <paramref name="reserve"/> before ignition, LitShare once lit.</summary>
+    public static double Ceiling(double reserve, bool engineLit)
+        => engineLit ? LitShare : 1.0 - Math.Clamp(double.IsFinite(reserve) ? reserve : DefaultShare, MinShare, MaxShare);
+
     /// <summary>The reserve's bounds, and its value when there is no plan to read v_b off yet.</summary>
     public const double MinShare = 0.10, MaxShare = 0.45, DefaultShare = 0.30;
 

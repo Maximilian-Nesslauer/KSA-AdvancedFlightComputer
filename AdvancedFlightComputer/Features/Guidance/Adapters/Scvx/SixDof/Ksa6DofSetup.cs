@@ -698,6 +698,14 @@ public static class Ksa6DofSetup
 
         // THE TORQUE MARGIN (Scvx6DofConfig.PlanTorqueShare): the plan gets this share of the gimbals' torque, their roll and the RCS's, and the attitude feedback the rest (AttitudeFeedback6Dof). The cone is shrunk in torque, through its tangent; the gimbals' slew stays the hardware's full deflections a second of that smaller cone, so the plan slews at the same share of the hardware's rate in degrees and the feedback has the rest. It was widened by the share to keep the hardware's whole rate until 2026-11-27: the last plans of two Starship landings then swung the gimbal at its full 20 deg/s on nearly every interval, the feedback's deflection came on top, and the gimbal sat on its rate cap in 35-46 % of the last 4 s, 175 ms behind its command. After the roll model, so a margin cannot by itself decide the roll is left free.
         double torqueShare = Math.Clamp(1.0 - (double.IsFinite(torqueMargin) ? torqueMargin : 0.0), 0.5, 1.0);
+        // A CATCH'S TURNING-AUTHORITY LIMIT (CatchTurnAuthority): at most 0.6 of the torque, a 15 deg/s turn rate and the gimbal's slew always on, so its planned flip is one the craft can follow. Catches only.
+        bool catchTurn = catchLayout is { Any: true };
+        if (catchTurn)
+        {
+            torqueShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchTurnAuthority.PlanTorqueShare(torqueShare);
+            rateMaxDegS = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchTurnAuthority.RateMax(rateMaxDegS);
+            gimbalRateLimit = true;
+        }
         gimbalDeg = Math.Atan(Math.Tan(gimbalDeg * Math.PI / 180.0) * torqueShare) * 180.0 / Math.PI;
         tauRoll *= torqueShare;
         // THE RCS AND THE CONTROL SURFACES AT PlanSurfaceShare, under the gimbals' share: a turn the air, flaps and thrusters cannot do with room to spare is planned on the gimbals with the engine lit.
@@ -814,7 +822,8 @@ public static class Ksa6DofSetup
         LastGlideFunnelHalfAngleDeg = funnelHalfAngleDeg;
 
         // A CATCH'S THRUST RESERVE (CatchThrustReserve): the plan may use 1 - r of the lit group's thrust, hard, sized on the last plan's final braking (its speed and
-        //  mass there), and MAX BURN ACCEL is held to what that ceiling gives at the lightest the plan gets, so the user's limit is the one that binds when it is lower.
+        //  mass there), until the engine is lit, and LitShare (0.90) from then on (Ksa6DofGuidance.EngineLit). MAX BURN ACCEL is held to what the lit ceiling gives at
+        //  the lightest the plan gets: the hard ceiling in force binds first whenever it is lower, so the g limit is the smaller of the user's and that ceiling.
         //  A landing that is not a catch keeps all of it.
         bool catchReserve = catchLayout is { Any: true };
         double reserveMass = double.IsFinite(reserveBrakeMassKg) && reserveBrakeMassKg > 0.0 ? reserveBrakeMassKg : vehicle.TotalMass;
@@ -824,7 +833,7 @@ public static class Ksa6DofSetup
         double lightest = double.IsFinite(endMassHint) && endMassHint > 0.0 ? Math.Min(endMassHint, vehicle.TotalMass) : double.NaN;
         if (catchReserve && double.IsFinite(lightest))
         {
-            double reserveAccel = (1.0 - reserve) * thrust / lightest;
+            double reserveAccel = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.LitShare * thrust / lightest;
             accelMaxMs2 = accelMaxMs2 > 0.0 ? Math.Min(accelMaxMs2, reserveAccel) : accelMaxMs2;
             terminalAccelMaxMs2 = terminalAccelMaxMs2 > 0.0 ? Math.Min(terminalAccelMaxMs2, reserveAccel) : terminalAccelMaxMs2;
         }
@@ -946,8 +955,9 @@ public static class Ksa6DofSetup
         };
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
+        // Before ignition; the guidance raises it to LitShare when the engine lights (Ksa6DofGuidance.EngineLit).
         if (catchReserve)
-            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, 1.0 - reserve);
+            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(reserve, engineLit: false));
         // Validate every derived value before handing the problem to the native solver because one non-finite value can make the complete matrix invalid.
         //  The realistic path is not exotic: `gScale = Mu / |siteCci|^2` is Infinity if the site has not resolved yet, and `Math.Max(NaN, x)` RETURNS NaN, so a single bad intermediate propagates silently through the scale chain.
         (string Name, double Value)[] mustBeFinitePositive =

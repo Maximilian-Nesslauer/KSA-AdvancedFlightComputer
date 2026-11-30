@@ -141,6 +141,13 @@ internal static partial class Program
         Check("reserve: more at a slower braking start, within its bounds, the default without a plan",
             CatchThrustReserve.Share(23.5, 9.81, 20.0) > r1127 && CatchThrustReserve.Share(23.5, 9.81, 5.0) == CatchThrustReserve.MaxShare
             && CatchThrustReserve.Share(23.5, 9.81, 500.0) == CatchThrustReserve.MinShare && CatchThrustReserve.Share(23.5, 9.81, double.NaN) == CatchThrustReserve.DefaultShare);
+        Check("reserve: shapes the ignition only - 1 - r before ignition, 0.90 once lit (10 % feedback headroom), never lower than before",
+            Math.Abs(CatchThrustReserve.Ceiling(0.31, false) - 0.69) < 1e-12 && CatchThrustReserve.Ceiling(0.31, true) == 0.90
+            && CatchThrustReserve.Ceiling(CatchThrustReserve.MinShare, true) >= CatchThrustReserve.Ceiling(CatchThrustReserve.MinShare, false));
+        // THE TURNING-AUTHORITY LIMIT (CatchTurnAuthority): a catch's plan uses at most 0.6 of the torque and turns at most 15 deg/s, the user's lower limit kept.
+        Check("turn authority: the landing's 0.8 torque share cut to 0.6, a lower one kept; the 40 deg/s turn rate cut to 15, a lower one kept, none gets 15",
+            CatchTurnAuthority.PlanTorqueShare(0.8) == 0.6 && CatchTurnAuthority.PlanTorqueShare(0.5) == 0.5
+            && CatchTurnAuthority.RateMax(40.0) == 15.0 && CatchTurnAuthority.RateMax(10.0) == 10.0 && CatchTurnAuthority.RateMax(0.0) == 15.0);
         var limitsR = new IgnitionSearch.Limits(1.0, 2.0, 1.0, 0.0);
         var goodR = new IgnitionSearch.Candidate { Coast = 3.0, Solved = true, Gate = 0.5, Whole = 0.5, Phantom = new IgnitionSearch.Phantom(0.1, 0.1, 0.0, 0.0), EndMissM = 0.1, EndSpeedMissMs = 0.1 };
         Check("reserve: a plan at its bound is physical, one using the reserve is only workable",
