@@ -473,6 +473,7 @@ public static partial class GuidanceWindow
             _s.Catch?.Margin.Reset();
             _s.CatchStandbyIgnitions.Reset();
             _s.CatchHandoverHeldWhy = CatchPlanHold.None;
+            ResetIgnitionSearch();
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
@@ -513,6 +514,13 @@ public static partial class GuidanceWindow
                 committed = history || _s.Guidance.IgnitionCapArmed;
                 if (!history)
                     turnAwayRule = double.PositiveInfinity;
+                // THE FEASIBILITY-FIRST IGNITION (IgnitionSearchRules.On): committed once a search has found the ignition, which is locked there from then on
+                // (StepIgnitionSearch); the ignition rule and the turn-away both wait for it. The history above is only said.
+                if (IgnitionSearchRules.On)
+                {
+                    committed = IgnitionSearchRules.Committed(_s.IgnitionSearchLockedAt);
+                    turnAwayRule = committed ? turnAway : double.PositiveInfinity;
+                }
                 hold = CatchApproachRules.CatchPlanHoldWhy(committed);
             }
             (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAwayRule,
@@ -547,7 +555,9 @@ public static partial class GuidanceWindow
         if (held == CatchPlanHold.None)
             return;
         _s.CatchHandoverHeldSaidAt = now;
-        string why = CatchApproachRules.CatchPlanHoldText(held, _s.CatchStandbyIgnitions);
+        string why = IgnitionSearchRules.On
+            ? IgnitionSearchRules.UncommittedText(_s.IgnitionSearches, _s.IgnitionSearchLast)
+            : CatchApproachRules.CatchPlanHoldText(held, _s.CatchStandbyIgnitions);
         string line = FormattableString.Invariant(
             $"CATCH HAND-OVER HELD AT {heightM:F0} m: touchdown's plan (lit in {ignition - now:F1} s, {td.Sigma:F1} s burn, whole-plan defect {td.WholeDefect:F2}x) held by {why}; bellyflop flies on");
         GuidanceLog.Info(vehicle, line + ".");

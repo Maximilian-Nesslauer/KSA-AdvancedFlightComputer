@@ -244,7 +244,29 @@ public sealed class Scvx6DofSolver : IDisposable
     public int CoastIntervals => _nCoast;
 
     /// <summary>The dynamics interval k is flown with: the engine off in the coast.</summary>
-    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? _dynCoast : _dyn;
+    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? CoastParams() : _dyn;
+
+    /// <summary>
+    /// THE COAST FLIES THE MODEL THE BURN FLIES (2026-11-30): the coast's engine-off params follow what the guidance writes into the burn's at each dispatch
+    /// (Ksa6DofGuidance.CommitInputs: the learnt acceleration bias in Gx/Gy/Gz, the inertia, the engine's arm). AFC_X_COAST_BIAS=0 gives the old coast, a copy made
+    /// when the solver was built, for a harness A/B; settable for the offline checks.
+    ///  WHY (Q3, 716 one-second plan-to-next-state steps over 40 catch flights): the copy never saw the bias, so every coast planned the ship falling 0.61 m/s^2
+    ///  harder than it did (the bias learnt was 0.66 m/s^2). Each re-solve found the ship higher and slower than its plan and lit later, 0.2-1 s a second; over a
+    ///  20 s coast that is 13 m/s and about 130 m of error. With the coast following (AFC_X_COAST_BIAS=1, 4 flights) the gap fell to 0.09 m/s^2. The air the coast
+    ///  models matched the game to 0.02 m/s^2 (AERO CHECK), so the bias is the right correction for the coast as for the burn.
+    /// </summary>
+    public static bool CoastFollowsDyn { get; set; } = System.Environment.GetEnvironmentVariable("AFC_X_COAST_BIAS") != "0";
+
+    /// <summary>The coast's engine-off params, with what the guidance has written into the burn's since the build carried over when the coast follows (CoastFollowsDyn).</summary>
+    private Dynamics6Dof.Params CoastParams()
+    {
+        if (CoastFollowsDyn)
+        {
+            _dynCoast.Gx = _dyn.Gx; _dynCoast.Gy = _dyn.Gy; _dynCoast.Gz = _dyn.Gz;
+            _dynCoast.Ixx = _dyn.Ixx; _dynCoast.Iyy = _dyn.Iyy; _dynCoast.Izz = _dyn.Izz; _dynCoast.LArm = _dyn.LArm;
+        }
+        return _dynCoast;
+    }
 
     /// <summary>Interval k's duration at these phase durations, s.</summary>
     private double IntervalDt(int k, double sigma, double coastSigma) => k < _nCoast ? _dtauC * coastSigma : _dtauB * sigma;
@@ -500,7 +522,7 @@ public sealed class Scvx6DofSolver : IDisposable
                 _b.AsSpan(k * NX * NU, NX * NU));
         // The ignition node once more with the engine off, for the far end of the last coast interval.
         if (_nCoast > 0)
-            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), _dynCoast, _f0J, _aJ, _bJ);
+            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), CoastParams(), _f0J, _aJ, _bJ);
 
         // 2. Solve the convex subproblem inside the current trust region. Warm-started from the previous solve's iterate: the problem changes between iterations, but only within the trust region, so the last point is a good ADMM start. ScsWorkspace refuses to carry forward an unusable solution, so a failed solve cannot poison this.
         _sub.Assemble(_x0, _xf, _xbar, _ubar, _sigBar, TrustRegion, _a, _b, _f0, _sigCBar, _aJ, _bJ, _f0J, CatchValues);
@@ -1170,6 +1192,41 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
         return worst;
+    }
+
+    /// <summary>
+    /// Every interval's nonlinear collocation defect, every channel, of <paramref name="state"/> against the reference controls and durations, (n - 1) * NX, each in its
+    /// channel's own units: what the plan's dynamics do not explain on each interval (the virtual control it carries). Null when the shapes do not fit.
+    /// </summary>
+    public double[]? IntervalDefects(ReadOnlySpan<double> state)
+    {
+        if (state.Length < _n * NX || _ubar.Length < _n * NU)
+            return null;
+        var d = new double[(_n - 1) * NX];
+        Span<double> fk = stackalloc double[NX];
+        Span<double> fk1 = stackalloc double[NX];
+        for (int k = 0; k < _n - 1; k++)
+        {
+            Dynamics6Dof.Params pk = ParamsOf(k);
+            if (k == 0 || k == _nCoast)
+                Dynamics6Dof.Eval(state.Slice(k * NX, NX), _ubar.AsSpan(k * NU, NU), pk, fk);
+            Dynamics6Dof.Eval(state.Slice((k + 1) * NX, NX), _ubar.AsSpan((k + 1) * NU, NU), pk, fk1);
+            double half = 0.5 * IntervalDt(k, _sigBar, _sigCBar);
+            for (int i = 0; i < NX; i++)
+                d[k * NX + i] = state[(k + 1) * NX + i] - state[k * NX + i] - half * (fk[i] + fk1[i]);
+            fk1.CopyTo(fk);
+        }
+        return d;
+    }
+
+    /// <summary>
+    /// The plan's INTEGRATED PHANTOM (IgnitionSearch.PhantomOf over IntervalDefects): what its own controls would leave it short of at its end with no virtual control.
+    /// NaNs when the shapes do not fit.
+    /// </summary>
+    public IgnitionSearch.Phantom IntegratedPhantom(ReadOnlySpan<double> state)
+    {
+        double[]? d = IntervalDefects(state);
+        return d == null ? IgnitionSearch.Phantom.Unknown : IgnitionSearch.PhantomOf(d, _n, NodeTime);
     }
 
     /// <summary>Copy the reference with mass integrated from measured mass and the planned thrust.</summary>

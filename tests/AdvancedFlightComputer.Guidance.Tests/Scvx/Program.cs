@@ -380,6 +380,12 @@ if (args.Contains("--catch-stall"))
     return CatchCorridorCheck.Stall(verbose);
 }
 
+if (args.Contains("--ignition-alt"))
+    return CatchCorridorCheck.IgnitionAlt(verbose);
+
+if (args.Contains("--coast-bias"))
+    return CatchCorridorCheck.RunCoastBias();
+
 if (args.Contains("--catch-flown"))
 {
     return CatchCorridorCheck.Flown(verbose);

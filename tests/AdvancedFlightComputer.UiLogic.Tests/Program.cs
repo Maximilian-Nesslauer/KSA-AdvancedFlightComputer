@@ -81,6 +81,7 @@ internal static partial class Program
         CatchApproachChecks();
         RcsPulseSchedulerChecks();
         CatchBudgetChecks();
+        IgnitionSearchChecks();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"

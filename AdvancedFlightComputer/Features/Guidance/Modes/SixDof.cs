@@ -573,7 +573,8 @@ public static partial class GuidanceWindow
     ///  (sized on a 15 s seed from 2 km), and it flew the rest of the coast: offline (--catch-flown, flown on the probe's own problem as the flight flies it) its warm
     ///  re-solves slid to 18-19 s burns lit at 450-480 m. The A/B that had shown 14 s flew the probe's plan on the standby's solver, whose re-solves never moved it.</param>
     private static RebuildRequest PrepareRebuild(Vehicle vehicle, IParentBody parent,
-                                                 double3 siteCci, double[] x, double now, int nodes, Ksa6DofGuidance sizedOn = null)
+                                                 double3 siteCci, double[] x, double now, int nodes, Ksa6DofGuidance sizedOn = null,
+                                                 string purpose = null)
     {
         var xf = PlanEndState(x);
 
@@ -601,7 +602,7 @@ public static partial class GuidanceWindow
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
                                    xScale: sizedOn?.StateScale))
         {
-            SixDofLog.Event(_s, now, sizedOn != null ? $"CATCH PROBE at {nodes} nodes rejected by TryBuild" : $"NODE REBUILD at {nodes} nodes rejected by TryBuild");
+            SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
             return null;
         }
 
@@ -1055,6 +1056,7 @@ public static partial class GuidanceWindow
         _s.SixDofConvergingSince = double.NaN;
         _s.PendingNodeRebuild = null;
         _s.CatchIgnitionHolding = false;
+        StopIgnitionSearch();
         CancelStandbyCatchProbe();
         _s.CatchStandbyProbeRunning = false;
         _s.CatchStandbyProbeSeedNext = 0;
@@ -2555,7 +2557,10 @@ public static partial class GuidanceWindow
         //  PlanEndState's, on (0, 0) without a cradle, so for every other landing this moves nothing (FollowTargetHorizontal: within 1 cm).
         _s.Guidance.TargetHorizontal = CatchCradle(vehicle, x, now) ?? NoCradle;
 
-        // NO LIGHT ON A POOR PLAN (StepCatchIgnitionHold): a catch in its coast on a plan not physical over the whole of it coasts on, its next re-solve's ignition free.
+        // THE FEASIBILITY-FIRST IGNITION (StepIgnitionSearch): a catch in its coast searches for its latest physical ignition on a worker of its own and locks it.
+        StepIgnitionSearch(vehicle, parent, siteCci, x, now);
+        // NO LIGHT ON A POOR PLAN (StepCatchIgnitionHold): a catch in its coast on a plan not physical over the whole of it coasts on, its next re-solve's ignition
+        // free. Not with the feasibility-first ignition, which replaces it.
         StepCatchIgnitionHold(vehicle, parent, siteCci, x, now);
 
         // The first command after braking handover uses the plan the braking mode checked.

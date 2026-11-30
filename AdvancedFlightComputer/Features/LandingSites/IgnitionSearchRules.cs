@@ -1,0 +1,133 @@
+namespace AdvancedFlightComputer.Features.LandingSites;
+
+/// <summary>
+/// THE FEASIBILITY-FIRST IGNITION's rules for a catch (GuidanceWindow.StepIgnitionSearch, IgnitionSearch.Run), as pure rules for the checks: when a search is due, how
+/// long it may take and how early a candidate may light (both from measured solve time), what a landed answer does, and when a plan counts as committed.
+/// <para>
+/// For a catch in its coast, with FFI on (the default; AFC_X_FFI=0 gives the old rules back for an A/B), it replaces the standby catch probe, NO LATER IGNITION, NO LATER
+/// TOUCHDOWN, NO LIGHT ON A POOR PLAN (the ignition hold) and the probe's commitment shortcut (Ksa6DofGuidance.IgnitionCapArmed). Between searches the ignition is
+/// LOCKED in both directions (Ksa6DofGuidance.SetSearchedIgnition): only the next search moves it. A plan is committed, for the hand-over's own rules, once a search has
+/// found its ignition.
+/// </para>
+/// <para>
+/// CATCH-ONLY AT FIRST: a ground landing with a coast (a booster's, a Starship's flip to the pad) keeps NO LATER IGNITION. The search itself is general - any plan with
+/// a coast has an ignition to find - but its tests read the catcher's numbers (IgnitionSearch.Limits: the envelope's end speed, the funnel's radius, the mass floor),
+/// and offline it was checked on the catch tracks alone (--ignition-alt); the booster's --6dof-coast plans never carried the phantom it removes.
+/// </para>
+/// </summary>
+internal static class IgnitionSearchRules
+{
+    /// <summary>AFC_X_FFI=0: the catch's old ignition rules (the probe, NO LATER IGNITION and TOUCHDOWN, the hold, the commitment shortcut). On otherwise.</summary>
+    public static readonly bool On = Environment.GetEnvironmentVariable("AFC_X_FFI") != "0";
+
+    /// <summary>
+    /// The least sim time between two searches' dispatches, s: about once a second, as designed. AFC_X_FFI_PERIOD overrides it for an A/B. Offline a 2.5 s period caught
+    /// 3 of 3 at no truth error but 1 of 3 at +0.3 m/s^2, so a search too slow for its period is made smaller (fewer tests, IgnitionSearch.Options), not rarer.
+    /// </summary>
+    public static readonly double PeriodS = double.TryParse(Environment.GetEnvironmentVariable("AFC_X_FFI_PERIOD"), System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out double p) && p > 0.0 ? p : 1.0;
+
+    /// <summary>The search's resolution, s: the bisection stops when the latest physical coast and the earliest refused are this close.</summary>
+    public const double ToleranceS = 0.25;
+
+    /// <summary>SCvx iterations a candidate is solved with, from the candidate before it, at the refined price over the whole plan (--ignition-alt's).</summary>
+    public const int IterationsPerTest = 8;
+
+    /// <summary>Tests a search takes before any is measured (--ignition-alt: 4.7 on average).</summary>
+    public const double TestsPrior = 5.0;
+
+    /// <summary>A measured average's new sample weight (the wall time an SCvx iteration took, the tests a search took).</summary>
+    public const double MeasuredWeight = 0.3;
+
+    /// <summary>A measured average moved on by <paramref name="sample"/>: the sample itself when there is no average yet.</summary>
+    public static double Average(double average, double sample)
+        => !double.IsFinite(sample) ? average : !double.IsFinite(average) || !(average > 0.0) ? sample : (1.0 - MeasuredWeight) * average + MeasuredWeight * sample;
+
+    /// <summary>The wall time a search is expected to take, s: its tests, each <paramref name="iterationsPerTest"/> SCvx iterations at the measured <paramref name="msPerIteration"/>.</summary>
+    public static double ExpectedWallS(double msPerIteration, double testsPerSearch, int iterationsPerTest = IterationsPerTest)
+        => Math.Max(msPerIteration, 0.0) * Math.Max(testsPerSearch, 1.0) * Math.Max(iterationsPerTest, 1) / 1000.0;
+
+    /// <summary>The wall time a search may take, s: twice what it is expected to, so a slower one still lands; past it, no further candidate is started.</summary>
+    public static double WallBudgetS(double expectedWallS) => 2.0 * Math.Max(expectedWallS, 0.0);
+
+    /// <summary>
+    /// The earliest coast a candidate may have, s from the search's dispatch: the wall budget at the speed the game runs, then one ignition lock. A candidate that
+    /// lights sooner would be inside the lock (or past) by the time its answer lands, and could not be locked.
+    /// </summary>
+    public static double MinCandidateCoastS(double wallBudgetS, double simPerWall, double lockS)
+        => Math.Max(wallBudgetS, 0.0) * Math.Max(simPerWall, 1e-3) + Math.Max(lockS, 0.0);
+
+    /// <summary>Why a search is not dispatched now, or None.</summary>
+    public enum Skip
+    {
+        None,
+        /// <summary>FFI is off (AFC_X_FFI=0).</summary>
+        Off,
+        /// <summary>Not a catch in its coast with a plan to start from (the engine lit, no coast, a wave-off, converging).</summary>
+        NotApplicable,
+        /// <summary>A search is still out, or its answer is still to be put in.</summary>
+        Running,
+        /// <summary>Less than the period since the last dispatch.</summary>
+        NotDue,
+        /// <summary>The coast left is under the earliest coast a candidate may have: nothing found could be locked before it lights.</summary>
+        CoastTooShort,
+    }
+
+    /// <summary>Whether a search is due now (Skip.None), and if not, why.</summary>
+    public static Skip Due(bool on, bool applicable, bool running, double now, double lastDispatchAt, bool dueNow, double coastLeftS, double minCandidateCoastS,
+                           double periodS)
+    {
+        if (!on)
+            return Skip.Off;
+        if (!applicable)
+            return Skip.NotApplicable;
+        if (running)
+            return Skip.Running;
+        if (!dueNow && double.IsFinite(lastDispatchAt) && now - lastDispatchAt < periodS)
+            return Skip.NotDue;
+        if (!(coastLeftS > minCandidateCoastS))
+            return Skip.CoastTooShort;
+        return Skip.None;
+    }
+
+    /// <summary>What a landed search's answer does.</summary>
+    public enum Action
+    {
+        /// <summary>Nothing: none was found, or it lights too soon to lock; the lock in force (if any) stands.</summary>
+        Keep,
+        /// <summary>The ignition locked there alone (the mode's fallback when the search's plan does not fit the guidance flying).</summary>
+        Lock,
+        /// <summary>The ignition locked there and the search's plan put in as the plan flown.</summary>
+        LockAndAdopt,
+    }
+
+    /// <summary>
+    /// A landed search's answer at <paramref name="now"/>: the ignition it found (<paramref name="foundAt"/>, sim time, NaN for none) against the plan flown's
+    /// (<paramref name="planIgnitionAt"/>). Kept out once it lights within <paramref name="lockS"/>, or once the plan flown's own ignition lock has engaged
+    /// (<paramref name="lockEngaged"/>: the lock takes it from there); otherwise locked and put in with the search's plan, wherever the plan flown lights.
+    /// </summary>
+    public static (Action Action, string Why) Answer(double foundAt, double now, double planIgnitionAt, double lockS, double toleranceS = ToleranceS,
+                                                     bool lockEngaged = false)
+    {
+        if (!double.IsFinite(foundAt))
+            return (Action.Keep, "no physical ignition found");
+        // The plan flown's own ignition lock (a second out) has the ignition already: nothing moves it now.
+        if (lockEngaged)
+            return (Action.Keep, "the ignition lock has the ignition already");
+        if (!(foundAt - now > Math.Max(lockS, 0.0)))
+            return (Action.Keep, FormattableString.Invariant($"its ignition is {foundAt - now:F2} s away by now, inside the lock"));
+        // ALWAYS PUT IN, wherever the plan flown lights: the search's plan is physical over the whole of it at the refined price, and the plan flown is a warm re-solve
+        // that may carry phantom in its far tail (its gate loosens to 25x there). --ignition-alt (2026-11-30, the flight's rules ported): with the search's plan put in
+        // only when its ignition was more than the resolution off, the plans flown between searches carried up to 1.4-1.8 m/s of integrated phantom before ignition
+        // and 2 of 3 tracks were caught; put in every time (as the prototype did), see the changelog for the numbers.
+        return (Action.LockAndAdopt, FormattableString.Invariant(
+            $"the plan flown lit {(double.IsFinite(planIgnitionAt) ? planIgnitionAt - now : double.NaN):F2} s from now{(double.IsFinite(planIgnitionAt) && Math.Abs(foundAt - planIgnitionAt) <= Math.Max(toleranceS, 0.0) ? ", within the search's resolution" : "")}"));
+    }
+
+    /// <summary>A catch's plan is COMMITTED for the hand-over's own rules (the ignition less the lead, the turn-away) once a search has found its ignition: it is locked there.</summary>
+    public static bool Committed(double searchedIgnitionAt) => double.IsFinite(searchedIgnitionAt);
+
+    /// <summary>The hand-over's hold, said: no search has found the ignition yet.</summary>
+    public static string UncommittedText(int searches, string lastAnswer)
+        => FormattableString.Invariant($"ITS IGNITION NOT FOUND BY THE SEARCH YET ({searches} SEARCHES{(string.IsNullOrEmpty(lastAnswer) ? "" : ", THE LAST: " + lastAnswer.ToUpperInvariant())})");
+}
