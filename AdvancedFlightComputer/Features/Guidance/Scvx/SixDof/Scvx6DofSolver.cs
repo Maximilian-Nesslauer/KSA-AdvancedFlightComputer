@@ -244,7 +244,29 @@ public sealed class Scvx6DofSolver : IDisposable
     public int CoastIntervals => _nCoast;
 
     /// <summary>The dynamics interval k is flown with: the engine off in the coast.</summary>
-    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? _dynCoast : _dyn;
+    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? CoastParams() : _dyn;
+
+    /// <summary>
+    /// THE COAST FLIES THE MODEL THE BURN FLIES (2026-11-30): the coast's engine-off params follow what the guidance writes into the burn's at each dispatch
+    /// (Ksa6DofGuidance.CommitInputs: the learnt acceleration bias in Gx/Gy/Gz, the inertia, the engine's arm). AFC_X_COAST_BIAS=0 gives the old coast, a copy made
+    /// when the solver was built, for a harness A/B; settable for the offline checks.
+    ///  WHY (Q3, 716 one-second plan-to-next-state steps over 40 catch flights): the copy never saw the bias, so every coast planned the ship falling 0.61 m/s^2
+    ///  harder than it did (the bias learnt was 0.66 m/s^2). Each re-solve found the ship higher and slower than its plan and lit later, 0.2-1 s a second; over a
+    ///  20 s coast that is 13 m/s and about 130 m of error. With the coast following (AFC_X_COAST_BIAS=1, 4 flights) the gap fell to 0.09 m/s^2. The air the coast
+    ///  models matched the game to 0.02 m/s^2 (AERO CHECK), so the bias is the right correction for the coast as for the burn.
+    /// </summary>
+    public static bool CoastFollowsDyn { get; set; } = System.Environment.GetEnvironmentVariable("AFC_X_COAST_BIAS") != "0";
+
+    /// <summary>The coast's engine-off params, with what the guidance has written into the burn's since the build carried over when the coast follows (CoastFollowsDyn).</summary>
+    private Dynamics6Dof.Params CoastParams()
+    {
+        if (CoastFollowsDyn)
+        {
+            _dynCoast.Gx = _dyn.Gx; _dynCoast.Gy = _dyn.Gy; _dynCoast.Gz = _dyn.Gz;
+            _dynCoast.Ixx = _dyn.Ixx; _dynCoast.Iyy = _dyn.Iyy; _dynCoast.Izz = _dyn.Izz; _dynCoast.LArm = _dyn.LArm;
+        }
+        return _dynCoast;
+    }
 
     /// <summary>Interval k's duration at these phase durations, s.</summary>
     private double IntervalDt(int k, double sigma, double coastSigma) => k < _nCoast ? _dtauC * coastSigma : _dtauB * sigma;
@@ -314,9 +336,35 @@ public sealed class Scvx6DofSolver : IDisposable
         IterationCount = 0;
         _trace.Clear();
         _sub.ResetWarmStart();
+        _sub.ResetCatchFaces();
 
         (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
+        CatchMeritPart = CatchCorridorCost(_xbar);
         _initialised = true;
+    }
+
+    /// <summary>The catch corridor's numbers the next iterations read (Scvx6DofConfig.CatchLayout); null without a catch, or none yet (the rows are then inactive).</summary>
+    public CatchCorridorValues? CatchValues { get; private set; }
+    private CatchCorridorValues? _catchValuesIn;
+
+    /// <summary>
+    /// Sets the catch corridor's numbers, between solves (Ksa6DofGuidance.CommitInputs). The reference's merit is recomputed under them, as SetVirtualControlScale does, so the next ratio test compares like with like.
+    /// </summary>
+    public void SetCatchValues(CatchCorridorValues? values)
+    {
+        if (ReferenceEquals(values, _catchValuesIn))
+            return;
+        _catchValuesIn = values;
+        // An envelope gentler than the engines' floor can brake is raised to what they can (CatchCorridorBuilder.ForBraking), at the lightest the plan may get.
+        CatchValues = _cfg.HasCatch && values != null
+            ? CatchCorridorBuilder.ForBraking(values, _cfg.Tmax * _cfg.ThrottleFloor, values.MassFloorKg > 0.0 ? values.MassFloorKg : _cfg.XScale[Dynamics6Dof.IM],
+                                              Math.Sqrt(_dyn.Gx * _dyn.Gx + _dyn.Gy * _dyn.Gy + _dyn.Gz * _dyn.Gz))
+            : null;
+        if (_initialised)
+        {
+            (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
+            CatchMeritPart = CatchCorridorCost(_xbar);
+        }
     }
 
     /// <summary>
@@ -329,7 +377,10 @@ public sealed class Scvx6DofSolver : IDisposable
         _cfg.VirtualControlNearIntervals = nearScale != null ? Math.Max(nearIntervals, 0) : 0;
         for (int i = 0; i < NX; i++) _vcs[i] = _cfg.VirtualControlScaleOf(i);
         if (_initialised)
+        {
             (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
+            CatchMeritPart = CatchCorridorCost(_xbar);
+        }
     }
 
     /// <summary>
@@ -343,10 +394,24 @@ public sealed class Scvx6DofSolver : IDisposable
     /// interval of vehicle motion barely changes the problem.
     /// </summary>
     /// <summary>The terminal height the plan ends on, m (the end state's z), for a warm re-solve whose target moved: the craft's centre of mass comes nearer its legs as the propellant drains.</summary>
+    ///  The ground floor goes down with an end that falls under it (Scvx6DofConfig.GroundFloorFor), never up. A catch ends some twenty metres under its catch point and its floor was set a metre under that end at build; the end follows the fitting as the header tank drains, 1.1-1.4 m over a Starship burn, and a Clarabel catch keeps its 25 nodes with no rebuild after ignition, so a floor left where it was would hold the last node up to 0.4 m over its end. A landing's end is above its site and its floor stays at -1 m. Only b moves, so the pattern is unchanged.
     public void SetTargetHeight(double z)
     {
         if (_xf.Length > Dynamics6Dof.IR + 2 && double.IsFinite(z))
+        {
             _xf[Dynamics6Dof.IR + 2] = z;
+            _cfg.GroundFloor = Math.Min(_cfg.GroundFloor, Scvx6DofConfig.GroundFloorFor(z));
+        }
+    }
+
+    /// <summary>Moves the plan's end across, site frame, m: the terminal rows and every cone about the end follow it (a catch re-centred on the hull, Ksa6DofGuidance.TargetHorizontal).</summary>
+    public void SetTargetHorizontal(double x, double y)
+    {
+        if (_xf.Length > Dynamics6Dof.IR + 1 && double.IsFinite(x) && double.IsFinite(y))
+        {
+            _xf[Dynamics6Dof.IR] = x;
+            _xf[Dynamics6Dof.IR + 1] = y;
+        }
     }
 
     public void Reseed(ReadOnlySpan<double> x0, double[] xShifted, double[] uShifted,
@@ -361,9 +426,11 @@ public sealed class Scvx6DofSolver : IDisposable
         _sigBar = sigma;
         _sigCBar = CoastSeed(coastSigma);
         if (trustRegion.HasValue) TrustRegion = trustRegion.Value;
+        _sub.ResetCatchFaces();
         _trace.Clear();
         IterationCount = 0;
         (_jRef, _) = TrueCost(_xbar, _ubar, _sigBar);
+        CatchMeritPart = CatchCorridorCost(_xbar);
         _initialised = true;
     }
 
@@ -455,10 +522,10 @@ public sealed class Scvx6DofSolver : IDisposable
                 _b.AsSpan(k * NX * NU, NX * NU));
         // The ignition node once more with the engine off, for the far end of the last coast interval.
         if (_nCoast > 0)
-            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), _dynCoast, _f0J, _aJ, _bJ);
+            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), CoastParams(), _f0J, _aJ, _bJ);
 
         // 2. Solve the convex subproblem inside the current trust region. Warm-started from the previous solve's iterate: the problem changes between iterations, but only within the trust region, so the last point is a good ADMM start. ScsWorkspace refuses to carry forward an unusable solution, so a failed solve cannot poison this.
-        _sub.Assemble(_x0, _xf, _xbar, _ubar, _sigBar, TrustRegion, _a, _b, _f0, _sigCBar, _aJ, _bJ, _f0J);
+        _sub.Assemble(_x0, _xf, _xbar, _ubar, _sigBar, TrustRegion, _a, _b, _f0, _sigCBar, _aJ, _bJ, _f0J, CatchValues);
         ScsStatus st = _sub.Run(warmStart: WarmStart && _sub.HasWarmStart,
                                 maxIterations: MaxSubproblemIterations,
                                 epsAbs: SubproblemEps, epsRel: SubproblemEps);
@@ -515,8 +582,10 @@ public sealed class Scvx6DofSolver : IDisposable
         //  Those rows are exact in the state, so they carry no model error, and only the dynamics should move rho. Until then the turn rate was in the actual merit only and the glideslope, climb-rate and terminal slacks in neither:
         //  offline the ratio test then accepted steps that raised the whole merit (444 of 1134 on the roll-free landing) on a predicted reduction that was often negative.
         //  NOT THE TRUE VIOLATIONS. SCS meets those rows only to its tolerance: a terminal slack priced 0.11 sat beside a true miss of 0.7 m priced 293, and with that in the actual merit the ratio test refused most steps and the trust region shrank on nearly every one.
-        double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost;
-        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x);
+        //  THE CATCH CORRIDOR IS PRICED THE SAME WAY (CatchCorridor.cs): every one of its rows is conservative and exact at its own reference, so its slack goes in both merits and its at-reference value in SoftLimitCost, and no true geometric excess (met only to the solver's tolerance) reaches the ratio test.
+        double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
+        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x)
+                      + CatchTwistModelCost(x, sigma, coastSigma);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
         jTrue += convexSlack - SoftLimitCost(x, u);
@@ -546,6 +615,11 @@ public sealed class Scvx6DofSolver : IDisposable
             (double normCost, double normDefect) = TrueCost(_xbar, _ubar, _sigBar, _sigCBar,
                                                             out defectChannel, out defectNode);
             _jRef = normCost + convexSlack - SoftLimitCost(_xbar, _ubar);
+            // The catch part never under the new reference's own value. With exact slacks it is not (the rows are conservative); SCS meets them only to its tolerance, and a slack it reports short of what its own step needs would leave the next zero step costing more than the merit holds: a negative predicted reduction, and the trust region shrinks for nothing (--catch --backend scs: 36 held against 73).
+            double catchHere = CatchCorridorCost(_xbar);
+            if (catchHere > _sub.CatchSlackCost)
+                _jRef += catchHere - _sub.CatchSlackCost;
+            CatchMeritPart = Math.Max(_sub.CatchSlackCost, catchHere);
             defectNorm = normDefect;
             step = Math.Max(dX, dSigma);   // matches the reference: dU is not part of the measure
         }
@@ -617,7 +691,7 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
     }
 
     /// <summary>
@@ -642,10 +716,67 @@ public sealed class Scvx6DofSolver : IDisposable
     }
 
     /// <summary>
+    /// The catch twist's price on a trajectory (Scvx6DofConfig.CatchTwistWeight) flown on <paramref name="sigma"/> s of burn and <paramref name="coastSigma"/> of
+    /// coast: each node's twist squared at its own share of those seconds, the true cost's (TrueCost). 0 without the price.
+    /// </summary>
+    public double CatchTwistCost(double[] x, double sigma, double coastSigma)
+    {
+        if (!_cfg.CatchTwistEnabled || _xf.Length < NX)
+            return 0.0;
+        ReadOnlySpan<double> qf = _xf.AsSpan(Dynamics6Dof.IQ, 4);
+        double cost = 0.0;
+        for (int k = 1; k < _n; k++)
+        {
+            double tau = Scvx6DofConfig.CatchTwist(qf, x.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            cost += _cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigma, coastSigma) * tau * tau;
+        }
+        return cost;
+    }
+
+    /// <summary>The catch twist's price on the reference's own burn and coast.</summary>
+    public double CatchTwistCost(double[] x) => CatchTwistCost(x, _sigBar, _sigCBar);
+
+    /// <summary>
+    /// The catch twist's price as the subproblem models it (Scvx6DofSubproblemScs.AssembleObjective), the linear cost's: each node's twist on <paramref name="x"/> at
+    /// the reference's node weights, plus the reference's twist times what the step's longer or shorter burn and coast add to those weights. Equal to the true cost at
+    /// the reference (a zero step).
+    /// </summary>
+    private double CatchTwistModelCost(double[] x, double sigma, double coastSigma) => CatchTwistModelCost(x, sigma, coastSigma, _xbar, _sigBar, _sigCBar);
+
+    /// <summary>CatchTwistModelCost against the reference <paramref name="xbar"/> on <paramref name="sigBar"/> s of burn and <paramref name="sigCBar"/> of coast.</summary>
+    private double CatchTwistModelCost(double[] x, double sigma, double coastSigma, double[] xbar, double sigBar, double sigCBar)
+    {
+        if (!_cfg.CatchTwistEnabled || _xf.Length < NX || xbar.Length < _n * NX)
+            return 0.0;
+        ReadOnlySpan<double> qf = _xf.AsSpan(Dynamics6Dof.IQ, 4);
+        double cost = 0.0;
+        for (int k = 1; k < _n; k++)
+        {
+            double tau = Scvx6DofConfig.CatchTwist(qf, x.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            double tauBar = Scvx6DofConfig.CatchTwist(qf, xbar.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+            _cfg.CatchTwistNodeWeightRates(k, _n, _nCoast, out double perBurn, out double perCoast);
+            cost += _cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigBar, sigCBar) * tau * tau
+                    + (perBurn * (sigma - sigBar) + (_nCoast > 0 ? perCoast * (coastSigma - sigCBar) : 0.0)) * tauBar * tauBar;
+        }
+        return cost;
+    }
+
+    /// <summary>
+    /// For an offline check of the subproblem's twist entries (Scvx6DofSubproblemScs.CatchTwistAssembledCost): at <paramref name="x"/> on <paramref name="sigma"/> and
+    /// <paramref name="coastSigma"/>, the price as the last assembled objective's own twist entries give it, and as the merit models it (CatchTwistModelCost) at the
+    /// reference that assembly was built at. The two differ by a constant: their differences between two points must agree.
+    /// </summary>
+    public (double Assembled, double Model) CatchTwistSubproblemCheck(double[] x, double sigma, double coastSigma)
+    {
+        (double[] xbar, double sigBar, double sigCBar) = _sub.CatchTwistAssembledReference;
+        return (_sub.CatchTwistAssembledCost(x, sigma, coastSigma), CatchTwistModelCost(x, sigma, coastSigma, xbar, sigBar, sigCBar));
+    }
+
+    /// <summary>
     /// Every soft limit's price on a trajectory: acceleration, turn rate, glideslope, climb rate and terminal miss, each as its L1 slack would pay it. A seed's reference is priced with this (Initialize, Reseed); a solved step's slacks are taken from the subproblem instead (Iterate).
     /// </summary>
     private double SoftLimitCost(double[] x, double[] u)
-        => AccelerationViolationCost(x, u) + RateViolationCost(x) + PathViolationCost(x);
+        => AccelerationViolationCost(x, u) + RateViolationCost(x) + PathViolationCost(x) + CatchCorridorCost(x);
 
     /// <summary>The glideslope, climb-rate and terminal-miss limits' price on the trajectory, as the subproblem's slacks pay it at the optimum: each L1 slack is the violation itself, because those rows are exact in the state (AssembleCone, AssembleOrthants, AssembleEqualities).</summary>
     private double PathViolationCost(double[] x)
@@ -727,6 +858,164 @@ public sealed class Scvx6DofSolver : IDisposable
         return gs + vz + tmPos + tmVel;
     }
 
+    /// <summary>
+    /// The catch corridor's price on a trajectory taken as its own reference: what the subproblem's slacks pay at zero step from it (Scvx6DofSubproblemScs.AssembleCatchOrthants,
+    /// AssembleCatchCones). The funnel and upright rows are tangents, exact at the reference, so that is their true excess; the keep-out rows' value is the interval's face
+    /// clearance (the best face's min over the row's nodes), the envelope and the mass floor are exact. 0 without a catch or its values.
+    /// </summary>
+    public double CatchCostAt(double[] x) => CatchCorridorCost(x);
+
+    /// <summary>The catch part of the merit at the reference as the ratio test holds it: what the last accepted subproblem's catch slacks cost, or the reference's own value after a seed. For the checks.</summary>
+    public double CatchMeritPart { get; private set; }
+
+    /// <summary>The catch slacks' least cost at <paramref name="x"/> under the subproblem as last assembled (Scvx6DofSubproblemScs.CatchZeroStepCost). For the checks.</summary>
+    public double CatchZeroStepCost(double[] x) => _sub.CatchZeroStepCost(x);
+
+    private double CatchCorridorCost(double[] x)
+    {
+        CatchCorridorLayout? cl = _cfg.CatchLayout;
+        CatchCorridorValues? v = CatchValues;
+        if (cl == null || !_cfg.HasCatch || v == null || !cl.Fits(v) || !v.IsUsable)
+            return 0.0;
+        double zf = _xf[Dynamics6Dof.IR + 2];
+        double funnel = 0.0, upright = 0.0, keepOut = 0.0, envelope = 0.0, mass = 0.0;
+        double funnelEntry = Scvx6DofSubproblemScs.FunnelEntry(v, _x0, _xf);
+        double envEntry = Scvx6DofSubproblemScs.EnvelopeEntry(_cfg, v, _x0);
+        for (int node = 1; node < _n; node++)
+        {
+            int o = node * NX;
+            double rx = x[o] - _xf[0], ry = x[o + 1] - _xf[1], z = x[o + 2];
+            if (cl.Funnel)
+                funnel += Math.Max(0.0, Math.Sqrt(rx * rx + ry * ry) - v.Funnel!.F(z - zf + v.EtaOffsetM)
+                                        - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
+            if (cl.Upright)
+            {
+                // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode).
+                double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
+                double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
+                upright += Math.Max(0.0, Math.Sqrt(qx * qx + qy * qy) - v.Upright!.Rho(zLow - zf));
+            }
+            if (cl.Envelope)
+                envelope += Math.Max(0.0, -x[o + Dynamics6Dof.IV + 2] - v.Envelope!.SinkLimit(z - _cfg.GroundFloor)
+                                          - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n));
+        }
+        for (int i = 0; i < _n - 1; i++)
+        {
+            int first = Math.Max(i, 1) * NX, second = (i + 1) * NX;
+            for (int b = 0; b < cl.Boxes; b++)
+            {
+                double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), i + 1, _n);
+                KeepOutBox box = v.Boxes[b];
+                box.PointOf(x, first, out double ax, out double ay, out double az);
+                box.PointOf(x, second, out double bx, out double by, out double bz);
+                double clearance = box.IntervalClearance(ax, ay, az, bx, by, bz);
+                keepOut += Math.Max(0.0, v.KeepOutDeltaM - lambda - clearance);
+            }
+        }
+        if (cl.MassFloor)
+            mass = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
+        return cl.FunnelWeight * funnel / cl.PriceM + cl.KeepOutWeight * keepOut / cl.PriceM + cl.UprightWeight * upright
+               + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg;
+    }
+
+    /// <summary>
+    /// How much of the corridor's margin the trajectory <paramref name="x"/> uses (a published plan's, for the hand-over: CatchAimRules.HandoverDue), against the values as they are
+    /// (the standby's are tightened) and with the same entry allowances. Each family's excess at each node is normalised by what the tightening took there (a fifth of the
+    /// funnel's loose radius, 1 m from a box, 0.5 deg of tilt, the envelope's speed margin) and counts only past a floor near the solver's tolerance (0.2 m, 0.1 deg, 0.2 m/s);
+    /// a mass floor not met counts 1. The worst node is kept, with each family's own worst raw excess.
+    /// </summary>
+    public CatchExcess CatchExcessOf(double[] x)
+    {
+        CatchCorridorLayout? cl = _cfg.CatchLayout;
+        CatchCorridorValues? v = CatchValues;
+        if (cl == null || !_cfg.HasCatch || v == null || !cl.Fits(v) || !v.IsUsable || x == null || x.Length < _n * NX)
+            return CatchExcess.None;
+        double zf = _xf[Dynamics6Dof.IR + 2];
+        double worst = 0.0, funnelM = 0.0, keepM = 0.0, upDeg = 0.0, envMs = 0.0, massKg = 0.0;
+        double insideM = 0.0;
+        string insideBox = "";
+        int insideNode = -1;
+        string family = "";
+        int worstNode = -1;
+        void Note(double normalised, string what, int node)
+        {
+            if (normalised > worst) { worst = normalised; family = what; worstNode = node; }
+        }
+        double funnelEntry = Scvx6DofSubproblemScs.FunnelEntry(v, _x0, _xf);
+        double envEntry = Scvx6DofSubproblemScs.EnvelopeEntry(_cfg, v, _x0);
+        for (int node = 1; node < _n; node++)
+        {
+            int o = node * NX;
+            double rx = x[o] - _xf[0], ry = x[o + 1] - _xf[1], z = x[o + 2];
+            if (v.Funnel != null && v.FunnelLoose != null)
+            {
+                double eta = z - zf + v.EtaOffsetM;
+                double over = Math.Sqrt(rx * rx + ry * ry) - v.Funnel.F(eta) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n);
+                funnelM = Math.Max(funnelM, over);
+                if (over > 0.2)
+                    Note(over / Math.Max(CatchCorridorBuilder.TightenFunnelShare * v.FunnelLoose.F(eta), 0.05), "FUNNEL", node);
+            }
+            for (int b = 0; b < v.Boxes.Length; b++)
+            {
+                double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), node, _n);
+                double clearance = v.Boxes[b].ClearanceOf(x, o);
+                double over = v.KeepOutDeltaM - lambda - clearance;
+                keepM = Math.Max(keepM, over);
+                // THE HULL INSIDE THE BOX (CatchExcess.KeepOutInsideM): past the entry's own allowance, a plan that is not physical.
+                if (-clearance - lambda > insideM)
+                {
+                    insideM = -clearance - lambda;
+                    insideNode = node;
+                    insideBox = v.Boxes[b].Name + (v.Boxes[b].AxisOffsetM == 0.0 ? " (the CoM)" : FormattableString.Invariant($" (the hull {v.Boxes[b].AxisOffsetM:+0.0;-0.0} m along the axis)"));
+                }
+                if (over > 0.2)
+                    Note(over / CatchCorridorBuilder.TightenKeepOutM, "BOXES", node);
+            }
+            if (v.Upright != null)
+            {
+                double qx = x[o + Dynamics6Dof.IQ + 1], qy = x[o + Dynamics6Dof.IQ + 2];
+                double tilt = 2.0 * Math.Asin(Math.Clamp(Math.Sqrt(qx * qx + qy * qy), 0.0, 1.0)) * 180.0 / Math.PI;
+                double zLow = x[(v.UprightAtIntervalLow ? Scvx6DofSubproblemScs.UprightLowNode(x, node, _n) : node) * NX + 2];
+                double over = tilt - v.Upright.TiltDeg(zLow - zf);
+                upDeg = Math.Max(upDeg, over);
+                // A soft window is a price, not margin (CatchCorridorValues.UprightSoft): its excess is reported, never read as the corridor running out.
+                if (over > 0.1 && !v.UprightSoft)
+                    Note(over / CatchCorridorBuilder.TightenUprightDeg, "TILT", node);
+            }
+            // Not at the plan's end: its sink is the terminal condition's (a soft target there), and 1 m above the floor the loose and tightened envelopes differ by
+            // under 0.25 m/s, so a terminal speed miss read as envelope margin came out 30 to 50 times the margin and handed a catch over at 1.5 km
+            // (--catch-replay, the 2026-11-28 tracks). A plan that cannot stop for want of propellant says so as PROPELLANT.
+            if (v.Envelope != null && v.EnvelopeLoose != null && node < _n - 1)
+            {
+                double above = z - _cfg.GroundFloor;
+                double over = -x[o + Dynamics6Dof.IV + 2] - v.Envelope.SinkLimit(above) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n);
+                envMs = Math.Max(envMs, over);
+                double margin = Math.Max(v.EnvelopeLoose.SinkLimit(above) - v.Envelope.SinkLimit(above), 0.1);
+                if (over > 0.2)
+                    Note(over / margin, "SPEED", node);
+            }
+        }
+        // The geometry's own worst, before the mass floor's flag: what the hand-over's margin rule reads (CatchExcess.GeometryWorst).
+        double geometryWorst = worst;
+        string geometryFamily = family;
+        int geometryNode = worstNode;
+        if (v.MassFloorKg > 0.0)
+        {
+            massKg = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
+            if (massKg > 1.0)
+                Note(1.0, "PROPELLANT", _n - 1);
+        }
+        return new CatchExcess(worst, family, worstNode, Math.Max(funnelM, 0.0), Math.Max(keepM, 0.0), Math.Max(upDeg, 0.0), Math.Max(envMs, 0.0), massKg)
+        {
+            GeometryWorst = geometryWorst,
+            GeometryFamily = geometryFamily,
+            GeometryNode = geometryNode,
+            KeepOutInsideM = insideM,
+            KeepOutInsideBox = insideBox,
+            KeepOutInsideNode = insideNode,
+        };
+    }
+
     /// <summary>A coast duration for the reference: none without a coast, the pinned one when locked (Scvx6DofConfig.CoastSigmaFixed), otherwise the seed inside the bounds.</summary>
     private double CoastSeed(double seed)
     {
@@ -791,17 +1080,18 @@ public sealed class Scvx6DofSolver : IDisposable
 
     private double AccelerationViolationCost(double[] x, double[] u)
     {
-        if (!_cfg.AccelLimitEnabled)
+        if (!_cfg.AccelLimitEnabled && !_cfg.TerminalAccelEnabled)
             return 0.0;
 
-        double violation = 0.0;
-        for (int k = 0; k < _n; k++)
+        // Each node's excess at its own bound and price (Scvx6DofConfig.AccelBoundAt, AccelWeightAt), as the subproblem's slacks pay it.
+        double cost = 0.0;
+        for (int k = _cfg.AccelFirstNode(_n); k < _n; k++)
         {
             double thrust = u[k * NU + Dynamics6Dof.IT];
             double mass = x[k * NX + Dynamics6Dof.IM];
-            violation += Math.Max(0.0, thrust - _cfg.AccelMax * mass);
+            cost += _cfg.AccelWeightAt(k, _n) * Math.Max(0.0, thrust - _cfg.AccelBoundAt(k, _n) * mass);
         }
-        return _cfg.AccelWeight * violation / _us[Dynamics6Dof.IT];
+        return cost / _us[Dynamics6Dof.IT];
     }
 
     /// <summary>
@@ -919,6 +1209,41 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
         return worst;
+    }
+
+    /// <summary>
+    /// Every interval's nonlinear collocation defect, every channel, of <paramref name="state"/> against the reference controls and durations, (n - 1) * NX, each in its
+    /// channel's own units: what the plan's dynamics do not explain on each interval (the virtual control it carries). Null when the shapes do not fit.
+    /// </summary>
+    public double[]? IntervalDefects(ReadOnlySpan<double> state)
+    {
+        if (state.Length < _n * NX || _ubar.Length < _n * NU)
+            return null;
+        var d = new double[(_n - 1) * NX];
+        Span<double> fk = stackalloc double[NX];
+        Span<double> fk1 = stackalloc double[NX];
+        for (int k = 0; k < _n - 1; k++)
+        {
+            Dynamics6Dof.Params pk = ParamsOf(k);
+            if (k == 0 || k == _nCoast)
+                Dynamics6Dof.Eval(state.Slice(k * NX, NX), _ubar.AsSpan(k * NU, NU), pk, fk);
+            Dynamics6Dof.Eval(state.Slice((k + 1) * NX, NX), _ubar.AsSpan((k + 1) * NU, NU), pk, fk1);
+            double half = 0.5 * IntervalDt(k, _sigBar, _sigCBar);
+            for (int i = 0; i < NX; i++)
+                d[k * NX + i] = state[(k + 1) * NX + i] - state[k * NX + i] - half * (fk[i] + fk1[i]);
+            fk1.CopyTo(fk);
+        }
+        return d;
+    }
+
+    /// <summary>
+    /// The plan's INTEGRATED PHANTOM (IgnitionSearch.PhantomOf over IntervalDefects): what its own controls would leave it short of at its end with no virtual control.
+    /// NaNs when the shapes do not fit.
+    /// </summary>
+    public IgnitionSearch.Phantom IntegratedPhantom(ReadOnlySpan<double> state)
+    {
+        double[]? d = IntervalDefects(state);
+        return d == null ? IgnitionSearch.Phantom.Unknown : IgnitionSearch.PhantomOf(d, _n, NodeTime);
     }
 
     /// <summary>Copy the reference with mass integrated from measured mass and the planned thrust.</summary>

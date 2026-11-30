@@ -30,8 +30,12 @@ internal static class PhasePlaneRcs
     /// <summary>
     /// One call on one axis: the rate change to command now, rad/s (0 while it coasts), with <paramref name="state"/> carried from call to call. <paramref name="angle"/> is the error (the craft less the target), rad; <paramref name="rate"/> its rate, rad/s. No authority: nothing, and the state reset.
     /// </summary>
-    internal static double Step(in Axis p, double angle, double rate, ref State state)
+    internal static double Step(in Axis p, double angle, double rate, ref State state) => Step(p, angle, rate, ref state, out _);
+
+    /// <summary>As Step, and the rate change still wanted unfloored, rad/s (<paramref name="raw"/>, 0 while it coasts): what a pulse already in flight is measured against (RcsPulseScheduler.AxisImpulse), where the rate bit floors only a fresh one.</summary>
+    internal static double Step(in Axis p, double angle, double rate, ref State state, out double raw)
     {
+        raw = 0.0;
         double a = p.AuthorityRadS2;
         if (!(a > 0.0) || !double.IsFinite(angle) || !double.IsFinite(rate))
         {
@@ -62,6 +66,7 @@ internal static class PhasePlaneRcs
             return 0.0;
         // Never less than one pulse: a request under the rate bit is carried by the thrusters to the next period and lands doubled (offline, a strong RCS fired 3 times the impulse it needed that way).
         double dw = target - rate;
+        raw = dw;
         return Math.Abs(dw) < p.RateBitRadS ? Math.CopySign(p.RateBitRadS, dw) : dw;
     }
 
@@ -69,7 +74,12 @@ internal static class PhasePlaneRcs
     /// The jets as a backup on an axis something else flies (the surfaces), as stock never needs one: they fire only while the error is past <paramref name="halfBandRad"/> and still growing, for the rate change that stops it growing, and stop once it is back inside or no longer growing. They never hurry the other actuator's own return, and leave alone every rate it makes inside the band: the phase plane's switching lines, run there, fired on the flaps' every move (2026-11-22, the RCS against the flaps 70 % of the time from 0.5 kPa). Requests are at least one rate bit, as in Step.
     /// </summary>
     internal static double Backup(double halfBandRad, double rateBitRadS, double angle, double rate, ref State state)
+        => Backup(halfBandRad, rateBitRadS, angle, rate, ref state, out _);
+
+    /// <summary>As Backup, and the rate change still wanted unfloored (<paramref name="raw"/>), as Step's.</summary>
+    internal static double Backup(double halfBandRad, double rateBitRadS, double angle, double rate, ref State state, out double raw)
     {
+        raw = 0.0;
         if (!double.IsFinite(angle) || !double.IsFinite(rate))
         {
             state = State.Inside;
@@ -86,6 +96,7 @@ internal static class PhasePlaneRcs
         if (state == State.Inside)
             return 0.0;
         double dw = -rate;
+        raw = dw;
         return Math.Abs(dw) < rateBitRadS ? Math.CopySign(rateBitRadS, dw) : dw;
     }
 

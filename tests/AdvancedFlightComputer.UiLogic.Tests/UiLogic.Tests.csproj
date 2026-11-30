@@ -20,7 +20,23 @@
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/AttitudeControlMath.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTranslation/RcsLpSolver.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsPulseScheduler.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/PhasePlaneRcs.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/AeroControl/AeroTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CustomTargetFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchAimRules.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchApproachRules.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchProbeSchedule.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/IgnitionSearchRules.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/SixDof/IgnitionSearch.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/SixDof/CatchCorridor.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/SixDof/CatchThrustReserve.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/SixDof/CatchTurnAuthority.cs" LinkBase="Logic" />
+    <Compile Include="../fixtures/ksastarship/KsaStarshipCatchFixture.cs" LinkBase="Fixtures" />
+    <None Include="../fixtures/ksastarship/AfcCatchPoints.toml" Link="fixtures/AfcCatchPoints.ksastarship.toml" CopyToOutputDirectory="PreserveNewest" />
+    <Compile Include="../../AdvancedFlightComputer/Api/PlannedTrajectoryLayout.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Api/ContactBook.cs" LinkBase="Logic" />
   </ItemGroup>
 </Project>

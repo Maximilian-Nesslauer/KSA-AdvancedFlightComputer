@@ -365,6 +365,14 @@ internal static partial class AfcConsole
             DrawStripGuarded(besideStock: StockHoldsDock);
 
         DrawFailureBandGuarded();
+        try
+        {
+            TargetsWindow.Draw();
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("afc-targets:" + ex.GetType().Name, $"[AFC] AFC targets window draw failed: {ex}");
+        }
         DrawAfterWindows(viewport);
     }
 

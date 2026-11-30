@@ -13,12 +13,24 @@ namespace AdvancedFlightComputer.Features.RcsTorque;
 ///
 /// WHY NOT STOCK'S RCS. Stock steers one axis at a time: every thruster tagged to an axis fires for the same time, t = impulse / that axis's authority, and only the tagged component of each thruster's torque counts (FlightComputer.SelectJetsToFire, ThrusterController.ComputeIntendedAction). It cannot be asked for a torque, it ignores what a thruster does to the other axes and the side force it brings, and it fires every tagged thruster whether or not a cheaper set would do.
 ///
-/// PULSES. A thruster is on or off, so a duty d over the control period <see cref="PeriodSec"/> is a pulse of d x period. A pulse shorter than the thruster's minimum is carried into the next period instead of fired, so a small duty comes out as an occasional pulse of the right average rather than a minimum pulse every period (or none).
+/// PULSES, IN GAME TIME (RcsPulseScheduler). The vehicle worker plans each thruster's pulse at every run of the game's flight computer, which runs at each frame's start
+/// and on a grid of 1 / MaxFlightComputerRate from it, whatever the frame's span:
+///  - a DUTY is a sigma-delta: the on-time owed plus the duty's share of the time to the next run is fired once it reaches the thruster's shortest pulse, so a small duty
+///    comes out as an occasional pulse of the right average, and a duty is what fires at any frame span;
+///  - the attitude controller's PHASE PLANE (CommandPhasePlane) runs on the worker itself, at each run's state, and fires each impulse it asks for as one pulse sized to it
+///    on a jet set (BuildJetSets), as stock's phase plane fires (FlightComputer.SelectJetsToFire).
+/// What fired is counted on the worker and read back on the main thread after the join (TakeDelivered): the delivered impulse and propellant, not the commanded.
 /// </summary>
 internal static class KsaRcsTorqueControl
 {
-    /// <summary>The control period, s: each thruster's duty is a pulse of that fraction of it.</summary>
+    /// <summary>The most on-time a duty may owe or be over-paid, s, beyond the thruster's shortest pulse (RcsPulseScheduler.PlanDuty): a tenth of a second, the old control period.</summary>
     internal const double PeriodSec = 0.1;
+
+    /// <summary>The rows of pulse end times each thruster has on the worker: the phase plane's twelve jet sets (JetRow), then the duty's.</summary>
+    private const int LawRows = 12, DutyRow = 12, Rows = 13;
+
+    /// <summary>The jet set for an axis, a way (0 positive, 1 negative) and a strength (the cheapest, or the strongest: JetSets).</summary>
+    internal static int JetRow(int axis, int way, bool strongest) => 4 * axis + 2 * way + (strongest ? 1 : 0);
 
     /// <summary>What the last command asked for and what its duties give, all in the caller's frame: torque N m, force N, propellant kg/s.</summary>
     internal readonly record struct Report(
@@ -26,27 +38,186 @@ internal static class KsaRcsTorqueControl
         double3 DemandNm, double3 GivenNm, double3 ForceN,
         double FlowKgS, double ShortfallNm, int Firing, int Thrusters);
 
-    /// <summary>One published set of duties, never edited after it is published, so the worker reads it whole.</summary>
+    /// <summary>One published command, never edited after it is published, so the worker reads it whole: a set of duties, or the phase plane's law (Law).</summary>
     private sealed class Pulses
     {
         public readonly ThrusterController[] Modules;
         public readonly double[] Duty;
         public readonly Dictionary<ThrusterController, int> Index;
+        /// <summary>Each thruster's shortest pulse, s, and its full-thrust torque (3 per thruster, the frame it was measured in) and flow, kg/s: what the delivered impulse is counted in.</summary>
+        public readonly double[] MinPulseS;
+        public readonly double[] Torque;
+        public readonly double[] Flow;
+        /// <summary>The phase plane's law, run at each run of the flight computer in place of the duties.</summary>
+        public readonly PhasePlaneLaw? Law;
 
-        public Pulses(ThrusterController[] modules, double[] duty, Dictionary<ThrusterController, int>? sharedIndex = null)
+        public Pulses(ThrusterController[] modules, double[] duty, RcsTorqueAllocator alloc, Dictionary<ThrusterController, int>? sharedIndex = null)
         {
             Modules = modules;
             Duty = duty;
-            if (sharedIndex != null)
-            {
-                Index = sharedIndex;
-                return;
-            }
-            Index = new Dictionary<ThrusterController, int>(modules.Length, ReferenceEqualityComparer.Instance);
-            for (int i = 0; i < modules.Length; i++)
-                Index[modules[i]] = i;
+            Index = sharedIndex ?? IndexOf(modules);
+            MinPulseS = MinPulses(modules);
+            Torque = alloc.Torque;
+            Flow = alloc.Flow;
+        }
+
+        public Pulses(PhasePlaneLaw law)
+        {
+            Modules = law.Jets.Modules;
+            Duty = [];
+            Index = law.Jets.Index;
+            MinPulseS = law.Jets.MinPulseS;
+            Torque = law.Jets.Torque;
+            Flow = law.Jets.Flow;
+            Law = law;
         }
     }
+
+    private static Dictionary<ThrusterController, int> IndexOf(ThrusterController[] modules)
+    {
+        var index = new Dictionary<ThrusterController, int>(modules.Length, ReferenceEqualityComparer.Instance);
+        for (int i = 0; i < modules.Length; i++)
+            index[modules[i]] = i;
+        return index;
+    }
+
+    private static double[] MinPulses(ThrusterController[] modules)
+    {
+        var min = new double[modules.Length];
+        for (int i = 0; i < modules.Length; i++)
+            min[i] = modules[i] != null ? Math.Max(modules[i].MinimumPulseTime, 0f) : 0.0;
+        return min;
+    }
+
+    /// <summary>
+    /// THE JET SETS the worker's phase plane fires: for each model axis and way two pure torques about it (JetRow), the CHEAPEST (RcsTorqueAllocator.Allocate at a tenth
+    /// of the axis's reach) and the STRONGEST (at nearly the whole reach), each falling back to stock's jet selection where the programme gives under half its ask
+    /// (JetMapDuties), with its duties scaled so the set's busiest thruster fires full and the torque about the axis those duties give. An impulse J about the axis is one
+    /// pulse of J / that torque, each thruster firing its duty's share of it: on the cheapest set while that pulse ends by the flight computer's next grid point, on the
+    /// strongest when it would not, as the programme itself adds thrusters for a torque the cheapest cannot give (and the phase plane brakes on the strongest's authority).
+    /// Built on the main thread as the RCS's reach is measured (AttitudeController's SpareAccel), immutable after.
+    /// </summary>
+    internal sealed class JetSets
+    {
+        internal readonly ThrusterController[] Modules;
+        internal readonly Dictionary<ThrusterController, int> Index;
+        internal readonly int Count;
+        /// <summary>12 rows of Count (JetRow): each set's duties, its busiest at 1.</summary>
+        internal readonly double[] Duty;
+        /// <summary>Each set's torque about its axis, N m, positive (0: the set cannot turn that way).</summary>
+        internal readonly double[] SetTorqueNm;
+        /// <summary>Each thruster's full-thrust torque in the model's axes (3 per thruster), N m, the same by axis (3 rows of Count), and its flow, kg/s.</summary>
+        internal readonly double[] Torque, AxisTorque, Flow;
+        internal readonly double[] MinPulseS;
+        /// <summary>The smallest impulse each axis can be given, N m s (AttitudeController's RcsMinImpulseNms).</summary>
+        internal readonly double3 MinImpulseNms;
+
+        internal JetSets(ThrusterController[] modules, double[] duty, double[] setTorque, double[] torque, double[] flow, double3 minImpulse)
+        {
+            Modules = modules;
+            Index = IndexOf(modules);
+            Count = modules.Length;
+            Duty = duty;
+            SetTorqueNm = setTorque;
+            Torque = torque;
+            AxisTorque = new double[3 * Count];
+            for (int i = 0; i < Count; i++)
+                for (int a = 0; a < 3; a++)
+                    AxisTorque[a * Count + i] = torque[3 * i + a];
+            Flow = flow;
+            MinPulseS = MinPulses(modules);
+            MinImpulseNms = minImpulse;
+        }
+    }
+
+    /// <summary>The share of each axis's reach the cheapest jet set is solved at: small, so no thruster's duty is held at full and the cheapest set is the one found; and the strongest's, nearly all of it.</summary>
+    private const double JetSetShare = 0.1, JetSetStrongShare = 0.95;
+
+    /// <summary>The jet sets for this allocator's columns (model axes) and thrusters; <paramref name="plus"/> and <paramref name="minus"/> each axis's reach each way, N m.</summary>
+    internal static JetSets? BuildJetSets(RcsTorqueAllocator alloc, ThrusterController[] modules, double[] plus, double[] minus, double3 minImpulseNms)
+    {
+        if (alloc == null || modules == null || modules.Length != alloc.Count || alloc.Count == 0)
+            return null;
+        int n = alloc.Count;
+        var duty = new double[LawRows * n];
+        var setTorque = new double[LawRows];
+        var scratch = new double[n];
+        ReadOnlySpan<double> even = [1.0, 1.0, 1.0];
+        for (int axis = 0; axis < 3; axis++)
+            for (int way = 0; way < 2; way++)
+                for (int strength = 0; strength < 2; strength++)
+                {
+                    int k = JetRow(axis, way, strength == 1);
+                    double sign = way == 0 ? 1.0 : -1.0;
+                    double reach = way == 0 ? plus[axis] : minus[axis];
+                    if (!(reach > 0.0))
+                        continue;
+                    double ask = sign * (strength == 1 ? JetSetStrongShare : JetSetShare) * reach;
+                    double dx = axis == 0 ? ask : 0.0, dy = axis == 1 ? ask : 0.0, dz = axis == 2 ? ask : 0.0;
+                    Array.Clear(scratch);
+                    RcsTorqueAllocator.Result r = alloc.Allocate(dx, dy, dz, even, scratch);
+                    double got = !r.Solved ? 0.0 : sign * (axis == 0 ? r.TorqueX : axis == 1 ? r.TorqueY : r.TorqueZ);
+                    if (!(got >= 0.5 * Math.Abs(ask)))
+                        JetMapDuties(alloc, dx, dy, dz, scratch);
+                    double busiest = 0.0;
+                    for (int i = 0; i < n; i++)
+                        busiest = Math.Max(busiest, scratch[i]);
+                    if (!(busiest > 0.0))
+                        continue;
+                    double torque = 0.0;
+                    for (int i = 0; i < n; i++)
+                    {
+                        double d = scratch[i] / busiest;
+                        duty[k * n + i] = d;
+                        torque += sign * alloc.Torque[3 * i + axis] * d;
+                    }
+                    setTorque[k] = torque > 0.0 ? torque : 0.0;
+                }
+        // A strongest set weaker than the cheapest (a programme that found nothing better) is the cheapest.
+        for (int axis = 0; axis < 3; axis++)
+            for (int way = 0; way < 2; way++)
+            {
+                int cheap = JetRow(axis, way, false), strong = JetRow(axis, way, true);
+                if (setTorque[strong] < setTorque[cheap])
+                {
+                    setTorque[strong] = setTorque[cheap];
+                    Array.Copy(duty, cheap * n, duty, strong * n, n);
+                }
+            }
+        return new JetSets(modules, duty, setTorque, (double[])alloc.Torque.Clone(), (double[])alloc.Flow.Clone(), minImpulseNms);
+    }
+
+    /// <summary>
+    /// THE PHASE PLANE'S LAW, one frame's, for the worker to run at every run of the flight computer (OnComputeControl): the target's axes in CCI at T0 and its turning
+    /// rate (CCI), the model's axes (body coordinates) and inertia, each axis's phase plane, whether the RCS owns it (else the backup on the surfaces' axis, past its half
+    /// band), each axis's epoch (a new one starts its state afresh) and the jet sets. Built by AttitudeController (BuildPhasePlaneLaw), immutable after.
+    /// </summary>
+    internal sealed class PhasePlaneLaw
+    {
+        internal readonly int Seq;
+        internal readonly UniverseTime T0;
+        internal readonly double3 C0, C1, C2, TargetRateCci, Mx, My, Mz, Inertia;
+        internal readonly bool RollFree;
+        internal readonly PhasePlaneRcs.Axis[] Axes;
+        internal readonly bool[] Owns;
+        internal readonly double[] BackupHalfBandRad;
+        internal readonly int[] Epoch;
+        internal readonly JetSets Jets;
+
+        internal PhasePlaneLaw(int seq, UniverseTime t0, double3 c0, double3 c1, double3 c2, double3 targetRateCci, double3 mx, double3 my, double3 mz, double3 inertia,
+                               bool rollFree, PhasePlaneRcs.Axis[] axes, bool[] owns, double[] backupHalfBandRad, int[] epoch, JetSets jets)
+        {
+            Seq = seq; T0 = t0; C0 = c0; C1 = c1; C2 = c2; TargetRateCci = targetRateCci; Mx = mx; My = my; Mz = mz; Inertia = inertia;
+            RollFree = rollFree; Axes = axes; Owns = owns; BackupHalfBandRad = backupHalfBandRad; Epoch = epoch; Jets = jets;
+        }
+    }
+
+    /// <summary>
+    /// What the worker fired since the last call (TakeDelivered), in the frame the command's torque columns were measured in (the phase plane's: the model's axes):
+    /// the impulse, N m s, the propellant, kg, over SpanS of game time; the flight computer's runs, the axes that fired as bits (x 1, y 2, z 4) and the impulse the phase plane
+    /// asked at each frame's first run, N m s.
+    /// </summary>
+    internal readonly record struct Delivered(bool Known, double3 ImpulseNms, double PropellantKg, double SpanS, int Runs, int FiringBits, double3 AskedNms);
 
     private sealed class Slot
     {
@@ -57,12 +228,27 @@ internal static class KsaRcsTorqueControl
         /// <summary>Thrusters the worker matched to the published duties on its last pass: 0 with a command standing means the pulses are not reaching anything.</summary>
         internal volatile int Reached;
 
-        // The worker's own: the pulse each thruster fires in the current period, s after its start, and the time carried into the next.
+        // The worker's own (RcsPulseScheduler): each thruster's pulse end times on its rows (Rows x n, s on the worker's clock from Epoch), its on-time fired in all, the
+        // duty's owed on-time and the duty in force, and when it last ran.
         internal ThrusterController[]? LastModules;
-        internal double[] FireUntil = [];
-        internal double[] Carry = [];
-        internal UniverseTime PeriodStart;
-        internal bool PeriodValid;
+        internal double[] End = [];
+        internal double[] OnTotal = [];
+        internal double[] Owed = [];
+        internal double[] DutyInForce = [];
+        internal bool[] Flying = [];
+        internal UniverseTime Epoch;
+        internal bool EpochValid;
+        internal double LastRunS = double.NaN;
+        // The phase plane's state per axis, and the law epoch it was started on.
+        internal readonly PhasePlaneRcs.State[] Pp = new PhasePlaneRcs.State[3];
+        internal readonly int[] PpEpoch = [int.MinValue, int.MinValue, int.MinValue];
+        // Counts for the main thread, which reads and clears them after the join (TakeDelivered).
+        internal int Runs, FiringBits, AskedSeq = int.MinValue;
+        internal double3 AskedNms;
+        // The main thread's: what of OnTotal it has counted already, for which arrays, and when.
+        internal double[] Counted = [];
+        internal double[]? CountedFor;
+        internal double CountedAtS = double.NaN;
     }
 
     /// <summary>Each craft's slot, keyed on FlightComputer.BurnPlan because it is unique per vehicle, shared with the worker copy, and never shared across Vehicle.Split.</summary>
@@ -307,7 +493,7 @@ internal static class KsaRcsTorqueControl
         Pulses? prev = slot.Cmd;
         Dictionary<ThrusterController, int>? sharedIndex =
             prev != null && SameModules(prev.Modules, modules) ? prev.Index : null;
-        Publish(slot, new Pulses(modules, duty, sharedIndex));
+        Publish(slot, new Pulses(modules, duty, alloc, sharedIndex));
         slot.Last = new Report(true, new double3(dx, dy, dz),
             new double3(r.TorqueX, r.TorqueY, r.TorqueZ), new double3(r.ForceX, r.ForceY, r.ForceZ),
             r.FlowKgS, r.ShortfallNm, r.Firing, alloc.Count);
@@ -359,7 +545,7 @@ internal static class KsaRcsTorqueControl
         Pulses? prev = slot.Cmd;
         Dictionary<ThrusterController, int>? sharedIndex =
             prev != null && SameModules(prev.Modules, modules) ? prev.Index : null;
-        Publish(slot, new Pulses(modules, duty, sharedIndex));
+        Publish(slot, new Pulses(modules, duty, alloc, sharedIndex));
         slot.Last = new Report(true, new double3(dx, dy, dz),
             new double3(tx, ty, tz), new double3(fx, fy, fz),
             flow, shortfall, firing, n);
@@ -372,7 +558,7 @@ internal static class KsaRcsTorqueControl
     /// <summary>
     /// The stock flight computer's way of picking jets, over the allocator's columns: on each axis asked for, every thruster that turns it the asked way by at least JetMapShare of the strongest, at the one duty that gives the axis its demand between them (capped at full), whatever else they turn. Duties into <paramref name="duty"/>, and what they give.
     /// </summary>
-    private static RcsTorqueAllocator.Result JetMapDuties(RcsTorqueAllocator alloc, double dx, double dy, double dz, double[] duty)
+    internal static RcsTorqueAllocator.Result JetMapDuties(RcsTorqueAllocator alloc, double dx, double dy, double dz, double[] duty)
     {
         Array.Clear(duty);
         int n = alloc.Count;
@@ -446,7 +632,69 @@ internal static class KsaRcsTorqueControl
         => vehicle?.FlightComputer?.BurnPlan is { } plan && ByBurnPlan.TryGetValue(plan, out Slot? slot) ? slot.Reached : 0;
 
     /// <summary>
-    /// Runs on the vehicle worker from VehicleCommandSink.Run, after stock has written this step's thruster commands: writes each thruster's pulse for the current period into its module state.
+    /// Publishes the phase plane's law for this craft (see PhasePlaneLaw), from now until the next command or Release: the worker runs it at every run of the flight
+    /// computer. Main thread; call it every frame the law flies.
+    /// </summary>
+    internal static void CommandPhasePlane(Vehicle vehicle, PhasePlaneLaw law)
+    {
+        BurnPlan? plan = vehicle?.FlightComputer?.BurnPlan;
+        if (vehicle == null || plan == null || law?.Jets == null)
+            return;
+        Slot slot = ByBurnPlan.GetValue(plan, static _ => new Slot());
+        slot.Owner = vehicle;
+        Publish(slot, new Pulses(law));
+    }
+
+    /// <summary>
+    /// What the worker fired for this craft's command since the last call: the on-time each thruster fired, to the frame's start now (its pulses still in flight counted to
+    /// there), times its torque and flow (see Delivered). Main thread, between frames, while no worker runs. Nothing known without a command or before its first run.
+    /// </summary>
+    internal static Delivered TakeDelivered(Vehicle vehicle)
+    {
+        BurnPlan? plan = vehicle?.FlightComputer?.BurnPlan;
+        if (plan == null || !ByBurnPlan.TryGetValue(plan, out Slot? st))
+            return default;
+        Pulses? cmd = st.Cmd;
+        int runs = st.Runs, bits = st.FiringBits;
+        double3 asked = st.AskedNms;
+        st.Runs = 0;
+        st.FiringBits = 0;
+        st.AskedNms = default;
+        if (cmd == null || !SameModules(st.LastModules, cmd.Modules) || !st.EpochValid || !double.IsFinite(st.LastRunS))
+            return default;
+        int n = cmd.Modules.Length;
+        if (st.OnTotal.Length != n || cmd.Torque.Length < 3 * n || cmd.Flow.Length < n)
+            return default;
+        UniverseTime nowTime = Core.FrameClock.Current is { } frame ? frame.Start : Universe.GetElapsedTime();
+        double now = Math.Max((nowTime - st.Epoch).Seconds(), st.LastRunS);
+        bool fresh = !ReferenceEquals(st.CountedFor, st.OnTotal) || st.Counted.Length != n;
+        if (fresh)
+        {
+            st.Counted = new double[n];
+            st.CountedFor = st.OnTotal;
+        }
+        double tx = 0, ty = 0, tz = 0, kg = 0;
+        for (int i = 0; i < n; i++)
+        {
+            // The rows in flight are queued on the thruster's one pulse (RcsPulseScheduler.FiredBetween), not fired side by side.
+            double through = st.OnTotal[i] + RcsPulseScheduler.FiredBetween(st.End, Rows, n, i, st.LastRunS, now);
+            double delta = fresh ? 0.0 : through - st.Counted[i];
+            st.Counted[i] = through;
+            if (!(delta > 0.0))
+                continue;
+            tx += cmd.Torque[3 * i] * delta;
+            ty += cmd.Torque[3 * i + 1] * delta;
+            tz += cmd.Torque[3 * i + 2] * delta;
+            kg += cmd.Flow[i] * delta;
+        }
+        double span = fresh || !double.IsFinite(st.CountedAtS) ? 0.0 : now - st.CountedAtS;
+        st.CountedAtS = now;
+        return new Delivered(!fresh, new double3(tx, ty, tz), kg, span, runs, bits, asked);
+    }
+
+    /// <summary>
+    /// Runs on the vehicle worker from VehicleCommandSink.Run, after stock has written this step's thruster commands: credits what fired since the last run, plans each
+    /// thruster's pulse to the next (a duty's sigma-delta, or the phase plane's impulses: RcsPulseScheduler), and writes it into the thruster's module state.
     /// </summary>
     internal static void OnComputeControl(FlightComputer fc, in FlightComputerNavigation nav,
                                           ref FlightComputerOutput outputs, ref VehicleCommandSink.Receipt receipt)
@@ -457,13 +705,12 @@ internal static class KsaRcsTorqueControl
         if (fc.BurnPlan is not { } plan || !ByBurnPlan.TryGetValue(plan, out Slot? st))
             return;
 
-        // ONE read of the published duties.
+        // ONE read of the published command.
         Pulses? cmd = st.Cmd;
         if (cmd == null)
         {
-            st.PeriodValid = false;
-            Array.Clear(st.Carry);
             st.LastModules = null;
+            st.EpochValid = false;
             return;
         }
         // A craft out of control fires nothing, as with the player's inputs.
@@ -475,56 +722,70 @@ internal static class KsaRcsTorqueControl
         if (!SameModules(st.LastModules, cmd.Modules))
         {
             st.LastModules = cmd.Modules;
-            st.FireUntil = new double[n];
-            st.Carry = new double[n];
-            st.PeriodValid = false;
+            st.End = new double[Rows * n];
+            st.OnTotal = new double[n];
+            st.Owed = new double[n];
+            st.DutyInForce = new double[n];
+            st.Flying = new bool[n];
+            st.EpochValid = false;
+            for (int a = 0; a < 3; a++)
+                st.PpEpoch[a] = int.MinValue;
         }
-
-        double elapsed = st.PeriodValid ? (nav.Time - st.PeriodStart).Seconds() : double.PositiveInfinity;
-        if (!(elapsed >= 0.0) || elapsed >= 0.999 * PeriodSec)
+        if (!st.EpochValid)
         {
-            st.PeriodStart = nav.Time;
-            st.PeriodValid = true;
-            elapsed = 0.0;
+            st.Epoch = nav.Time;
+            st.EpochValid = true;
+            st.LastRunS = double.NaN;
+            Array.Fill(st.End, double.NegativeInfinity);
+            Array.Clear(st.Owed);
+            Array.Clear(st.DutyInForce);
+        }
+        double now = (nav.Time - st.Epoch).Seconds();
+        // Time went back (a reload): what was in flight is dropped and the plan starts afresh.
+        if (double.IsFinite(st.LastRunS) && now < st.LastRunS)
+        {
+            Array.Fill(st.End, double.NegativeInfinity);
+            Array.Clear(st.Owed);
+            st.LastRunS = double.NaN;
+        }
+        RcsPulseScheduler.Elapse(st.LastRunS, now, st.End, Rows, n, st.OnTotal, DutyRow, st.DutyInForce, st.Owed);
+        st.LastRunS = now;
+        st.Runs++;
+
+        if (cmd.Law != null)
+        {
+            // The duty's row stops: the law fires on its own.
             for (int i = 0; i < n; i++)
             {
-                double d = Math.Clamp(cmd.Duty[i], 0.0, 1.0);
-                if (d <= 0.0)
-                {
-                    st.FireUntil[i] = 0.0;
-                    st.Carry[i] = 0.0;
-                    continue;
-                }
-                double want = d * PeriodSec + st.Carry[i];
-                double minPulse = Math.Max(cmd.Modules[i].MinimumPulseTime, 0f);
-                if (want > 0.0 && want >= minPulse)
-                {
-                    double on = Math.Min(want, PeriodSec);
-                    st.FireUntil[i] = on;
-                    st.Carry[i] = Math.Min(want - on, PeriodSec);
-                }
-                else
-                {
-                    st.FireUntil[i] = 0.0;
-                    st.Carry[i] = want;
-                }
+                st.End[DutyRow * n + i] = Math.Min(st.End[DutyRow * n + i], now);
+                st.Owed[i] = 0.0;
+                st.DutyInForce[i] = 0.0;
             }
+            RunPhasePlane(st, cmd.Law, in nav, now, n);
+        }
+        else
+        {
+            for (int i = 0; i < LawRows * n; i++)
+                st.End[i] = Math.Min(st.End[i], now);
+            double horizon = Core.FrameClock.NextRunInS(nav.Time);
+            RcsPulseScheduler.PlanDuty(now, horizon, cmd.Duty, cmd.MinPulseS, st.End.AsSpan(DutyRow * n, n), st.Owed, st.DutyInForce, PeriodSec);
         }
 
-        double nextWake = PeriodSec - elapsed;
         int reached = 0;
         var enumerator = outputs.Thrusters.GetModulesAndNewStates().GetEnumerator();
         while (enumerator.MoveNext())
         {
             var current = enumerator.Current;
-            // Duties solved for another set of thrusters (staging, a thruster run dry) find no match here and fire nothing until the next command.
+            // Commands for another set of thrusters (staging, a thruster run dry) find no match here and fire nothing until the next command.
             if (current.Module == null || !cmd.Index.TryGetValue(current.Module, out int i))
                 continue;
             ref ThrusterControllerState state = ref current.State;
             reached++;
             if (!state.IsPropellantAvailable)
                 continue;
-            double left = st.FireUntil[i] - elapsed;
+            double left = 0.0;
+            for (int k = 0; k < Rows; k++)
+                left += Math.Max(st.End[k * n + i] - now, 0.0);
             if (left <= 1e-4)
                 continue;
             if (left > state.CommandPulseTime)
@@ -535,7 +796,82 @@ internal static class KsaRcsTorqueControl
             receipt.Command();
         }
         st.Reached = reached;
-        // A control step at the start of the next period only. A pulse ends on its own; asking for a step at each pulse's end, as the first version did (down to 1 ms apart), made the game take several extra physics steps a period, and stutter.
-        receipt.Wake(Math.Max(nextWake, 0.01));
+        // A run at the flight computer's next grid point (a wake shorter than the grid resolves to it): the law and the duties are planned at every run. A pulse ends on its
+        // own; asking for a step at each pulse's end, as the first version did (down to 1 ms apart), made the game take several extra physics steps a period, and stutter.
+        receipt.Wake(WakeS);
+    }
+
+    /// <summary>The wake asked for while a command stands, s: under the flight computer's grid, so it resolves to the grid's next point, and no finer than 10 ms.</summary>
+    private const double WakeS = 0.01;
+
+    /// <summary>
+    /// The phase plane at this run (worker): the error to the law's target turned on to this instant (AttitudeController.AdvanceColumns, ErrorFromColumns), each axis's
+    /// phase plane or backup on its own state, and for each axis that fires the impulse still wanted against what its jet set has in flight (RcsPulseScheduler.AxisImpulse),
+    /// fired afresh as one pulse on the set when they differ by more than half the axis's smallest impulse (SizeSet). An axis that coasts ends its pulses.
+    /// </summary>
+    private static void RunPhasePlane(Slot st, PhasePlaneLaw law, in FlightComputerNavigation nav, double now, int n)
+    {
+        JetSets jets = law.Jets;
+        if (jets.Count != n)
+            return;
+        double3 c0 = law.C0, c1 = law.C1, c2 = law.C2;
+        Guidance.AttitudeController.AdvanceColumns(ref c0, ref c1, ref c2, law.TargetRateCci, (nav.Time - law.T0).Seconds());
+        doubleQuat cci2Body = doubleQuat.Inverse(nav.Body2Cci);
+        Guidance.AttitudeController.ErrorFromColumns(c0, c1, c2, cci2Body, law.Mz, law.RollFree, out _, out double3 thetaPoint, out double3 thetaRoll);
+        double3 theta = thetaPoint + thetaRoll;
+        double3 rateFromTarget = nav.BodyRates - law.TargetRateCci.Transform(cci2Body);
+        for (int i = 0; i < n; i++)
+        {
+            bool flying = false;
+            for (int k = 0; k < LawRows && !flying; k++)
+                flying = st.End[k * n + i] > now + 1e-9;
+            st.Flying[i] = flying;
+        }
+        bool firstOfLaw = law.Seq != st.AskedSeq;
+        st.AskedSeq = law.Seq;
+        double grid = Core.FrameClock.GridS;
+        for (int a = 0; a < 3; a++)
+        {
+            if (law.Epoch[a] != st.PpEpoch[a])
+            {
+                st.Pp[a] = PhasePlaneRcs.State.Inside;
+                st.PpEpoch[a] = law.Epoch[a];
+            }
+            double3 m = a == 0 ? law.Mx : a == 1 ? law.My : law.Mz;
+            double inertia = a == 0 ? law.Inertia.X : a == 1 ? law.Inertia.Y : law.Inertia.Z;
+            double angle = -double3.Dot(theta, m), rate = double3.Dot(rateFromTarget, m);
+            PhasePlaneRcs.Axis p = law.Axes[a] with { StepS = grid };
+            double dw, raw = 0.0;
+            if (law.Owns[a])
+                dw = PhasePlaneRcs.Step(p, angle, rate, ref st.Pp[a], out raw);
+            else
+                dw = p.AuthorityRadS2 > 0.0 ? PhasePlaneRcs.Backup(law.BackupHalfBandRad[a], p.RateBitRadS, angle, rate, ref st.Pp[a], out raw) : 0.0;
+            // The cheapest set while its pulse for what is wanted ends by the next grid point, the strongest when it would not; the other strength's pulses end, the chosen
+            // one being sized for all that is wanted.
+            int way = dw >= 0.0 ? 0 : 1;
+            double cheapTorque = jets.SetTorqueNm[JetRow(a, way, false)];
+            bool strongest = !(cheapTorque > 0.0) || inertia * Math.Abs(raw) / cheapTorque > grid;
+            int plusRow = JetRow(a, 0, strongest), minusRow = JetRow(a, 1, strongest);
+            EndRow(st, JetRow(a, 0, !strongest), n, now);
+            EndRow(st, JetRow(a, 1, !strongest), n, now);
+            double minImpulse = a == 0 ? jets.MinImpulseNms.X : a == 1 ? jets.MinImpulseNms.Y : jets.MinImpulseNms.Z;
+            bool fires = RcsPulseScheduler.FireAxis(now, dw, raw, inertia, minImpulse, jets.AxisTorque.AsSpan(a * n, n),
+                jets.Duty.AsSpan(plusRow * n, n), jets.SetTorqueNm[plusRow], jets.Duty.AsSpan(minusRow * n, n), jets.SetTorqueNm[minusRow],
+                jets.MinPulseS, st.Flying, st.End.AsSpan(plusRow * n, n), st.End.AsSpan(minusRow * n, n));
+            if (!fires)
+                continue;
+            st.FiringBits |= 1 << a;
+            if (firstOfLaw)
+            {
+                double want = Math.CopySign(inertia * Math.Abs(dw), dw);
+                st.AskedNms += a == 0 ? new double3(want, 0, 0) : a == 1 ? new double3(0, want, 0) : new double3(0, 0, want);
+            }
+        }
+    }
+
+    private static void EndRow(Slot st, int row, int n, double now)
+    {
+        for (int i = 0; i < n; i++)
+            st.End[row * n + i] = Math.Min(st.End[row * n + i], now);
     }
 }

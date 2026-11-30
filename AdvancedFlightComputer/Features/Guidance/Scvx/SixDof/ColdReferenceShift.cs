@@ -12,6 +12,17 @@ public static class ColdReferenceShift
     /// <summary>As above for a plan that opens with a coast (Scvx6DofConfig.CoastIntervals), whose nodes are not evenly spaced in time.</summary>
     public static void Apply(double[] reference, int nodes, double sigma, ReadOnlySpan<double> observed,
                              int coastIntervals, double coastSigma)
+        => Apply(reference, nodes, sigma, observed, coastIntervals, coastSigma, keepEnd: false);
+
+    /// <summary>
+    /// As above; with <paramref name="keepEnd"/> the position and velocity shift is taken back out over the burn, from all of it at the ignition node (node 1 without
+    /// a coast) to none at the end, so the reference's end stays where the last plan had it. For a catch (Scvx6DofConfig.HasCatch): its funnel tangents and box faces
+    /// are chosen from the reference, and the full shift moved the end by dx + dv sigma, 20 to 90 m at the 2026-11-28 hand-overs, beside or into the boxes round the
+    /// catch point; the warm re-solves then chose faces that shut the catch point out, paid slack, and settled on plans lit near 1 km that used all the propellant
+    /// (--catch-replay). The terminal constraints hold the end at the target either way, so this moves only the linearisation point.
+    /// </summary>
+    public static void Apply(double[] reference, int nodes, double sigma, ReadOnlySpan<double> observed,
+                             int coastIntervals, double coastSigma, bool keepEnd)
     {
         const int stride = Dynamics6Dof.NX;
         if (nodes < 2 || reference.Length != nodes * stride || observed.Length < stride || !(sigma > 0))
@@ -38,6 +49,22 @@ public static class ColdReferenceShift
             reference[offset + v + 1] += dvy;
             reference[offset + v + 2] += dvz;
             reference[offset + Dynamics6Dof.IM] += dm;
+        }
+        if (keepEnd)
+        {
+            int from = Math.Clamp(coastIntervals, 0, nodes - 2);
+            for (int k = from + 1; k < nodes; k++)
+            {
+                double w = (double)(k - from) / (nodes - 1 - from);
+                int offset = k * stride;
+                double time = Scvx6DofSolver.NodeTime(k, nodes, coastIntervals, sigma, coastSigma);
+                reference[offset + r] -= w * (dx + dvx * time);
+                reference[offset + r + 1] -= w * (dy + dvy * time);
+                reference[offset + r + 2] -= w * (dz + dvz * time);
+                reference[offset + v] -= w * dvx;
+                reference[offset + v + 1] -= w * dvy;
+                reference[offset + v + 2] -= w * dvz;
+            }
         }
         // Blend measured attitude and body-rate offsets over the first few nodes before overwriting node 0,
         // so interval 0 does not inherit a step discontinuity while the terminal node remains untouched.

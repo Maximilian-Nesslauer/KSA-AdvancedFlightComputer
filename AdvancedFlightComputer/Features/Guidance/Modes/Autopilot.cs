@@ -1240,6 +1240,9 @@ public static partial class GuidanceWindow
         if (parent == null)
             return;
 
+        // A landing aimed at a catch point follows the point and the craft's fitting, and acts on a wave-off, before any mode reads the site this step.
+        StepCatchAim(vehicle, parent);
+
         // HOUSEKEEPING FIRST, ahead of the 6-DOF dispatch on purpose - that dispatch returns, so anything below it is skipped for a craft flying 6-DOF.
         //
         // Both commit handlers need a stage list the instant they are pressed, and this is the only point in the frame where it can be built without racing the game's recompute on the vehicle worker thread. Runs at about 4 Hz per vehicle on the wall clock.
@@ -1548,6 +1551,9 @@ public static partial class GuidanceWindow
     // Keep VehicleHeightM on the measured touchdown height while auto is on. It moves as the propellant drains (the CoM climbs) and changes at every staging, so it is re-read twice a second on the wall clock rather than captured once; the measurement is one bounds query per collider.
     private static void RefreshVehicleHeight(Vehicle vehicle)
     {
+        // A catch sets the heights from the craft's fitting every step (StepCatchAimHeights), auto or not.
+        if (_s.Catch != null || CatchWaveOffClimbing)
+            return;
         if (!_s.VehicleHeightAuto)
         {
             _s.VehicleHeightStatus = "MANUAL";
@@ -1596,7 +1602,7 @@ public static partial class GuidanceWindow
         // Clear the commanded rotation rate before restoring attitude settings.
         KsaAttitudeRate.Clear(vehicle);
         // A craft on the ground with its engine off or about to be cut has landed, see AttitudeOwnership.Release.
-        bool landed = vehicle.Situation.HasAnyContact() && (_s.LandingCutPending || !ManualInputs(vehicle).EngineOn);
+        bool landed = HasTouchedDown(vehicle) && (_s.LandingCutPending || !ManualInputs(vehicle).EngineOn);
         _s.AttitudeOwnership.Release(vehicle.FlightComputer, leaveManual: landed);
         _s.WasEngaged = false;
     }
@@ -1914,7 +1920,7 @@ public static partial class GuidanceWindow
             if (cutEngine)
                 Attempt(() => vehicle.SetEnum(VehicleEngine.MainShutdown));
             // A craft out of control keeps Manual, because the flight computer steers in Auto whether or not the craft is controllable.
-            bool leaveManual = (cutEngine && vehicle.Situation.HasAnyContact()) || !vehicle.IsControllable;
+            bool leaveManual = (cutEngine && HasTouchedDown(vehicle)) || !vehicle.IsControllable;
             Attempt(() => _s.AttitudeOwnership.Release(vehicle.FlightComputer, leaveManual: leaveManual));
         }
         Attempt(() =>
@@ -2336,7 +2342,15 @@ public static partial class GuidanceWindow
             aero = AscentControllerAero(vehicle, parent);
             UpdateMomentLimiter(vehicle, SimNow());
         }
-        AttitudeController.Report report = AttitudeController.Step(vehicle, target, _s.CommandRate, aero, _s.MomentLimiterPerPa, settings);
+        // THE GAME'S MOMENT LIMITER AT THE STEP FLOWN, for orbital entry and bellyflop too: the integrator divides the air's whole moment by 1 + k q with k growing with its step
+        // (KinematicMeasurements.DeltaTime), so the flaps' reach and the air's moment the controller cancels are what that step applies - 0.56 of the unlimited moment at 15 ms
+        // frames, 0.12 at 0.13 s (warp; AERO CHECK, 2026-11-30). Before, only the ascent and the touchdown's standby measured it, so bellyflop flew with the flaps' reach
+        // unlimited until the standby began, about 2 km up. Measured on the entry's aero result into the controller's own field (ControllerMomentLimiter), never the
+        // touchdown model's: written there, it reached the standby's plans every frame in the place of their own (2026-11-30).
+        double limiterPerPa = _s.MomentLimiterPerPa;
+        if (!ascent && OrbitalEntryLive)
+            limiterPerPa = ControllerMomentLimiter(vehicle, SimNow(), aero);
+        AttitudeController.Report report = AttitudeController.Step(vehicle, target, _s.CommandRate, aero, limiterPerPa, settings);
         if (OrbitalEntryLive)
         {
             _s.OrbitalEntry.Attitude = report;

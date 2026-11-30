@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../../AdvancedFlightComputer/Features/Guidance/Adapters/Scvx/SixDof/Ksa6DofSolveWorker.cs" Link="Ksa6DofSolveWorker.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchProbeSchedule.cs" Link="CatchProbeSchedule.cs" />
   </ItemGroup>
 </Project>

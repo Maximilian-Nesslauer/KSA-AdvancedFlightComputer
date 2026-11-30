@@ -215,6 +215,8 @@ public sealed class BellyflopState
     public string LastRefusal = "";
     /// <summary>The yaw reference, horizontal in the site frame: the bearing to the site, followed until bellyflop takes over and held from then.</summary>
     public double3 BearingLocal;
+    /// <summary>The offset the planner's state takes from the craft's, site frame (GuidanceWindow.BellyflopAimOffset): its aim point's, BELLYFLOP AIM SHORT along the bearing, or a catch's overfly past the catch point. Set with each solve, read by touchdown's seed (BellyflopSeedPath).</summary>
+    public double3 AimOffsetLocal;
     /// <summary>The range to go the entry leaves for bellyflop at the hand-over, m: the predicted belly-first fall (EntryConfig.TerminalRangeM).</summary>
     public double TerminalRangeM;
     /// <summary>Bellyflop's reach from the entry plan's hand-over, m of range to go there: its fall held at the reserve's share of the pitch limits nose down and nose up (EntryConfig's reach band). NaN until predicted.</summary>
@@ -237,6 +239,12 @@ public sealed class BellyflopState
     public bool TouchdownStandby;
     /// <summary>Sim time before which a touchdown that refused the flip is not started again.</summary>
     public double TouchdownHandoffRetryAt = double.NegativeInfinity;
+    /// <summary>When touchdown's standby last started for the flip, and when it last had a plan the hand-over could take, sim time; NaN for never (the no-plan backstop, Bellyflop.StepBellyflopNoPlanBackstop).</summary>
+    public double TouchdownStandbyAt = double.NaN, StandbyReadyAt = double.NaN;
+    /// <summary>The catch was waved off for want of a touchdown plan (Bellyflop.StepBellyflopNoPlanBackstop): the forced hand-over stays armed for the divert.</summary>
+    public bool NoPlanWavedOff;
+    /// <summary>The hand-over asked for is the no-plan backstop's: taken without a ready plan, touchdown guidance carrying on with its cold solve (CheckPendingBellyflopTouchdownHandoff).</summary>
+    public bool TouchdownHandoffForced;
 
     public void Reset()
     {
@@ -265,5 +273,8 @@ public sealed class BellyflopState
         LandingGroupSettled = false;
         TouchdownStandby = false;
         TouchdownHandoffRetryAt = double.NegativeInfinity;
+        TouchdownStandbyAt = StandbyReadyAt = double.NaN;
+        NoPlanWavedOff = false;
+        TouchdownHandoffForced = false;
     }
 }

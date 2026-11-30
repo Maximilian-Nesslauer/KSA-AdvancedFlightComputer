@@ -52,6 +52,11 @@ public sealed record Ksa6DofInputs(double3 AccelBias, double Ixx, double Iyy, do
 
     public Ksa6DofInputs WithBias(double3 bias) => this with { AccelBias = bias };
 
+    /// <summary>A catch's corridor numbers for this dispatch (CatchCorridor.cs), tightened for the standby or as flown; null for none. Read once by the solve, at its entry, as every other field: a moving carriage changes only these values, never the solver.</summary>
+    public AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorValues Catch { get; init; }
+
+    public Ksa6DofInputs WithCatch(AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorValues values) => ReferenceEquals(values, Catch) ? this : this with { Catch = values };
+
     public Ksa6DofInputs WithInertia(double ixx, double iyy, double izz) =>
         this with { Ixx = ixx, Iyy = iyy, Izz = izz };
 }

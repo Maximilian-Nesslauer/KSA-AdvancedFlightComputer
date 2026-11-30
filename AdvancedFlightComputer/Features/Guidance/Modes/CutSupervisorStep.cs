@@ -33,7 +33,11 @@ public static partial class GuidanceWindow
 
     private static void StepCutSupervisor(Vehicle vehicle, VehicleAutopilotState s)
     {
+        // A catch wave-off's climb to its hover is meant to climb (CatchApproach, CatchWaveOffClimbing): the supervisor stands down for it, as the climb cut and the plan-end rules do.
+        // A catch is not stood down for otherwise: its legs' height (LegsHeightM) is the pins' above the ground under the tower, tens of metres, so the rule only watches
+        // there, and the contact rows below go on through its flight to contact.
         if (!s.CutSupervisorOn || !s.Active || s.Guidance == null
+            || s.CatchWaveOff is { Phase: CatchWaveOffPhase.Climb }
             || !VehicleControlOwnership.Holds(vehicle, ControlClaimant.Guidance))
         {
             s.CutSup = default;
@@ -55,7 +59,7 @@ public static partial class GuidanceWindow
         double3 vSrf = orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
         double vUp = double3.Dot(vSrf, up);
         double legs = LegsHeightM(vehicle, s);
-        bool contact = vehicle.Situation.HasAnyContact();
+        bool contact = HasTouchedDown(vehicle);
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
 

@@ -4,6 +4,7 @@ namespace AdvancedFlightComputer.Features.Guidance;
 
 using System;
 using System.Threading;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Guidance.Scvx.Bellyflop;
 using AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
 using AdvancedFlightComputer.Guidance.Numerics.Flight;
@@ -57,7 +58,7 @@ public static partial class GuidanceWindow
         BellyflopConfig bcfg = BellyflopConfigNow();
         double range = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, BellyflopAimPitchDeg * Math.PI / 180.0);
         // The fall ends BELLYFLOP AIM SHORT before the site, so the entry leaves that much more.
-        double aimShort = BellyflopAimShortM();
+        double aimShort = BellyflopAimAlongM(parent, frame);
         if (double.IsFinite(range) && range > 0)
             bf.TerminalRangeM = range + aimShort;
         // The reach band: the fall held at the reserve's share of the pitch limits each way, nose down (short) and nose up (long). Turns and sideslip reach a little shorter still, so the short edge is a safe one.
@@ -72,12 +73,12 @@ public static partial class GuidanceWindow
     private static double BellyflopAimShortM() => Math.Max(_s.OrbitalEntryBellyflopAimUprangeM, 0.0);
 
     /// <summary>
-    /// The state as the planner sees it: from the aim point, BELLYFLOP AIM SHORT short of the site along the bearing, rather than from the site. The plan's miss, cone and crossrange are all about the aim point; the status still reads the distance to the site.
+    /// The state as the planner sees it: from the aim point (BellyflopAimOffset: BELLYFLOP AIM SHORT short of the site along the bearing, or a catch's overfly past the catch point on its open side), rather than from the site. The plan's miss, cone and crossrange are all about the aim point; the status still reads the distance to the site.
     /// </summary>
-    private static double[] BellyflopAimState(double[] x, double3 bearing)
+    private static double[] BellyflopAimState(double[] x, double3 offset)
     {
-        double d = BellyflopAimShortM();
-        return [x[0] + d * bearing.X, x[1] + d * bearing.Y, x[2], x[3], x[4], x[5]];
+        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
+        return [x[0] + offset.X, x[1] + offset.Y, x[2], x[3], x[4], x[5]];
     }
 
     /// <summary>The pitch the entry's aim assumes bellyflop holds after the hand-over, deg: a fall a little longer than flat, so the site sits inside bellyflop's reach with room to go short.</summary>
@@ -142,6 +143,8 @@ public static partial class GuidanceWindow
             if (toSite.Length() > 0.5)
                 bf.BearingLocal = toSite;
         }
+        else
+            StepCatchFlipBearing(parent, frame, bf, now, dt);
         BellyflopModel model = KsaBellyflopSetup.Build(vehicle, parent, frame, siteRadius, st.Aero, bf.BearingLocal, 1.0, out string why);
         if (model == null)
             return;
@@ -150,6 +153,8 @@ public static partial class GuidanceWindow
         bf.PitchDeg = aNow * 180.0 / Math.PI; bf.BankDeg = bNow * 180.0 / Math.PI; bf.YawDeg = pNow * 180.0 / Math.PI;
         MeasureBellyflopForceScale(st, model, x, aNow, bNow, pNow, dt);
         model = model with { ForceScale = BellyflopForceScale(st) };
+        // A catch: the yaw the plan's yaw prices pull to, so the fitting line lies along the catch's line before the flip (BellyflopCatchYawRefDeg); 0 for a landing.
+        double catchYawRefDeg = BellyflopCatchYawRefDeg(vehicle, parent, frame, bf, bellyBody, x14, flying, DefaultBellyflopConfig.YawMaxDeg);
 
         // ---- plans: take what the worker published, ask for the next ----
         if (Interlocked.Exchange(ref bf.Pending, null) is { } res)
@@ -192,6 +197,7 @@ public static partial class GuidanceWindow
         {
             bf.Worker ??= new Ksa3DofWorker();
             BellyflopConfig cfg = BellyflopConfigNow();
+            cfg.YawRefDeg = catchYawRefDeg;
             LimitBellyflopBankToRollTrim(vehicle, st, cfg, mach, aNow);
             // A run of refusals means the warm start no longer leads anywhere from the real state (2026-11-23: 40 in a row, each seeded from the same stale plan): start cold.
             bool cold = bf.RefusedInRow >= BellyflopColdAfterRefusals;
@@ -202,7 +208,8 @@ public static partial class GuidanceWindow
                 bf.Warm = null;
             }
             BellyflopModel solveModel = model;
-            double[] xAim = BellyflopAimState(x, bf.BearingLocal);
+            bf.AimOffsetLocal = BellyflopAimOffset(parent, frame, bf.BearingLocal);
+            double[] xAim = BellyflopAimState(x, bf.AimOffsetLocal);
             BellyflopPlan flownPlan = flying ? bf.Plan : null;
             double a0 = aNow, b0 = bNow, p0 = pNow;
             bf.NextSolveAt = now + Math.Max(_s.OrbitalEntryBellyflopResolveS, 0.25);
@@ -329,15 +336,15 @@ public static partial class GuidanceWindow
             return null;
         double coast = Math.Max(_s.SixDofCoastSeedS, 0.0);
         double burn = Math.Max(_s.SixDofEntrySigmaSeed, SixDofStandbyMinSeedS);
-        double d = BellyflopAimShortM();
-        double3 bearing = bf.BearingLocal;
+        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
+        double3 offset = bf.AimOffsetLocal;
         double ignitionTime = Math.Min(now + coast, plan.EndTime);
-        // The plan's states are about its aim point, BELLYFLOP AIM SHORT short of the site along the bearing: back to the site.
+        // The plan's states are about its aim point (BellyflopAimOffset): back to the site.
         void Sample(double t, Span<double> x)
         {
             plan.StateAt(Math.Clamp(t, plan.StartTime, plan.EndTime), x);
-            x[0] -= d * bearing.X;
-            x[1] -= d * bearing.Y;
+            x[0] -= offset.X;
+            x[1] -= offset.Y;
         }
         var xi = new double[6];
         Sample(ignitionTime, xi);
@@ -381,6 +388,29 @@ public static partial class GuidanceWindow
 
     /// <summary>Share of the engines' full thrust the burn-time seed assumes on average, less gravity.</summary>
     private const double BellyflopBurnSeedThrottle = 0.7;
+
+    /// <summary>
+    /// The flip-and-burn seed from state <paramref name="x"/> (site frame), with <paramref name="accel"/> of full thrust per unit mass and <paramref name="gravity"/>:
+    /// a burn that stops the craft at BellyflopBurnSeedThrottle of its thrust less gravity, or for a catch with a speed envelope at the envelope's rate, the flip in it;
+    /// and the coast to it at the speed it sinks now, to <paramref name="endZ"/> (0: the site). For a catch, the coast is how long the craft can still fall before a
+    /// burn at the corridor's own rate must light (CatchIgnitionHeld).
+    /// </summary>
+    private static (double Burn, double Coast) BellyflopBurnSeed(double[] x, double accel, double gravity, double endZ)
+    {
+        double speed = Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]);
+        double decel = Math.Max(BellyflopBurnSeedThrottle * accel - gravity, 0.3 * (accel - gravity));
+        // The burn has the flip in it: the coast's seed holds the craft belly first, so the burn must turn it 90 deg as well as stop it. Seeded with the stop alone (2 s for the Starship at 51 m/s), every cold solve had to turn the craft in the burn's last intervals at 2 rad/s, lengthened the burn 0.2 s an iteration, and was restarted as stalled before it got there (2026-11-24).
+        double burn = Math.Max(speed / decel, SixDofStandbyMinSeedS) + BellyflopFlipSeedS;
+        // A catch with a speed envelope brakes at the envelope's rate from the fall to the floor's speed, so the cold seed already lights near the height the corridor asks for: the coast's duration moves only a little each iteration, and a seed lit at the minimum-fuel height left the burn too late to bring back (CatchCorridor.cs).
+        // Never shorter than the craft's own full thrust less gravity can stop it in: a craft that cannot brake at the envelope's rate needs the longer burn, and its
+        // coast to it is the shorter (CatchIgnitionHeld).
+        if (_s.Catch?.Spec is { ApproachDecelMs2: > 0.0 } catchSpec)
+            burn = Math.Max(Math.Max(Math.Max(speed - catchSpec.ApproachEndSpeedMs, 0.0) / catchSpec.ApproachDecelMs2, SixDofStandbyMinSeedS),
+                            accel > gravity ? speed / (accel - gravity) : 0.0) + BellyflopFlipSeedS;
+        double sink = Math.Max(-x[5], 1.0);
+        double coast = Math.Max((x[2] - endZ - sink * BellyflopFlipSeedS - 0.5 * speed * (burn - BellyflopFlipSeedS)) / sink, 0.0);
+        return (burn, coast);
+    }
 
     /// <summary>
     /// THE HAND-OVER TO TOUCHDOWN, as entry guidance's glide hands over before its ignition (StepEntryTouchdownOwn): from TOUCHDOWN FROM seconds before bellyflop's plan reaches the ground, touchdown guidance solves on standby from the measured state, with a coast to the ignition it chooses, the flip on the craft's whole-sphere aero (KsaAeroSweep.Result.SphereBodyAero) and the landing burn; at its first plan the hand-over is asked for, and taken on the next step ahead of the claim (CheckPendingBellyflopTouchdownHandoff). The engine is off until touchdown's plan lights it.
@@ -428,11 +458,7 @@ public static partial class GuidanceWindow
                 return;
             }
         }
-        double decel = Math.Max(BellyflopBurnSeedThrottle * accel - gravity, 0.3 * (accel - gravity));
-        // The burn has the flip in it: the coast's seed holds the craft belly first, so the burn must turn it 90 deg as well as stop it. Seeded with the stop alone (2 s for the Starship at 51 m/s), every cold solve had to turn the craft in the burn's last intervals at 2 rad/s, lengthened the burn 0.2 s an iteration, and was restarted as stalled before it got there (2026-11-24).
-        double burn = Math.Max(speed / decel, SixDofStandbyMinSeedS) + BellyflopFlipSeedS;
-        double sink = Math.Max(-x14[5], 1.0);
-        double coast = Math.Max((x14[2] - sink * BellyflopFlipSeedS - 0.5 * speed * (burn - BellyflopFlipSeedS)) / sink, 0.0);
+        (double burn, double coast) = BellyflopBurnSeed(x14, accel, gravity, 0.0);
         if (!bf.TouchdownStandby)
         {
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
@@ -442,19 +468,144 @@ public static partial class GuidanceWindow
             _s.SixDofStandbyPredicted = false;
             _s.SixDofCoastPending = true;
             bf.TouchdownStandby = true;
+            bf.TouchdownStandbyAt = now;
+            _s.CatchColdRestarts = 0;
+            _s.Catch?.Margin.Reset();
+            _s.CatchStandbyIgnitions.Reset();
+            _s.CatchHandoverHeldWhy = CatchPlanHold.None;
+            ResetIgnitionSearch();
         }
         _s.SixDofCoastSeedS = coast;
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
+        if (SixDofStandbyReady(now, BellyflopHandoverPlanAgeS))
+            bf.StandbyReadyAt = now;
+        // The hand-over's lead before the ignition (BellyflopExperiment, AFC_XBF_HandoverBeforeIgnitionS, for an experiment; unset, the setting).
+        double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
+        // A catch: every plan the standby publishes, once, for whether its ignition is committed (CatchIgnitionCommit), over CommitWindowLeads of the lead (at least
+        // the ignition lock's: a lead set to nothing still needs plans to judge).
+        if (_s.Catch != null && _s.Guidance?.Published is { } published)
+            _s.CatchStandbyIgnitions.Note(published, published.SolveTime, published.HasCoast ? published.IgnitionTime : published.SolveTime,
+                CatchApproachRules.CommitWindowLeads * Math.Max(beforeIgnition, _s.Guidance.IgnitionLockS));
         // DUE BEFORE TOUCHDOWN'S PLAN TURNS AWAY from the attitude bellyflop flies (SixDofTurnAwayDue: 1 s before it is 15 deg off), or at the latest THREE-DOF TAKEOVER BEFORE IGNITION before touchdown's ignition or THREE-DOF TAKEOVER BEFORE IMPACT before bellyflop's ground. With the craft's whole-sphere aero, touchdown's plans turn the craft for the flip early, on the air and the flaps; held to the ignition rule alone, its re-solves from the craft bellyflop held belly first drifted off and were refused from 750 m, and it never took the craft (harness, Starship, 2026-11-24). Before that, handed the craft at its first plan with no air moment in its model, it lost the belly-first attitude in the coast (harness, 2026-11-24).
         if (bf.TouchdownHandoff == null && SixDofStandbyReady(now, BellyflopHandoverPlanAgeS) && _s.Guidance?.Published is { } td)
         {
             double ignition = td.HasCoast ? td.IgnitionTime : now;
             double turnAway = SixDofTurnAwayDue(x14, now);
-            double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
+            // NO FIXED GATE FOR A CATCH: its standby plans inside the corridor (tightened), so its ignition, and with it this rule, comes as early as the corridor needs; and it is due at once when the plans use up the corridor's margin while bellyflop flies on (CatchMarginTracker).
+            // The impact lead can be overridden for an experiment (BellyflopExperiment, AFC_XBF_ variables) as the ignition's can; unset, it is the setting.
             double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
-            double due = Math.Min(Math.Min(ignition - Math.Max(beforeIgnition, 0.0), plan.EndTime - Math.Max(beforeImpact, 0.0)), turnAway);
+            bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
+            // The margin's hand-over no earlier than CatchMarginHandoverLeadMaxS before the ignition (AFC_XBF_CatchMarginHandoverLeadMaxS for an A/B).
+            double marginLeadMax = BellyflopExperiment.Number("CatchMarginHandoverLeadMaxS", CatchApproachRules.CatchMarginHandoverLeadMaxS);
+            // A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) only on a COMMITTED IGNITION: its plans' time to the ignition falling at about a second
+            // a second (CatchIgnitionCommit, CatchApproachRules.CatchPlanHoldWhy), not one that slides along a constant lead; the margin and bellyflop's ground less the
+            // lead still hand it over. 2026-11-29 17:29-18:44: six of nine handed over 23-25 s before bellyflop's ground on plans lit about 5 s ahead with 35-56 s
+            // burns, their ignitions moving with the clock; three crashed.
+            bool isCatch = _s.Catch != null, committed = true;
+            CatchPlanHold hold = CatchPlanHold.None;
+            double turnAwayRule = turnAway;
+            if (isCatch)
+            {
+                // A plan a catch probe on the standby put in carries NO LATER IGNITION (FinishStandbyCatchProbe; on a standby nothing else arms it): its ignition cannot
+                // slide later with the clock, so its ignition rule is committed by construction, without the window its history restarted on having to fill again
+                // first. Its turn-away still waits for the history: offline (--catch-flown --standby-probe) the probes' plans turned away at 953-1169 m, 200-450 m above
+                // the flown hand-overs, as soon as they were put in.
+                bool history = _s.CatchStandbyIgnitions.Committed;
+                committed = history || _s.Guidance.IgnitionCapArmed;
+                if (!history)
+                    turnAwayRule = double.PositiveInfinity;
+                // THE FEASIBILITY-FIRST IGNITION (IgnitionSearchRules.On): committed once a search has found the ignition, which is locked there from then on
+                // (StepIgnitionSearch); the ignition rule and the turn-away both wait for it. The history above is only said.
+                if (IgnitionSearchRules.On)
+                {
+                    committed = IgnitionSearchRules.Committed(_s.IgnitionSearchLockedAt);
+                    turnAwayRule = committed ? turnAway : double.PositiveInfinity;
+                }
+                hold = CatchApproachRules.CatchPlanHoldWhy(committed);
+            }
+            (double due, HandoverReason reason) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAwayRule,
+                isCatch, marginLow, marginLeadMax, committed);
             if (now >= due)
-                bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ") + (now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
+            {
+                _s.CatchHandoverHeldWhy = CatchPlanHold.None;
+                bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND, ")
+                    + (reason == HandoverReason.CatchMargin ? CatchMarginText(td)
+                        : isCatch ? (reason == HandoverReason.TurnAway ? "ITS PLAN TURNING AWAY." : reason == HandoverReason.Impact ? "BELLYFLOP'S GROUND LESS THE LEAD." : "AT THE LATEST.")
+                        : now >= turnAway ? "ITS PLAN TURNING AWAY." : "AT THE LATEST.");
+            }
+            else if (isCatch)
+                SayCatchHandoverHeld(vehicle, td, hold, now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway, marginLow, marginLeadMax, x14[2]);
+        }
+        else if (bf.TouchdownHandoff == null)
+            StepBellyflopNoPlanBackstop(vehicle, parent, bf, plan, x14, now);
+    }
+
+    /// <summary>
+    /// Says, once for each change, what holds a catch's hand-over that its standby plan's rules alone would have made due now (CatchApproachRules.CatchPlanHoldWhy),
+    /// in the game log and the 6-DOF events, at most once a second (a commitment can come and go with each re-solve).
+    /// </summary>
+    private static void SayCatchHandoverHeld(Vehicle vehicle, Ksa6DofPlan td, CatchPlanHold hold, double now, double ignition, double beforeIgnition, double modeEnd,
+                                             double beforeImpact, double turnAway, bool marginLow, double marginLeadMax, double heightM)
+    {
+        (double asWas, _) = CatchApproachRules.HandoverDue(now, ignition, beforeIgnition, modeEnd, beforeImpact, turnAway, true, marginLow, marginLeadMax);
+        CatchPlanHold held = now >= asWas ? hold : CatchPlanHold.None;
+        if (held == _s.CatchHandoverHeldWhy || (held != CatchPlanHold.None && now - _s.CatchHandoverHeldSaidAt < 1.0))
+            return;
+        _s.CatchHandoverHeldWhy = held;
+        if (held == CatchPlanHold.None)
+            return;
+        _s.CatchHandoverHeldSaidAt = now;
+        string why = IgnitionSearchRules.On
+            ? IgnitionSearchRules.UncommittedText(_s.IgnitionSearches, _s.IgnitionSearchLast)
+            : CatchApproachRules.CatchPlanHoldText(held, _s.CatchStandbyIgnitions);
+        string line = FormattableString.Invariant(
+            $"CATCH HAND-OVER HELD AT {heightM:F0} m: touchdown's plan (lit in {ignition - now:F1} s, {td.Sigma:F1} s burn, whole-plan defect {td.WholeDefect:F2}x) held by {why}; bellyflop flies on");
+        GuidanceLog.Info(vehicle, line + ".");
+        if (_s.SixDofLogging)
+            SixDofLog.Event(_s, now, line.ToUpperInvariant());
+    }
+
+    /// <summary>
+    /// A CATCH WITH NO TOUCHDOWN PLAN, outside the published plan's rules above, which a standby that never publishes never reaches (CatchApproachRules.NoPlanBackstop):
+    /// NoPlanWaveOffLeadS before bellyflop's ground the catch is waved off (DivertFromCatch, "NO TOUCHDOWN PLAN"), and its standby starts again for the ground off the
+    /// structure; THREE-DOF TAKEOVER BEFORE IMPACT before it, still with no plan, touchdown guidance takes the craft with its cold solve running (PromoteSixDofStandby),
+    /// so the solve flies on as a cold engage's would. A landing that is not a catch is unchanged: it never comes here with neither a catch nor a catch's wave-off.
+    ///  WHY: harness 2026-11-29 03:58 p6 and 04:08 p2, where no standby plan ever published and bellyflop flew the ship into the tower belly first at 41 m/s.
+    /// </summary>
+    private static void StepBellyflopNoPlanBackstop(Vehicle vehicle, IParentBody parent, BellyflopState bf, BellyflopPlan plan, double[] x14, double now)
+    {
+        if (_s.Catch == null && !bf.NoPlanWavedOff)
+            return;
+        bool ready = SixDofStandbyReady(now, BellyflopHandoverPlanAgeS);
+        double noPlanFor = now - Math.Max(double.IsFinite(bf.StandbyReadyAt) ? bf.StandbyReadyAt : double.NegativeInfinity,
+                                          double.IsFinite(bf.TouchdownStandbyAt) ? bf.TouchdownStandbyAt : now);
+        double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);
+        double waveOffLead = BellyflopExperiment.Number("NoPlanWaveOffLeadS", CatchApproachRules.NoPlanWaveOffLeadS);
+        // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on (2026-11-29 review).
+        bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
+        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, ready, noPlanFor, _s.SixDofStandby && _s.Guidance != null,
+            bf.NoPlanWavedOff || _s.Catch == null, waveOffLead, beforeImpact, worthWaiting);
+        if (action == NoPlanAction.WaveOff && _s.Catch is { } aim)
+        {
+            bf.NoPlanWavedOff = true;
+            _s.CatchNoPlanDivertAt = now;
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance has no plan {plan.EndTime - now:F0} s before bellyflop's ground at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
+            if (_s.SixDofLogging)
+                SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.EndTime - now:F0} s BEFORE BELLYFLOP'S GROUND AT {x14[2]:F0} m: CATCH WAVED OFF"));
+            DivertFromCatch(vehicle, parent, aim, "NO TOUCHDOWN PLAN");
+            // A divert with no open side moves the site and leaves the standby on the catch's problem: it starts again here for the new end, as BeginWaveOffLeg's does.
+            if (_s.SixDofStandby && !_s.Active)
+            {
+                StopSixDofStandby();
+                _s.SixDofCoastPending = false;
+                bf.TouchdownStandby = false;
+            }
+        }
+        else if (action == NoPlanAction.ForceHandover)
+        {
+            bf.TouchdownHandoffForced = true;
+            bf.TouchdownHandoff = FormattableString.Invariant($"HANDOVER FROM BELLYFLOP: TOUCHDOWN AT {x14[2]:F0} m WITH NO PLAN, {plan.EndTime - now:F0} s FROM BELLYFLOP'S GROUND ({SixDofStandbyText(now)}): ITS COLD SOLVE FLIES ON.");
         }
     }
 
@@ -465,7 +616,9 @@ public static partial class GuidanceWindow
     {
         var st = _s.OrbitalEntry;
         string handoff = st.Bellyflop.TouchdownHandoff;
+        bool forced = st.Bellyflop.TouchdownHandoffForced;
         st.Bellyflop.TouchdownHandoff = null;
+        st.Bellyflop.TouchdownHandoffForced = false;
         if (handoff == null || st.Phase != OrbitalEntryPhase.Bellyflop || !_s.SixDofCoastPending || HasTouchedDown(vehicle))
             return;
         if (!Can6DofTake(vehicle, out string why) || !StandbyEnginesStillMatch(vehicle))
@@ -474,13 +627,22 @@ public static partial class GuidanceWindow
             StopSixDofStandby();
             _s.SixDofCoastPending = false;
             st.Bellyflop.TouchdownStandby = false;
+            // The margin history goes with the standby, so the retry cannot hand over on a stale one.
+            _s.Catch?.Margin.Reset();
+            _s.CatchStandbyIgnitions.Reset();
+            _s.CatchHandoverHeldWhy = CatchPlanHold.None;
             st.Bellyflop.TouchdownHandoffRetryAt = SimNow() + 5.0;
             return;
         }
-        if (!SixDofStandbyReady(SimNow(), BellyflopHandoverPlanAgeS))
+        // The no-plan backstop's hand-over (StepBellyflopNoPlanBackstop) takes the standby as it is, its cold solve running (PromoteSixDofStandby), so it needs the guidance only.
+        if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow(), BellyflopHandoverPlanAgeS))
             return;
         GuidanceLog.Info(vehicle, handoff);
         Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);
+        // The forced hand-over takes no burn: bellyflop's engines are off and the craft belly first, so touchdown guidance flies nothing until its first plan (the
+        // attitude bellyflop held stays held), not the no-plan law's stopping burn below 100 m (FlyLastPlanWhileConverging), which lights for an upright craft.
+        if (forced)
+            _s.SixDofTookBurn = false;
     }
 
     /// <summary>

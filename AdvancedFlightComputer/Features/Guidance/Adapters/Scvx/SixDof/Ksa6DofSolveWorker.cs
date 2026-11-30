@@ -12,6 +12,10 @@ public enum Ksa6DofJob
     StepCold,
     Rebuild,
     Track,
+    /// <summary>A catch's cold probe on the standby (GuidanceWindow.TryDispatchStandbyCatchProbe): a better plan from scratch, or none.</summary>
+    Probe,
+    /// <summary>A catch's feasibility-first ignition search (GuidanceWindow.StepIgnitionSearch), on its own worker and guidance: never in place of a re-solve of the plan flown.</summary>
+    IgnitionSearch,
 }
 
 public sealed record Ksa6DofSolveResult(
@@ -42,13 +46,18 @@ public sealed class Ksa6DofSolveWorker : IDisposable
         Ksa6DofJob Job, Ksa6DofGuidance Guidance, double[] X0, double Now,
         int MaxIterations, Func<Ksa6DofGuidance, double[], double, Ksa6DofGuidance> Rebuild);
 
-    public Ksa6DofSolveWorker()
+    public Ksa6DofSolveWorker() : this("afc-6dof-solve", ThreadPriority.BelowNormal)
+    {
+    }
+
+    /// <summary>A worker on a thread of its own name and priority: the ignition search's runs below the plan flown's re-solves (GuidanceWindow.StepIgnitionSearch).</summary>
+    public Ksa6DofSolveWorker(string name, ThreadPriority priority)
     {
         _thread = new Thread(Loop)
         {
             IsBackground = true,
-            Name = "afc-6dof-solve",
-            Priority = ThreadPriority.BelowNormal,
+            Name = name,
+            Priority = priority,
         };
         _thread.Start();
     }
@@ -79,6 +88,15 @@ public sealed class Ksa6DofSolveWorker : IDisposable
     public bool TryDispatchRebuild(Func<Ksa6DofGuidance, double[], double, Ksa6DofGuidance> rebuild,
                                    Ksa6DofGuidance from, double[] x0, double now)
         => Dispatch(Ksa6DofJob.Rebuild, from, x0, now, 1, rebuild);
+
+    /// <summary>A catch's cold probe: <paramref name="probe"/> builds and solves guidances of its own and returns the one to fly instead of <paramref name="from"/>, or null. It must not change <paramref name="from"/>.</summary>
+    public bool TryDispatchProbe(Func<Ksa6DofGuidance, double[], double, Ksa6DofGuidance> probe,
+                                 Ksa6DofGuidance from, double[] x0, double now)
+        => Dispatch(Ksa6DofJob.Probe, from, x0, now, 1, probe);
+
+    /// <summary>A catch's ignition search: <paramref name="search"/> builds, solves and disposes a guidance of its own, and leaves what it found where its caller reads it. It must not touch any guidance flying.</summary>
+    public bool TryDispatchIgnitionSearch(Action<double[], double> search, double[] x0, double now)
+        => Dispatch(Ksa6DofJob.IgnitionSearch, null, x0, now, 1, (_, sx, st) => { search(sx, st); return null; });
 
     private bool Dispatch(Ksa6DofJob job, Ksa6DofGuidance guidance, double[] x0, double now,
                           int maxIterations,
@@ -181,6 +199,15 @@ public sealed class Ksa6DofSolveWorker : IDisposable
                             produced = request.Rebuild(request.Guidance, request.X0, request.Now);
                             ok = produced != null;
                             if (!ok) error = "reseed failed";
+                            break;
+                        case Ksa6DofJob.Probe:
+                            produced = request.Rebuild(request.Guidance, request.X0, request.Now);
+                            ok = produced != null;
+                            if (!ok) error = "no better plan";
+                            break;
+                        case Ksa6DofJob.IgnitionSearch:
+                            request.Rebuild(null, request.X0, request.Now);
+                            ok = true;
                             break;
                     }
                 }

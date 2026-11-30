@@ -45,6 +45,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly int _nCoast;
     private readonly double _dtauC, _dtauB;
     private readonly int _nGs, _nVz, _nTm, _nTmPos, _nTmVel, _nTmAtt, _nTmRate, _nAc, _nRr, _nGf, _nSv, _nAnchor, _nTip, _nDz, _nDf;
+    // The first node with an acceleration row: the rows run over nodes _acFirst.._n-1 (Scvx6DofConfig.AccelFirstNode).
+    private readonly int _acFirst;
     private readonly int _nEq, _lDim, _nCone;   // _nCone = total rows = nEq + lDim + sum(soc)
     private readonly int[] _socDims;
 
@@ -52,6 +54,14 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly CcsAssembler _P;   // upper triangular, n x n
     private readonly double[] _b, _c;
     private readonly double[] _colScale;
+
+    // The catch twist's own objective entries as the last Assemble put them in (AssembleObjective): P's as AddP scaled them (row <= col) and c's on the durations,
+    // and the reference they were built at. Kept only so an offline check can price a point on them alone (CatchTwistAssembledCost); filled in place, no allocation
+    // after the first fill.
+    private readonly List<(int Row, int Col, double Value)> _twistP = new();
+    private readonly List<(int Col, double Value)> _twistC = new();
+    private double[] _twistXbar = [];
+    private double _twistSigBar = double.NaN, _twistSigCBar = double.NaN;
 
     // The conic backend (ScvxConic.Backend): SCS or Clarabel, one workspace each, the same problem data for both.
     // Real-time 6-DOF warm updates use 3 Ruiz equilibration iterations on Clarabel.
@@ -64,6 +74,19 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private int _row;   // cone-row cursor
     private readonly int _nSlew;
     private readonly int _nPin;   // TorqueDemand: two rows per node for each of the gimbals' lateral thrusts and roll torque, pinning them at zero
+
+    // THE CATCH CORRIDOR (Scvx6DofConfig.CatchLayout, CatchCorridor.cs). Every count is 0 without a layout, so a landing that is not a catch assembles exactly the problem it did before.
+    //  Columns after every other block (after _iSigC and the glide-funnel, sideways-speed, tip-over, sink-rate and descent-floor slacks): funnel slacks phi (one per node from 1), upright slacks tau (likewise), keep-out slacks kappa (one per interval and box), envelope slacks eps and its auxiliary t (one each per node from 1), the mass floor's mu.
+    //  Orthant rows after _nPin and the glide-funnel, anchor, sideways-speed, tip-over, sink-rate and descent-floor rows: the keep-out half-spaces, the envelope's linear rows, the mass floor, then every slack's non-negativity. SOC blocks LAST, after the turn-rate, sideways-speed and tip-over cones: funnel, upright, envelope.
+    private readonly CatchCorridorLayout? _cl;
+    private readonly int _nFun, _nUp, _nEnv, _nBox, _nMf, _nKoRows;
+    private readonly int _oPhi, _oTau, _oKap, _oEps, _oTe, _iMu, _nCatchCols;
+    /// <summary>The numbers of the corridor for the assembly in progress; null writes the rows inactive.</summary>
+    private CatchCorridorValues? _catch;
+    /// <summary>The keep-out face each interval and box keeps to, interval-major; -1 before the first assembly or after a reset (CatchCorridor.KeepOutBox.ChooseFace).</summary>
+    private readonly int[] _faces;
+    // Where each catch family's rows start, for CatchZeroStepCost.
+    private int _rKo, _rEnvLin, _rMf, _rFun, _rUp, _rEnvSoc;
 
     public int VariableCount => _nVars;
     public int EqualityCount => _nEq;
@@ -127,8 +150,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nTmAtt = cfg.TerminalAttitudeWeight > 0.0 ? 4 : 0;
         _nTmRate = cfg.TerminalRateWeight > 0.0 ? 4 : 0;
         _nTm = _nTmPos + _nTmVel + _nTmAtt + _nTmRate;
-        // The acceleration limit's slacks, one per node and LAST, so every earlier block keeps its offset.
-        _nAc = cfg.AccelLimitEnabled ? _n : 0;
+        // The acceleration limit's slacks, one per limited node and LAST, so every earlier block keeps its offset. Every node with the global limit; the terminal window's nodes alone with only the terminal limit (Scvx6DofConfig.TerminalAccelMax).
+        _acFirst = cfg.AccelFirstNode(_n);
+        _nAc = _n - _acFirst;
         _oAc = _oTm + _nTm;
         // The turn-rate limit's slacks, one per node from node 1, LAST again (Scvx6DofConfig.RateMaxRadS).
         _nRr = cfg.RateLimitEnabled ? _n - 1 : 0;
@@ -158,6 +182,26 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nDf = cfg.DescentFloorEnabled ? _n - 1 : 0;
         _oDf = _nVars;
         _nVars += _nDf;
+        int nBase = _nVars;
+        // The catch corridor's columns, after everything else, the descent floor's included (see the fields).
+        _cl = cfg.HasCatch ? cfg.CatchLayout : null;
+        _nFun = _cl is { Funnel: true } ? _n - 1 : 0;
+        _nUp = _cl is { Upright: true } ? _n - 1 : 0;
+        _nEnv = _cl is { Envelope: true } ? _n - 1 : 0;
+        _nBox = _cl != null ? Math.Max(_cl.Boxes, 0) : 0;
+        _nMf = _cl is { MassFloor: true } ? 1 : 0;
+        // Interval 0 has its far node only (node 0 is the measurement); every later interval both ends.
+        _nKoRows = _nBox * (2 * (_n - 1) - 1);
+        _oPhi = nBase;
+        _oTau = _oPhi + _nFun;
+        _oKap = _oTau + _nUp;
+        _oEps = _oKap + _nBox * (_n - 1);
+        _oTe = _oEps + _nEnv;
+        _iMu = _nMf > 0 ? _oTe + _nEnv : -1;
+        _nCatchCols = _nFun + _nUp + _nBox * (_n - 1) + 2 * _nEnv + _nMf;
+        _nVars = nBase + _nCatchCols;
+        _faces = new int[Math.Max(_nBox * (_n - 1), 0)];
+        Array.Fill(_faces, -1);
 
         // With the terminal roll free, three terminal rows go (qw, qz, wz) and the last node gets a tangent-plane row.
         _nEq = NX + (NX - 1) + (_n - 1) * NX + (_n - 2) - (cfg.TerminalRollFree ? 2 : 0);
@@ -171,8 +215,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // + two rows per node for each fin's range, and two per interval for its rate, after the RCS's.
         _lDim = _n * 5 + 2 * _n * NX + 2 * _n * NU + 4 + _nVz + _nGs + _nVz + _nTm + 2 * _nAc + _nSlew
                 + 2 * _n * Dynamics6Dof.NRCS + 2 * _n * _cfg.FinCount + 2 * (_n - 1) * _cfg.FinCount
-                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf;
-        _socDims = new int[_n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0)];
+                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf
+                // The catch corridor: keep-out half-spaces, the envelope's linear rows, the mass floor, and the slacks' non-negativity (t has none: its cone bounds it).
+                + _nKoRows + _nEnv + _nMf + _nFun + _nUp + _nBox * (_n - 1) + _nEnv + _nMf;
+        int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0);
+        _socDims = new int[catchSoc + _nFun + _nUp + _nEnv];
+        for (int k = catchSoc; k < _socDims.Length; k++) _socDims[k] = 3;   // funnel, upright, envelope cones, LAST: after the sideways-speed and tip-over cones
         for (int k = 0; k < _n; k++) _socDims[k] = 3;             // gimbal cone per node
         for (int k = 0; k < _nGs; k++) _socDims[_n + k] = 3;      // glideslope cone per node
         // Tilt cones LAST, so adding them leaves every pre-existing block at the row offset it already had - anything reading a cone index keeps its meaning.
@@ -220,7 +268,59 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         for (int k = 0; k < _nAc; k++) _colScale[_oAc + k] = _us[Dynamics6Dof.IT];
         for (int k = 0; k < _nRr; k++) _colScale[_oRr + k] = _xs[Dynamics6Dof.IW];
         if (_iSigC >= 0) _colScale[_iSigC] = cfg.SigmaScale;
+        for (int k = 0; k < _nFun; k++) _colScale[_oPhi + k] = _xs[Dynamics6Dof.IR];
+        for (int k = 0; k < _nUp; k++) _colScale[_oTau + k] = 1.0;
+        for (int k = 0; k < _nBox * (_n - 1); k++) _colScale[_oKap + k] = _xs[Dynamics6Dof.IR];
+        for (int k = 0; k < _nEnv; k++) _colScale[_oEps + k] = _xs[Dynamics6Dof.IV];
+        for (int k = 0; k < _nEnv; k++) _colScale[_oTe + k] = _xs[Dynamics6Dof.IV];
+        if (_iMu >= 0) _colScale[_iMu] = _xs[Dynamics6Dof.IM];
     }
+
+    /// <summary>Forgets the keep-out faces, so the next assembly chooses them afresh from its reference: on a new seed (Scvx6DofSolver.Initialize, Reseed).</summary>
+    public void ResetCatchFaces() => Array.Fill(_faces, -1);
+
+    /// <summary>The keep-out face interval i keeps to for box b, or -1 (for the checks).</summary>
+    public int CatchFace(int interval, int box) => _nBox > 0 ? _faces[interval * _nBox + box] : -1;
+
+    /// <summary>The catch corridor's slacks' cost in the last solution, as the objective pays it, each slack at no less than zero: the solver meets a slack's non-negativity only to its tolerance, and at these prices (a metre costs 400) a slack a hair under zero would read as a credit the reference never had, and the next zero step as a loss.</summary>
+    internal double CatchSlackCost
+    {
+        get
+        {
+            double cost = 0.0;
+            for (int k = 0; k < _nCatchCols; k++)
+                cost += Math.Max(0.0, _c[_oPhi + k] * _ws.X[_oPhi + k]);
+            return cost;
+        }
+    }
+
+    /// <summary>The trust region's farthest step of a position, m: the keep-out and upright rows beyond it from their reference are written inactive.</summary>
+    /// <summary>
+    /// The node whose height node <paramref name="node"/>'s upright window is read at: the lower of it and the next one on <paramref name="x"/> (the last node, its own). The
+    /// window only widens with height, so the lower end of the interval is its tightest (Scvx6DofSolver.CatchCorridorCost and CatchExcessOf read it the same way).
+    /// </summary>
+    internal static int UprightLowNode(ReadOnlySpan<double> x, int node, int n)
+        => node + 1 < n && x[(node + 1) * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] < x[node * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] ? node + 1 : node;
+
+    internal static double CatchReachM(Scvx6DofConfig cfg, double tr) => Math.Sqrt(3.0) * tr * cfg.XScale[Dynamics6Dof.IR] + 10.0;
+
+    /// <summary>The funnel's widening at node k: the entry allowance's shape (GlideSlopeAllowanceAt) from how far outside the wall x0 starts.</summary>
+    internal static double FunnelEntry(CatchCorridorValues v, ReadOnlySpan<double> x0, ReadOnlySpan<double> xf)
+    {
+        if (v.Funnel == null)
+            return 0.0;
+        double dx = x0[Dynamics6Dof.IR] - xf[Dynamics6Dof.IR], dy = x0[Dynamics6Dof.IR + 1] - xf[Dynamics6Dof.IR + 1];
+        double eta = x0[Dynamics6Dof.IR + 2] - xf[Dynamics6Dof.IR + 2] + v.EtaOffsetM;
+        return Math.Max(0.0, Math.Sqrt(dx * dx + dy * dy) - v.Funnel.F(eta));
+    }
+
+    /// <summary>How far inside box b (plus the standby's clearance) x0 starts, m: the keep-out entry allowance's size.</summary>
+    internal static double KeepOutEntry(CatchCorridorValues v, int b, ReadOnlySpan<double> x0)
+        => Math.Max(0.0, v.KeepOutDeltaM - v.Boxes[b].ClearanceOf(x0, 0));
+
+    /// <summary>How much faster than the envelope x0 sinks, m/s: the envelope's entry allowance's size.</summary>
+    internal static double EnvelopeEntry(Scvx6DofConfig cfg, CatchCorridorValues v, ReadOnlySpan<double> x0)
+        => v.Envelope == null ? 0.0 : Math.Max(0.0, -x0[Dynamics6Dof.IV + 2] - v.Envelope.SinkLimit(x0[Dynamics6Dof.IR + 2] - cfg.GroundFloor));
 
     /// <summary>The coast's duration variable, or -1 without a coast.</summary>
     public int ISigmaCoast => _iSigC;
@@ -235,6 +335,42 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private void AddP(int row, int col, double value) =>
         _P.Add(row, col, value * _colScale[row] * _colScale[col]);
 
+    /// <summary>A catch twist entry of P (AddP), kept as it went in (CatchTwistAssembledCost).</summary>
+    private void AddTwistP(int row, int col, double value)
+    {
+        AddP(row, col, value);
+        _twistP.Add((row, col, value * _colScale[row] * _colScale[col]));
+    }
+
+    /// <summary>A catch twist entry of c, already column-scaled, kept as it went in (CatchTwistAssembledCost).</summary>
+    private void AddTwistC(int col, double scaledValue)
+    {
+        _c[col] += scaledValue;
+        _twistC.Add((col, scaledValue));
+    }
+
+    /// <summary>
+    /// The catch twist's share of the last assembled objective, (1/2) z'Pz + c'z over its own entries alone, at the state <paramref name="x"/> (n x NX) flown on
+    /// <paramref name="sigma"/> s of burn and <paramref name="coastSigma"/> of coast (z = each column's value over its scale, as SCS sees it). Equal to the merit's model
+    /// of the price (Scvx6DofSolver.CatchTwistModelCost) at the same reference up to a constant, so two points' differences must agree: an offline check of the P
+    /// block's signs and scale and of the durations' prices. 0 without the price.
+    /// </summary>
+    public double CatchTwistAssembledCost(ReadOnlySpan<double> x, double sigma, double coastSigma)
+    {
+        double Z(int col, ReadOnlySpan<double> xs) => col == _iSig ? sigma / _colScale[col]
+                                                    : col == _iSigC ? coastSigma / _colScale[col]
+                                                    : xs[col - _oX] / _colScale[col];
+        double quad = 0.0, linear = 0.0;
+        foreach ((int r, int c, double v) in _twistP)
+            quad += (r == c ? 1.0 : 2.0) * v * Z(r, x) * Z(c, x);   // upper-triangle-only storage, as Objective
+        foreach ((int c, double v) in _twistC)
+            linear += v * Z(c, x);
+        return 0.5 * quad + linear;
+    }
+
+    /// <summary>The reference the last assembly's catch twist entries were built at: its states, burn and coast (CatchTwistAssembledCost). Empty without the price.</summary>
+    public (double[] Xbar, double SigBar, double SigCBar) CatchTwistAssembledReference => (_twistXbar, _twistSigBar, _twistSigCBar);
+
     /// <summary>
     /// Fill (first call) or refill (later calls) from a reference trajectory and
     /// linearisation. Unlike the ECOS port there is no persistent native
@@ -247,17 +383,20 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     public void Assemble(ReadOnlySpan<double> x0, ReadOnlySpan<double> xf,
                          double[] xbar, double[] ubar, double sigBar, double tr,
                          double[] A, double[] B, double[] f0,
-                         double sigCBar = 0.0, double[]? aJ = null, double[]? bJ = null, double[]? f0J = null)
+                         double sigCBar = 0.0, double[]? aJ = null, double[]? bJ = null, double[]? f0J = null,
+                         CatchCorridorValues? catchValues = null)
     {
         if (_nCoast > 0 && (aJ == null || bJ == null || f0J == null))
             throw new ArgumentException("a coast needs the ignition node's engine-off linearisation");
+        // Values that do not fit the layout (or none) write the catch rows inactive: a guidance never refuses for want of them.
+        _catch = _cl != null && _cl.Fits(catchValues) && catchValues!.IsUsable ? catchValues : null;
         _sigCBar = sigCBar;
         _aJ = aJ; _bJ = bJ; _f0J = f0J;
         if (_frozen) { _A.BeginRefill(); _P.BeginRefill(); }
         Array.Clear(_b);
         Array.Clear(_c);
 
-        AssembleObjective(x0[Dynamics6Dof.IM], xbar, sigBar);
+        AssembleObjective(x0[Dynamics6Dof.IM], xf, xbar, sigBar);
         AssembleEqualities(x0, xf, xbar, ubar, sigBar, A, B, f0);
         AssembleCone(x0, xf, xbar, ubar, sigBar, tr);
 
@@ -413,7 +552,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     }
 
     /// <summary>The glideslope's widening at trajectory node <paramref name="node"/> of <paramref name="n"/>, m: entry_0 ((1-s)^2 + s (1-s)^4), s the node's fraction of the horizon.</summary>
-    internal static double GlideSlopeAllowanceAt(double entryAllowance, int node, int n)
+    public static double GlideSlopeAllowanceAt(double entryAllowance, int node, int n)
     {
         double progress = (double)node / (n - 1);
         double remaining = 1.0 - progress;
@@ -423,7 +562,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     // ---------------------------------------------------------------- objective
 
-    private void AssembleObjective(double mInit, double[] xbar, double sigBar)
+    private void AssembleObjective(double mInit, ReadOnlySpan<double> xf, double[] xbar, double sigBar)
     {
         _c[IX(_n - 1, Dynamics6Dof.IM)] = -1.0 / mInit * _colScale[IX(_n - 1, Dynamics6Dof.IM)];
         // THE PRICE OF TIME (Scvx6DofConfig.TimeWeight), per second of burn.
@@ -521,6 +660,34 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 for (int a = 0; a < 2; a++)
                     AddP(IX(k, Dynamics6Dof.IW + a), IX(k, Dynamics6Dof.IW + a), 2.0 * ww);
             }
+        // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): W_k (qf_w q_z - qf_z q_w)^2 / sin^2(0.5 deg) at each node, a 2x2 block on (q_w, q_z). Every node from 1 gets
+        // all three entries, explicit zeros included, so the pattern stays the first fill's whatever the end heading and the burn time.
+        _twistP.Clear();
+        _twistC.Clear();
+        if (_cfg.CatchTwistEnabled)
+        {
+            if (_twistXbar.Length != xbar.Length)
+                _twistXbar = new double[xbar.Length];
+            Array.Copy(xbar, _twistXbar, xbar.Length);
+            _twistSigBar = sigBar;
+            _twistSigCBar = _sigCBar;
+            double fw = xf[Dynamics6Dof.IQ], fz = xf[Dynamics6Dof.IQ + 3];
+            for (int k = 1; k < _n; k++)
+            {
+                double w = Math.Max(_cfg.CatchTwistNodeWeight(k, _n, _nCoast, sigBar, _sigCBar), 0.0) / (Scvx6DofConfig.CatchTwistScale * Scvx6DofConfig.CatchTwistScale);
+                int cw = IX(k, Dynamics6Dof.IQ), cz = IX(k, Dynamics6Dof.IQ + 3);
+                AddTwistP(cw, cw, 2.0 * w * fz * fz);
+                AddTwistP(cz, cz, 2.0 * w * fw * fw);
+                AddTwistP(cw, cz, -2.0 * w * fw * fz);   // row < col: q_w comes before q_z
+                // The price of the burn's and the coast's seconds at the reference's twist (Scvx6DofConfig.CatchTwistNodeWeightRates): a longer burn pays for the
+                // later nodes it buys, as the merit prices each candidate on its own times (Scvx6DofSolver.CatchTwistModelCost).
+                double tauBar = Scvx6DofConfig.CatchTwist(xf.Slice(Dynamics6Dof.IQ, 4), xbar.AsSpan(k * NX + Dynamics6Dof.IQ, 4)) / Scvx6DofConfig.CatchTwistScale;
+                _cfg.CatchTwistNodeWeightRates(k, _n, _nCoast, out double perBurn, out double perCoast);
+                AddTwistC(_iSig, perBurn * tauBar * tauBar * _colScale[_iSig]);
+                if (_iSigC >= 0)
+                    AddTwistC(_iSigC, perCoast * tauBar * tauBar * _colScale[_iSigC]);
+            }
+        }
         for (int k = 0; k < _nVz; k++)
             _c[IVz(k)] += _cfg.VzWeight * _colScale[IVz(k)] / _xs[Dynamics6Dof.IV];
         // The height axis (slacks 4 and 5) at TerminalHeightMissFactor times the miss across.
@@ -534,9 +701,24 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _c[_oTm + _nTmPos + i] +=
                 _cfg.TerminalSpeedWeight * (i < 4 ? _cfg.TerminalSideSpeedFactor : 1.0) * _colScale[_oTm + _nTmPos + i] / _cfg.TerminalSpeedPriceScale;
         for (int k = 0; k < _nAc; k++)
-            _c[_oAc + k] += _cfg.AccelWeight * _colScale[_oAc + k] / _us[Dynamics6Dof.IT];
+            _c[_oAc + k] += _cfg.AccelWeightAt(_acFirst + k, _n) * _colScale[_oAc + k] / _us[Dynamics6Dof.IT];
         for (int k = 0; k < _nRr; k++)
             _c[_oRr + k] += _cfg.RateWeight * _colScale[_oRr + k] / _xs[Dynamics6Dof.IW];
+
+        // The catch corridor's slacks, L1 and normalised as the others (CatchCorridorLayout's weights); t has no price, its cone bounds it.
+        if (_cl != null)
+        {
+            for (int k = 0; k < _nFun; k++)
+                _c[_oPhi + k] += _cl.FunnelWeight * _colScale[_oPhi + k] / _cl.PriceM;
+            for (int k = 0; k < _nUp; k++)
+                _c[_oTau + k] += _cl.UprightWeight * _colScale[_oTau + k];
+            for (int k = 0; k < _nBox * (_n - 1); k++)
+                _c[_oKap + k] += _cl.KeepOutWeight * _colScale[_oKap + k] / _cl.PriceM;
+            for (int k = 0; k < _nEnv; k++)
+                _c[_oEps + k] += _cl.EnvelopeWeight * _colScale[_oEps + k] / _cl.PriceMs;
+            if (_iMu >= 0)
+                _c[_iMu] += _cl.MassFloorWeight * _colScale[_iMu] / _cl.PriceKg;
+        }
     }
 
     /// <summary>Whether control j's change over interval k is the ignition's step: the engine's controls (not the RCS) over the last coast interval.</summary>
@@ -735,11 +917,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = 0.0;
         }
 
-        // ACCELERATION LIMIT at every node: T_k - AccelMax m_k - s_k <= 0, s_k >= 0. Node 0 included - its thrust is free even though its mass is pinned, and the slack keeps it feasible whatever the mass.
+        // ACCELERATION LIMIT at every limited node: T_k - a_k m_k - s_k <= 0, s_k >= 0, with a_k the node's bound (Scvx6DofConfig.AccelBoundAt). Node 0 included when the global limit is on - its thrust is free even though its mass is pinned, and the slack keeps it feasible whatever the mass.
         for (int k = 0; k < _nAc; k++)
         {
-            AddA(row, IU(k, Dynamics6Dof.IT), 1.0);
-            AddA(row, IX(k, Dynamics6Dof.IM), -_cfg.AccelMax);
+            int node = _acFirst + k;
+            AddA(row, IU(node, Dynamics6Dof.IT), 1.0);
+            AddA(row, IX(node, Dynamics6Dof.IM), -_cfg.AccelBoundAt(node, _n));
             AddA(row, _oAc + k, -1.0);
             _b[row++] = 0.0;
             AddA(row, _oAc + k, -1.0);
@@ -971,6 +1154,10 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = 0.0;
         }
 
+        // The catch corridor's orthant rows, the last of them (none without a layout).
+        if (_cl != null)
+            AssembleCatchOrthants(x0, xbar, tr);
+
         // In TorqueDemand the same cone bounds the pitch and yaw torque as the mixer can give it together: ||(tau_x, tau_y)|| <= DemandTorquePerN T + the largest disc inside the RCS's box. The gimbals' share is a disc (they tilt one nozzle), so the box rows alone would promise up to 1.4 times the gimbals' torque at its corners.
         for (int k = 0; k < _n; k++)
         {
@@ -1116,11 +1303,241 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             }
         }
 
+        // The catch corridor's cones, LAST (none without a layout).
+        if (_cl != null)
+            AssembleCatchCones(x0, xf, xbar, tr);
+
         if (row != _nCone)
             throw new InvalidOperationException($"cone rows: emitted {row}, expected {_nCone}");
     }
 
+    // ------------------------------------------------------------ the catch corridor
+
+    // Every row writes the same entries on every pass, explicit zeros included (the CcsAssembler contract): an inactive row keeps its pattern with zero coefficients.
+    private void AssembleCatchOrthants(ReadOnlySpan<double> x0, double[] xbar, double tr)
+    {
+        ref int row = ref _row;
+        CatchCorridorValues? v = _catch;
+        _rKo = row;
+        _rEnvLin = row + _nKoRows;
+        _rMf = _rEnvLin + _nEnv;
+        double reach = CatchReachM(_cfg, tr);
+
+        // KEEP-OUT, per interval i and box b: n_j . p_k >= n_j . c + a_j + delta - lambda_{i,b} - kappa_{i,b} for the interval's nodes from 1, j the face the interval keeps to.
+        //  A half-space outside the box, so conservative; one face for both ends, so the segment between them stays out too. The face is the one the reference
+        //  clears best, kept from the last iteration only while the reference still clears it (KeepOutBox.ChooseFace): the row then costs nothing at zero step,
+        //  and its value at the reference is the interval's clearance itself, which is what Scvx6DofSolver.SoftLimitCost prices.
+        //  Intervals whose reference clears the box by more than a trust-region step and 10 m are written inactive: 0 <= kappa.
+        for (int i = 0; i < _n - 1; i++)
+            for (int b = 0; b < _nBox; b++)
+            {
+                int first = Math.Max(i, 1);
+                KeepOutBox? box = v?.Boxes[b];
+                int face = -1;
+                double lambda = 0.0, delta = v?.KeepOutDeltaM ?? 0.0;
+                bool active = false;
+                if (box != null)
+                {
+                    // The box's hull point (KeepOutBox.AxisOffsetM) at the reference's attitude: exact at the reference, as the rest of the row.
+                    box.PointOf(xbar, first * NX, out double ax, out double ay, out double az);
+                    box.PointOf(xbar, (i + 1) * NX, out double bx, out double by, out double bz);
+                    lambda = GlideSlopeAllowanceAt(KeepOutEntry(v!, b, x0), i + 1, _n);
+                    face = box.ChooseFace(ax, ay, az, bx, by, bz, _faces[i * _nBox + b], delta - lambda, out double score);
+                    _faces[i * _nBox + b] = face;
+                    active = score <= reach;
+                }
+                for (int k = first; k <= i + 1; k++)
+                {
+                    for (int a = 0; a < 3; a++)
+                        AddA(row, IX(k, Dynamics6Dof.IR + a), active ? -box!.Normal(face, a) : 0.0);
+                    AddA(row, _oKap + i * _nBox + b, -1.0);
+                    if (active)
+                    {
+                        double nc = box!.Normal(face, 0) * box.Center[0] + box.Normal(face, 1) * box.Center[1] + box.Normal(face, 2) * box.Center[2];
+                        // The hull point's offset from the CoM, frozen at the reference's attitude: n . (p_k + o_k) >= ..., with o_k a constant.
+                        box.PointOf(xbar, k * NX, out double hx, out double hy, out double hz);
+                        double no = box.Normal(face, 0) * (hx - xbar[k * NX]) + box.Normal(face, 1) * (hy - xbar[k * NX + 1]) + box.Normal(face, 2) * (hz - xbar[k * NX + 2]);
+                        _b[row++] = -(nc + box.FaceHalf[face] + delta - lambda - no);
+                    }
+                    else
+                        _b[row++] = 0.0;
+                }
+            }
+
+        // THE ENVELOPE's one-sided part: -v_z - t - eps <= entry_k, so the sink less its slack is at most t, and the cone bounds t by the sink limit.
+        double envEntry = v?.Envelope != null ? EnvelopeEntry(_cfg, v, x0) : 0.0;
+        for (int k = 0; k < _nEnv; k++)
+        {
+            int node = k + 1;
+            bool on = v?.Envelope != null;
+            AddA(row, IX(node, Dynamics6Dof.IV + 2), on ? -1.0 : 0.0);
+            AddA(row, _oTe + k, -1.0);
+            AddA(row, _oEps + k, -1.0);
+            _b[row++] = on ? GlideSlopeAllowanceAt(envEntry, node, _n) : 0.0;
+        }
+
+        // THE MASS FLOOR: m_{N-1} + mu >= floor.
+        if (_iMu >= 0)
+        {
+            bool on = v != null && v.MassFloorKg > 0.0;
+            AddA(row, IX(_n - 1, Dynamics6Dof.IM), on ? -1.0 : 0.0);
+            AddA(row, _iMu, -1.0);
+            _b[row++] = on ? -v!.MassFloorKg : 0.0;
+        }
+
+        // The slacks are non-negative (t is not a slack).
+        for (int k = 0; k < _nFun; k++) { AddA(row, _oPhi + k, -1.0); _b[row++] = 0.0; }
+        for (int k = 0; k < _nUp; k++) { AddA(row, _oTau + k, -1.0); _b[row++] = 0.0; }
+        for (int k = 0; k < _nBox * (_n - 1); k++) { AddA(row, _oKap + k, -1.0); _b[row++] = 0.0; }
+        for (int k = 0; k < _nEnv; k++) { AddA(row, _oEps + k, -1.0); _b[row++] = 0.0; }
+        if (_iMu >= 0) { AddA(row, _iMu, -1.0); _b[row++] = 0.0; }
+    }
+
+    private void AssembleCatchCones(ReadOnlySpan<double> x0, ReadOnlySpan<double> xf, double[] xbar, double tr)
+    {
+        ref int row = ref _row;
+        CatchCorridorValues? v = _catch;
+        _rFun = row;
+        _rUp = row + 3 * _nFun;
+        _rEnvSoc = _rUp + 3 * _nUp;
+        double zf = xf[Dynamics6Dof.IR + 2];
+
+        // THE FUNNEL, from node 1: ||r_xy,k - xf_xy|| <= f(eta_b) + f'(eta_b) (z_k - z_f + offset - eta_b) + e_k + phi_k, the wall's tangent at the reference's fitting height.
+        //  The wall is convex, so the tangent is under it everywhere: conservative, exact at the reference and above the flare, where the wall is straight.
+        //  The glideslope block's form with a reference-dependent slope: s0 = b0 - A0 x is the radius, s1 and s2 the horizontal offsets.
+        double funnelEntry = v?.Funnel != null ? FunnelEntry(v, x0, xf) : 0.0;
+        for (int k = 0; k < _nFun; k++)
+        {
+            int node = k + 1;
+            FunnelWall? w = v?.Funnel;
+            double slope = 0.0, radius = 10.0 * _xs[Dynamics6Dof.IR];
+            if (w != null)
+            {
+                double eb = w.TangentHeight(xbar[node * NX + Dynamics6Dof.IR + 2] - zf + v!.EtaOffsetM);
+                slope = w.Slope(eb);
+                // f(eb) + f'(eb) (z - zf + offset - eb): the constant part.
+                radius = w.F(eb) + slope * (-zf + v.EtaOffsetM - eb) + GlideSlopeAllowanceAt(funnelEntry, node, _n);
+            }
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), -slope);
+            AddA(row, _oPhi + k, -1.0);
+            _b[row++] = radius;
+            AddA(row, IX(node, Dynamics6Dof.IR + 0), -1.0);
+            _b[row++] = -xf[Dynamics6Dof.IR + 0];
+            AddA(row, IX(node, Dynamics6Dof.IR + 1), -1.0);
+            _b[row++] = -xf[Dynamics6Dof.IR + 1];
+        }
+
+        // THE UPRIGHT WINDOW, from node 1: ||(qx_k, qy_k)|| <= rho_k + tau_k. Flat (rho_c) for a reference at or under Hu; the rising branch's tangent above it,
+        //  rho_c + sigma_r (z_k - z_f - Hu), which is under the window wherever the node goes (conservative) and exact at the reference. A reference a trust-region step
+        //  above the height where the window is wider than any quaternion is written inactive at that radius: always met, and no large b.
+        //  AT THE LOWER END OF THE NODE'S INTERVAL (UprightLowNode) for touchdown guidance's corridor (CatchCorridorValues.UprightAtIntervalLow; the standby's at the
+        //  node): the window where the reference is lower, node k's or node k+1's, so a node above the knee whose next is under it is held to the flat window.
+        double reach = CatchReachM(_cfg, tr);
+        for (int k = 0; k < _nUp; k++)
+        {
+            int node = k + 1;
+            UprightWindow? u = v?.Upright;
+            double slope = 0.0, radius = UprightWindow.AlwaysMetRadius;
+            int low = v is { UprightAtIntervalLow: true } ? UprightLowNode(xbar, node, _n) : node;
+            if (u != null)
+            {
+                double h = xbar[low * NX + Dynamics6Dof.IR + 2] - zf;
+                if (h - reach >= u.InactiveFromM)
+                    radius = UprightWindow.AlwaysMetRadius;
+                else if (h > u.HuM)
+                {
+                    slope = u.SigmaR;
+                    radius = u.RhoC - u.SigmaR * (zf + u.HuM);
+                }
+                else
+                    radius = u.RhoC;
+            }
+            AddA(row, IX(low, Dynamics6Dof.IR + 2), -slope);
+            AddA(row, _oTau + k, -1.0);
+            _b[row++] = radius;
+            AddA(row, IX(node, Dynamics6Dof.IQ + 1), -1.0);
+            _b[row++] = 0.0;
+            AddA(row, IX(node, Dynamics6Dof.IQ + 2), -1.0);
+            _b[row++] = 0.0;
+        }
+
+        // THE ENVELOPE's cone, from node 1: t_k^2 <= y_k with y_k = v_e^2 + 2 a_e (z_k - z_floor), as ||(2t', y' - 1)|| <= y' + 1 in units of the velocity scale V
+        //  (t' = t/V, y' = y/V^2) so the block is well scaled. Measured from the hard floor, y >= v_e^2 > 0 at every point the floor row allows, so no step makes it infeasible.
+        //  Inactive: y' = 4, so |t| <= 2V and the one-sided row (with no v_z) is met at t = 0.
+        double V = _xs[Dynamics6Dof.IV];
+        for (int k = 0; k < _nEnv; k++)
+        {
+            int node = k + 1;
+            ApproachEnvelope? e = v?.Envelope;
+            double dz = 0.0, y0 = 4.0;
+            if (e != null)
+            {
+                dz = 2.0 * e.DecelMs2 / (V * V);
+                y0 = (e.EndSpeedMs * e.EndSpeedMs - 2.0 * e.DecelMs2 * _cfg.GroundFloor) / (V * V);
+            }
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), -dz);
+            _b[row++] = y0 + 1.0;
+            AddA(row, _oTe + k, -2.0 / V);
+            _b[row++] = 0.0;
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), -dz);
+            _b[row++] = y0 - 1.0;
+        }
+    }
+
     // ------------------------------------------------------------ audit tools
+
+    /// <summary>
+    /// What the catch slacks must cost, at the least, for the states <paramref name="x"/> (N * NX, SI) to meet the catch rows AS ASSEMBLED (the last Assemble's reference,
+    /// faces and values, after row equilibration): each slack's least value from its own rows, times its price. At x = the reference this is the catch part of the
+    /// subproblem's cost at zero step, which Scvx6DofSolver.CatchCostAt must equal; at any other x it is at least that (the rows are conservative). For the checks.
+    /// </summary>
+    public double CatchZeroStepCost(double[] x)
+    {
+        if (_cl == null)
+            return 0.0;
+        var z = new double[_nVars];
+        for (int i = 0; i < _n * NX; i++) z[_oX + i] = x[i] / _colScale[_oX + i];
+        double[] az = MultiplyCcs(_A, z, _nCone);
+        double S(int r) => _b[r] - az[r];
+        int[] jc = _A.ColumnPointers, ir = _A.RowIndices;
+        double[] pr = _A.Values;
+        double Coef(int col, int r)
+        {
+            for (int k = jc[col]; k < jc[col + 1]; k++)
+                if (ir[k] == r) return pr[k];
+            return 0.0;
+        }
+        double cost = 0.0;
+        // An SOC slack on row 0 of its block: s0 + |a| z >= ||(s1, s2)||.
+        double Cone(int col, int r0)
+        {
+            double need = Math.Sqrt(S(r0 + 1) * S(r0 + 1) + S(r0 + 2) * S(r0 + 2)) - S(r0);
+            return Math.Max(0.0, need / -Coef(col, r0));
+        }
+        for (int k = 0; k < _nFun; k++) cost += _c[_oPhi + k] * Cone(_oPhi + k, _rFun + 3 * k);
+        for (int k = 0; k < _nUp; k++) cost += _c[_oTau + k] * Cone(_oTau + k, _rUp + 3 * k);
+        int r = _rKo;
+        for (int i = 0; i < _n - 1; i++)
+            for (int b = 0; b < _nBox; b++)
+            {
+                int col = _oKap + i * _nBox + b;
+                double need = 0.0;
+                for (int node = Math.Max(i, 1); node <= i + 1; node++, r++)
+                    need = Math.Max(need, -S(r) / -Coef(col, r));
+                cost += _c[col] * need;
+            }
+        for (int k = 0; k < _nEnv; k++)
+        {
+            int rc = _rEnvSoc + 3 * k, rl = _rEnvLin + k;
+            // t's largest value its cone allows (s1 = |a_t| t), then eps from the one-sided row.
+            double tMax = Math.Sqrt(Math.Max(S(rc) * S(rc) - S(rc + 2) * S(rc + 2), 0.0)) / -Coef(_oTe + k, rc + 1);
+            double need = -(S(rl) + -Coef(_oTe + k, rl) * tMax) / -Coef(_oEps + k, rl);
+            cost += _c[_oEps + k] * Math.Max(0.0, need);
+        }
+        if (_iMu >= 0)
+            cost += _c[_iMu] * Math.Max(0.0, -S(_rMf) / -Coef(_iMu, _rMf));
+        return cost;
+    }
 
     /// <summary>
     /// Packs a known SI primal point into scaled coordinates, for auditing an
@@ -1244,6 +1661,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     private string NameOf(int col)
     {
+        if (_iMu >= 0 && col == _iMu) return "mass floor slack";
+        if (_nEnv > 0 && col >= _oTe && col < _oTe + _nEnv) return $"envelope t {col - _oTe}";
+        if (_nEnv > 0 && col >= _oEps && col < _oEps + _nEnv) return $"envelope slack {col - _oEps}";
+        if (_nBox > 0 && col >= _oKap && col < _oKap + _nBox * (_n - 1)) return $"keep-out slack interval {(col - _oKap) / _nBox} box {(col - _oKap) % _nBox}";
+        if (_nUp > 0 && col >= _oTau && col < _oTau + _nUp) return $"upright slack {col - _oTau}";
+        if (_nFun > 0 && col >= _oPhi && col < _oPhi + _nFun) return $"funnel slack {col - _oPhi}";
         if (col >= _oDf && _nDf > 0) return $"descent-floor slack {col - _oDf}";
         if (col >= _oDz && _nDz > 0) return $"sink-rate slack {col - _oDz}";
         if (col >= _oSv && _nSv > 0) return $"sideways speed slack {col - _oSv}";

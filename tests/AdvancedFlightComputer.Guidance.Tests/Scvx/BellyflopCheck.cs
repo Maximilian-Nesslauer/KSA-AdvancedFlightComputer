@@ -56,8 +56,115 @@ internal static class BellyflopCheck
         bad += FlightLike();
         bad += BearingCheck();
         bad += ShrinkingSigmaCheck();
+        bad += YawRefCheck();
         Console.WriteLine(bad == 0 ? "PASS bellyflop" : $"FAIL bellyflop ({bad})");
         return bad == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The landing's plans as the planner gave them before BellyflopConfig.YawRefDeg existed (DefaultPlanFingerprint, run on the planner of e8a10520 on the developer's
+    /// machine, Clarabel backend with build/native's clarabel_c.dll; without the native library the same commit gives 0x05B951C2E44E1118, a cold plan 1079 m off): a
+    /// reference of 0 must plan exactly that. The solver's floating point can differ on another machine or native build; there, run the fingerprint on that commit's
+    /// planner again before reading a mismatch as a change.
+    /// </summary>
+    const ulong DefaultPlanBeforeYawRef = 0x888723890F13B7FEUL;
+
+    /// <summary>
+    /// A CATCH'S YAW REFERENCE (BellyflopConfig.YawRefDeg): a landing (the reference at its default, 0) plans to the bit as the planner did before the reference existed
+    /// (DefaultPlanBeforeYawRef). At 44 deg, the 2026-11-29 catches' (the rails 44 deg off the bearing to the tower), and at -44 and 80, closed loops re-planned every 2 s
+    /// warm in air 10 % denser and drag 5 % weaker than planned must still land within 500 m and turn early: the yaw within 5 deg of the reference, and the pin line (the
+    /// span, a Starship's wing line) within 5 deg of the line the reference lays it on, by 45 s before the ground (where touchdown's standby starts) and at the end. From
+    /// Mach 3 at 30 km, and from the 10:50 in-game take-over (Mach 0.46 at 16.6 km, pitch 36 deg, 70 deg down), where the fall is not yet vertical and the yaw alone does
+    /// not lay the pins on the rails.
+    /// </summary>
+    static int YawRefCheck()
+    {
+        int bad = 0;
+        var (hash, sigma, miss0) = DefaultPlanFingerprint();
+        bool same = hash == DefaultPlanBeforeYawRef;
+        if (!same) bad++;
+        Console.WriteLine(FormattableString.Invariant(
+            $"  {(same ? "ok  " : "FAIL")} a landing (no yaw reference) plans to the bit as before the reference existed: 0x{hash:X16} against 0x{DefaultPlanBeforeYawRef:X16} (cold plan {sigma:F1} s, {miss0:F0} m)"));
+
+        var model = Model();
+        double alpha0 = 50 * Deg;
+        double fall = new BellyflopPlanner().Solve(model, new BellyflopConfig { MissWeight = 0.0, ColdIterations = 1 }, HandOver(0, 0, 3.0, 30_000.0), 0.0, alpha0, 0, 0, null) is { Plan: { } pr } ? pr.X[pr.Nodes - 1, 0] : 20_000.0;
+        double[] x0 = HandOver(fall + 1000.0, 500.0, 3.0, 30_000.0);
+        foreach (double refDeg in new[] { 44.0, -44.0, 80.0 })
+            bad += YawRefLoop("Mach 3, 30 km", model, x0, alpha0, refDeg);
+
+        // The 10:50 take-over: Mach 0.46 at 16.6 km, the belly's pitch 36 deg, the path 70 deg down.
+        double gamma = -70 * Deg, v = 0.46 * 340.0, alphaGame = 36 * Deg;
+        double[] xGame = [0.0, 0.0, 16_600.0, v * Math.Cos(gamma), 0.0, v * Math.Sin(gamma)];
+        double fallGame = new BellyflopPlanner().Solve(model, new BellyflopConfig { MissWeight = 0.0, ColdIterations = 1 }, xGame, 0.0, alphaGame, 0, 0, null) is { Plan: { } pg } ? pg.X[pg.Nodes - 1, 0] : 3_000.0;
+        xGame[0] = -(fallGame + 300.0);
+        xGame[1] = -200.0;
+        bad += YawRefLoop("the 10:50 take-over", model, xGame, alphaGame, 44.0);
+        return bad;
+    }
+
+    /// <summary>One closed loop of YawRefCheck; 1 when it fails.</summary>
+    static int YawRefLoop(string from, BellyflopModel model, double[] x0, double alpha0, double refDeg)
+    {
+        Span<double> k1 = stackalloc double[6], k2 = stackalloc double[6], k3 = stackalloc double[6], k4 = stackalloc double[6], xt = stackalloc double[6];
+        var c = AdvancedFlightComputer.Features.Guidance.BellyflopExperiment.Apply(new BellyflopConfig());
+        c.YawRefDeg = refDeg;
+        var truth = Model(1.10, 0.95);
+        // The line the reference lays the span on, falling vertically along the bearing (+x): the nose at -ref, the span 90 deg clockwise of it.
+        double line = (-refDeg - 90.0) * Deg;
+        double[] x = (double[])x0.Clone();
+        var planner = new BellyflopPlanner();
+        BellyflopPlan? plan = null;
+        double t = 0, nextPlan = 0, a = alpha0, b = 0, y = 0;
+        int solves = 0, refused = 0;
+        double within = double.NaN, withinAlt = double.NaN, pinWithin = double.NaN, pinWithinAlt = double.NaN, bMax = 0, pinStart = double.NaN;
+        var log = new List<(double T, double Yaw, double Pin)>();
+        const double dt = 0.05;
+        while (truth.Altitude(x) > 0 && t < 900)
+        {
+            if (t >= nextPlan)
+            {
+                double flownMiss = plan != null ? BellyflopPlanner.ShotMiss(model, c, x, t, a, b, y, plan) : double.PositiveInfinity;
+                var res = planner.Solve(model, c, x, t, a, b, y, plan);
+                solves++;
+                if (res.Plan != null && (res.Plan.Converged || res.Plan.MissM < flownMiss)) plan = res.Plan;
+                if (res.Plan == null || !res.Plan.Converged) refused++;
+                nextPlan = t + 2.0;
+            }
+            if (plan != null)
+            {
+                var (pa, pb, py) = plan.ControlAt(t);
+                double step = c.AngleRateDegS * Deg * dt;
+                a += Math.Clamp(pa - a, -step, step); b += Math.Clamp(pb - b, -step, step);
+                y += Math.Clamp(py - y, -c.YawRateDegS * Deg * dt, c.YawRateDegS * Deg * dt);
+            }
+            // The pin line's heading off the line, deg, modulo a half turn (either end of the pins).
+            double pin = truth.Axes(x, a, b, y, out _, out V3 span, out _, out _) && Math.Sqrt(span.X * span.X + span.Y * span.Y) > 0.2
+                ? Math.Abs(Math.Asin(Math.Sin(Math.Atan2(span.Y, span.X) - line))) / Deg : 90.0;
+            if (double.IsNaN(pinStart)) pinStart = pin;
+            if (Math.Abs(y / Deg - refDeg) <= 5.0) { if (double.IsNaN(within)) { within = t; withinAlt = truth.Altitude(x); } }
+            else within = withinAlt = double.NaN;
+            if (pin <= 5.0) { if (double.IsNaN(pinWithin)) { pinWithin = t; pinWithinAlt = truth.Altitude(x); } }
+            else pinWithin = pinWithinAlt = double.NaN;
+            if (t > 10) bMax = Math.Max(bMax, Math.Abs(b));
+            log.Add((t, y, pin));
+            truth.Derivative(x, a, b, y, k1);
+            for (int j = 0; j < 6; j++) xt[j] = x[j] + 0.5 * dt * k1[j];
+            truth.Derivative(xt, a, b, y, k2);
+            for (int j = 0; j < 6; j++) xt[j] = x[j] + 0.5 * dt * k2[j];
+            truth.Derivative(xt, a, b, y, k3);
+            for (int j = 0; j < 6; j++) xt[j] = x[j] + dt * k3[j];
+            truth.Derivative(xt, a, b, y, k4);
+            for (int j = 0; j < 6; j++) x[j] += dt / 6 * (k1[j] + 2 * k2[j] + 2 * k3[j] + k4[j]);
+            t += dt;
+        }
+        double miss = Math.Sqrt(x[0] * x[0] + x[1] * x[1]);
+        var standby = log.LastOrDefault(e => e.T <= t - 45.0);
+        double pinEnd = log.Count > 0 ? log[^1].Pin : 90.0;
+        bool ok = plan != null && miss <= 500 && Math.Abs(y / Deg - refDeg) <= 5.0 && Math.Abs(standby.Yaw / Deg - refDeg) <= 5.0 && standby.Pin <= 5.0 && pinEnd <= 5.0;
+        Console.WriteLine(FormattableString.Invariant(
+            $"  {(ok ? "ok  " : "FAIL")} yaw reference {refDeg:F0} deg from {from}, closed loop: lands {miss:F0} m off after {t:F0} s; {solves} solves, {refused} refused; yaw {standby.Yaw / Deg:F1} deg 45 s before the ground, {y / Deg:F1} at the end, within 5 deg from {within:F0} s ({withinAlt / 1000:F1} km) on; pins {pinStart:F1} deg off the line at the start, {standby.Pin:F1} 45 s before the ground, {pinEnd:F1} at the end, within 5 deg from {pinWithin:F0} s ({pinWithinAlt / 1000:F1} km) on; |bank| {bMax / Deg:F1} deg after 10 s"));
+        return ok ? 0 : 1;
     }
 
     static int ShrinkingSigmaCheck()
@@ -271,5 +378,42 @@ internal static class BellyflopCheck
                 $"  {(ok ? "ok  " : "FAIL")} {name}: lands {miss,5:F0} m from the site at {vEnd:F0} m/s after {t:F0} s; {solves} solves, {refused} refused, worst {worstMs:F0} ms; |pitch| {aMax / Deg:F1} |bank| {bMax / Deg:F1} deg after 10 s; load {gMax:F2} g, q {qMax / 1000:F1} kPa at most; past the site {past:F0} m at most"));
         }
         return bad;
+    }
+
+    /// <summary>
+    /// A landing's bellyflop plans, hashed to the bit (FNV-1a over every node's state and control, the flight time, the miss and the iterations): a cold solve from the
+    /// YawRefCheck hand-over, a warm re-solve from its plan 10 s on, and a cold solve begun 30 deg yawed. YawRefCheck holds it against the hash the planner gave before
+    /// BellyflopConfig.YawRefDeg existed (DefaultPlanBeforeYawRef).
+    /// </summary>
+    internal static (ulong Hash, double Sigma, double Miss) DefaultPlanFingerprint()
+    {
+        var model = Model();
+        var cfg = AdvancedFlightComputer.Features.Guidance.BellyflopExperiment.Apply(new BellyflopConfig());
+        double alpha0 = 50 * Deg;
+        double fall = new BellyflopPlanner().Solve(model, new BellyflopConfig { MissWeight = 0.0, ColdIterations = 1 }, HandOver(0, 0, 3.0, 30_000.0), 0.0, alpha0, 0, 0, null) is { Plan: { } pr } ? pr.X[pr.Nodes - 1, 0] : 20_000.0;
+        double[] x0 = HandOver(fall + 1000.0, 500.0, 3.0, 30_000.0);
+        var cold = new BellyflopPlanner().Solve(model, cfg, x0, 0.0, alpha0, 0, 0, null).Plan;
+        ulong h = 14695981039346656037UL;
+        void Mix(double v) { ulong b = (ulong)BitConverter.DoubleToInt64Bits(v); for (int i = 0; i < 8; i++) { h ^= (b >> (8 * i)) & 0xFF; h *= 1099511628211UL; } }
+        void MixPlan(BellyflopPlan? p)
+        {
+            if (p == null) { Mix(double.NaN); return; }
+            Mix(p.Sigma); Mix(p.MissM); Mix(p.Iterations); Mix(p.Converged ? 1 : 0);
+            for (int k = 0; k < p.Nodes; k++)
+            {
+                for (int i = 0; i < p.U.GetLength(1); i++) Mix(p.U[k, i]);
+                for (int i = 0; i < p.X.GetLength(1); i++) Mix(p.X[k, i]);
+            }
+        }
+        MixPlan(cold);
+        if (cold != null)
+        {
+            var x10 = new double[BellyflopModel.NX];
+            cold.StateAt(10.0, x10);
+            var (a, b, y) = cold.ControlAt(10.0);
+            MixPlan(new BellyflopPlanner().Solve(model, cfg, x10, 10.0, a, b, y, cold).Plan);
+        }
+        MixPlan(new BellyflopPlanner().Solve(model, cfg, x0, 0.0, alpha0, 0, 30 * Deg, null).Plan);
+        return (h, cold?.Sigma ?? double.NaN, cold?.MissM ?? double.NaN);
     }
 }

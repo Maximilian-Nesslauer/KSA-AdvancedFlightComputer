@@ -50,7 +50,16 @@ public sealed class Scvx6DofConfig
     /// </summary>
     public bool TerminalRollFree { get; init; }
     public double TiltMaxDeg { get; init; } = 30.0;
-    public double GroundFloor { get; init; } = -1.0;            // X[n,2] >= this
+    /// <summary>X[n,2] >= this at every node, m. Set at build (GroundFloorFor the end) and only ever lowered after, by Scvx6DofSolver.SetTargetHeight when a warm re-solve's end moves down.</summary>
+    public double GroundFloor { get; set; } = -1.0;
+
+    /// <summary>
+    /// The ground floor for a plan that ends with the centre of mass <paramref name="endHeightM"/> over the site origin: a metre under the origin, or a metre under the
+    /// plan's end when that is lower. A landing ends above its site (the floor is the -1 m it always was); a catch's site is the catch point and its plan ends some
+    /// twenty metres under it, which a floor fixed at -1 m would hold the last node above, so the plan could never reach its end.
+    /// </summary>
+    public static double GroundFloorFor(double endHeightM)
+        => double.IsFinite(endHeightM) ? Math.Min(-1.0, endHeightM - 1.0) : -1.0;
 
     public double RhoVc { get; init; } = 1e5;                   // virtual-control penalty
 
@@ -380,6 +389,89 @@ public sealed class Scvx6DofConfig
     public static readonly double PhaseTiltScaleQuat = Math.Sin(0.5 * Math.PI / 180.0);
     public const double PhaseRateScaleRadS = Math.PI / 180.0;
 
+    /// <summary>
+    /// THE CATCH TWIST, PRICED AT EVERY NODE (2026-11-29, the user's: "a high weighting on the roll ... keep the roll aligned to the expected catch direction"): the
+    /// price per degree squared second of the fitting line's twist off the plan's end heading, on the burn's nodes; <see cref="CatchTwistCoastShare"/> of it on the
+    /// coast's. 0 for none, and then the problem is exactly what it was (no entry is added).
+    /// The twist at node k is the z part of the end attitude's inverse times the node's, tau_k = qf_w q_z - qf_z q_w for an end qf = (qf_w, 0, 0, qf_z) (TerminalAttitude):
+    /// cos(a/2) sin(e/2) for a twist e about the vertical before a turn a about the fitting line. It is the twist about the end's vertical alone (the swing-twist
+    /// split's twist): a turn about ANY horizontal axis costs nothing, whether it is the flip pitching about the pins, a flip in a plane turned off them, or a lean of
+    /// the upright craft, and a roll about the long axis in the flip does cost. So it does not hold the plane of the flip: at zero price the pins' own heading
+    /// (CatchAimRules.BodyXHeading) can still be off the line by up to 0.4 deg at 10 deg of tilt, 1.8 at 20, 4.1 at 30, 19.5 at 60 (a tilt about an axis 45 deg
+    /// off the pins), which near the rails, under 10-20 deg, is small. --catch-twist reports both. Linear in the state, so the price is an exact quadratic (no slack, no
+    /// row): (tau_k / sin 0.5 deg)^2 times the node's weight (CatchTwistNodeWeight), the plan's own seconds at that node. The merit prices it on each candidate's own
+    /// burn and coast (Scvx6DofSolver.CatchTwistCost); the subproblem at the reference's, with the price of stretching them linearised (CatchTwistNodeWeightRates).
+    ///  WHY THE STRETCH IS PRICED. Priced at the reference's node times alone, a plan that started 17 deg off (13:24 in the flip, offline, at a price of 50)
+    ///  lengthened its burn from 9.7 s to 20.7 s for 3.3 t (13.7 s and 1.2 t with the stretch priced): a longer burn puts each node later, where the roll has taken out more of the twist, at no cost the subproblem could see.
+    ///  WHY (2026-11-29 13:20-13:36, four catches). Only the end heading was held. Every plan grew a twist mid-plan and gave it back at the end (13:24: +18 to +43 deg and
+    ///  back to 0), the flight followed its plan within 0.2 deg, and so the pins came to the rails 8-17 deg off the line until the last 0.1-0.3 m; the tower's rails
+    ///  overlap a pin by under 5 cm from 7.6 deg on.
+    /// </summary>
+    public double CatchTwistWeight { get; init; }
+
+    /// <summary>The share of <see cref="CatchTwistWeight"/> on the coast's nodes: low, because the air can roll a belly-first craft harder than its RCS can stop (RateLimitIncludesRoll).</summary>
+    public double CatchTwistCoastShare { get; init; } = 0.25;
+
+    public bool CatchTwistEnabled => CatchTwistWeight > 0.0;
+
+    /// <summary>A degree of twist as the twist measure (CatchTwist): sin(0.5 deg).</summary>
+    public static readonly double CatchTwistScale = Math.Sin(0.5 * Math.PI / 180.0);
+
+    /// <summary>The twist measure of attitude <paramref name="q"/> (w, x, y, z) against the end attitude <paramref name="qf"/>: qf_w q_z - qf_z q_w (see CatchTwistWeight). Its sign follows q's; its size does not.</summary>
+    public static double CatchTwist(ReadOnlySpan<double> qf, ReadOnlySpan<double> q) => qf[0] * q[3] - qf[3] * q[0];
+
+    /// <summary>The twist of <paramref name="q"/> off <paramref name="qf"/>'s heading, degrees, 0..180: 2 asin |CatchTwist| over cos(a/2), which is the twist e itself for an upright craft.</summary>
+    public static double CatchTwistDeg(ReadOnlySpan<double> qf, ReadOnlySpan<double> q)
+    {
+        double qn = Math.Sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]), fn = Math.Sqrt(qf[0] * qf[0] + qf[3] * qf[3]);
+        if (!(qn > 0.0) || !(fn > 0.0))
+            return double.NaN;
+        return 2.0 * Math.Asin(Math.Clamp(Math.Abs(CatchTwist(qf, q)) / (qn * fn), 0.0, 1.0)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>
+    /// Node <paramref name="k"/>'s weight in the twist price, s times the price: half of each interval next to it (the trapezoid), the coast's at <see cref="CatchTwistCoastShare"/>.
+    /// 0 at node 0 (the measurement, which no plan moves) and without the price.
+    /// </summary>
+    public double CatchTwistNodeWeight(int k, int n, int coastIntervals, double sigma, double coastSigma)
+    {
+        if (!CatchTwistEnabled || k <= 0 || k >= n || !(sigma > 0.0))
+            return 0.0;
+        double w = 0.0;
+        for (int i = k - 1; i <= k; i++)
+        {
+            if (i < 0 || i >= n - 1)
+                continue;
+            bool coast = i < coastIntervals;
+            double dt = coast ? (coastIntervals > 0 ? Math.Max(coastSigma, 0.0) / coastIntervals : 0.0) : sigma / Math.Max(n - 1 - coastIntervals, 1);
+            w += 0.5 * dt * (coast ? CatchTwistCoastShare : 1.0);
+        }
+        return w * CatchTwistWeight;
+    }
+
+    /// <summary>
+    /// How <see cref="CatchTwistNodeWeight"/> grows with the burn's and the coast's durations, per second of each: it is linear in both. The subproblem prices the
+    /// twist at the reference's node times, and these give it the price of stretching them (Scvx6DofSubproblemScs.AssembleObjective), so a longer burn cannot
+    /// buy a smaller twist at each node for nothing.
+    /// </summary>
+    public void CatchTwistNodeWeightRates(int k, int n, int coastIntervals, out double perBurnS, out double perCoastS)
+    {
+        perBurnS = perCoastS = 0.0;
+        if (!CatchTwistEnabled || k <= 0 || k >= n)
+            return;
+        for (int i = k - 1; i <= k; i++)
+        {
+            if (i < 0 || i >= n - 1)
+                continue;
+            if (i < coastIntervals)
+                perCoastS += 0.5 * CatchTwistCoastShare / Math.Max(coastIntervals, 1);
+            else
+                perBurnS += 0.5 / Math.Max(n - 1 - coastIntervals, 1);
+        }
+        perBurnS *= CatchTwistWeight;
+        perCoastS *= CatchTwistWeight;
+    }
+
     public bool GlideSlopeEnabled => GlideSlopeDeg > 0.0;
     public bool VzLimitEnabled => VzMax >= 0.0;
 
@@ -395,6 +487,49 @@ public sealed class Scvx6DofConfig
     /// </summary>
     public double AccelWeight { get; init; } = 300;
     public bool AccelLimitEnabled => AccelMax > 0.0;
+
+    /// <summary>
+    /// A tighter THRUST acceleration limit on the plan's last <see cref="TerminalAccelNodes"/> nodes, m/s^2, or 0 for none: T &lt;= TerminalAccelMax * m there, and the lower of it and <see cref="AccelMax"/> where both apply. Soft like AccelMax, with its own price <see cref="TerminalAccelWeight"/>.
+    ///  For an arrival that something else has to meet in time, such as a catch: the final braking is held near hover, rather than planned as the last seconds at full thrust that a fuel optimum prefers. The final deceleration is about TerminalAccelMax - g.
+    /// </summary>
+    public double TerminalAccelMax { get; init; }
+
+    /// <summary>How many of the plan's last nodes <see cref="TerminalAccelMax"/> holds, the last node included; 0 for none.</summary>
+    public int TerminalAccelNodes { get; init; }
+
+    /// <summary>The terminal acceleration slack's price, as <see cref="AccelWeight"/>. High, because the limit is there to be met: at 1e4 --path's case held the global limit exactly where 300 did not.</summary>
+    public double TerminalAccelWeight { get; init; } = 1e4;
+
+    public bool TerminalAccelEnabled => TerminalAccelMax > 0.0 && TerminalAccelNodes > 0;
+
+    /// <summary>
+    /// A catch's corridor (CatchCorridor.cs): which of the funnel, upright window, speed envelope, keep-out boxes and mass floor the subproblem carries, and how many boxes. The pattern only, fixed for the solver's life; the numbers come with each dispatch (Ksa6DofInputs.Catch, Scvx6DofSolver.CatchValues). Null for a landing that is not a catch, which then assembles exactly the problem it did before (Scvx --problem-hash).
+    /// </summary>
+    public CatchCorridorLayout? CatchLayout { get; init; }
+
+    /// <summary>Whether the subproblem carries a catch corridor.</summary>
+    public bool HasCatch => CatchLayout is { Any: true };
+
+    /// <summary>
+    /// With a catch's mass floor (CatchCorridorLayout.MassFloor), mass's virtual control is priced on this share of the craft's mass rather than on XScale (the whole mass), once a plan is refined (VirtualControlScale). On XScale the plan met a floor 2 t over what it had by booking 75 kg of phantom propellant an interval, under the defect gate's 0.1 % (--catch, 2026-11-28): virtual control was cheaper than the floor's slack. At 0.5 % (about 475 kg on a Starship) the same phantom costs eight times the slack.
+    /// </summary>
+    public const double CatchMassVirtualControlShare = 0.005;
+
+    /// <summary>The first node with an acceleration row in a plan of <paramref name="nodes"/> nodes: 0 with the global limit, the start of the terminal window without it, and <paramref name="nodes"/> (no rows) with neither.</summary>
+    public int AccelFirstNode(int nodes)
+        => AccelLimitEnabled ? 0 : TerminalAccelEnabled ? Math.Max(0, nodes - TerminalAccelNodes) : nodes;
+
+    /// <summary>Whether node <paramref name="k"/> of <paramref name="nodes"/> is in the terminal acceleration window.</summary>
+    public bool InTerminalAccelWindow(int k, int nodes) => TerminalAccelEnabled && k >= nodes - TerminalAccelNodes;
+
+    /// <summary>The thrust acceleration bound at node <paramref name="k"/> of <paramref name="nodes"/>, m/s^2; only read at nodes from <see cref="AccelFirstNode"/> on.</summary>
+    public double AccelBoundAt(int k, int nodes)
+        => !InTerminalAccelWindow(k, nodes) ? AccelMax
+           : AccelLimitEnabled ? Math.Min(AccelMax, TerminalAccelMax) : TerminalAccelMax;
+
+    /// <summary>The acceleration slack's price at node <paramref name="k"/> of <paramref name="nodes"/>.</summary>
+    public double AccelWeightAt(int k, int nodes)
+        => InTerminalAccelWindow(k, nodes) ? Math.Max(AccelWeight, TerminalAccelWeight) : AccelWeight;
 
     /// <summary>
     /// THE TURN-RATE LIMIT, rad/s, or 0 for none: |w_k| &lt;= RateMaxRadS at every node from node 1 on, the body rate's whole magnitude, roll included. An exact second-order cone, soft like the glideslope with an L1 slack at <see cref="RateWeight"/>, so a craft handed over turning faster than this is brought back under it rather than given no plan.

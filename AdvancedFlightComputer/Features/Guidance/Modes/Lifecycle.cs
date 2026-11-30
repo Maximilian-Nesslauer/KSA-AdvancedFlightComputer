@@ -169,7 +169,7 @@ public static partial class GuidanceWindow
             return false;
         state.FailedSteps += FailedStepWeight;
         return state.LandingCutPending
-            || (state.ControlAcquired && !state.Running && vehicle.Situation.HasAnyContact())
+            || (state.ControlAcquired && !state.Running && HasTouchedDown(vehicle))
             || state.FailedSteps >= MaxFailedSteps * FailedStepWeight;
     }
 

@@ -102,6 +102,9 @@ public static class Ksa6DofSetup
         => rcs?.MaxPosNm is { Length: >= 3 } pos && rcs.MaxNegNm is { Length: >= 3 } neg ? Math.Max(Math.Min(pos[2], neg[2]), 0.0) : 0.0;
     public static double LastVacuumThrustN { get; private set; }
     public static double LastPressureThrustN { get; private set; }
+    /// <summary>The last catch build's thrust reserve (CatchThrustReserve), 0 for a landing that is not a catch, and the final-braking speed it was sized on (NaN for none).</summary>
+    public static double LastThrustReserve { get; private set; }
+    public static double LastThrustReserveBrakeMs { get; private set; } = double.NaN;
 
     /// <summary>
     /// Inertia about the model's body axes, in kg m^2.
@@ -445,7 +448,11 @@ public static class Ksa6DofSetup
     /// <param name="vzMaxMs">Largest allowed climb rate, m/s. Negative disables it.</param>
     /// <param name="x0">Initial model state - needed to SIZE THE PROBLEM, see XScale below.</param>
     /// <param name="xf">Terminal model state, same reason.</param>
+    /// <param name="reserveBrakeSpeedMs">A catch's: the speed where the last plan's final braking starts, m/s, NaN for none (CatchThrustReserve.FinalBraking).</param>
+    /// <param name="reserveBrakeMassKg">A catch's: the mass there, kg, NaN for none.</param>
     /// <param name="accelMaxMs2">Largest thrust acceleration the plan may use, m/s^2, or 0 for none; see Scvx6DofConfig.AccelMax.</param>
+    /// <param name="terminalAccelMaxMs2">Largest thrust acceleration on the plan's last <paramref name="terminalAccelNodes"/> nodes, m/s^2, or 0 for none; see Scvx6DofConfig.TerminalAccelMax.</param>
+    /// <param name="terminalAccelNodes">How many of the last nodes <paramref name="terminalAccelMaxMs2"/> holds.</param>
     /// <param name="keptRollFree">The Scvx6DofConfig.TerminalRollFree of the plan this one replaces, or null for the first plan of a landing; see RollModel.</param>
     /// <param name="bodyAero">Plan with the body-axis force and moment (BodyAeroFor), or only the roll-averaged force on the thrust axis.</param>
     /// <param name="gimbalRateLimit">Hold the plan's lateral thrust to the gimbal's slew rate (GimbalSlewPerS).</param>
@@ -563,8 +570,12 @@ public static class Ksa6DofSetup
                                 double rateMaxDegS = 0.0, int coastIntervals = 0, double[] scaleFrom = null,
                                 double momentLimiterPerPa = 0.0, double torqueMargin = 0.0, bool fins = true, double surfaceShare = PlanSurfaceShare,
                                 double momentLimiterStiffnessPerPa = 0.0, double momentLimiterDampingPerPaMs = 0.0,
+                                double terminalAccelMaxMs2 = 0.0, int terminalAccelNodes = 0,
+                                AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorLayout catchLayout = null,
                                 double[] glideFunnelDeg = null, double sideSpeedPerM = 0.0, double lastSecondsSmooth = 0.0,
-                                double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN)
+                                double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
+                                bool descentFloor = true, double[] xScale = null,
+                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN)
     {
         cfg = null!;
         dyn = null!;
@@ -687,6 +698,13 @@ public static class Ksa6DofSetup
 
         // THE TORQUE MARGIN (Scvx6DofConfig.PlanTorqueShare): the plan gets this share of the gimbals' torque, their roll and the RCS's, and the attitude feedback the rest (AttitudeFeedback6Dof). The cone is shrunk in torque, through its tangent; the gimbals' slew stays the hardware's full deflections a second of that smaller cone, so the plan slews at the same share of the hardware's rate in degrees and the feedback has the rest. It was widened by the share to keep the hardware's whole rate until 2026-11-27: the last plans of two Starship landings then swung the gimbal at its full 20 deg/s on nearly every interval, the feedback's deflection came on top, and the gimbal sat on its rate cap in 35-46 % of the last 4 s, 175 ms behind its command. After the roll model, so a margin cannot by itself decide the roll is left free.
         double torqueShare = Math.Clamp(1.0 - (double.IsFinite(torqueMargin) ? torqueMargin : 0.0), 0.5, 1.0);
+        // A CATCH'S TORQUE LIMIT (CatchTurnAuthority): at most 0.6 of the torque and the gimbal's slew always on, so the feedback has 40 % to follow its planned flip with; the turn rate stays SixDofRateMaxDegS. Catches only.
+        bool catchTurn = catchLayout is { Any: true };
+        if (catchTurn)
+        {
+            torqueShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchTurnAuthority.PlanTorqueShare(torqueShare);
+            gimbalRateLimit = true;
+        }
         gimbalDeg = Math.Atan(Math.Tan(gimbalDeg * Math.PI / 180.0) * torqueShare) * 180.0 / Math.PI;
         tauRoll *= torqueShare;
         // THE RCS AND THE CONTROL SURFACES AT PlanSurfaceShare, under the gimbals' share: a turn the air, flaps and thrusters cannot do with room to spare is planned on the gimbals with the engine lit.
@@ -802,6 +820,23 @@ public static class Ksa6DofSetup
         LastGlideFunnelHeightsM = funnelHeightsM;
         LastGlideFunnelHalfAngleDeg = funnelHalfAngleDeg;
 
+        // A CATCH'S THRUST RESERVE (CatchThrustReserve): the plan may use 1 - r of the lit group's thrust, hard, sized on the last plan's final braking (its speed and
+        //  mass there), until the engine is lit, and LitShare (0.90) from then on (Ksa6DofGuidance.EngineLit). MAX BURN ACCEL is held to what the lit ceiling gives at
+        //  the lightest the plan gets: the hard ceiling in force binds first whenever it is lower, so the g limit is the smaller of the user's and that ceiling.
+        //  A landing that is not a catch keeps all of it.
+        bool catchReserve = catchLayout is { Any: true };
+        double reserveMass = double.IsFinite(reserveBrakeMassKg) && reserveBrakeMassKg > 0.0 ? reserveBrakeMassKg : vehicle.TotalMass;
+        double reserve = catchReserve ? AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Share(thrust / reserveMass, siteGravity, reserveBrakeSpeedMs) : 0.0;
+        LastThrustReserve = reserve;
+        LastThrustReserveBrakeMs = catchReserve ? reserveBrakeSpeedMs : double.NaN;
+        double lightest = double.IsFinite(endMassHint) && endMassHint > 0.0 ? Math.Min(endMassHint, vehicle.TotalMass) : double.NaN;
+        if (catchReserve && double.IsFinite(lightest))
+        {
+            double reserveAccel = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.LitShare * thrust / lightest;
+            accelMaxMs2 = accelMaxMs2 > 0.0 ? Math.Min(accelMaxMs2, reserveAccel) : accelMaxMs2;
+            terminalAccelMaxMs2 = terminalAccelMaxMs2 > 0.0 ? Math.Min(terminalAccelMaxMs2, reserveAccel) : terminalAccelMaxMs2;
+        }
+
         BodyAero6Dof.FinTable[] finTables = dyn.BodyAero?.Fins ?? [];
         cfg = new Scvx6DofConfig
         {
@@ -838,9 +873,15 @@ public static class Ksa6DofSetup
             //  A GUARD, NOT A DIAGNOSIS. The flight this was measured against had already been flown with the cap raised to 120, so it was feasible throughout - the trouble there was node spacing, not this. What this prevents is the case where someone leaves the cap at a value that sounds cautious and the vehicle simply cannot be planned for, with nothing in the failure text to say why.
             //  The margin is what makes it a starting point rather than a knife edge: a cap exactly at the current tilt leaves the first node with no slack at all.
             TiltMaxDeg = Math.Min(Math.Max(tiltMaxDeg, EntryTiltDeg(x0) + 5.0), 175.0),
-            GroundFloor = -1.0,
+            // Under the plan's end as well as the site: a catch ends below its site, the catch point (Scvx6DofConfig.GroundFloorFor).
+            GroundFloor = Scvx6DofConfig.GroundFloorFor(xf[2]),
             // Never under what the minimum throttle already gives at this mass: a limit below it could only ever be met through its slack.
             AccelMax = accelMaxMs2 > 0.0 ? Math.Max(accelMaxMs2, 1.05 * throttleFloor * thrust / vehicle.TotalMass) : 0.0,
+            // The final braking's own limit (Scvx6DofConfig.TerminalAccelMax), never under the minimum throttle either.
+            TerminalAccelMax = terminalAccelMaxMs2 > 0.0 && terminalAccelNodes > 0 ? Math.Max(terminalAccelMaxMs2, 1.05 * throttleFloor * thrust / vehicle.TotalMass) : 0.0,
+            TerminalAccelNodes = terminalAccelMaxMs2 > 0.0 ? Math.Clamp(terminalAccelNodes, 0, nodes) : 0,
+            // A catch's corridor (CatchCorridor.cs): the pattern here, its numbers with each dispatch (Ksa6DofInputs.Catch). With its mass floor, mass's virtual control is priced on its own scale (Scvx6DofConfig.CatchMassVirtualControlShare), so phantom propellant cannot meet the floor.
+            CatchLayout = catchLayout,
             // Velocity's virtual control priced on its own scale, the rest on XScale; see VirtualControlVelocityScaleMs.
             VirtualControlScale =
             [
@@ -848,7 +889,7 @@ public static class Ksa6DofSetup
                 VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs,
                 VirtualControlAttitudeScale, VirtualControlAttitudeScale, VirtualControlAttitudeScale, VirtualControlAttitudeScale,
                 VirtualControlRateScaleRadS, VirtualControlRateScaleRadS, VirtualControlRateScaleRadS,
-                0,
+                catchLayout is { MassFloor: true } ? AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.CatchMassVirtualControlShare * Math.Max(mass, 1.0) : 0,
             ],
 
             // Generous bounds. These only need to BRACKET the answer - sigma is a free variable and the solver picks it - but a bound that binds silently dictates the trajectory instead of the physics: sigma pinned at the max forces the vehicle to spend that long in the air, and if it cannot hover it loops to burn the time. Widening costs nothing, because conditioning comes from SigmaScale (the seed), not from the bounds.
@@ -882,18 +923,26 @@ public static class Ksa6DofSetup
             // THE LAST SECONDS FOR SMOOTHNESS (LAST SECONDS SMOOTH, VehicleAutopilotState.SixDofLastSecondsSmooth): over the last 3 s, ramped in, at 1 two degrees of tilt held a second cost 400 - a metre of miss - and 4 deg/s of pitch-yaw rate the same. 0.3 by default since 2026-11-27 (the setting's default): headless the booster then stood upright at contact; offline it had cost the low-authority boosters 3-29 m of miss, which those flights did not show.
             TerminalPhaseS = lastSecondsSmooth > 0.0 ? 3.0 : 0.0,
             // NO LATER IGNITION (Scvx6DofConfig.CoastGrowthCapS), 0.2 s: after a low bellyflop hand-over the re-solves pushed the Starship's ignition 2.8 s past what the plan had promised, and the late burn could not take out the divert (12 m/s sideways at contact). Headless 2026-11-27: Starship 8 of 8 standing with it, 1 of 4 without.
-            CoastGrowthCapS = 0.2,
+            //  Not for a catch with the feasibility-first ignition on (IgnitionSearchRules.On, the default): a search over the coast finds the latest physical ignition
+            //  about once a second and locks it in both directions between searches (Ksa6DofGuidance.SetSearchedIgnition), so this cap is not needed there; held to
+            //  the earliest ignition ever promised, it pinned the catch's plans to an ignition its re-solves could only meet on phantom force (Q2, Q3 2026-11-30).
+            CoastGrowthCapS = catchLayout is { Any: true } && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.On ? -1.0 : 0.2,
             // THE DESCENT FLOOR (Scvx6DofConfig.DescentFloorMs), 0.5 m/s tapering to the plan's end sink: the last metres flown descending, never hovering. Headless 2026-11-27: the lunar lander 13 of 13 with every leg (it hovered at 1-5 m to take out a 0.4 m miss and the stall cut dropped it, 6 of 8 without), the booster 8 of 8 and the Starship 4 of 4 unchanged.
-            DescentFloorMs = 0.5,
+            //  Off (descentFloor false) for a plan meant to climb, a catch wave-off's climb to its hover (SixDof, CatchWaveOffClimbing): a floor on the sink would price every metre of it, as the climb-rate limit it also drops.
+            DescentFloorMs = descentFloor ? 0.5 : 0.0,
             TerminalPhaseTiltWeight = 100.0 * Math.Max(lastSecondsSmooth, 0.0),
             TerminalPhaseRateWeight = 25.0 * Math.Max(lastSecondsSmooth, 0.0),
+            // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast. Catch
+            // only (a corridor layout) and never with the end roll free, whose end heading is not held: a ground landing, a booster and every other craft plan as before.
+            CatchTwistWeight = catchLayout is { Any: true } && !rollFree ? AdvancedFlightComputer.Features.LandingSites.CatchAimRules.TwistPricePerDeg2S : 0.0,
             // Priced per fixed metre and m/s - the ~250 m and ~100 m/s scales of the hand-over these weights were tuned at - so a metre of miss costs the same however far away the plan starts (Scvx6DofConfig.TerminalMissScaleM).
             TerminalMissScaleM = TerminalMissPriceM,
             TerminalSpeedScaleMs = TerminalSpeedPriceMs,
             SigmaMin = sigma * 0.15,
             SigmaMax = sigma * 4.0,
             SigmaScale = sigma,
-            XScale =
+            // Another problem's state scales when given (xScale, NX long: a catch probe's, sized like the guidance it may replace, GuidanceWindow.PrepareRebuild), this one's otherwise.
+            XScale = xScale is { Length: Dynamics6Dof.NX } ? (double[])xScale.Clone() :
             [
                 lengthScale, lengthScale, lengthScale,
                 velocityScale, velocityScale, velocityScale,
@@ -905,6 +954,9 @@ public static class Ksa6DofSetup
         };
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
+        // Before ignition; the guidance raises it to LitShare when the engine lights (Ksa6DofGuidance.EngineLit).
+        if (catchReserve)
+            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(reserve, engineLit: false));
         // Validate every derived value before handing the problem to the native solver because one non-finite value can make the complete matrix invalid.
         //  The realistic path is not exotic: `gScale = Mu / |siteCci|^2` is Infinity if the site has not resolved yet, and `Math.Max(NaN, x)` RETURNS NaN, so a single bad intermediate propagates silently through the scale chain.
         (string Name, double Value)[] mustBeFinitePositive =

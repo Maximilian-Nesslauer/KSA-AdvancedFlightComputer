@@ -124,11 +124,28 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The coast of the solve in progress, s. Read it only while the worker is idle.</summary>
     public double WorkingCoast => _solver.CoastSigma;
 
+    /// <summary>The ignition the solve in progress plans, sim time (its coast from the time its last iteration was anchored at); NaN without a coast. Read it only while the worker is idle.</summary>
+    public double WorkingIgnitionAt => _ignitionAt;
+
     /// <summary>The published plan's coast at its solve, s: its time to ignition then.</summary>
     public double Coast => _planCoast;
 
-    /// <summary>Set by the mode once the engine is lit: the coast is over and pinned at zero from then on.</summary>
-    public bool EngineLit { get; set; }
+    /// <summary>
+    /// Set by the mode once the engine is lit: the coast is over and pinned at zero from then on. For a catch it also lifts the plan's thrust ceiling from 1 - r to
+    /// CatchThrustReserve.LitShare (0.90), so the re-solves after ignition may catch up: the reserve shapes the ignition only. A node rebuild carries it across.
+    /// </summary>
+    public bool EngineLit
+    {
+        get => _engineLit;
+        set
+        {
+            _engineLit = value;
+            if (value && _cfg is { HasCatch: true })
+                _cfg.PlanThrustShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(1.0 - _cfg.PlanThrustShare, engineLit: true);
+        }
+    }
+
+    private bool _engineLit;
 
     /// <summary>Time to ignition, s, under which the ignition time is locked.</summary>
     public double IgnitionLockS { get; set; } = 1.0;
@@ -136,7 +153,37 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The locked ignition, sim time, or NaN while it is free.</summary>
     public double LockedIgnition => _lockedIgnition;
 
+    /// <summary>
+    /// NO LIGHT ON A POOR PLAN (GuidanceWindow.CatchIgnitionHeld): while set and the engine not lit, the ignition is free on every re-solve, neither locked nor held by
+    /// NO LATER IGNITION, and a coast that has run out is seeded IgnitionLockS * 2 on, so a re-solve may light later; NO LATER IGNITION's anchor starts again on the
+    /// first plan published after the hold. Set by the mode only while the worker is idle (SetIgnitionHold).
+    /// </summary>
+    public bool IgnitionHeld { get; private set; }
+
+    /// <summary>Sets IgnitionHeld (see there); letting go leaves NO LATER IGNITION's anchor to the next plan published.</summary>
+    public void SetIgnitionHold(bool hold)
+    {
+        if (hold && !EngineLit)
+        {
+            _lockedIgnition = double.NaN;
+            _earliestIgnitionAt = double.NaN;
+        }
+        IgnitionHeld = hold && !EngineLit;
+    }
+
     private double _lockedIgnition = double.NaN;
+
+    /// <summary>
+    /// THE SEARCHED IGNITION, sim time, or NaN for none (GuidanceWindow.StepIgnitionSearch, the feasibility-first ignition): the latest ignition a search found the plan
+    /// physical at. While set and the engine not lit, every re-solve's coast is pinned to it, in both directions (CoastNow), and a second out it becomes the ignition
+    /// lock; only the next search moves it. A rebuild carries it across (SeedFrom). Set by the mode only while the worker is idle.
+    /// </summary>
+    public double SearchedIgnitionAt => _searchedIgnitionAt;
+
+    /// <summary>Sets <see cref="SearchedIgnitionAt"/> (NaN lets the ignition go free); nothing once the engine is lit.</summary>
+    public void SetSearchedIgnition(double ignitionAt) => _searchedIgnitionAt = EngineLit ? double.NaN : ignitionAt;
+
+    private double _searchedIgnitionAt = double.NaN;
 
     // The coast's upper bound as the setup built it, before NO LATER IGNITION lowered it (Scvx6DofConfig.CoastGrowthCapS); the earliest ignition promised since the cap was armed, sim time; and whether it is (ArmIgnitionCap).
     private double _coastMaxBuilt = double.NaN;
@@ -153,7 +200,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     {
         if (double.IsNaN(_sigmaMaxBuilt))
             _sigmaMaxBuilt = _cfg.SigmaMax;
-        if (_cfg.EndGrowthCapS >= 0.0 && _ignitionCapArmed && double.IsFinite(_earliestEndAt) && double.IsFinite(simNow))
+        if (_cfg.EndGrowthCapS >= 0.0 && _ignitionCapArmed && double.IsFinite(_earliestEndAt) && double.IsFinite(simNow) && !(EndCapUntilIgnition && EngineLit))
         {
             double most = _earliestEndAt + _cfg.EndGrowthCapS - simNow - Math.Max(coast, 0.0);
             _cfg.SigmaMax = Math.Max(Math.Min(_sigmaMaxBuilt, most), _cfg.SigmaMin + 1e-3);
@@ -175,6 +222,25 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>NO LATER IGNITION is armed (ArmIgnitionCap).</summary>
     public bool IgnitionCapArmed => _ignitionCapArmed;
 
+    /// <summary>
+    /// NO LATER TOUCHDOWN (Scvx6DofConfig.EndGrowthCapS) for this guidance, s, negative for none, and whether it holds only until the engine lights (EndCapUntilIgnition):
+    /// a catch probe's plan (GuidanceWindow.FinishCatchProbe). A rebuild carries both across (SeedFrom).
+    /// </summary>
+    public void SetEndCap(double capS, bool untilIgnition)
+    {
+        _cfg.EndGrowthCapS = capS;
+        EndCapUntilIgnition = untilIgnition;
+    }
+
+    /// <summary>NO LATER TOUCHDOWN is let go once the engine is lit (SetEndCap).</summary>
+    public bool EndCapUntilIgnition { get; private set; }
+
+    /// <summary>The state scales the problem is built on (Scvx6DofConfig.XScale): for a problem sized like this one (the catch probe's). A copy.</summary>
+    public double[] StateScale => (double[])_cfg.XScale.Clone();
+
+    /// <summary>The burn time the problem is sized on (Scvx6DofConfig.SigmaScale, the setup's seed).</summary>
+    public double SigmaScale => _cfg.SigmaScale;
+
     // The ignition the latest reference plans, sim time: where a cold or spread solve's coast is carried down from.
     private double _ignitionAt = double.NaN;
 
@@ -189,13 +255,31 @@ public sealed class Ksa6DofGuidance : IDisposable
         // An unknown time to ignition (no sim time, or no ignition planned yet) is left free, never locked: locking it at zero would light the engine at once.
         bool known = double.IsFinite(coastLeft) && double.IsFinite(simNow);
         double coast = known ? Math.Max(coastLeft, 0.0) : IgnitionLockS * 2.0;
+        if (IgnitionHeld && !EngineLit)
+        {
+            // NO LIGHT ON A POOR PLAN: free, from at least IgnitionLockS * 2 out, and no NO LATER IGNITION (IgnitionHeld).
+            if (double.IsNaN(_coastMaxBuilt))
+                _coastMaxBuilt = _cfg.CoastSigmaMax;
+            _lockedIgnition = double.NaN;
+            _cfg.CoastSigmaFixed = null;
+            _cfg.CoastSigmaMax = _coastMaxBuilt;
+            return Math.Min(Math.Max(coast, IgnitionLockS * 2.0), _cfg.CoastSigmaMax);
+        }
+        // THE SEARCHED IGNITION (SetSearchedIgnition): pinned there in both directions until the next search moves it; a second out it becomes the ignition lock.
+        bool searched = !EngineLit && double.IsFinite(_searchedIgnitionAt) && double.IsFinite(simNow);
         if (EngineLit)
             coast = 0.0;
         else if (double.IsFinite(_lockedIgnition) && double.IsFinite(simNow))
             coast = Math.Max(_lockedIgnition - simNow, 0.0);
+        else if (searched)
+        {
+            coast = Math.Max(_searchedIgnitionAt - simNow, 0.0);
+            if (coast < IgnitionLockS)
+                _lockedIgnition = _searchedIgnitionAt;
+        }
         else if (known && coast < IgnitionLockS)
             _lockedIgnition = simNow + coast;
-        _cfg.CoastSigmaFixed = EngineLit || double.IsFinite(_lockedIgnition) ? coast : null;
+        _cfg.CoastSigmaFixed = EngineLit || double.IsFinite(_lockedIgnition) || searched ? coast : null;
         // NO LATER IGNITION (Scvx6DofConfig.CoastGrowthCapS), once touchdown has the craft (ArmIgnitionCap): the ignition no later than the earliest any plan since has promised, plus the cap - an absolute anchor, as a bound relative to each plan's coast moved with every re-solve and never bound. The setup's bound otherwise.
         if (double.IsNaN(_coastMaxBuilt))
             _coastMaxBuilt = _cfg.CoastSigmaMax;
@@ -217,7 +301,9 @@ public sealed class Ksa6DofGuidance : IDisposable
         if (!_cfg.HasCoast)
             return (sigma - elapsed, 0.0);
         double newCoast = CoastNow(simNow, coast - elapsed);
-        return (sigma - Math.Max(elapsed - coast, 0.0), newCoast);
+        // A held ignition (IgnitionHeld) has burnt nothing past the plan's ignition.
+        double burnt = IgnitionHeld && !EngineLit ? 0.0 : Math.Max(elapsed - coast, 0.0);
+        return (sigma - burnt, newCoast);
     }
 
     /// <summary>The burn time of the solve in progress, which is not published yet. Read it only while the worker is idle.</summary>
@@ -315,6 +401,8 @@ public sealed class Ksa6DofGuidance : IDisposable
             _cfg.TipGravity = Math.Sqrt(_baseGravity.X * _baseGravity.X + _baseGravity.Y * _baseGravity.Y + _baseGravity.Z * _baseGravity.Z);
         }
         if (inputs.Izz > 0.0) _dyn.Izz = inputs.Izz;
+        // The catch corridor's numbers for this solve (null leaves the rows inactive); the reference's merit is re-priced under them.
+        _solver.SetCatchValues(inputs.Catch);
 
         double3 accelBias = inputs.AccelBias;
         _dyn.Gx = _baseGravity.X + accelBias.X;
@@ -972,7 +1060,7 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // Seed node 0 with the MEASURED state, and carry the rest of the reference with it: position by the offset plus the velocity offset times time, velocity and mass by their offsets - the same re-anchoring the spread cold solve does between its iterations (ColdReferenceShift). It is what the equality will force at node 0 anyway, and starting the reference there means even a cycle that accepts no step still hands back a plan anchored at the vehicle.
         // REPLACING NODE 0 ALONE put the whole difference between the vehicle and its plan into the first interval's defect. No vehicle flies a plan exactly, and once it was a few m/s off, the first interval asked for a velocity jump far outside the trust region: every warm re-solve was refused, the next started from the same seed, and 6-DOF flew its first plan open loop to the ground (headless, 2026-10-08: 0 of 123 re-solves accepted, refused on vx 6-9 m/s at interval 0).
-        ColdReferenceShift.Apply(xs, _n, sigmaNew, x0, _cfg.CoastIntervals, coastNew);
+        ColdReferenceShift.Apply(xs, _n, sigmaNew, x0, _cfg.CoastIntervals, coastNew, keepEnd: _cfg.HasCatch);
 
         // Put the resampled plan on the MEASUREMENT quaternion branch. Without this a sign flip in the measured attitude - a no-op physically - lands as ~1.5 of quaternion defect at interval 0 and gets the plan refused every cycle until the circuit breaker throws it away. See AlignQuaternionBranch.
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
@@ -1019,6 +1107,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         _lastColdIterationS = 0.0;
         _coldIterations = 0;
         _coldRefusedRun = 0;
+        _coldGates.Clear();
         NeedsMoreNodes = false;
         _solver.SubproblemEps = ScvxConic.Backend == ScvxConicBackend.Clarabel
             ? Scvx6DofSolver.RealTimeEps
@@ -1090,7 +1179,7 @@ public sealed class Ksa6DofGuidance : IDisposable
             var us = new double[_n * NU];
             ResamplePlan(_solver.ReferenceX, _solver.ReferenceU, _n, _cfg.CoastIntervals, sigma, coastWas, elapsed,
                          _n, _cfg.CoastIntervals, burn, coast, xs, us);
-            ColdReferenceShift.Apply(xs, _n, burn, x0, _cfg.CoastIntervals, coast);
+            ColdReferenceShift.Apply(xs, _n, burn, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
             LastBranchFlips = AlignQuaternionBranch(xs, _n);
             _solver.Reseed(x0, xs, us, burn, trustRegion: _solver.TrustRegion, coastSigma: coast);
             _spreadAnchorTime = simNow;
@@ -1099,7 +1188,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             double[] xs = (double[])_solver.ReferenceX.Clone();
             double[] us = (double[])_solver.ReferenceU.Clone();
-            ColdReferenceShift.Apply(xs, _n, _solver.Sigma, x0);
+            ColdReferenceShift.Apply(xs, _n, _solver.Sigma, x0, 0, 0.0, keepEnd: _cfg.HasCatch);
             LastBranchFlips = AlignQuaternionBranch(xs, _n);
             _solver.Reseed(x0, xs, us, _solver.Sigma, trustRegion: _solver.TrustRegion);
         }
@@ -1118,7 +1207,10 @@ public sealed class Ksa6DofGuidance : IDisposable
         //  The loose cold gate exists so a first plan is not refused outright, but handing the warm loop a plan it will reject is worse than not engaging - the whole point of handing over at the warm gate. the recorded run did exactly this three times: cold solve settles at 7.87 m against the 15 m cold gate, reports CONVERGED, and the warm loop then refuses that same plan fifteen times at 7.8 m before cold-restarting to do it again.
         //  The solver's own message says what is wrong - "needs more iterations, or more nodes" - and iterations have already stalled, so it is nodes. The caller can act on that; settling cannot.
         bool stalled = _coldIterations >= ColdStallIterations;
+        int gatesBefore = _gateEvaluations;
         bool ok = Finish(x0, simNow, 0);
+        // The gate this iteration reached, for the caller's judgement of whether it is still falling (ColdGates); one Finish refused before the gate counts as +infinity.
+        _coldGates.Add(_gateEvaluations != gatesBefore ? LastGatedRatio : double.PositiveInfinity);
         // Judged on the SAME quantity the gate uses, or this asks a different question than the one that refused the plan.
         NeedsMoreNodes = !ok && stalled && LastGatedRatio > 1.0;
 
@@ -1178,6 +1270,261 @@ public sealed class Ksa6DofGuidance : IDisposable
     }
 
     /// <summary>
+    /// THE CATCH PROBE: a cold solve of this guidance from <paramref name="x0"/> with a burn of <paramref name="sigmaSeed"/> and a coast of <paramref name="coastSeed"/>, run
+    /// here to the warm gate (StepCold, at most <paramref name="coldIterations"/>), then refined at the config's own price over the whole horizon, whatever the time to go
+    /// (at most <paramref name="refineIterations"/>, to SCvx's step tolerance), and published through the warm gate. True only for a plan physical over ALL of it (every
+    /// interval within the warm gate's tolerances, no far slack): a plan through the gate alone may brake on phantom force in its far tail, and the warm re-solves take
+    /// that out as the horizon closes in, by lighting earlier.
+    ///  WHY (2026-11-29, --catch-flown). A catch's corridor has two plans a warm re-solve keeps, both physical: one lit high that burns at the floor most of the way
+    ///  down, one lit lower that brakes harder. From the hand-overs of the day's three catches, the flying loop's warm re-solves slid from the standby's plan to the
+    ///  first (lit at 485-511 m, 23 s, 0.5-0.7 t over the mass floor; the flights lit at 532-548 m, burned 23.8 s and ran the header tank dry); this probe from the
+    ///  hand-over state, seeded 8 and 10 s, finds the second inside the corridor as flown (14.0-14.6 s, lit at 353-364 m, 3.0-3.2 t over the floor), and the warm
+    ///  re-solves keep it to the ignition. Unrefined, at the cold solve's price, the probe's plans carried 7-9.5 m of phantom position in their far tail (--probe-at-handover).
+    /// </summary>
+    /// <param name="pastDeadline">True once the probe's wall-clock share of the coast is spent (GuidanceWindow.TryDispatchStandbyCatchProbe: its wall budget spent, or cancelled by the hand-over): the solve gives up between iterations. Null for none.</param>
+    public bool ProbeCold(double[] x0, double[] xf, double sigmaSeed, double coastSeed, double simNow, int coldIterations, int refineIterations, Func<bool> pastDeadline = null)
+    {
+        // Unpaced on the worker, and the pacing put back after, so a guidance kept from the probe paces any later cold solve as every other does.
+        double pacing = ColdIterationIntervalS;
+        ColdIterationIntervalS = 0.0;
+        try
+        {
+            BeginCold(x0, xf, sigmaSeed, coastSeed, simNow);
+            bool ok = false;
+            for (int i = 0; i < Math.Max(coldIterations, 1) && !ok; i++)
+            {
+                if (pastDeadline?.Invoke() == true)
+                {
+                    Error = "out of time";
+                    return false;
+                }
+                ok = StepCold(x0, simNow);
+            }
+            if (!ok)
+                return false;
+            return RefineProbe(x0, simNow, refineIterations, pastDeadline);
+        }
+        finally
+        {
+            ColdIterationIntervalS = pacing;
+        }
+    }
+
+    private bool RefineProbe(double[] x0, double simNow, int refineIterations, Func<bool> pastDeadline)
+    {
+        _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
+        // The refined price over the whole plan: the stage reached and no horizon to loosen it (ApplyPricing).
+        _pricingTimeToGo = 0.0;
+        _pricingNearIntervals = 0;
+        SetPricingStage(PricingStages);
+        for (int i = 0; i < refineIterations; i++)
+        {
+            if (pastDeadline?.Invoke() == true)
+            {
+                Error = "out of time";
+                return false;
+            }
+            ScvxIteration it = _solver.Iterate();
+            if (it.Accepted && it.Step < _solver.StepTolerance)
+                break;
+            if (!it.Solved && _solver.TrustRegion <= _solver.TrustRegionMin * 1.001)
+                break;
+        }
+        if (!Finish(x0, simNow, 0))
+            return false;
+        double whole = WholePlanDefect();
+        ProbeWholeDefect = whole;
+        return whole <= 1.0;
+    }
+
+    /// <summary>The published plan's worst defect over every interval as a multiple of the warm gate's tolerances, with no far slack and the gate's per-second rule (Finish): over 1, it brakes on phantom force somewhere. Against the solver's reference, which is the plan's right after Finish published it.</summary>
+    private double WholePlanDefect()
+        => _solver.WeightedDefect(_planX, DefectTolerances(false), _n - 2, 1.0, out _, out _, out _, GateReferenceIntervalS);
+
+    /// <summary>The last ProbeCold's plan's worst defect over every interval as a multiple of the warm gate's tolerances, no far slack. For the log.</summary>
+    public double ProbeWholeDefect { get; private set; } = double.NaN;
+
+    // ------------------------------------------------------------------ THE FEASIBILITY-FIRST IGNITION
+
+    /// <summary>
+    /// THE FEASIBILITY-FIRST IGNITION'S SEARCH (IgnitionSearch, GuidanceWindow.StepIgnitionSearch), on THIS guidance's own problem - a guidance built for the search
+    /// alone (sized as the plan flown's, its inputs), never the one flying: from <paramref name="from"/> (the plan flown, published, immutable) resampled to
+    /// <paramref name="simNow"/> and re-anchored at <paramref name="x0"/>, each candidate coast pinned (CoastSigmaFixed), seeded from the last candidate's plan node for
+    /// node with the plan's end kept, solved <paramref name="iterationsPerTest"/> SCvx iterations at the refined price over the whole plan (as the probe's refinement),
+    /// published through the warm gate, and judged on physics alone (IgnitionSearch.Judge, its limits the catcher's numbers: IgnitionSearch.Limits.For). Started tests
+    /// stop once <paramref name="wallBudgetMs"/> would be passed at the wall time a test has taken so far. The latest physical candidate's plan is left as this
+    /// guidance's published plan (SearchedPlan); null when none was.
+    /// </summary>
+    public IgnitionSearch.Result SearchIgnition(Ksa6DofPlan from, double[] x0, double[] xf, double simNow, IgnitionSearch.Options options, int iterationsPerTest,
+                                                double wallBudgetMs)
+    {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        SearchedPlan = null;
+        LastSearchIterations = 0;
+        _cfg.FirstGimbalAnchor = null;
+        if (from == null || !_cfg.HasCoast || !from.HasCoast || from.Nodes != _n || from.CoastIntervals != _cfg.CoastIntervals || from.U.Length != _n * NU
+            || x0 == null || x0.Length < NX || xf == null || xf.Length < NX - 1)
+            return IgnitionSearch.Result.Nothing(double.NaN, "the plan flown does not fit the search's problem");
+        CommitInputs();
+        _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
+        ApplyTimeBudget(SubproblemBudgetMs, EscalatedBudgetMs);
+
+        // The plan flown as of now: its coast and burn carried down with the clock, re-anchored at the craft, its end kept.
+        double elapsed = Math.Max(simNow - from.SolveTime, 0.0);
+        double c0 = Math.Max(from.Coast - elapsed, 0.0);
+        double endAt = from.SolveTime + from.Duration;
+        double burn0 = Math.Clamp(from.Sigma - Math.Max(elapsed - from.Coast, 0.0), _cfg.SigmaMin, _cfg.SigmaMax);
+        var xs = new double[_n * NX];
+        var us = new double[_n * NU];
+        ResamplePlan(from.X, from.U, from.Nodes, from.CoastIntervals, from.Sigma, from.Coast, elapsed, _n, _cfg.CoastIntervals, burn0, c0, xs, us);
+        ColdReferenceShift.Apply(xs, _n, burn0, x0, _cfg.CoastIntervals, c0, keepEnd: _cfg.HasCatch);
+        AlignQuaternionBranch(xs, _n);
+        _xf = (double[])xf.Clone();
+        FollowTargetHeight(xs);
+        FollowTargetHorizontal(xs);
+        _solver.Initialize(x0, _xf, xs, us, burn0, trustRegion: _solver.TrustRegionMax, coastSigmaSeed: c0);
+        // The refined price over the whole plan, whatever the time to go (RefineProbe): the search judges the plan, not its first seconds.
+        _pricingTimeToGo = 0.0;
+        _pricingNearIntervals = 0;
+        SetPricingStage(PricingStages);
+
+        IgnitionSearch.Limits limits = IgnitionSearch.Limits.For(_solver.CatchValues, PositionDefectM, 2.0 * VelocityDefectMs);
+        double[] seedX = xs, seedU = us;
+        double seedSigma = burn0;
+        Ksa6DofPlan best = null, earliestWorkable = null;
+        int last = (_n - 1) * NX, ign = _cfg.CoastIntervals * NX;
+
+        int tests = 0;
+        IgnitionSearch.Candidate Test(double coast)
+        {
+            tests++;
+            var testClock = System.Diagnostics.Stopwatch.StartNew();
+            // The candidate's burn ends where the plan flown's does; never under half the last candidate's (or a second).
+            double burn = Math.Clamp(Math.Max(endAt - simNow - coast, 0.5 * Math.Max(seedSigma, 1.0)), _cfg.SigmaMin, _cfg.SigmaMax);
+            var x = (double[])seedX.Clone();
+            var u = (double[])seedU.Clone();
+            ColdReferenceShift.Apply(x, _n, burn, x0, _cfg.CoastIntervals, coast, keepEnd: true);
+            AlignQuaternionBranch(x, _n);
+            _cfg.CoastSigmaFixed = coast;
+            _solver.Reseed(x0, x, u, burn, trustRegion: _solver.TrustRegionMax, coastSigma: coast);
+            double leftMs = Math.Max(wallBudgetMs - clock.Elapsed.TotalMilliseconds, 1.0);
+            bool ok = Finish(x0, simNow, iterationsPerTest, budgetMs: leftMs);
+            LastSearchIterations += _solver.IterationCount;
+            // The next candidate starts from this one's plan, whatever it found, unless the solve found nothing at all.
+            if (Status is not (ScvxStatus.Failed or ScvxStatus.TrustRegionCollapsed))
+            {
+                seedX = (double[])_solver.ReferenceX.Clone();
+                seedU = (double[])_solver.ReferenceU.Clone();
+                seedSigma = _solver.Sigma;
+            }
+            if (!ok)
+                return new IgnitionSearch.Candidate
+                {
+                    Coast = coast, Solved = false, Gate = LastGateRefusal ? LastGatedRatio : double.PositiveInfinity,
+                    Why = LastGateRefusal && LastGatedRatio > 1.0 ? FormattableString.Invariant($"gate {LastGatedRatio:F2}x on {LastGatedDefectChannelName} at interval {LastGatedDefectNode}") : "no plan: " + Error,
+                    Ms = testClock.Elapsed.TotalMilliseconds,
+                };
+            Ksa6DofPlan p = _published;
+            double[] px = p.X;
+            double dx = px[last] - _xf[0], dy = px[last + 1] - _xf[1], dz = px[last + 2] - _xf[2];
+            double dvx = px[last + 3] - _xf[3], dvy = px[last + 4] - _xf[4], dvz = px[last + 5] - _xf[5];
+            var c = new IgnitionSearch.Candidate
+            {
+                Coast = coast, Solved = true, Gate = LastGatedRatio, Burn = p.Sigma, Whole = double.IsFinite(p.WholeDefect) ? p.WholeDefect : WholePlanDefect(),
+                Phantom = _solver.IntegratedPhantom(px), Excess = p.CatchExcess,
+                EndMassKg = px[last + Dynamics6Dof.IM], MassFloorKg = limits.MassFloorKg,
+                EndMissM = Math.Sqrt(dx * dx + dy * dy + dz * dz), EndSpeedMissMs = Math.Sqrt(dvx * dvx + dvy * dvy + dvz * dvz),
+                IgnitionHeightM = px[ign + 2],
+                ReserveOver = _cfg.HasCatch ? ReserveOver(px, p.U) : double.NaN,
+                ReserveShare = _cfg.HasCatch ? 1.0 - _cfg.PlanThrustShare : double.NaN,
+            };
+            c = c with { Why = IgnitionSearch.Judge(c, limits), Ms = testClock.Elapsed.TotalMilliseconds };
+            if (c.Physical && (best == null || coast > best.Coast))
+                best = p;
+            if (c.Workable && (earliestWorkable == null || coast < earliestWorkable.Coast))
+                earliestWorkable = p;
+            return c;
+        }
+
+        // Out of time once one more test, at the wall time the tests have taken so far, would pass the budget (asked before each test after the first).
+        IgnitionSearch.Result result = IgnitionSearch.Run(c0, Test, options, () =>
+        {
+            int n = tests;
+            return n > 0 && clock.Elapsed.TotalMilliseconds * (n + 1.0) / n > wallBudgetMs;
+        });
+        _cfg.CoastSigmaFixed = null;
+        // None met the thrust reserve: the earliest workable plan (IgnitionSearch.Result.ReserveMet).
+        if (best == null && result.Found && !result.ReserveMet)
+            best = earliestWorkable;
+        if (best != null)
+            AdoptPlan(best);
+        SearchedPlan = best;
+        LastSearchMs = clock.Elapsed.TotalMilliseconds;
+        return result;
+    }
+
+    /// <summary>
+    /// A catch's THRUST RESERVE as plan <paramref name="x"/>, <paramref name="u"/> uses it (IgnitionSearch.Candidate.ReserveOver): the worst over its burning nodes of
+    /// its thrust over the ceiling (PlanThrustShare of full thrust) and its thrust acceleration over the acceleration limit there, as a share over each bound.
+    /// </summary>
+    private double ReserveOver(double[] x, double[] u)
+    {
+        double worst = double.NegativeInfinity;
+        double ceiling = _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, 0.0, 1.0);
+        int firstLimited = _cfg.AccelFirstNode(_n);
+        for (int k = _cfg.CoastIntervals; k < _n; k++)
+        {
+            double t = u[k * NU + Dynamics6Dof.IT];
+            if (ceiling > 0.0)
+                worst = Math.Max(worst, t / ceiling - 1.0);
+            double m = x[k * NX + Dynamics6Dof.IM];
+            if (k >= firstLimited && m > 0.0)
+            {
+                double bound = _cfg.AccelBoundAt(k, _n);
+                if (bound > 0.0)
+                    worst = Math.Max(worst, t / (m * bound) - 1.0);
+            }
+        }
+        return double.IsFinite(worst) ? worst : double.NaN;
+    }
+
+    /// <summary>The plan the last SearchIgnition found physical at the latest ignition, published on this guidance; null for none.</summary>
+    public Ksa6DofPlan SearchedPlan { get; private set; }
+
+    /// <summary>The last SearchIgnition's wall time, ms, and the SCvx iterations its tests ran: what the next search is sized on (IgnitionSearchRules.ExpectedWallS).</summary>
+    public double LastSearchMs { get; private set; }
+    public int LastSearchIterations { get; private set; }
+
+    /// <summary>
+    /// A search's plan (SearchIgnition's SearchedPlan, solved on a guidance sized as this one) put in as this guidance's plan, as if this guidance had published it:
+    /// flown from its own node 0's time, and the plan the next re-solve carries on from (Update, Track), its own refused attempts dropped. False, and nothing changed,
+    /// for a plan this guidance cannot fly (another node count, coast or control count) or once the engine is lit. Only while the worker is idle.
+    /// </summary>
+    public bool AdoptPlan(Ksa6DofPlan plan)
+    {
+        if (plan == null || EngineLit || plan.Nodes != _n || plan.CoastIntervals != _cfg.CoastIntervals || plan.X.Length != _n * NX || plan.U.Length != _n * NU)
+            return false;
+        _planX = plan.X;
+        _planU = plan.U;
+        _planSigma = plan.Sigma;
+        _planCoast = plan.Coast;
+        _solveTime = plan.SolveTime;
+        if (_cfg.HasCoast)
+            _ignitionAt = plan.SolveTime + plan.Coast;
+        _workX = [];
+        _workU = [];
+        _workTime = double.NegativeInfinity;
+        _consecutiveFailures = 0;
+        if (!ReferenceEquals(plan, _published))
+        {
+            _publishedBefore = _published;
+            _published = plan;
+        }
+        Error = "";
+        return true;
+    }
+
+    /// <summary>
     /// Accept the current cold plan against the LOOSE gate. Last resort, for when there are no more nodes to add: an imperfect plan the loop may refuse still beats no plan at all on a vehicle that is already falling.
     /// </summary>
     public bool AcceptCold(double[] x0, double simNow) => Finish(x0, simNow, 0, cold: true);
@@ -1193,6 +1540,15 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// Generous, because spread iterations are cheap - the cost is bounded per FRAME, not in total.
     /// </summary>
     public int ColdStallIterations { get; set; } = 12;
+
+    /// <summary>
+    /// The warm gate's ratio after each iteration of the spread cold solve in progress, in order (+infinity for one refused before the gate). What NeedsMoreNodes does not
+    /// ask, whether the gate is still falling, the caller can (a catch's standby: CatchApproachRules.ColdGateStillFalling). Read it only while the worker is idle.
+    /// </summary>
+    public IReadOnlyList<double> ColdGates => _coldGates;
+
+    private readonly List<double> _coldGates = new();
+    private int _gateEvaluations;
 
     /// <summary>
     /// Sim-time gap between iterations of a spread cold solve, in seconds.
@@ -1395,9 +1751,13 @@ public sealed class Ksa6DofGuidance : IDisposable
         // The coast and its lock carry across; a plan rebuilt without a coast (once lit) takes the burn alone.
         EngineLit = prev.EngineLit;
         _lockedIgnition = prev._lockedIgnition;
+        _searchedIgnitionAt = prev._searchedIgnitionAt;
         _ignitionCapArmed = prev._ignitionCapArmed;
         _earliestIgnitionAt = prev._earliestIgnitionAt;
         _earliestEndAt = prev._earliestEndAt;
+        // A probe's NO LATER TOUCHDOWN carries across a rebuild with the anchor it is on (SetEndCap).
+        if (prev._cfg.EndGrowthCapS >= 0.0 && !(_cfg.EndGrowthCapS >= 0.0))
+            SetEndCap(prev._cfg.EndGrowthCapS, prev.EndCapUntilIgnition);
         double intoBurn = Math.Max(elapsed - prev._planCoast, 0.0);
         double coast = _cfg.HasCoast ? CoastNow(simNow, prev._planCoast - elapsed) : 0.0;
         if (!FixedTime)
@@ -1412,7 +1772,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                      _n, _cfg.CoastIntervals, sigma, coast, xs, us);
 
         // Node 0 is the measured state exactly, for the same reason as in Plan: the equality and the trust region leave no slack there at all. The rest moves with it, as in BuildShiftedSeed, so the resampled plan is not refused for the jump from the vehicle to where the old plan thought it would be.
-        ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast);
+        ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
 
         _xf = (double[])prev._xf.Clone();
@@ -1537,7 +1897,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         _planX = bestX;
         _planU = bestU;
         _planSigma = bestSigma;
-        _published = new Ksa6DofPlan(bestX, bestU, bestSigma, simNow, _n);
+        _published = new Ksa6DofPlan(bestX, bestU, bestSigma, simNow, _n) { CatchExcess = _solver.CatchExcessOf(bestX) };
         _solveTime = simNow;
         PinSigma(bestSigma);
         Error = "";
@@ -1588,6 +1948,7 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         BuildShiftedSeed(x0, simNow, sigma, out double[] xs, out double[] us, out _, coast, fromWork);
         FollowTargetHeight(xs);
+        FollowTargetHorizontal(xs);
         // The first gimbal command carries on from the one being flown (FirstGimbalAnchor), for both attempts below.
         //  None while node 0 is a coast node - a plan built with a coast keeps its coast intervals after ignition at zero length, and the coast rows pin node 0's gimbal at zero, so an anchor elsewhere would leave no plan (offline, the two-phase landings' re-solves were refused 83 times in 135).
         _cfg.FirstGimbalAnchor = coast > 0.0 || _cfg.CoastIntervals > 0 ? null : FirstGimbalAnchorAt(simNow);
@@ -1709,14 +2070,18 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // Resampled onto the shrinking horizon and re-anchored, as BuildShiftedSeed does for the published plan.
         (double burnLeft, double coast) = Shorten(baseSigma, baseCoast, elapsed, simNow);
-        double sigma = Math.Max(_cfg.SigmaMin, burnLeft);
+        // NO LATER TOUCHDOWN on a standby only once armed there, as a catch probe's plan put in on the standby is (GuidanceWindow.FinishStandbyCatchProbe); never otherwise.
+        bool endCapped = _ignitionCapArmed && _cfg.EndGrowthCapS >= 0.0;
+        if (endCapped)
+            KeepEndNoLater(simNow, coast);
+        double sigma = endCapped ? Math.Min(Math.Max(_cfg.SigmaMin, burnLeft), _cfg.SigmaMax) : Math.Max(_cfg.SigmaMin, burnLeft);
         var xs = new double[_n * NX];
         var us = new double[_n * NU];
         ResamplePlan(baseX, baseU, _n, _cfg.CoastIntervals, baseSigma, baseCoast, elapsed,
                      _n, _cfg.CoastIntervals, sigma, coast, xs, us);
         // A standby with a coast follows the craft through the glide: the reference moves with the measured state, as the flying loop's does. Without a coast, node 0 alone, as before.
         if (_cfg.HasCoast)
-            ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast);
+            ColdReferenceShift.Apply(xs, _n, sigma, x0, _cfg.CoastIntervals, coast, keepEnd: _cfg.HasCatch);
         else
             Array.Copy(x0, 0, xs, 0, NX);
         LastBranchFlips = AlignQuaternionBranch(xs, _n);
@@ -1857,6 +2222,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         LastGatedRatio = _solver.WeightedDefect(flightState, tol, commit, HorizonFarSlack,
                                                 out int gCh, out int gNode, out double gRaw,
                                                 GateReferenceIntervalS, CommitHorizonS, HorizonFarS);
+        _gateEvaluations++;
         LastGatedDefectChannel = gCh;
         LastGatedDefectNode = gNode;
         LastGatedRaw = gRaw;
@@ -1879,6 +2245,15 @@ public sealed class Ksa6DofGuidance : IDisposable
             return false;
         }
 
+        // A CATCH'S KEEP-OUTS ARE HARD: a plan whose hull (any of its points along the axis, CatchCorridorBuilder.HullAxisPoints) is inside a keep-out box is not
+        //  physical, whatever its defects: refused here as the gate refuses them, so the plan flown stays the last one that kept out.
+        if (_cfg.HasCatch && _solver.CatchExcessOf(flightState) is { KeepOutInsideM: > IgnitionSearch.KeepOutInsideToleranceM } inside)
+        {
+            LastGateRefusal = true;
+            Error = FormattableString.Invariant($"plan is not physical - the hull is {inside.KeepOutInsideM:F2} m inside {inside.KeepOutInsideBox} at node {inside.KeepOutInsideNode}");
+            return false;
+        }
+
         _planX = flightState;
         _planU = (double[])_solver.ReferenceU.Clone();
         _planSigma = _solver.Sigma;
@@ -1888,7 +2263,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             _ignitionAt = simNow + _planCoast;
             // NO LATER IGNITION's anchor: the earliest ignition a published plan has promised since the cap was armed (CoastNow). A lit engine's plan has no coast to promise.
-            if (_ignitionCapArmed && !EngineLit && !(_ignitionAt >= _earliestIgnitionAt))
+            if (_ignitionCapArmed && !EngineLit && !IgnitionHeld && !(_ignitionAt >= _earliestIgnitionAt))
                 _earliestIgnitionAt = _ignitionAt;
         }
         // NO LATER TOUCHDOWN's anchor: the earliest end a published plan has promised since the cap was armed (KeepEndNoLater).
@@ -1896,7 +2271,14 @@ public sealed class Ksa6DofGuidance : IDisposable
             _earliestEndAt = simNow + _planCoast + _planSigma;
         // LAST, after every array is fully built. The reference assignment is what makes the new plan visible to the sim thread, so nothing may still be half-written when it happens.
         _publishedBefore = _published;
-        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals);
+        _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals)
+        {
+            CatchExcess = _solver.CatchExcessOf(_planX),
+            // A catch's: whether the plan is physical over all of it, for the catch probe (GuidanceWindow.TryDispatchStandbyCatchProbe). NaN otherwise.
+            WholeDefect = _cfg.HasCatch ? WholePlanDefect() : double.NaN,
+            // AFC_X_DEFECT_LOG=1 (a diagnostic): every interval's defect, every channel, for plan.csv.
+            IntervalDefects = SixDofLog.DefectLog ? _solver.IntervalDefects(_planX) : null,
+        };
         Error = "";
         return true;
     }
@@ -1978,6 +2360,15 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>Whether the last <see cref="Command"/> fell in the plan's coast, before ignition: the engine is to be off.</summary>
     public bool InCoast { get; private set; }
 
+    /// <summary>
+    /// A CATCH'S GIMBAL AT IGNITION, model body axes, N m per newton (as TrimTorquePerNewton): the deflection of the published plan's ignition node, (L tdy/T, -L tdx/T, 0),
+    /// set by Command in a catch's coast and zero otherwise. The plan's slew limit lets the step onto the burn be free ("the nozzle may already be where the burn wants
+    /// it", Scvx6DofSubproblemScs), but only an off-centre trim was put on the gimbals before ignition: the 12:15 and 12:17 catches (2026-11-30) lit with the nozzle parked
+    /// 2.7 deg the other way and took 0.65-0.75 s at the 20 deg/s slew to reach the ~10 deg the plan's flip had from the first instant. SixDof puts the nozzles here
+    /// in the last seconds of the coast instead, so the flip starts with the torque it was planned with.
+    /// </summary>
+    public double3 IgnitionTorquePerNewton { get; private set; }
+
     /// <summary>What the attitude feedback added on the last command - default when there was none.</summary>
     public AttitudeFeedback6Dof.Result AttitudeCorrection { get; private set; }
 
@@ -2006,6 +2397,35 @@ public sealed class Ksa6DofGuidance : IDisposable
             xs[k * NX + 2] += shift * k / (_n - 1);
         _xf[2] = target;
         _solver.SetTargetHeight(target);
+    }
+
+    /// <summary>
+    /// THE END'S PLACE ACROSS THE FLIGHT WANTS NOW, site frame (x, y), m, or null to leave the end where it is: set by the flight once a catcher has re-centred on the hull
+    /// (Api.ExternalContact.Cradled; SixDof's CatchCradle), so each warm re-solve ends where the craft is rather than pulling it back to the axis the arms have left
+    /// (FollowTargetHorizontal). Null never moves an end back: the flight sends (0, 0) once there is no cradle. Published whole: a re-solve may read it on the worker.
+    /// </summary>
+    public double[] TargetHorizontal
+    {
+        get => _targetXy;
+        set => _targetXy = value is { Length: >= 2 } && double.IsFinite(value[0]) && double.IsFinite(value[1]) ? [value[0], value[1]] : null;
+    }
+    private volatile double[] _targetXy;
+
+    /// <summary>Moves the plan's end across to <see cref="TargetHorizontal"/> when it has moved more than a centimetre, the seed's nodes by their share of the plan as FollowTargetHeight moves them.</summary>
+    private void FollowTargetHorizontal(double[] xs)
+    {
+        double[] target = _targetXy;
+        if (target == null || _xf.Length <= 1 || Math.Abs(target[0] - _xf[0]) <= 0.01 && Math.Abs(target[1] - _xf[1]) <= 0.01)
+            return;
+        double sx = target[0] - _xf[0], sy = target[1] - _xf[1];
+        for (int k = 1; k < _n; k++)
+        {
+            xs[k * NX] += sx * k / (_n - 1);
+            xs[k * NX + 1] += sy * k / (_n - 1);
+        }
+        _xf[0] = target[0];
+        _xf[1] = target[1];
+        _solver.SetTargetHorizontal(target[0], target[1]);
     }
 
     /// <summary>Where the gimbals are, as the plan's lateral thrust (tdx, tdy), N, or null: noted by the flight each step (NoteGimbalLag) and read by a re-solve, which may run on the worker, so it is published whole.</summary>
@@ -2056,6 +2476,15 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // IN THE COAST the engine is off: no thrust, no gimbal, no engine roll - only the RCS, below. The coast's last interval ends on the ignition node, whose controls are the burn's, so they must not be blended in.
         InCoast = plan.InCoast(t);
+        IgnitionTorquePerNewton = default;
+        int ignitionNode = plan.CoastIntervals;
+        if (InCoast && _cfg.HasCatch && ignitionNode < Math.Min(plan.Nodes, _n))
+        {
+            double ignitionThrust = Lerp(plan.U, 2, ignitionNode, 0.0);
+            if (ignitionThrust > 0.0)
+                IgnitionTorquePerNewton = new double3(_dyn.LArm * Lerp(plan.U, 1, ignitionNode, 0.0) / ignitionThrust,
+                                                      -_dyn.LArm * Lerp(plan.U, 0, ignitionNode, 0.0) / ignitionThrust, 0.0);
+        }
         double tdx = InCoast ? 0.0 : Lerp(plan.U, 0, k, f);
         double tdy = InCoast ? 0.0 : Lerp(plan.U, 1, k, f);
         double thrust = InCoast ? 0.0 : Lerp(plan.U, 2, k, f);

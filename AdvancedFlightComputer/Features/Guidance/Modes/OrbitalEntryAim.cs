@@ -37,7 +37,7 @@ public static partial class GuidanceWindow
         if (EntryRetro)
             cfg.TerminalRangeM = Math.Max(_s.OrbitalEntryRetroAimShortKm, 0.0) * 1000.0;
         else if (EntryFlips)
-            cfg.TerminalRangeM = st.Bellyflop.TerminalRangeM > 0.0 ? st.Bellyflop.TerminalRangeM : BellyflopAimShortM();
+            cfg.TerminalRangeM = st.Bellyflop.TerminalRangeM > 0.0 ? st.Bellyflop.TerminalRangeM : BellyflopAimAlongM(parent, BellyflopSiteFrame(parent, out _));
 
         // ---- 1. measure ----
         int wantedSide = EntryBellySideWanted();

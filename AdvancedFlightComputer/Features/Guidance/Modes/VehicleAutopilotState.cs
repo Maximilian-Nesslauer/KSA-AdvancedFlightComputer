@@ -676,6 +676,40 @@ public sealed class VehicleAutopilotState
     public double SiteLatDeg = 0.67408;
     public double SiteLonDeg = 23.47297;
 
+    /// <summary>The catch point the landing is aimed at (TARGETS > CATCHES), or null for a landing on the ground; see GuidanceWindow.StepCatchAim.</summary>
+    internal CatchAim Catch;
+
+    /// <summary>A waved-off catch's legs, after its aim has ended (GuidanceWindow.BeginWaveOff), or null.</summary>
+    internal CatchWaveOff CatchWaveOff;
+
+    /// <summary>A catch standby's restarts of a stalled cold solve since its last cold solve converged (GuidanceWindow.RestartCatchStandbyIfStalled; CatchApproachRules.CatchIterateSeedFromRestart).</summary>
+    internal int CatchColdRestarts;
+
+    /// <summary>A catch standby's plans' ignitions, for whether the hand-over may take its plan on its own rules (CatchIgnitionCommit; GuidanceWindow.StepBellyflopTouchdown).</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchIgnitionCommit CatchStandbyIgnitions = new();
+
+    /// <summary>What last held a catch's hand-over by its standby plan's rules (CatchApproachRules.CatchPlanHoldWhy), so each change is said once; None when nothing did.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchPlanHold CatchHandoverHeldWhy;
+
+    /// <summary>When the catch hand-over's hold was last said, sim s (GuidanceWindow.SayCatchHandoverHeld: once a second at most).</summary>
+    internal double CatchHandoverHeldSaidAt = double.NegativeInfinity;
+
+    /// <summary>
+    /// Sim time a catch was waved off for want of a touchdown plan (GuidanceWindow.StepBellyflopNoPlanBackstop), NaN for none: its divert's cold solves keep the
+    /// catch's rules (GuidanceWindow.CatchColdSolveRules) for CatchWaveOffMaxS though a divert with no open side leaves neither a catch nor a wave-off record.
+    /// </summary>
+    internal double CatchNoPlanDivertAt = double.NaN;
+
+    /// <summary>Sim time touchdown guidance last said a catch's cold solve runs on (GuidanceWindow.CatchColdRunsOn), for its once-a-second events line.</summary>
+    internal double CatchRunOnLogTime = double.NegativeInfinity;
+
+    /// <summary>
+    /// Whether the catch standby's cold solve in <see cref="CatchColdWaitOf"/> was worth waiting for at its last iteration (CatchApproachRules.ColdSolveWorthWaiting),
+    /// judged where the worker is idle (GuidanceWindow.StepSixDofStandbyCore) for the no-plan backstop, which reads it only for that same guidance.
+    /// </summary>
+    internal bool CatchColdWait;
+    internal Ksa6DofGuidance CatchColdWaitOf;
+
     public double DownrangeFactor = 1.2;   // light the burn this x predicted distance out
     public double AimAltKm = 0.1;          // high-gate altitude above the site
     public double DescentRate = 20.0;      // sink rate at the gate
@@ -953,6 +987,9 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public bool SixDofSeenDescending, SixDofToContact, SixDofTookBurn;
 
+    /// <summary>A catch wave-off came while the craft was flying the rest of the way to contact: the next 6-DOF step leaves that and solves again for the new site (GuidanceWindow.DivertFromCatch).</summary>
+    public bool SixDofDivertPending;
+
     /// <summary>The cycle log has faulted once this touchdown and gone to the fault log (SixDof.LogCycle); later faults drop their rows quietly.</summary>
     public bool SixDofLogFaulted;
 
@@ -969,6 +1006,31 @@ public sealed class VehicleAutopilotState
     /// <summary>How many times the engine has been relit while flying to contact after the plan (GuidanceWindow.LimitContactRelights), and whether it was lit on the last step.</summary>
     internal int SixDofContactRelights;
     internal bool SixDofContactEngineLit;
+
+    /// <summary>Since when a catch has sat stopped just above the rails with its engine lit and no hold, sim s; NaN otherwise (GuidanceWindow.StopIfStalledOnCatch).</summary>
+    internal double CatchStalledSince = double.NaN;
+
+    /// <summary>The pins' height over the catch point when CatchStalledSince started, m: pins that leave CatchStallMoveM of it restart the clock (GuidanceModeGuards.CatchStallState).</summary>
+    internal double CatchStalledFromM = double.NaN;
+
+    /// <summary>What the stall rule made of the last step (GuidanceWindow.StopIfStalledOnCatch), so a cut held by its gates is said once, not every step.</summary>
+    internal AdvancedFlightComputer.Features.Ui.Logic.GuidanceModeGuards.CatchStall CatchStallLast;
+
+    /// <summary>When the stall rule last said a cut was held by its gates, sim s (GuidanceWindow.StopIfStalledOnCatch).</summary>
+    internal double CatchStallGateSaidAt = double.NegativeInfinity;
+
+    /// <summary>A catch's post-plan cut was held by the arms' gate and touchdown guidance is solving again toward the axis, the engine kept lit, until a plan lands
+    /// (GuidanceWindow.CatchOffTheArms, GuidanceModeGuards.CatchOffArmsAction).</summary>
+    internal bool CatchOffArmsSolving;
+
+    /// <summary>That re-solve's plan has landed and is being flown to its end, where the post-plan rules judge it (GuidanceWindow.NoPlanNearGround).</summary>
+    internal bool CatchOffArmsFlying;
+
+    /// <summary>The end of that re-solve's first plan, sim s (its SolveTime plus Duration): the flight ends there whatever the warm re-solves after it publish.</summary>
+    internal double CatchOffArmsFlyEndAt = double.NaN;
+
+    /// <summary>That re-solve's cold solve is held back until the worker is idle (GuidanceWindow.StepCatchOffArmsColdPending): BeginCold would reinitialise the solver under it.</summary>
+    internal bool CatchOffArmsColdPending;
 
     /// <summary>
     /// Set while a COLD restart converges: the last plan is flown open loop, without the tracker, until the new plan lands. A cold restart means the plan was abandoned - the vehicle drifted off it, or the target moved, which moves the frame so the plan reads as hundreds of metres off - and tracking an abandoned plan pushes the vehicle around for an error that is not one (throttle 0.01 then 1.0 after a 250 m move, 2026-10-13 08:40). A warm restart keeps the plan it is refining, and keeps tracking it.
@@ -1118,6 +1180,69 @@ public sealed class VehicleAutopilotState
     /// <summary>Touchdown guidance's plans open with a coast: set when its standby starts before ignition, cleared once it lights the engine or entry guidance does.</summary>
     internal bool SixDofCoastPending;
 
+
+    /// <summary>What each of the running catch probe's seeds found, written by the solve worker, for the log when it lands.</summary>
+    internal string[] CatchProbeNotes;
+
+    /// <summary>The standby guidance whose plan a catch probe on the standby put in (GuidanceWindow.FinishStandbyCatchProbe), or null: the hand-over's probe is then not armed.</summary>
+    internal Ksa6DofGuidance CatchStandbyProbeAdoptedOf;
+
+    /// <summary>The standby guidance a catch probe on the standby ran against last (GuidanceWindow.TryDispatchStandbyCatchProbe), or null: it runs once on each.</summary>
+    internal Ksa6DofGuidance CatchStandbyProbeRanOn;
+
+    /// <summary>A catch probe on the standby is on the worker (GuidanceWindow.TryDispatchStandbyCatchProbe), dispatched at CatchStandbyProbeAt, sim s.</summary>
+    internal bool CatchStandbyProbeRunning;
+
+    /// <inheritdoc cref="CatchStandbyProbeRunning"/>
+    internal double CatchStandbyProbeAt = double.NaN;
+
+    /// <summary>The running catch probe on the standby's deadline, which the hand-over cancels (GuidanceWindow.CancelStandbyCatchProbe); null with none running.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.CatchProbeDeadline CatchStandbyProbeDeadline;
+
+    /// <summary>The seed (index into GuidanceWindow.CatchProbeBurnsS) the next catch probe on the standby tries: one a dispatch, in turn.</summary>
+    internal int CatchStandbyProbeSeedNext;
+
+    /// <summary>When the last catch probe on the standby landed, sim s, and how long it took, sim s: the standby's plan is not stale for the time it held the worker, and the next waits as long.</summary>
+    internal double CatchStandbyProbeDoneAt = double.NegativeInfinity;
+
+    /// <inheritdoc cref="CatchStandbyProbeDoneAt"/>
+    internal double CatchStandbyProbeTookS;
+
+    /// <summary>The wall time per SCvx iteration the last catch probe measured, ms (NaN before one ran): its next is sized on it.</summary>
+    internal double CatchProbeMsPerIteration = double.NaN;
+
+    /// <summary>Iterations the running catch probe has run, written by the solve worker: with its wall time, CatchProbeMsPerIteration.</summary>
+    internal int CatchProbeIterationsRun;
+
+    /// <summary>Touchdown guidance holds a catch's ignition as of its last flying step, its plan not physical over the whole of it (GuidanceWindow.StepCatchIgnitionHold); each change is said once.</summary>
+    internal bool CatchIgnitionHolding;
+
+    // ---------------------------------------------------------------- THE FEASIBILITY-FIRST IGNITION (GuidanceWindow.StepIgnitionSearch)
+
+    /// <summary>The catch's ignition search's own worker, its thread below the plan flown's (never in place of a re-solve); null until a search is dispatched.</summary>
+    internal Ksa6DofSolveWorker IgnitionSearchWorker;
+
+    /// <summary>The search on the worker, or landed and waiting for the worker of the plan flown to be idle before its answer is put in; null with none.</summary>
+    internal GuidanceWindow.IgnitionSearchJob IgnitionSearchOut;
+
+    /// <summary>The ignition the searches have locked, sim s, NaN while none has found one: pushed into the guidance flying (Ksa6DofGuidance.SetSearchedIgnition).</summary>
+    internal double IgnitionSearchLockedAt = double.NaN;
+
+    /// <summary>When the last search was dispatched, sim s; a search due at once (the hand-over).</summary>
+    internal double IgnitionSearchDispatchedAt = double.NaN;
+    internal bool IgnitionSearchDueNow;
+
+    /// <summary>Measured: the wall time an SCvx iteration of a search took, ms, and the tests a search took (IgnitionSearchRules.Average); NaN before the first.</summary>
+    internal double IgnitionSearchMsPerIteration = double.NaN;
+    internal double IgnitionSearchTests = double.NaN;
+
+    /// <summary>Searches landed this approach, those that found an ignition, and the last one's answer, for the log and the hand-over's hold.</summary>
+    internal int IgnitionSearches, IgnitionSearchesFound;
+    internal string IgnitionSearchLast = "";
+
+    /// <summary>The last reason a search was not dispatched, said once a change.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.Skip IgnitionSearchSkip;
+
     /// <summary>The time to ignition the coast's cold solve starts from, s: entry guidance's, as of the last standby step.</summary>
     internal double SixDofCoastSeedS;
 
@@ -1129,6 +1254,8 @@ public sealed class VehicleAutopilotState
 
     /// <summary>The game's air moment limiter on this craft: instantaneous per-Pa value, two-term closed-form coefficients, last divisor, and last sample time.</summary>
     internal double MomentLimiterPerPa, MomentLimiterStiffnessPerPa, MomentLimiterDampingPerPaMs, MomentLimiterDivisor = double.NaN, MomentLimiterAt = double.NegativeInfinity;
+    /// <summary>The limiter per Pa orbital entry and bellyflop's attitude controller measures on the entry's aero result, and when it was polled (GuidanceWindow.ControllerMomentLimiter); kept apart from the touchdown model's above.</summary>
+    internal double ControllerMomentLimiterPerPa = double.NaN, ControllerMomentLimiterAt = double.NegativeInfinity;
     /// <summary>When the AERO CHECK was last logged (SixDof.LogAeroCheck).</summary>
     internal double AeroCheckAt = double.NegativeInfinity;
     /// <summary>The air moment's measured error per pascal, model body axes, N m/Pa, and when it was last updated (SixDof.UpdateMomentBias).</summary>
@@ -1858,7 +1985,7 @@ public sealed class VehicleAutopilotState
     public double OrbitalEntryHeatMaxKWm2 = 440.0;
 
     /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it.</summary>
-    public double OrbitalEntryBellyflopAimUprangeM = 200.0;
+    public double OrbitalEntryBellyflopAimUprangeM = 0.0;
     /// <summary>How far short of the site the entry aims its hand-over when RETRO BURN follows it, km (RETRO AIM SHORT).</summary>
     public double OrbitalEntryRetroAimShortKm = 30.0;
     /// <summary>Nose radius for the heating estimate, m.</summary>

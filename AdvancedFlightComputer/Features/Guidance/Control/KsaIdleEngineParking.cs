@@ -49,18 +49,26 @@ internal static class KsaIdleEngineParking
     /// <summary>
     /// The plan for the craft as it is now, or null when it has no live engine or no idle gimbal to park. Engines more than LandingEngineLayout.AftPlaneDepthM forward of the aft-most live exit are left out, as in the landing engine picker, so a stack's upper stage engine is neither parked nor in the way.
     /// </summary>
+    /// <summary>Why the last <see cref="Build"/> made no plan, for the log.</summary>
+    internal static string LastNoPlanReason = "";
+
     internal static Plan? Build(Vehicle vehicle)
     {
+        LastNoPlanReason = "";
         var entries = new List<Entry>();
         var onGimbal = new HashSet<RocketNozzle>();
         foreach (GimbalController gc in vehicle.Parts.Modules.Get<GimbalController>())
         {
             if (gc.Data.Nozzles.Count == 0 || gc.Gimbal == null)
                 continue;
-            Entry entry = new() { Gimbal = gc, Live = gc.HasActiveEngine() };
+            // Live from the gimbal's own nozzles, as the fixed nozzles below: GimbalController.HasActiveEngine() counted a Starship's
+            // idle sea-level Raptors as live, so no gimbal was idle and nothing was ever parked (2026-11-30, six touchdowns, no plan).
+            Entry entry = new() { Gimbal = gc };
             int count = 0;
             foreach (RocketNozzle nozzle in gc.Data.Nozzles)
             {
+                if (nozzle.Rocket?.Controller?.IsActive == true)
+                    entry.Live = true;
                 onGimbal.Add(nozzle);
                 if (Add(entry, nozzle))
                     count++;
@@ -85,7 +93,10 @@ internal static class KsaIdleEngineParking
             if (e.Live)
                 axis += e.Direction;
         if (axis.LengthSquared() < 1e-12)
+        {
+            LastNoPlanReason = "no live engine";
             return null;
+        }
         axis = axis.Normalized();
         double aft = double.PositiveInfinity;
         foreach (Entry e in entries)
@@ -120,7 +131,10 @@ internal static class KsaIdleEngineParking
             idle++;
         }
         if (idle == 0)
+        {
+            LastNoPlanReason = FormattableString.Invariant($"no idle gimballed engine within {LandingEngineLayout.AftPlaneDepthM:F1} m of the aft-most live exit ({entries.Count} engines considered)");
             return null;
+        }
 
         int[] choice = IdleEngineParking.Solve(engines);
         var gimbals = new GimbalController[idle];

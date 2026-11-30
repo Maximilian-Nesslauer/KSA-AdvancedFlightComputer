@@ -5,6 +5,7 @@ namespace AdvancedFlightComputer.Features.Guidance;
 using System;
 using Brutal.Numerics;
 using KSA;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Guidance.Scvx.SixDof;
 
 // 6-DOF ON STANDBY through the 3-DOF's landing burn, so the hand-over swaps to a plan that is already converged and warm. The braking burn of DEORBIT + LAND keeps its standby the same way from its hand-over time (StepBrakingHandover).
@@ -93,7 +94,7 @@ public static partial class GuidanceWindow
         _s.SixDofStandbyRetryAt = now + SixDofStandbyRetryS;
         if (nodes <= 0)
             nodes = ScvxUsesClarabel
-                ? (_s.SixDofCoastPending ? TwoGridCoastNodes : TwoGridBurnNodes)
+                ? (_s.SixDofCoastPending || CatchHoldsNodes ? TwoGridCoastNodes : TwoGridBurnNodes)
                 : MaxNodes;
 
         // The standby runs the spread cold solve; the two options that replace it plan synchronously on engage instead.
@@ -106,7 +107,7 @@ public static partial class GuidanceWindow
 
         _s.SixDofEntrySigmaSeed = sigmaSeed;
         if (!TryConfigure6Dof(vehicle, parent, siteCci, x, out double[] xf, out int engageNodes,
-                              out var cfg, out var dyn, out string error, nodes))
+                              out var cfg, out var dyn, out string error, nodes, standby: true))
         {
             LogSixDofStandbyRefusal(vehicle, "Touchdown guidance standby cannot plan: " + error);
             return false;
@@ -157,6 +158,8 @@ public static partial class GuidanceWindow
                 $"Touchdown guidance sideways speed: at most {cfg.SideSpeedPerM:F2} m/s per metre of height over the target plus {cfg.SideSpeedFloorMs:F1} m/s ({cfg.SideSpeedPerM * 10.0 + cfg.SideSpeedFloorMs:F1} m/s at 10 m)."));
         GuidanceLog.Debug(vehicle, FormattableString.Invariant($"Touchdown guidance model: air moment limiter {_s.MomentLimiterPerPa * 1e3:F3} per kPa (divides by {_s.MomentLimiterDivisor:F2} now), Tmax {cfg.Tmax:F0} N, floor {cfg.ThrottleFloor:F3}, gimbal {cfg.GimbalMaxDeg:F2} deg, roll torque {cfg.TauRollMax:F0} N m{(cfg.TerminalRollFree ? " (roll left free)" : "")}, engine arm {dyn.LArm:F2} m, inertia {dyn.Ixx:F0} {dyn.Iyy:F0} {dyn.Izz:F0} kg m2, Isp {dyn.Isp:F0} s, tilt limit {cfg.TiltMaxDeg:F0} deg, scales {cfg.XScale[0]:F0} m {cfg.XScale[3]:F0} m/s, plan ends {_s.SixDofTargetComAltM:F2} m over the site of which {_s.SiteEarlyContactM:F2} m for the ground under the footprint, which rises {(_s.SiteGround?.Within(_s.SiteGround.ReachM) ?? 0.0):F2} m within {(_s.SiteGround?.ReachM ?? 0.0):F0} m of the site."));
 
+        // The catch corridor's numbers for the cold solve, read here on the game thread (tightened: this is the standby).
+        Ksa6DofInputs coldInputs = Ksa6DofInputs.None.WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         // Dispatch after all cfg/dyn log reads complete so only the worker accesses them during cold init.
         worker.TryDispatchInitCold((sx, st) =>
         {
@@ -167,6 +170,7 @@ public static partial class GuidanceWindow
                 BrakingSeed = braking,
                 LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
                 ColdSeedPath = seedPath,
+                Inputs = coldInputs,
             };
             g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
             return g;
@@ -190,6 +194,9 @@ public static partial class GuidanceWindow
         _s.SixDofStandby = false;
         _s.SixDofStandbyEngines = null;
         _s.Converging = false;
+        // A catch probe on the standby goes with its worker.
+        CancelStandbyCatchProbe();
+        _s.CatchStandbyProbeRunning = false;
         // Reference first, as Disengage6Dof does: a dispose that throws must still leave no live worker behind.
         Ksa6DofSolveWorker worker = _s.Worker;
         Ksa6DofGuidance guidance = _s.Guidance;
@@ -272,6 +279,12 @@ public static partial class GuidanceWindow
                 FinishNodeRebuild(result, now);
                 result = null;
             }
+            else if (result.Job == Ksa6DofJob.Probe)
+            {
+                // A catch probe on the standby (TryDispatchStandbyCatchProbe).
+                FinishStandbyCatchProbe(vehicle, result, x, now);
+                result = null;
+            }
         }
         if (_s.Guidance == null)
             return;
@@ -299,20 +312,37 @@ public static partial class GuidanceWindow
                     _s.Converging = false;
                     _s.Error = "";
                     _s.LastReplan = now;
+                    _s.CatchColdRestarts = 0;
                     string what = $"{_s.Guidance.LastIterations} ITERATIONS IN {now - _s.SixDofStandbyStart:F1} s, "
                                 + $"SIGMA {_s.Guidance.Sigma:F1} s, {_s.Guidance.Nodes} NODES, DEFECT {_s.Guidance.DefectText}";
                     GuidanceLog.Info(vehicle, $"Touchdown guidance standby converged at {x[2]:F0} m: {what}.");
                     SixDofLog.Event(_s, now, "STANDBY COLD SOLVE CONVERGED: " + what);
                     SixDofLog.PlanSnapshot(_s, now, _s.Guidance.Published);
                 }
+                else if (CatchColdSolveRules)
+                {
+                    // Whether this solve is worth waiting for, for the no-plan backstop's wave-off (StepBellyflopNoPlanBackstop), read here with the worker idle.
+                    _s.CatchColdWaitOf = _s.Guidance;
+                    _s.CatchColdWait = CatchApproachRules.ColdSolveWorthWaiting(_s.Guidance.ColdGates, SixDofStandbyColdLimit - _s.ColdFrames);
+                    // A catch's standby (or its wave-off's, or its no-plan divert's) is restarted only once it has stalled, and later in a run from its own iterate (RestartCatchStandbyIfStalled).
+                    if (RestartCatchStandbyIfStalled(vehicle, parent, siteCci, x, now, sigmaSeed))
+                        return;
+                    _s.DiagError($"standby: converging... {_s.Guidance.LastIterations} iterations, defect {_s.Guidance.DefectText}");
+                }
                 else if (_s.Guidance.NeedsMoreNodes || _s.ColdFrames >= SixDofStandbyColdLimit)
                 {
                     // The 3-DOF still has the craft, so starting again from here costs nothing but time.
-                    int nodes = _s.Guidance.NeedsMoreNodes ? FinerNodeRung(_s.Guidance.Nodes) : 0;
+                    //  A CATCH's standby stalled at the finest rung starts again at its own count (StartSixDofStandby's), not at the same one: there is no finer count, and
+                    //  the same solve again stalls the same way. The 2026-11-29 00:03 catch (overfly 0, Clarabel) stalled at 25 nodes at 2092 m, stepped to 50, and was
+                    //  started again at 50 twelve times, every 1.2-1.3 s, down to 1207 m; the cold limit's restart there, at 25, converged in 12 iterations. With SCS the
+                    //  own count is the finest, so that standby restarts as before. Any other landing restarts at the finest rung as before (on Clarabel that is a
+                    //  change of course for every standby stalled at 50 nodes, and the plain landings work: not without a harness run of them).
+                    int finer = FinerNodeRung(_s.Guidance.Nodes);
+                    int nodes = _s.Guidance.NeedsMoreNodes && (finer > _s.Guidance.Nodes || _s.Catch == null) ? finer : 0;
                     GuidanceLog.Info(vehicle, (_s.Guidance.NeedsMoreNodes
                             ? $"Touchdown guidance standby cold solve stalled at {_s.Guidance.DefectText} with {_s.Guidance.Nodes} nodes"
                             : $"Touchdown guidance standby cold solve not converged in {_s.ColdFrames} iterations")
-                        + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes." : "."));
+                        + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes." : _s.Guidance.NeedsMoreNodes ? " at the standby's own node count (no finer one)." : "."));
                     StartSixDofStandby(vehicle, parent, siteCci, x, now, sigmaSeed, nodes);
                     return;
                 }
@@ -355,8 +385,9 @@ public static partial class GuidanceWindow
             || (holdForEntryHandoff && SixDofStandbyReady(now, SixDofStandbyMaxPlanAgeS, x)))
             return;
 
-        // Nothing published for too long, or the craft far off the last plan: start again from here.
-        double age = published != null ? now - published.SolveTime : double.PositiveInfinity;
+        // Nothing published for too long, or the craft far off the last plan: start again from here. Not for the time a catch probe on the standby held the worker
+        // (StandbyStaleAge): the plan it kept or put in is as fresh as the probe's landing.
+        double age = StandbyStaleAge(published, now);
         if (age > SixDofStandbyMaxPlanAgeS && now - _s.SixDofStandbyLogTime >= SixDofStandbyStaleLogS)
         {
             _s.SixDofStandbyLogTime = now;
@@ -397,9 +428,17 @@ public static partial class GuidanceWindow
             .WithArm(Ksa6DofSetup.EngineArm(vehicle))
             .WithTipGeometry(TipRadiusM(_s), _s.VehicleHeightM)
             .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
-            .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now));
+            .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now))
+            // The catch corridor TIGHTENED (CatchCorridorBuilder.Tighten*): the standby plans inside a margin, so a hand-over that comes as the margin runs low still has the flown corridor to meet.
+            .WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         if (!_s.SixDofStandbyPredicted)
             LogAeroCheck(vehicle, x, now, "standby");
+        // THE FEASIBILITY-FIRST IGNITION (StepIgnitionSearch): a catch's search for its latest physical ignition, on a worker of its own, on the inputs just set.
+        StepIgnitionSearch(vehicle, parent, siteCci, x, now);
+        // A CATCH PROBE ON THE STANDBY in place of this re-solve when one is due (TryDispatchStandbyCatchProbe), on the inputs just set. Not with the feasibility-first
+        // ignition, which replaces it.
+        if (TryDispatchStandbyCatchProbe(vehicle, parent, siteCci, x, now))
+            return;
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.
         _s.Worker.TryDispatchTrack(_s.Guidance, x, now, SixDofStandbyTrackIterations);
     }
@@ -454,6 +493,65 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
+    /// The cold solves that keep a catch's rules (RestartCatchStandbyIfStalled in the standby, the node step of a solve touchdown guidance took running in Step6DofCore):
+    /// a catch's, its wave-off's, and for CatchWaveOffMaxS its no-plan divert's (VehicleAutopilotState.CatchNoPlanDivertAt), which a divert with no open side leaves
+    /// with neither. Any other landing's are as they were.
+    /// </summary>
+    private static bool CatchColdSolveRules
+        => _s.Catch != null || _s.CatchWaveOff != null
+           || (double.IsFinite(_s.CatchNoPlanDivertAt) && SimNow() - _s.CatchNoPlanDivertAt < CatchWaveOffMaxS);
+
+    /// <summary>
+    /// A catch standby's cold solve, after an iteration short of the gate (CatchApproachRules.CatchColdRestart): restarted once it has stalled (CatchColdStalled: the
+    /// guidance's NeedsMoreNodes, its gate no longer falling fast enough over the last CatchApproachRules.ColdGateWindow iterations, and not near the gate), or at
+    /// SixDofStandbyColdLimit iterations whatever; otherwise run on. A restart takes the node rung exactly as before (a finer one if there is; at the finest, for the
+    /// catch itself, the standby's own) and is seeded with the stalled iterate's burn and coast from the run's CatchIterateSeedFromRestart-th restart while that iterate
+    /// is near the gate, the formula's otherwise. True when it restarted.
+    ///  WHY (harness 2026-11-29 04:08 p2, 03:58 p6): restarted at twelve iterations with the gate still falling (2.59 to 1.25), each time from bellyflop's 15 s seed, the
+    ///  standbys restarted eleven times from 2 km to 63 m and never published.
+    /// </summary>
+    private static bool RestartCatchStandbyIfStalled(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, double sigmaSeed)
+    {
+        Ksa6DofGuidance g = _s.Guidance;
+        double formulaCoast = _s.SixDofCoastSeedS;
+        double iterCoast = g.HasCoast && double.IsFinite(g.WorkingIgnitionAt) ? Math.Max(g.WorkingIgnitionAt - now, 0.0) : formulaCoast;
+        int iterateFrom = (int)BellyflopExperiment.Number("CatchIterateSeedFromRestart", CatchApproachRules.CatchIterateSeedFromRestart);
+        bool iterateSeeds = _s.CatchColdRestarts + 1 >= iterateFrom;
+        int iterationsLeft = SixDofStandbyColdLimit - _s.ColdFrames;
+        (bool restart, double sigma, double coast, bool fromIterate) = CatchApproachRules.CatchColdRestart(
+            g.NeedsMoreNodes, _s.ColdFrames, SixDofStandbyColdLimit, g.ColdGates, g.WorkingSigma, iterCoast, sigmaSeed, formulaCoast, iterateSeeds, g.ColdStallIterations);
+        double gate = g.ColdGates.Count > 0 ? g.ColdGates[^1] : double.PositiveInfinity;
+        if (!restart)
+        {
+            // Said once a solve, at the iteration the guidance first calls it stalled.
+            if (g.NeedsMoreNodes && g.LastIterations == g.ColdStallIterations)
+            {
+                string why = CatchApproachRules.ColdGateStillFalling(g.ColdGates, iterationsLeft) ? "still falling" : "near the gate";
+                string runOn = FormattableString.Invariant($"standby cold solve runs on at {x[2]:F0} m after {g.LastIterations} iterations: its gate is {why} ({gate:G3}x)");
+                GuidanceLog.Info(vehicle, "Touchdown guidance " + runOn + ".");
+                SixDofLog.Event(_s, now, runOn.ToUpperInvariant());
+            }
+            return false;
+        }
+        _s.CatchColdRestarts++;
+        bool stalled = _s.ColdFrames < SixDofStandbyColdLimit;
+        // The node rung as the plain standby's restart takes it (and as it did before a catch's restart waited for a stall): finer on NeedsMoreNodes, at the cold
+        // limit too; at the finest rung, the standby's own count for a catch, the finest again for its wave-off.
+        int finer = FinerNodeRung(g.Nodes);
+        int nodes = g.NeedsMoreNodes && (finer > g.Nodes || _s.Catch == null) ? finer : 0;
+        string seed = fromIterate
+            ? FormattableString.Invariant($"seeded from its iterate: a {coast:F1} s coast and a {sigma:F1} s burn")
+            : FormattableString.Invariant($"seeded from the formula: a {coast:F1} s coast and a {sigma:F1} s burn ({(iterateSeeds ? FormattableString.Invariant($"its iterate at {gate:G3}x the gate") : "its first restart")})");
+        GuidanceLog.Info(vehicle, (stalled
+                ? FormattableString.Invariant($"Touchdown guidance standby cold solve stalled at {g.DefectText} with {g.Nodes} nodes, its gate {gate:G3}x and no longer falling")
+                : $"Touchdown guidance standby cold solve not converged in {_s.ColdFrames} iterations")
+            + $" - starting again at {x[2]:F0} m" + (nodes > 0 ? $" with {nodes} nodes" : g.NeedsMoreNodes ? " at the standby's own node count" : "") + ", " + seed + ".");
+        _s.SixDofCoastSeedS = coast;
+        StartSixDofStandby(vehicle, parent, siteCci, x, now, Math.Max(sigma, SixDofStandbyMinSeedS), nodes);
+        return true;
+    }
+
+    /// <summary>
     /// Hand the standby the craft: it is 6-DOF from this step on, flying the plan it has or, if its cold solve is still running, carrying on with that exactly as a cold engage would.
     /// </summary>
     private static void PromoteSixDofStandby(Vehicle vehicle, double now, double[] x)
@@ -468,6 +566,12 @@ public static partial class GuidanceWindow
         if (!KeepStandbyBias && KsaGimbalControl.Diagnostics(vehicle) is { ThrustDirKnown: true })
             _s.Bias = new Brutal.Numerics.double3(0.0, 0.0, _s.Bias.Z);
         _s.RefusalRun = 0;
+        // NO PROBE IN PLACE OF THE PLAN FLOWN'S RE-SOLVES: a catch probe on the standby still running is cancelled here and hands the worker back at its next iteration
+        // (CancelStandbyCatchProbe; what it found by then is judged by FinishCatchProbe), and none runs after the hand-over (2026-11-29 19:24: one held the worker 5.2 s,
+        // the plan flown went 7.2 s stale and the ship was lost).
+        CancelStandbyCatchProbe();
+        // THE FEASIBILITY-FIRST IGNITION searches again at once on the corridor as flown (StepIgnitionSearch); one still out lands for this same guidance.
+        _s.IgnitionSearchDueNow = true;
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;
         _s.SixDofToContact = false;
