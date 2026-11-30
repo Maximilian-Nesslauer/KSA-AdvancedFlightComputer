@@ -87,7 +87,7 @@ public sealed class KfsWorkerOwnershipTest : AfcTest
             var receipt = new VehicleCommandSink.Receipt();
             FlightComputerNavigation nav = default;
             RcsComputeControlPatch.Command(worker, in nav, ref output, ref receipt);
-            KsaGimbalControl.OnComputeControl(worker, ref output, ref receipt);
+            KsaGimbalControl.OnComputeControl(worker, in nav, ref output, ref receipt);
             KsaAttitudeRate.OnUpdateAttitudeTarget(worker);
 
             t.Check("kFS engine commands survive stale RCS payloads", engines.GetReadOnlyStates().ToArray().All(

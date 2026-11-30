@@ -79,6 +79,7 @@ internal static partial class Program
         ExternalContactRules();
         CatchAimRuleChecks();
         CatchApproachChecks();
+        RcsPulseSchedulerChecks();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"

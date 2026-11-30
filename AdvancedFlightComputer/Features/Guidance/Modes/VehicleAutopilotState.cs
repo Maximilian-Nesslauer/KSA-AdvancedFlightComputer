@@ -1228,6 +1228,8 @@ public sealed class VehicleAutopilotState
 
     /// <summary>The game's air moment limiter on this craft: instantaneous per-Pa value, two-term closed-form coefficients, last divisor, and last sample time.</summary>
     internal double MomentLimiterPerPa, MomentLimiterStiffnessPerPa, MomentLimiterDampingPerPaMs, MomentLimiterDivisor = double.NaN, MomentLimiterAt = double.NegativeInfinity;
+    /// <summary>The limiter per Pa orbital entry and bellyflop's attitude controller measures on the entry's aero result, and when it was polled (GuidanceWindow.ControllerMomentLimiter); kept apart from the touchdown model's above.</summary>
+    internal double ControllerMomentLimiterPerPa = double.NaN, ControllerMomentLimiterAt = double.NegativeInfinity;
     /// <summary>When the AERO CHECK was last logged (SixDof.LogAeroCheck).</summary>
     internal double AeroCheckAt = double.NegativeInfinity;
     /// <summary>The air moment's measured error per pascal, model body axes, N m/Pa, and when it was last updated (SixDof.UpdateMomentBias).</summary>

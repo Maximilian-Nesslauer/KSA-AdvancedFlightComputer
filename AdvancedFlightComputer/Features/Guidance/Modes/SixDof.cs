@@ -2443,12 +2443,57 @@ public static partial class GuidanceWindow
     private const double MomentLimiterEveryS = 0.5;
 
     /// <summary>
+    /// THE ATTITUDE CONTROLLER'S OWN MOMENT LIMITER for orbital entry and bellyflop, per Pa, as UpdateMomentLimiter measures it but on <paramref name="aero"/>, the
+    /// entry's aero result the controller flies, and into the craft's controller field (VehicleAutopilotState.ControllerMomentLimiterPerPa): the touchdown model's
+    /// limiter (MomentLimiter*) is the standby's, measured on its own aero result, and goes into its plans. The polled measurement when the closed form has none; the
+    /// touchdown's value until either has one.
+    /// </summary>
+    internal static double ControllerMomentLimiter(Vehicle vehicle, double now, KsaAeroSweep.Result aero)
+    {
+        if (KsaAeroSweep.TryComputeMomentLimiterClosedForm(vehicle, aero, out _, out _, out double perPaNow, out _))
+        {
+            _s.ControllerMomentLimiterPerPa = perPaNow;
+            _s.ControllerMomentLimiterAt = now;
+            return perPaNow;
+        }
+        if (now - _s.ControllerMomentLimiterAt >= MomentLimiterEveryS)
+        {
+            _s.ControllerMomentLimiterAt = now;
+            if (KsaAeroSweep.TryMomentLimiter(vehicle, out double perPa, out _))
+                _s.ControllerMomentLimiterPerPa = double.IsFinite(_s.ControllerMomentLimiterPerPa) && _s.ControllerMomentLimiterPerPa > 0.0
+                    ? 0.7 * _s.ControllerMomentLimiterPerPa + 0.3 * perPa
+                    : perPa;
+        }
+        return double.IsFinite(_s.ControllerMomentLimiterPerPa) ? _s.ControllerMomentLimiterPerPa : _s.MomentLimiterPerPa;
+    }
+
+    /// <summary>
+    /// UpdateMomentLimiter on <paramref name="state"/>, the craft's own, from outside the guidance step (hand flying, which stops every AFC programme and so every other
+    /// caller): the limiter at the step flown, with the aero result <paramref name="aero"/> the controller flies. The ambient state is put back after.
+    /// </summary>
+    internal static void UpdateMomentLimiterFor(Vehicle vehicle, VehicleAutopilotState state, double now, KsaAeroSweep.Result aero)
+    {
+        if (vehicle == null || state == null)
+            return;
+        VehicleAutopilotState previous = _s;
+        try
+        {
+            _s = state;
+            UpdateMomentLimiter(vehicle, now, aero);
+        }
+        finally
+        {
+            _s = previous;
+        }
+    }
+
+    /// <summary>
     /// Updates KSA's aerodynamic moment limiter from closed-form sweep bounds and live inverse inertia every step with zero lag.
     /// Falls back to polled ComputeDerivatives sampling every MomentLimiterEveryS when closed-form bounds are unavailable.
     /// </summary>
-    internal static void UpdateMomentLimiter(Vehicle vehicle, double now)
+    internal static void UpdateMomentLimiter(Vehicle vehicle, double now, KsaAeroSweep.Result aero = null)
     {
-        if (KsaAeroSweep.TryComputeMomentLimiterClosedForm(vehicle, _s.Aero,
+        if (KsaAeroSweep.TryComputeMomentLimiterClosedForm(vehicle, aero ?? _s.Aero,
                 out double stiffPerPa, out double dampPerPaMs, out double perPaNow, out double divisorNow))
         {
             _s.MomentLimiterStiffnessPerPa = stiffPerPa;

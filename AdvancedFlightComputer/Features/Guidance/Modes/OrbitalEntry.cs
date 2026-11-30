@@ -584,6 +584,11 @@ public static partial class GuidanceWindow
         v.Add(st.Solves); v.Add(p != null && p.Converged ? 1 : 0); v.Add(p != null ? now - st.PlanAt : double.NaN);
         v.Add(p != null ? p.TerminalRangeErrorM / 1000 : double.NaN); v.Add(p != null ? p.MaxDefect : double.NaN); v.Add(p != null ? p.Iterations : double.NaN); v.Add(st.LastSolveMs);
         v.Add(st.Solves); v.Add(st.Refusals); v.Add(st.TablesReady ? 1 : 0);
+        // The RCS's propellant measured, not counted: the craft's mass lost since the first row (G6 keeps the drop to well under a kilogram, where the mass itself would not).
+        double massKg = vehicle.TotalMass;
+        if (!double.IsFinite(OrbitalEntryLog.StartMassKg) && double.IsFinite(massKg))
+            OrbitalEntryLog.StartMassKg = massKg;
+        v.Add(OrbitalEntryLog.StartMassKg - massKg);
         st.AttitudeOwn = false;
         OrbitalEntryLog.Row(st, now, v, st.Status);
     }
