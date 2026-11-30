@@ -270,6 +270,9 @@ internal static class HandFlying
             PhasePlaneRcs = true,
             RcsAngleBandDeg = s.OrbitalEntryRcsDeadbandDeg,
         };
+        // THE GAME'S MOMENT LIMITER AT THE STEP FLOWN, as the guidance step measures it for orbital entry and bellyflop: hand flying stops every AFC programme, so nothing
+        // else keeps it current here, and a stale one (or none) credits the flaps with several times their reach in warp.
+        GuidanceWindow.UpdateMomentLimiterFor(vehicle, s, now, aero);
         AttitudeController.Report report = AttitudeController.Step(vehicle, slot.Target, rateCci, aero, s.MomentLimiterPerPa, settings);
 
         if (now - slot.LogAt >= LogEveryS)

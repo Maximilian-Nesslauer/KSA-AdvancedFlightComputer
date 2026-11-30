@@ -39,9 +39,18 @@ using AdvancedFlightComputer.Guidance.Numerics.Flight;
 ///
 /// THE DEADBAND (Settings.DeadbandDeg, off by default). Inside it, turning at under RateDeadbandDegS from the target's rate, the feedback stands down and only the feedforward and the integral fly; it comes back past the deadband and stands down again under half of it. Off since the integral and the filtered rate went in: each return of the feedback kicked, and in the harness a 0.5 deg deadband cost 50 kg of RCS holding a tilt where none cost 46, and 1 deg cost 234 (2026-11-20).
 ///
-/// Main thread: it reads the craft and commands its actuators.
+/// ON PHYSICS STEPS, NOT FRAMES. The game simulates a frame's span of game time in substeps, and runs its flight computer on the vehicle worker at the frame's start and
+/// then on a grid of 1 / MaxFlightComputerRate (0.1 s by default) of game time (PhysicsBubble.FullPhysicsStepUntil), each run on that instant's state. This step runs once a
+/// frame on the main thread (the Vehicle.PrepareWorker prefix): it measures what is slow to measure (the surfaces' and the RCS's reach, the air's moment, the owners),
+/// commands the surfaces (KSAero poses them once a frame), and publishes the fast part as a law the worker runs at every flight-computer run:
+///  - THE PHASE PLANE (KsaRcsTorqueControl.PhasePlaneLaw): its switching lines, owners and jet sets; the worker takes the error at its run's attitude and rate, against the
+///    target turned on at its rate to that instant, and fires each impulse as one pulse sized to it (RcsPulseScheduler), so the impulse is what was asked at any warp.
+///    Before, the frame asked a torque over the frame's span which the worker fired on 0.1 s periods restarted each frame: 0.6-0.9 of it at 0.11-0.17 s frames.
+///  - WORKER FEEDBACK (the gimbals, on a burn): this law's torque at the run's attitude and rate, the integral and the air's moment held at the frame's, into the gimbals'
+///    allocation (KsaGimbalControl's Lsq pass), which already ran there.
+///  - A duty (the RCS on the surfaces' backup, no phase plane) is delivered by a sigma-delta in game time (RcsPulseScheduler.PlanDuty).
 /// </summary>
-internal static class AttitudeController
+internal static partial class AttitudeController
 {
     internal readonly record struct Settings(double BandwidthRadS, double Damping, double DeadbandDeg, double RateDeadbandDegS,
                                              double IntegralPerS = 0.1, double CaptureRateDegS = 5.0, double RateFilterS = 0.0,
@@ -96,8 +105,11 @@ internal static class AttitudeController
         public double3 LastDemandModel;
         public double3 LastShortfallModel;
         /// <summary>PHASE-PLANE RCS: each model axis's phase-plane state, whether the RCS owns it (else the surfaces), the thrusters' shortest pulse, s, and the surfaces' spare torque each axis after trim, N m (SpareAccel).</summary>
-        public readonly PhasePlaneRcs.State[] RcsState = new PhasePlaneRcs.State[3];
+        public readonly int[] RcsEpoch = new int[3];
         public readonly bool[] RcsOwns = new bool[3];
+        /// <summary>The RCS's jet sets for the worker's phase plane (KsaRcsTorqueControl.BuildJetSets), built where its reach is measured (SpareAccel), and each frame's law's number.</summary>
+        public KsaRcsTorqueControl.JetSets Jets;
+        public int LawSeq;
         /// <summary>The RCS's steady work moved onto the surfaces, model axes (x, y, z), N m: on each axis the RCS owns, its torque integrated over RcsTrimShiftS, asked of the surfaces with the trim. Zero on the surfaces' own axes.</summary>
         public double[] RcsTrimNm = new double[3];
         public double RcsMinPulseS;
@@ -120,7 +132,8 @@ internal static class AttitudeController
         using var _perf = new AdvancedFlightComputer.Core.PerfTracker.Scope("Attitude.Step");
         Slot slot = Slots.GetValue(vehicle, static _ => new Slot());
         double now = Universe.GetElapsedSeconds();
-        double dt = double.IsFinite(slot.LastT) ? Math.Clamp(now - slot.LastT, 0.0, 0.2) : 0.0;
+        // The game time since the last step, for the integral and the rate filter: a whole warped frame (to MaxStepGapS; a longer gap is a pause in control, not a step).
+        double dt = double.IsFinite(slot.LastT) ? Math.Clamp(now - slot.LastT, 0.0, MaxStepGapS) : 0.0;
         // The game time this command is held for until the next, unclamped: a warped frame holds it for warp times a frame, which the RCS fires through period after period.
         double holdS = double.IsFinite(slot.LastT) ? Math.Max(now - slot.LastT, 0.0) : 0.0;
         slot.LastT = now;
@@ -129,17 +142,9 @@ internal static class AttitudeController
         doubleQuat body2Cci = KsaFrameBridge.BodyToCci(vehicle);
         doubleQuat cci2Body = doubleQuat.Inverse(body2Cci);
 
-        // Exact SO(3) axis-angle error in body axes from the relative rotation matrix columns t_i = R_err e_i.
-        // Avoids sin(phi) fold-back past 90 deg and remains non-zero at 180 deg.
-        double3 t0 = new double3(1, 0, 0).Transform(targetBody2Cci).Transform(cci2Body);
-        double3 t1 = new double3(0, 1, 0).Transform(targetBody2Cci).Transform(cci2Body);
-        double3 t2 = new double3(0, 0, 1).Transform(targetBody2Cci).Transform(cci2Body);
-        So3AxisAngle.FromBasisColumns(t0.X, t0.Y, t0.Z, t1.X, t1.Y, t1.Z, t2.X, t2.Y, t2.Z,
-            out double ex, out double ey, out double ez);
-        var theta = new double3(ex, ey, ez);
-        // Roll free (Settings.RollFree): no roll angle is held, only the roll rate damped.
-        if (settings.RollFree)
-            theta -= double3.Dot(theta, mz) * mz;
+        // The target's axes in CCI: what the worker turns on at the target's rate to its own instant (WorkerFeedback, the phase plane's law).
+        TargetColumns(targetBody2Cci, out double3 c0, out double3 c1, out double3 c2);
+        ErrorFromColumns(c0, c1, c2, cci2Body, mz, settings.RollFree, out double3 theta, out double3 thetaPoint, out double3 thetaRoll);
         double3 w = vehicle.BodyRates;
         double3 rawRateError = targetRateCci.Transform(cci2Body) - w;
         AttitudeControlMath.FilterRateError(
@@ -152,9 +157,6 @@ internal static class AttitudeController
         double3 rateError = slot.RateErrorFiltered;
         double errorDeg = theta.Length() * 180.0 / Math.PI;
 
-        // Pointing and roll apart (model z, mz, is the roll axis) so a large roll error does not starve pointing capture.
-        double3 thetaPoint = theta - double3.Dot(theta, mz) * mz;
-        double3 thetaRoll = settings.RollFree ? default : RollAngle(targetBody2Cci, cci2Body, mz) * mz;
         double withinRad = settings.IntegralWithinDeg * Math.PI / 180.0;
 
         // Per-axis conditional anti-windup: freeze integration on any axis whose downstream actuators fell short
@@ -196,20 +198,12 @@ internal static class AttitudeController
         double kpRoll = rollBandwidth * rollBandwidth, kdRoll = 2.0 * settings.Damping * rollBandwidth;
         // The capture rate: kp/kd theta, which is the PD's own, capped - pointing and roll each on its own.
         double captureMax = settings.CaptureRateDegS * Math.PI / 180.0;
-        double rollCaptureMax = captureMax;
+        double rollAccel = double.NaN;
         // Not under AuthorityCapture, whose square-root capture holds the roll to the authority itself: measuring the roll's here too (four solves every half second of game time) was thrown away (2026-11-21).
+        // A fast roll is one the craft can stop: no faster than half its roll acceleration brings to rest in the roll left (RollAuthority, WorkerFeedback.Feedback). At 30 deg/s with nothing braking it, the solids stack rolled through its target and swung 30-128 deg either side of it for the rest of the solid burn (harness, 2026-11-21).
         if (double.IsFinite(settings.RollCaptureRateDegS) && !settings.AuthorityCapture)
-        {
-            // A fast roll is one the craft can stop: no faster than half its roll acceleration brings to rest in the roll left (RollAuthority). At 30 deg/s with nothing braking it, the solids stack rolled through its target and swung 30-128 deg either side of it for the rest of the solid burn (harness, 2026-11-21).
-            rollCaptureMax = settings.RollCaptureRateDegS * Math.PI / 180.0;
-            double accel = RollAuthority(vehicle, slot, now, mx, my, mz, izz);
-            if (double.IsFinite(accel))
-                rollCaptureMax = Math.Min(rollCaptureMax, Math.Max(Math.Sqrt(2.0 * RollBrakingShare * accel * thetaRoll.Length()), captureMax));
-        }
-        double3 rateRoll = double3.Dot(rateError, mz) * mz, ratePoint = rateError - rateRoll;
+            rollAccel = RollAuthority(vehicle, slot, now, mx, my, mz, izz);
         double3 integralRoll = double3.Dot(slot.Integral, mz) * mz, integralPoint = slot.Integral - integralRoll;
-        double3 capturePoint = Capped(kd > 0.0 ? kp / kd * thetaPoint : default, captureMax);
-        double3 captureRoll = Capped(kdRoll > 0.0 ? kpRoll / kdRoll * thetaRoll : default, rollCaptureMax);
         double3 spare = default;
         // The surfaces and the RCS together, before the phase plane takes each axis's owner alone below: what hand flying's rates are shares of (HandFlying).
         double3 spareTotal = default;
@@ -243,7 +237,7 @@ internal static class AttitudeController
                 // A change of owner starts the RCS's phase plane afresh: its own and the surfaces' backup are different laws.
                 if (slot.RcsOwns[i] != owned)
                 {
-                    slot.RcsState[i] = PhasePlaneRcs.State.Inside;
+                    slot.RcsEpoch[i]++;
                     slot.RcsTrimNm[i] = 0.0;
                 }
                 if (slot.RcsOwns[i])
@@ -269,26 +263,31 @@ internal static class AttitudeController
             spare = own;
         }
         if (settings.AuthorityCapture)
-        {
-            double rollCap = double.IsFinite(settings.RollCaptureRateDegS) ? settings.RollCaptureRateDegS * Math.PI / 180.0 : captureMax;
-            capturePoint = SqrtCapture(thetaPoint, kd > 0.0 ? kp / kd : 0.0, captureMax, Math.Min(spare.X, spare.Y));
-            captureRoll = SqrtCapture(thetaRoll, kdRoll > 0.0 ? kpRoll / kdRoll : 0.0, rollCap, spare.Z);
             airAxisAccel = AirAxisAccel(vehicle, mx, my, mz, spare);
-        }
-        double3 capture = capturePoint + captureRoll;
-        double3 feedback = slot.Feedback ? Inertia(kd * (capturePoint + ratePoint) + kdRoll * (captureRoll + rateRoll), mx, my, mz, ixx, iyy, izz) : default;
         double3 integral = Inertia(settings.IntegralPerS * (kp * integralPoint + kpRoll * integralRoll), mx, my, mz, ixx, iyy, izz);
+        // THE FEEDBACK, one law for the frame and for the worker's runs (WorkerFeedback): the gimbals' allocation runs at every run of the flight computer on the
+        // vehicle worker, and is given this law's torque there at that run's state, not the frame's (WORKER FEEDBACK in the class).
+        var law = new WorkerFeedback(Universe.GetElapsedTime(), c0, c1, c2, targetRateCci, mx, my, mz, ixx, iyy, izz, settings.RollFree,
+            kp, kd, kpRoll, kdRoll, captureMax,
+            double.IsFinite(settings.RollCaptureRateDegS) ? settings.RollCaptureRateDegS * Math.PI / 180.0 : double.NaN, rollAccel,
+            settings.AuthorityCapture, spare, slot.Feedback, integral - air);
+        double3 feedback = law.Feedback(thetaPoint, thetaRoll, rateError);
         double3 gyro = double3.Cross(w, Inertia(w, mx, my, mz, ixx, iyy, izz));
         double3 demand = feedback + integral + gyro - air;
 
         // Command the full demand to lit gimbals and pass the 1-step rate-limited slew residual to surfaces and RCS.
-        double stepS = dt > 0.0 ? dt : (vehicle.KinematicMeasurements.DeltaTime > 0.0 && vehicle.KinematicMeasurements.DeltaTime <= 0.2 ? vehicle.KinematicMeasurements.DeltaTime : 0.05);
+        // THE STEP each actuator is asked to reach by: the span of game time the coming frame simulates (FrameClock, from Vehicle.PrepareWorker's SimStep), which is when
+        // the flaps are posed next (KSAero moves them once a frame) and what the gimbals slew through before the next command. Not the last frame's, nor clamped.
+        double frameSpan = AdvancedFlightComputer.Core.FrameClock.SpanS;
+        double stepS = frameSpan > 0.0 ? frameSpan
+            : dt > 0.0 ? dt : (vehicle.KinematicMeasurements.DeltaTime > 0.0 && vehicle.KinematicMeasurements.DeltaTime <= 0.2 ? vehicle.KinematicMeasurements.DeltaTime : 0.05);
         double3 remaining = demand, gimbalsBody = default;
         if (settings.UseGimbals)
         {
             using var _gimbals = new AdvancedFlightComputer.Core.PerfTracker.Scope("Attitude.Gimbals");
             gimbalsBody = KsaGimbalControl.PredictLsqReachable(vehicle, demand, stepS, out _);
-            KsaGimbalControl.SetLsq(vehicle, demand);
+            // A filtered rate cannot be filtered again run by run on the worker: with RateFilterS the gimbals hold this frame's demand.
+            KsaGimbalControl.SetLsq(vehicle, demand, law: settings.RateFilterS > 0.0 || WorkerLawOff ? null : law);
             slot.GimbalsOwned = true;
             remaining -= gimbalsBody;
         }
@@ -329,24 +328,37 @@ internal static class AttitudeController
         double3 surfacesBody = surfaces.GivenNm.X * mx + surfaces.GivenNm.Y * my + surfaces.GivenNm.Z * mz;
         double3 rcsAsked = remaining - surfacesBody;
         int rcsFiring = 0;
-        Span<double> rcsPriority = stackalloc double[3];
-        priority.CopyTo(rcsPriority);
+        KsaRcsTorqueControl.Report rcs = default;
         if (phasePlane)
         {
-            rcsAsked = PhasePlaneTorque(slot, thetaPoint + thetaRoll, -rawRateError, mx, my, mz, ixx, iyy, izz, dt, holdS, settings, out rcsFiring);
-            for (int i = 0; i < 3; i++)
-                if ((rcsFiring & (1 << i)) == 0)
-                    rcsPriority[i] = RcsSpillPriority;
+            // THE PHASE PLANE ON THE WORKER (KsaRcsTorqueControl.CommandPhasePlane): this frame's law, its switching lines, owners and jets, is published, and the worker runs
+            // it at every run of the flight computer on that run's attitude and rate, firing each impulse it asks for as one pulse sized to it. What fired over the frame
+            // just flown comes back as delivered impulse (TakeDelivered), and is what the report and the RCS's steady work moved onto the surfaces (RcsTrimNm) count.
+            KsaRcsTorqueControl.Delivered got = KsaRcsTorqueControl.TakeDelivered(vehicle);
+            KsaRcsTorqueControl.PhasePlaneLaw pp = slot.Jets != null && slot.RcsKnown
+                ? BuildPhasePlaneLaw(slot, c0, c1, c2, targetRateCci, mx, my, mz, ixx, iyy, izz, settings)
+                : null;
+            if (pp != null)
+                KsaRcsTorqueControl.CommandPhasePlane(vehicle, pp);
+            else
+                KsaRcsTorqueControl.Release(vehicle);
+            rcsFiring = got.FiringBits;
+            double span = got.SpanS > 0.0 ? got.SpanS : 0.0;
+            double3 givenModel = span > 0.0 ? got.ImpulseNms / span : default;
+            double3 askedModel = span > 0.0 ? got.AskedNms / span : default;
+            rcsAsked = askedModel.X * mx + askedModel.Y * my + askedModel.Z * mz;
+            int count = slot.Jets?.Count ?? 0;
+            rcs = new KsaRcsTorqueControl.Report(pp != null, askedModel, givenModel, default, span > 0.0 ? got.PropellantKg / span : 0.0,
+                (askedModel - givenModel).Length(), System.Numerics.BitOperations.PopCount((uint)rcsFiring), count);
         }
-        KsaRcsTorqueControl.Report rcs = default;
-        if (rcsNow && (!phasePlane || rcsFiring != 0))
+        else if (rcsNow)
         {
-            if (!phasePlane && rcsColumns != null && surfaces.BackupDuty != null && surfaces.BackupDuty.Length == rcsColumns.Count)
+            if (rcsColumns != null && surfaces.BackupDuty != null && surfaces.BackupDuty.Length == rcsColumns.Count)
                 rcs = KsaRcsTorqueControl.CommandDuties(vehicle, rcsAsked, mx, my, mz, rcsColumns, rcsModules, surfaces.BackupDuty);
             else
                 rcs = rcsColumns != null
-                    ? KsaRcsTorqueControl.Command(vehicle, rcsAsked, mx, my, mz, rcsPriority, rcsColumns, rcsModules)
-                    : KsaRcsTorqueControl.Command(vehicle, rcsAsked, mx, my, mz, rcsPriority, jetMapFallback: phasePlane);
+                    ? KsaRcsTorqueControl.Command(vehicle, rcsAsked, mx, my, mz, priority, rcsColumns, rcsModules)
+                    : KsaRcsTorqueControl.Command(vehicle, rcsAsked, mx, my, mz, priority);
         }
         else
             KsaRcsTorqueControl.Release(vehicle);
@@ -383,6 +395,15 @@ internal static class AttitudeController
         return slot.Last;
     }
 
+    /// <summary>The longest game time between two steps counted as one step, s, for the integral and the rate filter: a longer gap (a pause in control) counts as this.</summary>
+    private const double MaxStepGapS = 1.0;
+
+    /// <summary>
+    /// AFC_X_ATTITUDE_FRAME=1 (an experiment): the gimbals hold the frame's demand, as before the worker's feedback (WorkerFeedback), for comparing the two in the harness.
+    /// The phase plane always runs on the worker.
+    /// </summary>
+    internal static readonly bool WorkerLawOff = Environment.GetEnvironmentVariable("AFC_X_ATTITUDE_FRAME") == "1";
+
     /// <summary>The time the RCS's steady work on its own axes is moved onto the surfaces over, s (Slot.RcsTrimNm).</summary>
     private const double RcsTrimShiftS = 10.0;
 
@@ -404,44 +425,37 @@ internal static class AttitudeController
     /// <summary>A thruster counts towards an axis's smallest pulse when it turns the axis by at least this share of the strongest one: a thruster that grazes it is not one the axis would fire.</summary>
     private const double RcsBitShare = 0.1;
 
-    /// <summary>The weight of a coasting axis's torque in the RCS's programme while another axis fires, against 1 for the firing ones: small, so a firing axis's pulse is not refused for what it spills.</summary>
-    private const double RcsSpillPriority = 0.05;
-
     /// <summary>
-    /// The RCS's torque this step, axis by axis in the model's axes: on the RCS's own axes by the phase plane (PhasePlaneRcs.Step) with the settings' band and its rate band floored at the band over RcsDriftCrossS; on the surfaces' only as a backup (PhasePlaneRcs.Backup), past RcsBackupBandScale times the band and while the error still grows. Each axis's rate change is asked for as a torque over the time it is held: one of the thrusters' firing periods (KsaRcsTorqueControl.PeriodSec), which the worker fires a request over, or the whole step where that is longer (<paramref name="holdS"/>, a warped frame, fired period after period), and held to the RCS's reach. <paramref name="theta"/> is the rotation onto the target (body axes), <paramref name="rateFromTarget"/> the body's rate less the target's; the phase plane's error is the craft less the target, so the angle is -theta. The target's own turning rate is left out of the rate band, as the error's rate is already the target's: in an entry it would widen the band to tens of degrees through every bank slew. The axes that fire, as bits (x 1, y 2, z 4), into <paramref name="firing"/>.
+    /// THE PHASE PLANE'S LAW for this frame, for the worker to run at every run of the flight computer (KsaRcsTorqueControl.CommandPhasePlane): per model axis, on the
+    /// RCS's own axes the phase plane (PhasePlaneRcs.Step) with the settings' band and its rate band floored at the band over RcsDriftCrossS; on the surfaces' only the
+    /// backup (PhasePlaneRcs.Backup), past RcsBackupBandScale times the band and while the error still grows. The target's axes in CCI (<paramref name="c0"/>,
+    /// <paramref name="c1"/>, <paramref name="c2"/>) and turning rate, which the worker turns the target on by to its own instant; the phase plane's error is the craft less
+    /// the target, so its angle is -theta. The target's own turning rate is left out of the rate band, as the error's rate is already the target's: in an entry it would widen
+    /// the band to tens of degrees through every bank slew. Each axis's state starts afresh whenever its epoch moves (a change of owner, a release).
     /// </summary>
-    private static double3 PhasePlaneTorque(Slot slot, double3 theta, double3 rateFromTarget, double3 mx, double3 my, double3 mz,
-                                            double ixx, double iyy, double izz, double dt, double holdS, in Settings settings, out int firing)
+    private static KsaRcsTorqueControl.PhasePlaneLaw BuildPhasePlaneLaw(Slot slot, double3 c0, double3 c1, double3 c2, double3 targetRateCci,
+                                                                        double3 mx, double3 my, double3 mz, double ixx, double iyy, double izz, in Settings settings)
     {
-        firing = 0;
-        double3 torque = default;
-        double period = KsaRcsTorqueControl.PeriodSec, pulse = Math.Max(slot.RcsMinPulseS, RcsMinPulseFloorS);
-        double hold = Math.Max(holdS, period);
+        double pulse = Math.Max(slot.RcsMinPulseS, RcsMinPulseFloorS);
+        double grid = AdvancedFlightComputer.Core.FrameClock.GridS;
+        var axes = new PhasePlaneRcs.Axis[3];
+        var backup = new double[3];
         for (int i = 0; i < 3; i++)
         {
-            double3 m = i == 0 ? mx : i == 1 ? my : mz;
             double inertia = i == 0 ? ixx : i == 1 ? iyy : izz;
-            double plus = Axis(slot.RcsPlusNm, i), minus = Axis(slot.RcsMinusNm, i);
+            // The jets' authority is what their strongest sets fire (KsaRcsTorqueControl.JetSets), the smaller way round: the switching lines brake on what the pulses give.
+            double plus = slot.Jets.SetTorqueNm[KsaRcsTorqueControl.JetRow(i, 0, true)], minus = slot.Jets.SetTorqueNm[KsaRcsTorqueControl.JetRow(i, 1, true)];
             double a = inertia > 0.0 ? Math.Min(plus, minus) / inertia : 0.0;
             double band = settings.RcsAngleBandDeg * Math.PI / 180.0;
             // The rate bit is one thruster's shortest pulse, as stock's: the whole axis's authority times it made the rate bit, and with it the turnaround (at least 10 s of drift at it), several times too wide (2026-11-22: a band of several degrees each way).
             double impulse = Axis(slot.RcsMinImpulseNms, i);
             double rateBit = inertia > 0.0 && impulse > 0.0 && double.IsFinite(impulse) ? impulse / inertia : a * pulse;
-            double angle = -double3.Dot(theta, m), rate = double3.Dot(rateFromTarget, m);
-            double dw;
-            if (slot.RcsOwns[i])
-            {
-                var p = new PhasePlaneRcs.Axis(a, rateBit, 0.0, band, settings.RcsRateLimitDegS * Math.PI / 180.0, hold, band / RcsDriftCrossS);
-                dw = PhasePlaneRcs.Step(p, angle, rate, ref slot.RcsState[i]);
-            }
-            else
-                dw = a > 0.0 ? PhasePlaneRcs.Backup(0.5 * RcsBackupBandScale * band, rateBit, angle, rate, ref slot.RcsState[i]) : 0.0;
-            if (dw == 0.0)
-                continue;
-            firing |= 1 << i;
-            torque += Math.Clamp(inertia * dw / hold, -minus, plus) * m;
+            // StepS: the flight computer's grid, the time between the runs the jets act on, as stock's band floor (FlightComputer.cs: 1 / MaxFlightComputerRate).
+            axes[i] = new PhasePlaneRcs.Axis(a, rateBit, 0.0, band, settings.RcsRateLimitDegS * Math.PI / 180.0, grid, band / RcsDriftCrossS);
+            backup[i] = 0.5 * RcsBackupBandScale * band;
         }
-        return torque;
+        return new KsaRcsTorqueControl.PhasePlaneLaw(++slot.LawSeq, Universe.GetElapsedTime(), c0, c1, c2, targetRateCci, mx, my, mz,
+            new double3(ixx, iyy, izz), settings.RollFree, axes, (bool[])slot.RcsOwns.Clone(), backup, (int[])slot.RcsEpoch.Clone(), slot.Jets);
     }
 
     private static double Axis(double3 v, int i) => i == 0 ? v.X : i == 1 ? v.Y : v.Z;
@@ -459,8 +473,10 @@ internal static class AttitudeController
                 KsaGimbalControl.Disengage(vehicle);
             slot.GimbalsOwned = false;
             slot.Feedback = false;
-            Array.Clear(slot.RcsState);
+            for (int i = 0; i < 3; i++)
+                slot.RcsEpoch[i]++;
             Array.Clear(slot.RcsOwns);
+            slot.Jets = null;
             slot.Last = default;
             slot.LastT = double.NaN;
             slot.RateKnown = false;
@@ -655,6 +671,10 @@ internal static class AttitudeController
                     }
                 }
             slot.RcsMinImpulseNms = new double3(bit[0], bit[1], bit[2]);
+            // The worker's jet sets for the phase plane: one per axis and way, the cheapest pure torque about it (KsaRcsTorqueControl.BuildJetSets).
+            slot.Jets = rcs != null && modules != null && modules.Length == rcs.Count
+                ? KsaRcsTorqueControl.BuildJetSets(rcs, modules, plus, minus, slot.RcsMinImpulseNms)
+                : null;
             if (GuidanceLog.Enabled)
             {
                 static string AxisText(double plus, double minus, double inertia, double bitNms)
@@ -730,17 +750,66 @@ internal static class AttitudeController
     }
 
     /// <summary>
-    /// The roll onto the target about the roll axis <paramref name="mz"/> (body coordinates), radians, -pi to pi, signed as theta is: a direction square to the axis against the target's same direction, both taken square to it. Exact where the pointing is on; the sum in Step gives only its sine.
+    /// The roll onto the target about the roll axis <paramref name="mz"/> (body coordinates), radians, -pi to pi, signed as theta is: a direction square to the axis against the target's same direction, both taken square to it. Exact where the pointing is on; the sum of e_i x t_i gives only its sine. The target is its axes in CCI (TargetColumns).
     /// </summary>
-    private static double RollAngle(doubleQuat targetBody2Cci, doubleQuat cci2Body, double3 mz)
+    private static double RollAngle(double3 c0, double3 c1, double3 c2, doubleQuat cci2Body, double3 mz)
     {
         double3 a = Math.Abs(mz.X) < 0.6 ? new double3(1, 0, 0) : new double3(0, 1, 0);
         double3 p = double3.Normalize(double3.Cross(mz, a));
-        double3 t = p.Transform(targetBody2Cci).Transform(cci2Body);
+        double3 t = (p.X * c0 + p.Y * c1 + p.Z * c2).Transform(cci2Body);
         t -= double3.Dot(t, mz) * mz;
         if (!(t.Length() > 1e-9))
             return 0.0;
         return Math.Atan2(double3.Dot(double3.Cross(p, t), mz), double3.Dot(p, t));
+    }
+
+    /// <summary>The target attitude's body axes in CCI: x, y and z of <paramref name="targetBody2Cci"/>.</summary>
+    internal static void TargetColumns(doubleQuat targetBody2Cci, out double3 c0, out double3 c1, out double3 c2)
+    {
+        c0 = new double3(1, 0, 0).Transform(targetBody2Cci);
+        c1 = new double3(0, 1, 0).Transform(targetBody2Cci);
+        c2 = new double3(0, 0, 1).Transform(targetBody2Cci);
+    }
+
+    /// <summary>
+    /// The target's axes (<paramref name="c0"/>, <paramref name="c1"/>, <paramref name="c2"/>, CCI) turned on at <paramref name="rateCci"/> (rad/s, CCI) for
+    /// <paramref name="dtS"/>: where a target turning at that rate is after that time (Rodrigues' rotation). The worker's runs move the frame's target on to their own instant
+    /// so, within a warped frame, it is not held where the frame began.
+    /// </summary>
+    internal static void AdvanceColumns(ref double3 c0, ref double3 c1, ref double3 c2, double3 rateCci, double dtS)
+    {
+        double w = rateCci.Length();
+        double angle = w * dtS;
+        if (!(Math.Abs(angle) > 1e-12) || !double.IsFinite(angle))
+            return;
+        double3 k = rateCci / w;
+        double c = Math.Cos(angle), sn = Math.Sin(angle);
+        static double3 Turn(double3 v, double3 k, double c, double sn) => v * c + double3.Cross(k, v) * sn + k * (double3.Dot(k, v) * (1.0 - c));
+        c0 = Turn(c0, k, c, sn);
+        c1 = Turn(c1, k, c, sn);
+        c2 = Turn(c2, k, c, sn);
+    }
+
+    /// <summary>
+    /// The rotation that takes the body onto the target, in body axes (<paramref name="theta"/>: its exact axis and angle, So3AxisAngle from the relative rotation's
+    /// columns, which does not fold back past 90 deg and stays non-zero at 180), and its pointing and roll apart (model z, <paramref name="mz"/>, is the roll axis) so a
+    /// large roll error does not starve pointing capture: the pointing <paramref name="thetaPoint"/> and the true roll angle about the roll axis
+    /// <paramref name="thetaRoll"/> (RollAngle). Roll free: no roll angle is held. The target is its axes in CCI, the body <paramref name="cci2Body"/>. One code for the
+    /// frame's step and the worker's runs.
+    /// </summary>
+    internal static void ErrorFromColumns(double3 c0, double3 c1, double3 c2, doubleQuat cci2Body, double3 mz, bool rollFree,
+                                          out double3 theta, out double3 thetaPoint, out double3 thetaRoll)
+    {
+        double3 t0 = c0.Transform(cci2Body);
+        double3 t1 = c1.Transform(cci2Body);
+        double3 t2 = c2.Transform(cci2Body);
+        So3AxisAngle.FromBasisColumns(t0.X, t0.Y, t0.Z, t1.X, t1.Y, t1.Z, t2.X, t2.Y, t2.Z,
+            out double ex, out double ey, out double ez);
+        theta = new double3(ex, ey, ez);
+        if (rollFree)
+            theta -= double3.Dot(theta, mz) * mz;
+        thetaPoint = theta - double3.Dot(theta, mz) * mz;
+        thetaRoll = rollFree ? default : RollAngle(c0, c1, c2, cci2Body, mz) * mz;
     }
 
     /// <summary>Roll steps searched round the axis, degrees.</summary>

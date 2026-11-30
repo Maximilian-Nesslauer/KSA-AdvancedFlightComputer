@@ -415,19 +415,16 @@ public static partial class GuidanceWindow
         {
             // The climb's height: what the propellant pays for after the divert's landing (a relight from there, with 20 % on it), never under the tail clear of every box.
             double least = CatchApproachRules.TailClearHeightM(boxes, hull.LDownM);
-            double gravity = parent.Mu / vehicle.Orbit.StateVectors.PositionCci.LengthSquared();
-            (double floorThrust, double floorFlow) = KsaEnginePerf.AtThrottle(vehicle, _s.SixDofThrottleFloor, KsaEnginePerf.AmbientPressureAt(parent, aim.AltitudeM));
-            double climbKgPerM = floorFlow > 0.0 ? floorFlow / CatchWaveOffClimbRateMs : 0.0;
-            double isp = floorThrust > 0.0 && floorFlow > 0.0 ? floorThrust / (floorFlow * 9.80665) : 300.0;
-            double dropM = Math.Max(aim.Spec.WaveOffHoverUpM - (candidates[pick].GroundZ + hull.LDownM), 0.0);
-            double divertDv = Math.Sqrt(2.0 * gravity * dropM) + 2.0 * gravity;
-            double divertKg = vehicle.TotalMass * (1.0 - Math.Exp(-divertDv / (isp * 9.80665)));
+            WaveOffClimbCosts(vehicle, parent, aim, candidates[pick].GroundZ, hull, out double climbKgPerM, out double divertKg, out _, out _);
             double height = CatchApproachRules.ClimbHeightM(aim.Spec.WaveOffHoverUpM, least, comAbove, vehicle.PropellantMass, climbKgPerM, divertKg,
                 out bool clipped, out bool unaffordable);
             if (unaffordable)
             {
                 record.Phase = CatchWaveOffPhase.Divert;
-                climbNote = " (NO PROPELLANT FOR THE CLIMB)";
+                // The divert is checked too: a divert the propellant does not pay for either is said so, not flown as if it were (2026-11-29 r4 p4).
+                climbNote = vehicle.PropellantMass >= divertKg
+                    ? " (NO PROPELLANT FOR THE CLIMB)"
+                    : FormattableString.Invariant($" (NO PROPELLANT FOR THE CLIMB, NOR FOR THE DIVERT'S LANDING: {vehicle.PropellantMass:F0} kg LEFT, {divertKg:F0} kg TO LAND)");
             }
             else
             {
@@ -457,6 +454,60 @@ public static partial class GuidanceWindow
 
     /// <summary>The climb's target rate, m/s: what the climb's propellant is sized on.</summary>
     private const double CatchWaveOffClimbRateMs = 3.0;
+
+    /// <summary>
+    /// A late wave-off's propellant (BeginWaveOff): a metre of climb at the floor throttle at CatchWaveOffClimbRateMs, and the divert's landing from the climb's hover
+    /// (WaveOffHoverUpM over the catch point) down to <paramref name="groundZ"/> (site frame of the catch point) under the hull: a fall from there and two seconds of
+    /// hover, at the floor's specific impulse; and the floor's thrust and flow. One sizing for the wave-off and for its budget (CatchWaveOffBudget).
+    /// </summary>
+    private static void WaveOffClimbCosts(Vehicle vehicle, IParentBody parent, CatchAim aim, double groundZ, CatchHull hull,
+                                          out double climbKgPerM, out double divertKg, out double floorThrustN, out double floorFlowKgS)
+    {
+        double gravity = parent.Mu / vehicle.Orbit.StateVectors.PositionCci.LengthSquared();
+        (floorThrustN, floorFlowKgS) = KsaEnginePerf.AtThrottle(vehicle, _s.SixDofThrottleFloor, KsaEnginePerf.AmbientPressureAt(parent, aim.AltitudeM));
+        climbKgPerM = floorFlowKgS > 0.0 ? floorFlowKgS / CatchWaveOffClimbRateMs : 0.0;
+        double isp = floorThrustN > 0.0 && floorFlowKgS > 0.0 ? floorThrustN / (floorFlowKgS * 9.80665) : 300.0;
+        double hoverUp = aim.Spec != null && double.IsFinite(aim.Spec.WaveOffHoverUpM) ? aim.Spec.WaveOffHoverUpM : 0.0;
+        double dropM = Math.Max(hoverUp - (groundZ + hull.LDownM), 0.0);
+        double divertDv = Math.Sqrt(2.0 * gravity * dropM) + 2.0 * gravity;
+        divertKg = vehicle.TotalMass * (1.0 - Math.Exp(-divertDv / (isp * 9.80665)));
+    }
+
+    /// <summary>How long the wave-off's geometry (the least climb height and the ground under the catch) is kept before it is worked out again, s of game time.</summary>
+    private const double CatchWaveOffGeometryEveryS = 1.0;
+
+    /// <summary>
+    /// THE WAVE-OFF'S BUDGET for this catch now, s (GuidanceModeGuards.CatchWaveOffBudgetS): what the late wave-off's climb and divert would cost from here
+    /// (WaveOffClimbCosts, to the ground under the catch point, where a divert lands when nothing is clear), and the flow at the throttle that holds the craft's weight,
+    /// never under the floor's. False for a catch without an open side (no late climb: its wave-off is today's divert). Also the floor's thrust, N.
+    /// </summary>
+    private static bool CatchWaveOffBudget(Vehicle vehicle, IParentBody parent, CatchAim aim, out double budgetS, out double floorThrustN)
+    {
+        budgetS = double.NaN;
+        floorThrustN = double.NaN;
+        CatchTarget target = aim?.Target;
+        if (aim?.Spec == null || !aim.Spec.HasOpen || target == null || (aim.Hull.RadiusM <= 0.0 && aim.Hull.LDownM <= 0.0))
+            return false;
+        double now = SimNow();
+        if (!(now - aim.WaveOffGeometryAt < CatchWaveOffGeometryEveryS) || !(now >= aim.WaveOffGeometryAt))
+        {
+            doubleQuat toCci = parent.GetCcf2Cci();
+            KsaFrameBridge.SiteFrame frame = KsaFrameBridge.BuildSiteFrame(target.PointCcf.Transform(toCci));
+            CatchSiteBox[] boxes = SiteBoxes(parent, frame, target.KeepOuts);
+            aim.WaveOffLeastM = CatchApproachRules.TailClearHeightM(boxes, aim.Hull.LDownM);
+            double ground = SiteSurfaceHeight(parent, aim.LatDeg, aim.LonDeg);
+            aim.WaveOffGroundZ = frame.PosToLocal((SiteDirCcf(aim.LatDeg, aim.LonDeg) * (parent.MeanRadius + ground)).Transform(toCci)).Z;
+            aim.WaveOffGeometryAt = now;
+        }
+        double comAbove = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius - aim.AltitudeM;
+        WaveOffClimbCosts(vehicle, parent, aim, aim.WaveOffGroundZ, aim.Hull, out double climbKgPerM, out double divertKg, out floorThrustN, out double floorFlow);
+        double pressure = KsaEnginePerf.AmbientPressureAt(parent, aim.AltitudeM);
+        double gravity = parent.Mu / vehicle.Orbit.StateVectors.PositionCci.LengthSquared();
+        double holdThrottle = Math.Max(KsaEnginePerf.ThrottleForThrust(vehicle, vehicle.TotalMass * gravity, pressure), _s.SixDofThrottleFloor);
+        (_, double holdFlow) = KsaEnginePerf.AtThrottle(vehicle, Math.Clamp(holdThrottle, 0.0, 1.0), pressure);
+        budgetS = Ui.Logic.GuidanceModeGuards.CatchWaveOffBudgetS(vehicle.PropellantMass, comAbove, aim.WaveOffLeastM, climbKgPerM, divertKg, Math.Max(holdFlow, floorFlow));
+        return double.IsFinite(budgetS) || double.IsInfinity(budgetS);
+    }
 
     /// <summary>
     /// Starts a wave-off leg: LAND AT on the leg's point (through the deorbit lock, as a divert does), the heights for the leg, and touchdown guidance engaged again from

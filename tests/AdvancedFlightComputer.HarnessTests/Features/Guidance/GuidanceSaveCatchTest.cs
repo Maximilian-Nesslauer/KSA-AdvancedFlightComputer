@@ -33,7 +33,9 @@ public sealed class GuidanceSaveCatchTest : AfcTest
 
     private const BindingFlags PrivateStatic = BindingFlags.NonPublic | BindingFlags.Static;
     private const BindingFlags All = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-    private static readonly double StepS = Math.Clamp(Env("AFC_CATCH_STEP_S", 0.015), 0.002, 0.1);
+    // AFC_CATCH_STEP_S: the game time each frame simulates, s. Up to half a second, so warped frames (4x at 30 fps is 0.13 s, 10x at 40 fps 0.25 s) can be flown: the
+    // attitude controller and the RCS's pulses run on the flight computer's runs, not the frames (AttitudeController's ON PHYSICS STEPS, NOT FRAMES).
+    private static readonly double StepS = Math.Clamp(Env("AFC_CATCH_STEP_S", 0.015), 0.002, 0.5);
 
     private static double Env(string name, double fallback)
         => double.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) ? v : fallback;

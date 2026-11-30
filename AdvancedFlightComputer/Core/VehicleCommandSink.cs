@@ -73,7 +73,7 @@ internal static class VehicleCommandSink
         {
             try
             {
-                KsaGimbalControl.OnComputeControl(fc, ref outputs, ref receipt);
+                KsaGimbalControl.OnComputeControl(fc, in nav, ref outputs, ref receipt);
             }
             catch (Exception ex)
             {
@@ -84,7 +84,7 @@ internal static class VehicleCommandSink
 
         if (receipt.Commanded)
             outputs.AnyActuatorCommanded = true;
-        // Only the RCS writers ask for an earlier step, so the step shows up as RCS steering in the timestep diagnostics.
+        // The RCS writers, and the gimbal writer while the attitude controller's law flies it, ask for an earlier step; it shows up as RCS steering in the timestep diagnostics.
         outputs.RequestWakeup(receipt.WakeupSec, PhysicsStepLimit.RcsSteering);
     }
 

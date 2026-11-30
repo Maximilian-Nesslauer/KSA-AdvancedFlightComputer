@@ -51,6 +51,9 @@ internal sealed class CatchAim
     /// <summary>The re-solves toward the axis this catch has had after a post-plan cut was held by the arms' gate (GuidanceModeGuards.CatchOffArmsReSolves).</summary>
     public int OffArmsReSolves;
 
+    /// <summary>The wave-off's geometry for its budget (CatchWaveOffBudget): the least climb height over the catch point, the ground under it (site frame z), and when they were worked out.</summary>
+    public double WaveOffLeastM = double.NaN, WaveOffGroundZ = double.NaN, WaveOffGeometryAt = double.NaN;
+
     /// <summary>The warning that the plan cannot hold the catch's heading (no roll authority) has been given.</summary>
     public bool RollFreeWarned;
 
