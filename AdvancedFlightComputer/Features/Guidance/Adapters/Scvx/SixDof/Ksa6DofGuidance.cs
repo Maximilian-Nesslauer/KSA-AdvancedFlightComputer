@@ -1395,15 +1395,28 @@ public sealed class Ksa6DofGuidance : IDisposable
         int last = (_n - 1) * NX, ign = _cfg.CoastIntervals * NX;
 
         int tests = 0;
-        IgnitionSearch.Candidate Test(double coast)
+        IgnitionSearch.Candidate Test(double coast) => TestSeeded(coast, cold: false);
+        IgnitionSearch.Candidate TestCold(double coast) => TestSeeded(coast, cold: true);
+        IgnitionSearch.Candidate TestSeeded(double coast, bool cold)
         {
             tests++;
             var testClock = System.Diagnostics.Stopwatch.StartNew();
-            // The candidate's burn ends where the plan flown's does; never under half the last candidate's (or a second).
-            double burn = Math.Clamp(Math.Max(endAt - simNow - coast, 0.5 * Math.Max(seedSigma, 1.0)), _cfg.SigmaMin, _cfg.SigmaMax);
-            var x = (double[])seedX.Clone();
-            var u = (double[])seedU.Clone();
-            ColdReferenceShift.Apply(x, _n, burn, x0, _cfg.CoastIntervals, coast, keepEnd: true);
+            double burn;
+            double[] x, u;
+            if (cold)
+            {
+                // COLD (IgnitionSearch.Run's later tries): the coast flown out ballistic, then the burn at the plan's thrust ceiling, not the last candidate's plan.
+                burn = ColdCeilingBurnS(x0, coast);
+                BuildColdSeed(x0, _xf, burn, out x, out u, coast);
+            }
+            else
+            {
+                // The candidate's burn ends where the plan flown's does; never under half the last candidate's (or a second).
+                burn = Math.Clamp(Math.Max(endAt - simNow - coast, 0.5 * Math.Max(seedSigma, 1.0)), _cfg.SigmaMin, _cfg.SigmaMax);
+                x = (double[])seedX.Clone();
+                u = (double[])seedU.Clone();
+                ColdReferenceShift.Apply(x, _n, burn, x0, _cfg.CoastIntervals, coast, keepEnd: true);
+            }
             AlignQuaternionBranch(x, _n);
             _cfg.CoastSigmaFixed = coast;
             _solver.Reseed(x0, x, u, burn, trustRegion: _solver.TrustRegionMax, coastSigma: coast);
@@ -1451,7 +1464,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             int n = tests;
             return n > 0 && clock.Elapsed.TotalMilliseconds * (n + 1.0) / n > wallBudgetMs;
-        });
+        }, TestCold);
         _cfg.CoastSigmaFixed = null;
         // None met the thrust reserve: the earliest workable plan (IgnitionSearch.Result.ReserveMet).
         if (best == null && result.Found && !result.ReserveMet)
@@ -1461,6 +1474,20 @@ public sealed class Ksa6DofGuidance : IDisposable
         SearchedPlan = best;
         LastSearchMs = clock.Elapsed.TotalMilliseconds;
         return result;
+    }
+
+    /// <summary>
+    /// A cold candidate's burn, s: the speed off the target after <paramref name="coast"/> s ballistic from <paramref name="x0"/>, taken out at the plan's thrust
+    /// ceiling (PlanThrustShare of full thrust at the start's mass) less gravity; within the plan's burn bounds.
+    /// </summary>
+    private double ColdCeilingBurnS(double[] x0, double coast)
+    {
+        double g = Math.Abs(_dyn.Gz);
+        double vx = x0[3] - _xf[3], vy = x0[4] - _xf[4], vz = x0[5] - g * Math.Max(coast, 0.0) - _xf[5];
+        double m = x0[Dynamics6Dof.IM];
+        double a = m > 0.0 ? _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, 0.0, 1.0) / m : 0.0;
+        double net = Math.Max(a - g, 0.5);
+        return Math.Clamp(Math.Sqrt(vx * vx + vy * vy + vz * vz) / net, _cfg.SigmaMin, _cfg.SigmaMax);
     }
 
     /// <summary>

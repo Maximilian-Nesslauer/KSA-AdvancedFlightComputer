@@ -184,13 +184,19 @@ public static class IgnitionSearch
     /// The search: <paramref name="test"/> solves and judges one coast. From <paramref name="startCoast"/> (the plan in hand's): physical, up by the steps until one is
     /// not; not, down by the steps until one is; then halved between the latest physical and the earliest not to ToleranceS. <paramref name="outOfTime"/>, asked before
     /// every test after the first, stops it with what it has. Each coast is tested once.
+    /// <para>
+    /// LATER TOO (2026-11-30): when neither the start nor any step down is physical, the steps UP are tried as well, each by <paramref name="testCold"/> (seeded cold:
+    /// a ballistic coast, then a burn at the plan's thrust ceiling; <paramref name="test"/> when null), and from the first physical one the search goes on up and halves
+    /// as from a physical start. WHY (the 12:38-16:07 catches): the first search found a 16-20 s burn lit ~500 m, every later search started at that plan's coast and
+    /// stepped only down, and every candidate seeded warm from the long burn came back PrimalInfeasible down to the least lead, so the first find stood all the way.
+    /// </para>
     /// </summary>
-    public static Result Run(double startCoast, Func<double, Candidate> test, Options o, Func<bool>? outOfTime = null)
+    public static Result Run(double startCoast, Func<double, Candidate> test, Options o, Func<bool>? outOfTime = null, Func<double, Candidate>? testCold = null)
     {
         var tried = new List<Candidate>();
         bool stopped = false;
         double min = Math.Max(o.MinCoastS, 0.0), max = Math.Max(o.MaxCoastS, min);
-        Candidate? T(double coast)
+        Candidate? T(double coast, bool cold = false)
         {
             coast = Math.Clamp(coast, min, max);
             foreach (Candidate done in tried)
@@ -201,7 +207,7 @@ public static class IgnitionSearch
                 stopped = true;
                 return null;
             }
-            Candidate c = test(coast);
+            Candidate c = (cold && testCold != null ? testCold : test)(coast);
             if (Math.Abs(c.Coast - coast) > 1e-9)
                 c = c with { Coast = coast };
             tried.Add(c);
@@ -249,6 +255,42 @@ public static class IgnitionSearch
                 }
                 hi = cand;
             }
+            // Nothing physical at the start or under it: try later, cold, and go on up from the first physical one.
+            if (!stopped && !double.IsFinite(lo))
+                for (int i = 0; i < o.UpStepsS.Length; i++)
+                {
+                    double cand = Math.Min(c0 + o.UpStepsS[i], max);
+                    if (cand <= c0 + 1e-9)
+                        break;
+                    Candidate? r = T(cand, cold: true);
+                    if (r == null)
+                        break;
+                    if (!r.Physical)
+                    {
+                        if (cand >= max - 1e-9)
+                            break;
+                        continue;
+                    }
+                    lo = cand;
+                    hi = double.NaN;
+                    for (int j = i + 1; j < o.UpStepsS.Length; j++)
+                    {
+                        double next = Math.Min(c0 + o.UpStepsS[j], max);
+                        if (next <= lo + 1e-9)
+                            break;
+                        Candidate? rn = T(next);
+                        if (rn == null)
+                            break;
+                        if (rn.Physical)
+                            lo = next;
+                        else
+                        {
+                            hi = next;
+                            break;
+                        }
+                    }
+                    break;
+                }
         }
         while (!stopped && double.IsFinite(lo) && double.IsFinite(hi) && hi - lo > o.ToleranceS)
         {

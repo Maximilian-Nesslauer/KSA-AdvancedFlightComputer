@@ -49,6 +49,13 @@ public static class KsaVehicleHeight
 
         /// <summary>The farthest any collider reaches from the thrust axis through the CoM with every part where it is now, m (a catch's hull radius, flaps and fins included).</summary>
         public double RadiusM { get; init; }
+
+        /// <summary>
+        /// Each collider, in its pose now and deployed, as a span along the thrust axis from the CoM and its reach off the axis: the farthest of its bounds' faces
+        /// along the model X and Y axes, which is a round section's radius (not the bounds' corner, which RadiusM takes). A catch grows each hull point's keep-outs
+        /// by the reach there (CatchCorridorBuilder.PointRadii).
+        /// </summary>
+        public HullSection[] Sections { get; init; }
     }
 
     private readonly struct Pose(double3 position, doubleQuat rotation, double4x4 matrix)
@@ -111,13 +118,14 @@ public static class KsaVehicleHeight
         int measured = 0;
         var feet = new List<TouchdownContact.FootPoint>(colliders.Length);
         var prints = new List<Footprint>(colliders.Length);
+        var sections = new List<HullSection>(2 * colliders.Length);
         foreach (ColliderModule c in colliders)
         {
             if (c?.Parent == null || !c.Handle.Exists)
                 continue;
 
             // Current pose: exactly what the game hands Bepu (Vehicle.UpdateColliderCompoundLeaves).
-            double lowNow = ColliderLowest(shapes, c, c.PositionVehicleAsmb, c.Collider2VehicleAsmb, mx, my, mz, out double reachNow, out _, out _, out double highNow);
+            double lowNow = ColliderLowest(shapes, c, c.PositionVehicleAsmb, c.Collider2VehicleAsmb, mx, my, mz, out double reachNow, out double halfXNow, out double halfYNow, out double highNow);
             double3 nowFromCom = c.PositionVehicleAsmb - com;
             double nowX = double3.Dot(nowFromCom, mx), nowY = double3.Dot(nowFromCom, my);
 
@@ -125,7 +133,7 @@ public static class KsaVehicleHeight
             Pose p = PoseOf(c.Parent, deployed, poses);
             double3 pos = c.PositionPartAsmb.Transform(p.Rotation) + p.Position;
             doubleQuat rot = c.Collider2PartAsmb.Concatenate(p.Rotation);
-            double lowDep = ColliderLowest(shapes, c, pos, rot, mx, my, mz, out double reach, out double halfX, out double halfY, out _);
+            double lowDep = ColliderLowest(shapes, c, pos, rot, mx, my, mz, out double reach, out double halfX, out double halfY, out double highDep);
 
             if (!double.IsFinite(lowNow) || !double.IsFinite(lowDep))
                 continue;
@@ -136,6 +144,10 @@ public static class KsaVehicleHeight
             radiusNow = Math.Max(radiusNow, Math.Sqrt(nowX * nowX + nowY * nowY) + reachNow);
             double3 fromCom = pos - com;
             double x = double3.Dot(fromCom, mx), y = double3.Dot(fromCom, my);
+            if (double.IsFinite(highNow))
+                sections.Add(new HullSection(lowNow - comUp, highNow - comUp, FaceReach(nowX, nowY, halfXNow, halfYNow)));
+            if (double.IsFinite(highDep))
+                sections.Add(new HullSection(lowDep - comUp, highDep - comUp, FaceReach(x, y, halfX, halfY)));
             double offAxis = Math.Sqrt(x * x + y * y);
             feet.Add(new TouchdownContact.FootPoint(offAxis + reach, comUp - lowDep));
             prints.Add(new Footprint(x, y, halfX, halfY, comUp - lowDep));
@@ -148,9 +160,14 @@ public static class KsaVehicleHeight
         {
             TopM = double.IsFinite(highestNow) ? highestNow - comUp : 0.0,
             RadiusM = radiusNow,
+            Sections = sections.ToArray(),
         };
         return double.IsFinite(result.DeployedM) && result.DeployedM > 0.0;
     }
+
+    // How far a collider's bounds reach off the axis along the model X and Y axes: a round section centred on the axis gives its radius.
+    private static double FaceReach(double x, double y, double halfX, double halfY)
+        => Math.Max(Math.Max(Math.Abs(x - halfX), Math.Abs(x + halfX)), Math.Max(Math.Abs(y - halfY), Math.Abs(y + halfY)));
 
     // Lowest point of one collider along +mz, in the vehicle assembly frame's units, and through lateralReach how far the corners of its bounds reach sideways from its own position. The collider's axes are carried into the model frame by transforming basis vectors with KSA's own Transform - the KsaFrameBridge rule, so no quaternion convention is assumed - and Bepu then bounds the shape exactly at that orientation; the Z of its box is the support along the thrust axis.
     private static double ColliderLowest(Shapes shapes, ColliderModule c, double3 positionAsmb, doubleQuat collider2Asmb,

@@ -44,6 +44,21 @@ internal static partial class Program
         asked.Clear();
         IgnitionSearch.Result never = IgnitionSearch.Run(5.0, c => { asked.Add(c); return new IgnitionSearch.Candidate { Coast = c, Solved = false, Why = "gate 3x" }; }, o);
         Check("ffi: nothing solves: none found, down to the floor", !never.Found && asked.Min() == 0.0 && never.Best == null);
+        // LATER TOO (2026-11-30): nothing physical at the start or under it (the warm seeds infeasible), physical only from 7.5 s on when seeded cold: the steps up
+        // are tried cold, and the search goes on up from the first physical one and halves.
+        asked.Clear();
+        var askedCold = new List<double>();
+        IgnitionSearch.Result later = IgnitionSearch.Run(5.0,
+            c => { asked.Add(c); return new IgnitionSearch.Candidate { Coast = c, Solved = c >= 7.5, Why = c >= 7.5 && c <= 10.2 ? "" : c < 7.5 ? "no plan: PrimalInfeasible" : "too late" }; },
+            o with { MinCoastS = 3.0 }, null,
+            c => { askedCold.Add(c); return new IgnitionSearch.Candidate { Coast = c, Solved = c >= 7.5, Why = c >= 7.5 ? "" : "no plan: PrimalInfeasible" }; });
+        Check("ffi: none physical at the start or under it: later coasts are tried cold, and the latest physical is found from the first",
+            later.Found && later.Coast <= 10.2 && 10.2 - later.Coast <= o.ToleranceS && askedCold.SequenceEqual(new[] { 6.0, 7.0, 9.0 }) && asked.Min() == 3.0,
+            FormattableString.Invariant($"found {later.Coast:F3}, warm {string.Join(" ", asked)}, cold {string.Join(" ", askedCold)}"));
+        int laterCalls = 0;
+        IgnitionSearch.Result laterOut = IgnitionSearch.Run(5.0, c => new IgnitionSearch.Candidate { Coast = c, Solved = false, Why = "no plan" }, o, () => ++laterCalls > 3,
+            c => { askedCold.Add(c); return new IgnitionSearch.Candidate { Coast = c, Solved = true }; });
+        Check("ffi: the later tries keep to the search's time", laterOut.OutOfTime && laterOut.Tests == 4, $"{laterOut.Tests}");
         Check("ffi: the result's text names the candidates", up.Text().Contains("PHYSICAL") || up.Text().Contains("too late"));
 
         // ---------------------------------------------------------------- the judge
