@@ -56,6 +56,7 @@ The console rules run with `dotnet run --project tests/AdvancedFlightComputer.Ui
 | [scvx/touchdown.md](scvx/touchdown.md) | The touchdown guidance problem (6-DOF). |
 | [orbital-entry.md](orbital-entry.md) | Orbital entry and bellyflop: the energy-domain entry planner, its tracker, the aimed deorbit, the bellyflop planner and the hand-over to touchdown. |
 | [scvx-bridge.md](scvx-bridge.md) | Touchdown guidance on the craft: from the 6-DOF plan to vehicle commands. |
+| [catch/index.md](catch/index.md) | Tower catches: bellyflop to the arms, the last metres, and the tower's own logic (branch code). |
 | [attitude/index.md](attitude/index.md) | The attitude controller and the gimbal, RCS and fin mixers. |
 | [scvx-bridge-devnotes.md](scvx-bridge-devnotes.md) | What had to be true besides the maths, learned by flying the 6-DOF path. |
 | [CHANGELOG.md](CHANGELOG.md) | The release history of the guidance feature before it joined AFC. |

@@ -253,6 +253,9 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         double holdSince = double.NaN, groundAt = double.NaN, knockAt = double.NaN, knockMag = 0.0, knockDz = double.NaN;
         double bandDz = double.NaN, bandEy = double.NaN, bandEz = double.NaN, bandTilt = double.NaN, bandVz = double.NaN, bandVh = double.NaN, bandRange = double.NaN;
         double minPinRange = double.PositiveInfinity, minPinRangeDz = double.NaN, maxTiltBelow50 = 0.0;
+        // The tower's rail caps (KSAStarbase's sprung rails) and the pads in CLAMP and HOLD, read by reflection: the deepest
+        // compression, the peak pad reading and the first pad touch (null-safe against a tower DLL without them).
+        double capMax = 0.0, padPeak = 0.0, padFirstAt = double.NaN;
         bool waveOff = false, everHeld = false;
         string states = "", lastState = "", abortReason = "", endReason = "timeout";
         double3 lastV = default;
@@ -378,6 +381,32 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                        $"catch {cs} dz {dz,6:F2} ey {ey,6:F2} ez {ez,6:F2}  {what}  [{Trim(touchdownFlies ? state.Error : st.Status)}]");
                 if (cs is "Track" or "Close" or "Clamp" or "Hold" && Get(controller, "Forces") is { } forces)
                     t.Info($"  t {sim,7:F2}  TOWER SENSOR {Get(forces, "Status")}: rail {D(Get(forces, "RailPort")) / 1000.0:F0} / {D(Get(forces, "RailStbd")) / 1000.0:F0} kN, pad {D(Get(forces, "PadPort")) / 1000.0:F0} / {D(Get(forces, "PadStbd")) / 1000.0:F0} kN, other {D(Get(forces, "Other")) / 1000.0:F0} kN, contacts {Get(forces, "Contacts")}");
+                if (cs is "Close" or "Clamp" or "Hold" && Get(core, "Strips") is { } caps && Get(caps, "Sides") is Array capSides && capSides.Length == 2)
+                {
+                    object? c0 = capSides.GetValue(0), c1 = capSides.GetValue(1);
+                    double[]? touch = Get(core, "TouchSpeedMps") as double[], swing = Get(core, "HullSwingMps") as double[];
+                    Array? clamps = Get(core, "Clamps") as Array;
+                    double Cmd(int i) => clamps != null && clamps.Length == 2 ? D(Get(clamps.GetValue(i), "Command")) : double.NaN;
+                    t.Info($"  t {sim,7:F2}  RAIL CAPS pressed {D(Get(c0, "X")):F3} / {D(Get(c1, "X")):F3} m (posed {D(Get(c0, "Value")):F3} / {D(Get(c1, "Value")):F3}), push {D(Get(c0, "Fn")) / 1000.0:F0} / {D(Get(c1, "Fn")) / 1000.0:F0} kN, fade {D(Get(caps, "Fade")):F2}; " +
+                           $"clamp command {Cmd(0) / 1000.0:F0} / {Cmd(1) / 1000.0:F0} kN, pad speed onto her {(touch != null ? touch[0] * 1000.0 : double.NaN):F2} / {(touch != null ? touch[1] * 1000.0 : double.NaN):F2} mm/s, her swing at the arms {(swing != null ? swing[0] * 1000.0 : double.NaN):F1} / {(swing != null ? swing[1] * 1000.0 : double.NaN):F1} mm/s");
+                }
+            }
+            if (cs is "Close" or "Clamp" or "Hold")
+            {
+                if (Get(core, "Strips") is { } capsNow && Get(capsNow, "Sides") is Array sidesNow && sidesNow.Length == 2)
+                    capMax = Math.Max(capMax, Math.Max(D(Get(sidesNow.GetValue(0), "X")) is var x0 && double.IsFinite(x0) ? x0 : 0.0, D(Get(sidesNow.GetValue(1), "X")) is var x1 && double.IsFinite(x1) ? x1 : 0.0));
+                if (cs is "Clamp" or "Hold" && Get(controller, "Forces") is { } fz)
+                {
+                    double pp = D(Get(fz, "PadPort")), ps = D(Get(fz, "PadStbd"));
+                    double pmax = Math.Max(double.IsFinite(pp) ? pp : 0.0, double.IsFinite(ps) ? ps : 0.0);
+                    if (pmax > 1000.0 && double.IsNaN(padFirstAt))
+                    {
+                        padFirstAt = sim;
+                        t.Info($"  t {sim,7:F2}  PAD FIRST TOUCH in {cs}: {pp / 1000.0:F0} / {ps / 1000.0:F0} kN, tilt {tilt:F1} deg, vh {vh:F2} m/s");
+                    }
+                    if (cs == "Clamp" || sim - padFirstAt <= 2.0)
+                        padPeak = Math.Max(padPeak, pmax);
+                }
             }
 
             int shipParts = craft.Parts.Parts.Length, siteParts = site.IsDisposed ? 0 : site.Parts.Parts.Length;
@@ -420,7 +449,8 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         t.Info($"CATCH RESULT save={saveName} end={endReason.Replace(' ', '_')} caught={(endReason == "caught" ? 1 : 0)} held_ever={(everHeld ? 1 : 0)} waveoff={(waveOff ? 1 : 0)} " +
                $"handover_alt={F(handoverAlt)} handover_off={F(handoverRange)} band_dz={F(bandDz)} band_ey={F(bandEy)} band_ez={F(bandEz)} band_tilt={F(bandTilt)} band_vz={F(bandVz)} band_vh={F(bandVh)} band_off={F(bandRange)} " +
                $"min_pin_off={F(minPinRange)} at_dz={F(minPinRangeDz)} max_tilt_below50={F(maxTiltBelow50)} knock={F(knockMag)} knock_dz={F(knockDz)} " +
-               $"states={(states.Length > 0 ? states : "-")} abort=\"{abortReason}\" ship_parts={shipParts0}->{shipEnd} site_parts={siteParts0}->{siteEnd} sim={F(sim)} wall={F(wall.Elapsed.TotalSeconds)}");
+               $"states={(states.Length > 0 ? states : "-")} abort=\"{abortReason}\" ship_parts={shipParts0}->{shipEnd} site_parts={siteParts0}->{siteEnd} sim={F(sim)} wall={F(wall.Elapsed.TotalSeconds)} " +
+               $"cap_max={F(capMax)} pad_peak_kn={F(padPeak / 1000.0)} pad_first={F(padFirstAt)}");
 
         t.Check("touchdown guidance took over", !double.IsNaN(handoverAt));
         t.Check($"caught and held {settleS:F0} s", endReason == "caught", endReason);

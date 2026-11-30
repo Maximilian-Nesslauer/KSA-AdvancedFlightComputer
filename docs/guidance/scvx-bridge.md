@@ -5,6 +5,7 @@ This page covers the **integration bridge** between the 6-DOF SCvx solver and a 
 - For the mathematical problem, constraints, scaling, `vc-rv` virtual control, two-grid schedule (`N = 25` to `N = 15`), defect gates, and safety guards, see [Touchdown (6-DOF)](scvx/touchdown.md).
 - For the shared persistent `ClarabelWorkspace` and SCvx machinery, see [Successive convexification](scvx/index.md).
 - For historical engineering lessons learned during initial flight bring-up, see [Dev notes](scvx-bridge-devnotes.md).
+- For a landing on a tower's arms (branch code, not on `main`), see [Tower catch](catch/index.md): its approach corridor, the post-plan rules that end it (on a catch those rules, not the plan, cut the engine: [The last metres of a catch](catch/contact.md)), and the tower's side.
 
 ## 1. Frame conventions (`KsaFrameBridge`)
 
