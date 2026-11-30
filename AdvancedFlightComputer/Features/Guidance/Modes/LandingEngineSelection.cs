@@ -542,6 +542,8 @@ public static partial class GuidanceWindow
                 if (_s.IdleParkingPlan is { } built)
                     GuidanceLog.Info(vehicle, FormattableString.Invariant(
                         $"Idle engine parking: {built.Parked} of {built.Gimbals.Length} idle gimbals parked, largest {built.LargestDeg:F1} deg."));
+                else
+                    GuidanceLog.Info(vehicle, "Idle engine parking: nothing parked - " + KsaIdleEngineParking.LastNoPlanReason + ".");
             }
             plan = _s.IdleParkingPlan;
         }
