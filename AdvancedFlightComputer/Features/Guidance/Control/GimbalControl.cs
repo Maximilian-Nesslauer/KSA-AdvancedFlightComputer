@@ -19,6 +19,13 @@ public enum GimbalOverrideMode
     Lsq = 3,
 }
 
+/// <summary>A torque law the gimbals' allocation evaluates on the vehicle worker at each pass, at that pass's state (AttitudeController.WorkerFeedback). Immutable: published whole with the Command.</summary>
+public interface IGimbalTorqueLaw
+{
+    /// <summary>The torque to allocate, body (assembly) axes, N m, at <paramref name="nav"/>'s state. Vehicle worker.</summary>
+    double3 DemandAt(in FlightComputerNavigation nav);
+}
+
 // Thrust-vector-control override.
 //  WHY THIS EXISTS. The 6-DOF SCvx solver plans in (tdx, tdy, T, tau_roll). Until now the mod could only write CustomAttitudeTarget and let KSA's flight computer decide how to get there, throwing away most of the plan.
 //  HOW IT ATTACHES. FlightComputer.ComputeControl calls ComputeTvcControl (which allocates, or ZeroizeTvcs which clears) and then ComputeRcsControl. AFC's VehicleCommandSink runs this writer after ComputeControl, so it lands after every stock writer of CommandY/Z and the override is the last word regardless of attitude mode. Actuator writes are reported through the sink's receipt, which is what keeps a commanded craft in full physics.
@@ -26,6 +33,9 @@ public enum GimbalOverrideMode
 //  THREADING. The demand is published from the Vehicle.PrepareWorker prefix on the main thread, before the step's worker job is queued, and read on a VehicleSolvers job thread inside that job, so a publish is ordered before the read that consumes it. Only Disengage is also called from the draw. One immutable Command record per publish keeps a read from pairing a new mode with an old torque.
 public static class KsaGimbalControl
 {
+    /// <summary>The wake asked for while the attitude controller's law flies the gimbals, s: under the flight computer's grid, so it resolves to the grid's next point.</summary>
+    private const double LawWakeS = 0.01;
+
     /// <summary>
     /// One vehicle's gimbal demand, published whole.
     ///  A record because the apply side runs on a VehicleSolvers JOB THREAD while the demand is written on the sim thread: reading six loose fields there could pair a new mode with an old torque. One reference assignment cannot.
@@ -34,7 +44,8 @@ public static class KsaGimbalControl
         GimbalOverrideMode Mode,
         float CommandY, float CommandZ,                         // Direct
         double TorqueXNm, double TorqueYNm, double TorqueZNm,   // Lsq (N.m)
-        double CoupledXNm = 0, double CoupledYNm = 0, double CoupledZNm = 0)   // Lsq: the part of the torque that comes with the strong axes' (KsaTvcAllocator.Solve)
+        double CoupledXNm = 0, double CoupledYNm = 0, double CoupledZNm = 0,   // Lsq: the part of the torque that comes with the strong axes' (KsaTvcAllocator.Solve)
+        IGimbalTorqueLaw Law = null)   // Lsq: the attitude controller's law, evaluated at each worker pass in place of the torque (AttitudeController's WORKER FEEDBACK)
     {
         public static readonly Command Off =
             new(GimbalOverrideMode.Off, 0, 0, 0, 0, 0);
@@ -116,12 +127,13 @@ public static class KsaGimbalControl
     }
 
     /// <summary>Command a body torque in N.m, allocated across this vehicle's gimbals. <paramref name="coupledNm"/> is the part of it that comes with the pitch and yaw torque on its own (KsaTvcAllocator.Solve): the roll an off-centre engine's deflection brings.</summary>
-    public static void SetLsq(Vehicle vehicle, double3 torqueNm, double3 coupledNm = default)
+    /// <param name="law">The attitude controller's feedback law (AttitudeController.WorkerFeedback): given, the worker allocates its torque at each pass's own state instead of <paramref name="torqueNm"/>, which is then only this frame's value of it.</param>
+    public static void SetLsq(Vehicle vehicle, double3 torqueNm, double3 coupledNm = default, IGimbalTorqueLaw law = null)
     {
         Slot s = SlotFor(vehicle);
         if (s != null)
             s.Cmd = new Command(GimbalOverrideMode.Lsq, 0, 0,
-                                torqueNm.X, torqueNm.Y, torqueNm.Z, coupledNm.X, coupledNm.Y, coupledNm.Z);
+                                torqueNm.X, torqueNm.Y, torqueNm.Z, coupledNm.X, coupledNm.Y, coupledNm.Z, law);
     }
 
     /// <summary>Command raw deflections on every gimbal. A plumbing check, used by the harness.</summary>
@@ -150,7 +162,7 @@ public static class KsaGimbalControl
     }
 
     // Runs on the vehicle worker from VehicleCommandSink.Run. Switching guidance off stops the override on the next control step, one step before the per-vehicle release disengages it.
-    internal static void OnComputeControl(FlightComputer flightComputer, ref FlightComputerOutput outputs,
+    internal static void OnComputeControl(FlightComputer flightComputer, in FlightComputerNavigation nav, ref FlightComputerOutput outputs,
                                           ref VehicleCommandSink.Receipt receipt)
     {
         if (!GuidanceWindow.ModActive)
@@ -166,13 +178,13 @@ public static class KsaGimbalControl
             return;
 
         if (st != null)
-            ApplyCommand(st, flightComputer, cfg, ref outputs, ref receipt);
+            ApplyCommand(st, flightComputer, cfg, in nav, ref outputs, ref receipt);
 
         // LAST, after stock TVC and the allocation, so nothing writes the idle gimbals after it. It runs with no slot too: a flight computer reset (an engine shut off, a split) makes a new VehicleConfigInfo, and a gimbal parked before it still has to come back to rest.
         KsaIdleEngineParking.Apply(st?.Parking, ref outputs, ref receipt);
     }
 
-    private static void ApplyCommand(Slot st, FlightComputer flightComputer, FlightComputer.VehicleConfigInfo cfg,
+    private static void ApplyCommand(Slot st, FlightComputer flightComputer, FlightComputer.VehicleConfigInfo cfg, in FlightComputerNavigation nav,
                                      ref FlightComputerOutput outputs, ref VehicleCommandSink.Receipt receipt)
     {
         // ONE read of the demand, into a local. Re-reading the field would let a sim thread publish land between two reads and mix two demands together.
@@ -186,7 +198,14 @@ public static class KsaGimbalControl
 
         if (mode == GimbalOverrideMode.Lsq)
         {
-            ApplyLsq(st, cmd, cfg, flightComputer.CenterOfMassAsmb, ref outputs, ref receipt);
+            // The attitude controller's law at this pass's state (WORKER FEEDBACK), or the torque as published.
+            double3 torque = cmd.Law != null ? cmd.Law.DemandAt(in nav) : new double3(cmd.TorqueXNm, cmd.TorqueYNm, cmd.TorqueZNm);
+            ApplyLsq(st, cmd, torque, cfg, flightComputer.CenterOfMassAsmb, ref outputs, ref receipt);
+            // The law is evaluated only where the flight computer runs, and inside a frame it runs at the grid only when some writer asks for a step (stock asks for none
+            // in Manual): a craft on gimbals alone, no AFC RCS firing, would otherwise get one evaluation per frame, 0.11-0.17 s apart in warp. A wake under the grid
+            // resolves to its next point (PhysicsBubble.FullPhysicsStepUntil), as the RCS writer's does.
+            if (cmd.Law != null)
+                receipt.Wake(LawWakeS);
             return;
         }
 
@@ -401,7 +420,7 @@ public static class KsaGimbalControl
     //  FlightComputer.VehicleConfig.Gimbals holds only the gimbals whose engine is activated, so a stage that is not staged yet never enters the solve.
     //  An unlit gimbal enters the solve with zero thrust while another gimbal is lit, as in stock FlightComputer.UpdateTvcThrusts, and stock ComputeTvcControl gives it a zero command. With nameplate thrust in its columns the minimum-norm solve would give it a share of the demand by its moment arm, and that share would produce no torque. Only when no gimbal has thrust does the nameplate maximum stand in, so the allocation can still be inspected on the pad.
     //  A gimbal whose engine is not activated is not in the solve at all. In a landing burn KsaIdleEngineParking parks it, after this writer, and never touches a gimbal the solve drives.
-    private static void ApplyLsq(Slot st, Command cmd, FlightComputer.VehicleConfigInfo cfg,
+    private static void ApplyLsq(Slot st, Command cmd, double3 torque, FlightComputer.VehicleConfigInfo cfg,
                                  float3 com, ref FlightComputerOutput outputs,
                                  ref VehicleCommandSink.Receipt receipt)
     {
@@ -443,7 +462,7 @@ public static class KsaGimbalControl
 
         st.LastAllocation = KsaTvcAllocator.Solve(
             st.Gimbals.AsSpan(0, n), st.Thrusts.AsSpan(0, n), com,
-            new double3(cmd.TorqueXNm, cmd.TorqueYNm, cmd.TorqueZNm), st.Commands,
+            torque, st.Commands,
             coupled: new double3(cmd.CoupledXNm, cmd.CoupledYNm, cmd.CoupledZNm));
 
         // Where the gimbals are against where they are told (Slot.LagTorqueNm), from the angles the game's state had before this pass.

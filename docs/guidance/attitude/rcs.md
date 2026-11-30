@@ -82,17 +82,19 @@ The plan therefore uses the same thrusters, measured the same way, as the mixer 
 ## Pulses
 
 A thruster is on or off.
-The vehicle worker turns each duty into a pulse in `KsaRcsTorqueControl.OnComputeControl`, which runs from `VehicleCommandSink.Run` after stock's `FlightComputer.ComputeControl`:
+The vehicle worker plans each thruster's pulse in `KsaRcsTorqueControl.OnComputeControl`, which runs from `VehicleCommandSink.Run` after stock's `FlightComputer.ComputeControl`, at every run of the game's flight computer: at each frame's start, then on a grid of 1 / **Maximum Flight Computer Rate** (0.1 s by default) of game time measured from that start (`PhysicsBubble.FullPhysicsStepUntil`).
+The plan is in game time (`RcsPulseScheduler`), so it does not depend on how much game time a frame covers:
 
-1. The control period is $T = 0.1$ s (`PeriodSec`).
-2. At the start of each period, thruster $i$ wants $d_i T + c_i$ seconds of firing, $c_i$ being what it carried from the last period.
-3. If that is at least the thruster's own minimum pulse (`ThrusterController.MinimumPulseTime`), it fires for $\min(d_i T + c_i,\ T)$ and carries any excess, up to one period.
-4. If it is shorter, it fires nothing and carries the whole amount.
-5. During the period each firing thruster gets the time it has left, written into `ThrusterControllerState.CommandPulseTime` as the longer of stock's pulse and this one.
-6. The worker asks for its next control step at the start of the next period, no sooner than 10 ms. Asking for a step at the end of each pulse, as a first version did, made the game take extra physics steps and stutter.
+1. Each run first credits what each thruster fired since the last run, then plans its pulse to the next run, which it knows: the next grid point or the frame's end, whichever comes first (`FrameClock`, from `Vehicle.PrepareWorker`'s `SimStep`).
+2. A **duty** $d_i$ is a sigma-delta: the thruster owes $c_i$, the duty's share of the time passed less what it fired. It fires $c_i + d_i h$ from now, $h$ being the time to the next run, once that reaches the thruster's own minimum pulse (`ThrusterController.MinimumPulseTime`) or the thruster is already firing. Otherwise it fires nothing and goes on owing. A duty of nothing ends its pulse and clears what it owed.
+3. Each firing thruster's time left goes into `ThrusterControllerState.CommandPulseTime` as the longer of stock's pulse and this one. The game counts it down per physics substep and cuts the thrust mid-substep where it ends. A thruster has one pulse. When it is in more than one jet set (pitch and yaw both, say), its time left is the sum of its rows, and the rows fire one after another. So what a run credits is the time passed or that sum, whichever is less. It is taken from the rows in proportion to what each had left, and each row's rest is carried on (`RcsPulseScheduler.Elapse`, `FiredBetween`).
+4. The worker asks for a step no sooner than 10 ms, which the game resolves to its next grid point. Asking for a step at the end of each pulse, as a first version did, made the game take extra physics steps and stutter.
 
-So a small duty comes out as an occasional pulse with the right average, not a minimum pulse every period and not nothing.
+So a small duty comes out as an occasional pulse with the right average, not a minimum pulse every period and not nothing, and a duty delivers its share of the time at any frame span.
+Offline (UiLogic's `RcsPulseSchedulerChecks`, the game's schedule replayed for frames of 0.017 to 0.33 s, steady and jittered) it delivers 1.000 of its share at every span.
+Before (2026-11-29), the pulses were planned on a fixed 0.1 s period that started only at a run 0.1 s after the last start, and the grid restarts every frame: a duty held through 0.05 to 0.1 s frames came out at 0.56 to 0.9 of itself.
 A thruster without propellant is skipped.
+What fired is counted on the worker, and the main thread reads it back after the workers join (`TakeDelivered`): the logs' RCS torque and flow under the phase plane are what was delivered over the last frame, not what was commanded.
 
 ## Phase-plane RCS
 
@@ -110,9 +112,9 @@ So it fires once, one impulse sized to the drift it wants, and coasts the band f
 
 | Quantity | Value |
 | --- | --- |
-| authority $a$ | the smaller of the RCS's two reaches on the axis, over the inertia |
+| authority $a$ | the smaller of the axis's two strongest jet sets' torques (see the pulse below), over the inertia |
 | rate bit $\delta\omega$ | the smallest single pulse on the axis over the inertia: the least of $|t_{i}|\,t_{\text{min},i}$ over thrusters that turn it by at least a tenth of the strongest, $t_{\text{min},i}$ the thruster's own minimum pulse, at least 0.02 s |
-| angle band $B$ | `RcsAngleBandDeg` (**RCS DEAD BAND**, 4 deg; **GLIDE RCS DEAD BAND**, 1 deg), whole width, but no narrower than two control periods' drift at the rate bit |
+| angle band $B$ | `RcsAngleBandDeg` (**RCS DEAD BAND**, 4 deg; **GLIDE RCS DEAD BAND**, 1 deg), whole width, but no narrower than two flight-computer grid steps' drift at the rate bit |
 | rate band $r_d$ | $\max(\delta\omega,\ B/20\,\text{s})$ |
 | rate limit | `RcsRateLimitDegS`, 5 deg/s, and no lower than $r_d$ |
 | turnaround | $\max(r_d^2/a,\ 10\,r_d)$ |
@@ -121,8 +123,12 @@ The target's own turning rate is left out of the rate band, as the error's rate 
 The rate band's 20 s floor (`RcsDriftCrossS`) is beyond stock: stock's RCS is the only thing turning its axis, but here the air and the flaps turn it too, and a rate band of one rate bit (0.007 deg/s on a belly flop) was crossed by every disturbance, so the RCS pulsed constantly.
 A request under one rate bit is raised to one rate bit: carried to the next period, it would land doubled.
 
-**The torque.** Each axis's rate change $\Delta\omega$ is asked for as $I\,\Delta\omega/T_h$, held to the RCS's reach that way, with $T_h$ the time it is held: one firing period (0.1 s), or the whole step where that is longer, as in a warped frame.
-The axes that fire are solved together through the programme above, the others weighted 0.05.
+**On the worker, at every run of the flight computer.** The attitude controller's step, once a frame on the main thread, publishes the frame's law (`KsaRcsTorqueControl.PhasePlaneLaw`): each axis's switching lines and owner, the target's attitude and turning rate, and the jet sets. The worker runs it at each flight-computer run on that run's attitude and rate, against the target turned on at its rate to that instant, as stock's phase plane runs (`FlightComputer.ComputeRcsTrackControl`).
+
+**The pulse.** Each axis's rate change $\Delta\omega$ is fired as one impulse $I\,|\Delta\omega|$, as stock's `SelectJetsToFire` fires it: one pulse of that impulse over the torque of one of the axis's two **jet sets** that way (`BuildJetSets`: the cheapest pure torque about the axis, from the programme above at a tenth of the axis's reach, and the strongest, at 0.95 of it; each falling back to stock's jet selection where the programme gives under half its ask; their busiest thruster at full), each thruster firing its duty's share of the pulse. The cheapest set fires while its pulse ends by the flight computer's next grid point, the strongest when it would not, as the programme itself adds thrusters for a torque the cheapest cannot give. A pulse under a thruster's minimum rounds to the nearer of nothing and the minimum. The authority $a$ in the table is the strongest sets' torque, the smaller way round.
+At the next run the impulse still wanted is held against what the set still has in flight; while they agree within half the axis's smallest impulse the pulse is left alone, otherwise it is sized again from now. An axis that coasts ends its pulses.
+Offline (`RcsPulseSchedulerChecks`) the phase plane holds its band against a steady disturbance on 0.996 to 1.004 of the disturbance's impulse at every frame span from 0.017 to 0.33 s, and an impulse is fired whole.
+Before (2026-11-29) each rate change was asked as a torque $I\,\Delta\omega/T_h$ over the frame's span, which the worker fired on 0.1 s periods restarted each frame: 0.6 to 0.9 of the impulse at 0.11 to 0.17 s frames, 0.3 to 2 times it with frame jitter, and its smallest pulses a frame late at up to 1.8 times their size.
 
 **On the surfaces' axes** the RCS is only a backup (`PhasePlaneRcs.Backup`): it fires only while the error is past 1.5 times the band (half of three bands, `RcsBackupBandScale`) and still growing, for the rate change that stops it growing, and stops once it is back inside or no longer growing.
 So it never hurries the flaps' own return, and leaves alone every rate they make inside the band. The switching lines run there fired on the flaps' every move, against them 70 % of the time from 0.5 kPa.

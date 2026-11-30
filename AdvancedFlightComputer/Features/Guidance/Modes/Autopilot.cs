@@ -2342,7 +2342,15 @@ public static partial class GuidanceWindow
             aero = AscentControllerAero(vehicle, parent);
             UpdateMomentLimiter(vehicle, SimNow());
         }
-        AttitudeController.Report report = AttitudeController.Step(vehicle, target, _s.CommandRate, aero, _s.MomentLimiterPerPa, settings);
+        // THE GAME'S MOMENT LIMITER AT THE STEP FLOWN, for orbital entry and bellyflop too: the integrator divides the air's whole moment by 1 + k q with k growing with its step
+        // (KinematicMeasurements.DeltaTime), so the flaps' reach and the air's moment the controller cancels are what that step applies - 0.56 of the unlimited moment at 15 ms
+        // frames, 0.12 at 0.13 s (warp; AERO CHECK, 2026-11-30). Before, only the ascent and the touchdown's standby measured it, so bellyflop flew with the flaps' reach
+        // unlimited until the standby began, about 2 km up. Measured on the entry's aero result into the controller's own field (ControllerMomentLimiter), never the
+        // touchdown model's: written there, it reached the standby's plans every frame in the place of their own (2026-11-30).
+        double limiterPerPa = _s.MomentLimiterPerPa;
+        if (!ascent && OrbitalEntryLive)
+            limiterPerPa = ControllerMomentLimiter(vehicle, SimNow(), aero);
+        AttitudeController.Report report = AttitudeController.Step(vehicle, target, _s.CommandRate, aero, limiterPerPa, settings);
         if (OrbitalEntryLive)
         {
             _s.OrbitalEntry.Attitude = report;

@@ -146,7 +146,12 @@ internal static class GuidanceFeature
     }
 
     // Runs on the main thread inside Universe.PrepareVehicleWorkers for every vehicle. See the handle in GameReflection for why this is the site.
-    private static void OnPrepareWorker(Vehicle __instance) => StepVehicle(__instance);
+    // The frame's span (simStep) is recorded first, so the attitude controller and the RCS's pulses are sized on the step about to run (FrameClock).
+    private static void OnPrepareWorker(Vehicle __instance, SimStep simStep)
+    {
+        AdvancedFlightComputer.Core.FrameClock.Set(in simStep);
+        StepVehicle(__instance);
+    }
 
     // The rotation keys hand flying hid from stock for the step go back, so a key held stays held.
     private static void OnPrepareWorkerDone(Vehicle __instance)
