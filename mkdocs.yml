@@ -105,7 +105,7 @@ nav:
       - Burns and staging: user-guide/burns-and-staging.md
       - Powered guidance: user-guide/powered-guidance.md
       - Landing sites for mod authors: user-guide/landing-sites.md
-      - For other mods: planned trajectories and contact: user-guide/for-other-mods.md
+      - "For other mods: planned trajectories and contact": user-guide/for-other-mods.md
       - Compatibility and credits: user-guide/about.md
   - Developer:
       - dev/index.md
