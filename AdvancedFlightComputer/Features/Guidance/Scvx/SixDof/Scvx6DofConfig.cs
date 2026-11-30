@@ -624,6 +624,120 @@ public sealed class Scvx6DofConfig
     public double TimeWeight { get; set; }
 
     /// <summary>
+    /// THE PROPELLANT PRICE: the fuel term's weight, the objective's (m0 - mf) / m0 times this. 1 here, as the Python reference prices it (its validation and the
+    /// problem-hash pins build on that); flight sets it from the engine (<see cref="FuelWeightFor"/>, Ksa6DofSetup), so a metre per second of burn costs
+    /// <see cref="PropellantPricePerMs"/> on every craft whatever its Isp and mass - while the plan's ignition is still free, and <see cref="DecidedFuelWeight"/>
+    /// once it is locked or lit, or on a plan with no coast (Ksa6DofGuidance.CoastNow, Ksa6DofSetup).
+    ///  WHY (2026-11-29). At 1 the fuel term is the share of the mass burned: a tonne of a 100 t Starship cost 0.01 against 400 a metre of miss, 2000 a m/s of end
+    ///  speed and 1e5 for virtual control, so propellant decided almost nothing about a plan's shape. A fuel-optimal landing lights as late as is safe; priced at
+    ///  hundredths, the ignition was left to whichever of the other terms got cheaper as the burn stretched, and the catch standby's plans swung into 35-63 s burns lit
+    ///  far too high (harness r4). Priced on the burn's delta-v (<see cref="PropellantPricePerMs"/>) the same burn costs the same on every craft.
+    /// </summary>
+    public double FuelWeight { get; set; } = 1.0;
+
+    /// <summary>
+    /// What a metre per second of the burn's delta-v costs in the objective (<see cref="FuelWeight"/> = this x Isp x g0, since (m0 - mf) / m0 is about
+    /// delta-v / (Isp g0)): a 100 m/s landing burn costs 0.1 on every craft, against 400 for a metre of terminal miss. Before 2026-11-29 it was 1 / (Isp g0),
+    /// 0.0003 at 350 s.
+    ///  CHOSEN OFFLINE (2026-11-29 overnight sweeps, 3 leads x 3 unmodelled pushes on the booster, 3 flights x 5 perturbations on the catch). The booster ground
+    ///  landing (--6dof-coast, flight's pricing) keeps its miss at every price tried, but its refused re-solves climb with the price - a mean of 28 at the old weight
+    ///  and at 0.001, 35 at 0.0015, 49 at 0.002, 58 at 0.003, 96 at 0.004, where a third of its first plans also left the gate: a high-thrust craft priced near
+    ///  fuel-optimal flies a hoverslam that leaves no margin for what its model does not know. At 0.001 the booster is unchanged (miss 6.0 against 5.9 m, sink at the
+    ///  end 0.34 against 0.70 m/s, 1.4 % less propellant) and the catch standby's plan at the ignition keeps a mean of 2.06 t over the mass floor, the least 1.81 t,
+    ///  against 1.89 t and 0.97 t (--catch-flown --standby-probe, the de-duplicated r4 set), on burns of at most 19.3 s against 22.2. Higher helps a catch further
+    ///  and costs a booster: a margin rule (throttle kept in hand) rather than this price is where that belongs.
+    ///  WHAT IT DOES NOT DO: it does not pin the catch's ignition. The standby's lit height is unchanged (a mean of 539 m against 527 m) and its promised ignition
+    ///  still slides, faster if anything (0.52 s a re-solve, 0.59 s a second, against 0.62 and 0.45): the propellant it saves is a shorter, harder burn from about
+    ///  the same height. Holding the ignition still is THE PLAN-CHANGE PRICE's job (IgnitionChangeWeight).
+    /// </summary>
+    public const double PropellantPricePerMs = 0.001;
+
+    /// <summary>The <see cref="FuelWeight"/> that prices a metre per second of burn at <see cref="PropellantPricePerMs"/> for an engine of <paramref name="ispS"/> s.</summary>
+    public static double FuelWeightFor(double ispS, double g0 = 9.80665)
+        => double.IsFinite(ispS) && ispS > 0.0 && double.IsFinite(g0) && g0 > 0.0 ? PropellantPricePerMs * ispS * g0 : 1.0;
+
+    /// <summary>
+    /// THE FUEL WEIGHT ONCE THE IGNITION IS DECIDED: 1, the share of the mass burned, as before 2026-11-29. Flight prices propellant (<see cref="FuelWeightFor"/>)
+    /// only while a plan's ignition is still free - a plan with a coast whose ignition is not yet locked or lit (Ksa6DofGuidance.CoastNow) - and builds a plan with
+    /// no coast at this weight (Ksa6DofSetup).
+    ///  WHY (2026-11-30, headless harness, profiles 7 and 8). The price is there to decide WHEN to light: with the miss met, the latest safe ignition is the one that
+    ///  burns least. Once the ignition is decided, the only thing left for it to buy is a harder brake, and a propellant-best brake is bang-bang: it rides full thrust to
+    ///  the ground. Priced everywhere, the lunar lander (moon_des, TWR 3, no coast) braked its last tens of metres on full throttle on 3 of 3 flights (5-11 half-second
+    ///  samples at 95 % or more below 60 m; 51-53 s burns against 60-67 s), the 2026-11-27 lunar failure; at half the price on 1 of 2; b8fc4516 never did (8 flights, the
+    ///  most 97 % once). A plan with no coast is now built at this weight, so the lander's first plan is b8fc4516's again (45.6 s against 45.5-45.6 s; 45.0 s priced),
+    ///  and its problem is b8fc4516's whole: the 2 of 6 flights that still braked on full throttle at the end fly b8fc4516's own objective (so did 1 of 3 at
+    ///  AFC_XCFG_FuelWeight=1), a spread the solve timing gives, not the price.
+    ///  The catch (bellyflop_catch_high) showed no difference either way: caught on 9 of 22 flights priced only while the ignition was free, 5 of 10 priced everywhere,
+    ///  6 of 15 on b8fc4516 (4 of 7 on this build at AFC_XCFG_FuelWeight=1); the committed-ignition rule handed over on 13 of 14 and 13 of 15. The booster landing
+    ///  (afc-guidance-booster-landing, 2stage_KSAero, a coast before its ignition) passed on 4 of 5 flights priced only while the ignition was free, b8fc4516 on 0 of 4
+    ///  (18.8-51.2 m off or 1.1-6.4 m/s sideways); launchpad_entry and the Starship ground landing (bellyflop) passed on every flight of both, the Starship lit 36 m
+    ///  lower (359 m against 395 m) on 280 kg less.
+    /// </summary>
+    public const double DecidedFuelWeight = 1.0;
+
+    /// <summary>
+    /// THE PLAN-CHANGE PRICE on the ignition, or 0 for none: what moving the ignition by the whole of its promised time to go costs, in the objective's units
+    /// (<see cref="IgnitionChangeWeightFor"/>: <see cref="IgnitionChangeMissM"/> metres of terminal miss). Each re-solve pays
+    /// <see cref="IgnitionChangePerS2"/> (coast - <see cref="IgnitionAnchorS"/>)^2, the anchor the ignition the published plan promised (on the standby only:
+    /// Ksa6DofGuidance.AnchorIgnition), so a move of a tenth of the time to
+    /// ignition costs the same whether it is 20 s out or 2 s: receding-horizon move suppression, the plans held still against changes the cost barely prefers and free
+    /// to make the ones it does. Quadratic and exact in the subproblem and the merit alike.
+    ///  Above 0 when the solver is built, or never: it decides P's pattern (Scvx6DofSubproblemScs reads it once); afterwards only its size may change.
+    ///  WHY (2026-11-29). With the ignition nearly free in the cost, consecutive re-solves of a catch standby moved the promised ignition later at 0.4 s a second, so
+    ///  the committed-ignition hand-over rule (CatchIgnitionCommit, 0.5 less its uncertainty) never fired and every hand-over came from the 12 s backstop.
+    /// </summary>
+    public double IgnitionChangeWeight { get; set; }
+
+    /// <summary>The anchor of <see cref="IgnitionChangeWeight"/>: the coast the plan flown promises from this solve's start, s, or NaN for none (the price is then off). Set before each solve (Ksa6DofGuidance's warm re-solves).</summary>
+    public double IgnitionAnchorS { get; set; } = double.NaN;
+
+    /// <summary>The time to ignition under which <see cref="IgnitionChangePerS2"/> stops growing, s: inside the ignition lock's reach a move of a second costs at most the weight.</summary>
+    public const double IgnitionChangeFloorS = 1.0;
+
+    /// <summary>
+    /// The plan-change price as metres of terminal miss (<see cref="IgnitionChangeWeightFor"/>): moving the ignition by all of its time to go costs what this much miss
+    /// does, so a 10 % move costs 1 % of it. 0 BY DEFAULT: built and offline-tested, not on. Harness A/B: AFC_XCFG_IgnitionChangeWeight=400 (1 m at 400 a metre).
+    ///  WHY OFF (2026-11-29 overnight, --catch-flown --standby-probe, 3 flights x 4 perturbations, the de-duplicated r4 set; the propellant price 0.001 as shipped,
+    ///  against 0.001 with no plan-change price and the prices before, on the same 12). At 1 m the standby's promised ignition moved 0.10 s a re-solve instead of
+    ///  0.52 (0.61 before), its slide fell to 0.30 s a second from 0.55 (0.46 before) and its refusals to 32 from 52 (53), and the committed-ignition rule came due on
+    ///  6 of 12 standbys where it had on none (none before either) - but 4 of the 6 by TurnAway, and the plan at the ignition kept a mean of 1.12 t over the mass
+    ///  floor against 2.02 t (1.89 t before), the least 141 kg (p2, bias 0.6: the standby's plan +1444 kg, then the flying loop lit at 539 m on a 24.7 s burn), and the probe on the
+    ///  standby kept a plan on only 2 of 3 and 0 of 3 standbys at biases 0.6 and 0.85, failing that check's own bar. With the hand-over by the rule (--handover-rule,
+    ///  r3) the flying loop from the TurnAway hand-overs at 1.30-1.36 km drifted to 23.4-24.5 s burns ending a mean of 0.53 t over the floor, the least 0.30 t. Once
+    ///  the standby's plans are steady the catch probe has nothing to beat, and the flying loop's own drift to an earlier, longer burn is not held. That drift wants
+    ///  fixing first.
+    ///  HARNESS (2026-11-30, bellyflop_catch_high, with the propellant price everywhere): caught on 1 of 5 flights at 1 m, against 5 of 10 without it; with the plan
+    ///  thrust ceiling at 0.9 as well, 1 of 4, three of those handed over by bellyflop's ground less the lead and two of them flew 51-60 s burns to empty tanks.
+    /// </summary>
+    public const double IgnitionChangeMissM = 0.0;
+
+    /// <summary>The <see cref="IgnitionChangeWeight"/> that prices moving the ignition by its whole time to go at <see cref="IgnitionChangeMissM"/> metres of terminal miss, at <paramref name="missPerM"/> a metre (TerminalMissWeight / TerminalMissPriceScale).</summary>
+    public static double IgnitionChangeWeightFor(double missPerM, double missM = IgnitionChangeMissM)
+        => double.IsFinite(missPerM) && missPerM > 0.0 && double.IsFinite(missM) && missM > 0.0 ? missM * missPerM : 0.0;
+
+    /// <summary>Whether the plan-change price is on for this solve: a weight, a coast that is free, and an anchor.</summary>
+    public bool IgnitionChangePriced => IgnitionChangeWeight > 0.0 && HasCoast && double.IsFinite(IgnitionAnchorS) && CoastSigmaFixed == null;
+
+    /// <summary>The plan-change price per s^2 of ignition move this solve: <see cref="IgnitionChangeWeight"/> / max(anchor, <see cref="IgnitionChangeFloorS"/>)^2, or 0 when off.</summary>
+    public double IgnitionChangePerS2
+    {
+        get
+        {
+            if (!IgnitionChangePriced)
+                return 0.0;
+            double t = Math.Max(IgnitionAnchorS, IgnitionChangeFloorS);
+            return IgnitionChangeWeight / (t * t);
+        }
+    }
+
+    /// <summary>The plan-change price at the coast <paramref name="coastSigma"/>.</summary>
+    public double IgnitionChangeCost(double coastSigma)
+    {
+        double w = IgnitionChangePerS2;
+        return w > 0.0 ? w * (coastSigma - IgnitionAnchorS) * (coastSigma - IgnitionAnchorS) : 0.0;
+    }
+
+    /// <summary>
     /// The descent floor at <paramref name="heightM"/> over the target, m/s down: min(DescentFloorMs, max(<paramref name="endSinkMs"/>, DescentFloorPerM x height)) - never under the plan's own end sink, so a craft flying its plan always comes down faster than the cut supervisor's target (0.8 of that sink).
     ///  WHY (2026-11-27 headless). Tapered to zero, the floor let a lunar lander sink at 0.14 m/s with its legs 0.41 m up; the supervisor read it as a stall below its 0.24 m/s, cut, and the drop broke the legs.
     /// </summary>

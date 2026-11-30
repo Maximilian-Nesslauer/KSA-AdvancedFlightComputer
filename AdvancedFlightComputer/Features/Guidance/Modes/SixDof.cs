@@ -2299,6 +2299,9 @@ public static partial class GuidanceWindow
         // NO LATER IGNITION holds for as long as touchdown has the craft, whatever guidance it flies now: a rebuild without a plan (RebuildUnplannedColdAt) or a direct engage starts a fresh guidance unarmed (2026-11-27 review).
         if (_s.Active && _s.Guidance != null && !_s.Guidance.IgnitionCapArmed)
             _s.Guidance.ArmIgnitionCap();
+        // So does the end of THE PLAN-CHANGE PRICE (Ksa6DofGuidance.TakeCraft): a guidance flown is never priced against the standby's promise.
+        if (_s.Active && _s.Guidance != null)
+            _s.Guidance.TakeCraft();
 
         // NODE SCHEDULE: drop node count at fixed altitude GATES.
         //

@@ -106,6 +106,9 @@ internal static partial class CatchCorridorCheck
         // over the whole of it, spaced by its own measured time, ONE SEED A PROBE in turn; a plan kept is the standby's, NO LATER TOUCHDOWN 0.5 s and NO LATER IGNITION
         // 0.2 s on it, and committed by that cap; the hand-over rule on a committed ignition (CatchIgnitionCommit); no probe after the hand-over (2026-11-29 19:24).
         public bool StandbyProbe;
+        // The propellant and plan-change prices before 2026-11-29 (a fuel weight of 1, no plan-change price), as the flights flew them (AsFlown, --prices-before);
+        // flight's since otherwise (FlightPrices).
+        public bool PricesBefore;
 
         /// <summary>
         /// THE PROBE AFTER THE HAND-OVER, as the builds of 2026-11-29 up to 19:24 flew a catch (the flight no longer runs it: the plan flown must re-solve every cycle, and
@@ -121,8 +124,8 @@ internal static partial class CatchCorridorCheck
             HoldEndS = 0.5, UprightAtIntervalLow = true, FinalBraking = false,
         };
 
-        /// <summary>AS FLOWN on 2026-11-29: no probe, the plans' floor, the upright window at each node.</summary>
-        public static FlownOptions AsFlown() => new() { UprightAtIntervalLow = false };
+        /// <summary>AS FLOWN on 2026-11-29: no probe, the plans' floor, the upright window at each node, the prices of then.</summary>
+        public static FlownOptions AsFlown() => new() { UprightAtIntervalLow = false, PricesBefore = true };
 
         public double ProbeFloorOrPlans => double.IsFinite(ProbeFloor) ? ProbeFloor : Floor;
 
@@ -138,6 +141,7 @@ internal static partial class CatchCorridorCheck
                 HoldEndS = Arg("--hold-end", double.NaN),
                 UprightAtIntervalLow = !Environment.GetCommandLineArgs().Contains("--upright-at-node"),
                 FinalBraking = !Environment.GetCommandLineArgs().Contains("--no-final-braking"),
+                PricesBefore = Environment.GetCommandLineArgs().Contains("--prices-before"),
                 ProbeAgainstPhantom = !Environment.GetCommandLineArgs().Contains("--probe-beats-end"),
                 ProbeSizedOnSeed = Array.IndexOf(Environment.GetCommandLineArgs(), "--probe-sizing") is int zi && zi >= 0 && zi + 1 < Environment.GetCommandLineArgs().Length && Environment.GetCommandLineArgs()[zi + 1] == "seed",
                 BiasUp = Arg("--bias-up", FlownBiasStandby),
@@ -333,14 +337,17 @@ internal static partial class CatchCorridorCheck
     /// <summary>The run's final braking (FlownOptions.FinalBraking), for every problem it builds.</summary>
     private static bool _flownFinalBraking = true;
 
+    /// <summary>The run's prices (FlownOptions.PricesBefore), for every problem it builds.</summary>
+    private static bool _flownPricesBefore;
+
     private static Scvx6DofSolver FlownSolver(Dynamics6Dof.Params dyn, double[] x0, double coast, double burn, int n, int c, CatchCorridorValues? values, double floor,
                                               out Scvx6DofConfig cfg, double[]? xSeed = null, double[]? uSeed = null, SeedPath? path = null, ProblemSizing? sizing = null)
     {
         double[] xf = Target(x0);
         CatchCorridorLayout? layout = values != null ? CatchCorridorLayout.Of(values) : null;
         cfg = sizing != null
-            ? Config(x0, xf, n, c, sizing.SigmaS, layout, FlownTmax, floor, sizing.XScale, sizing.WindowBurnS, finalBraking: _flownFinalBraking)
-            : Config(x0, xf, n, c, burn, layout, FlownTmax, floor, finalBraking: _flownFinalBraking);
+            ? Config(x0, xf, n, c, sizing.SigmaS, layout, FlownTmax, floor, sizing.XScale, sizing.WindowBurnS, finalBraking: _flownFinalBraking, isp: FlownIsp, pricesBefore: _flownPricesBefore)
+            : Config(x0, xf, n, c, burn, layout, FlownTmax, floor, finalBraking: _flownFinalBraking, isp: FlownIsp, pricesBefore: _flownPricesBefore);
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
@@ -418,6 +425,10 @@ internal static partial class CatchCorridorCheck
         public string Reason = "never", DueReason = "";
         public int Tracks, Refused, Probes, ProbesKept, ProbeIterations;
         public double StandbyBurn, StandbyCoast, StandbyIgnitionZ, StandbyPropellant, StandbySpare;
+        /// <summary>PROTOTYPE: every published plan's (time, promised ignition, burn, craft height, lit height), the standby's then the flying loop's.</summary>
+        public List<(double T, double Ign, double Burn, double Z, double LitZ, bool Flying)> Promised = [];
+        /// <summary>--coast-vs-track: each published standby plan, to fly its coast against the logged track afterwards.</summary>
+        public List<FlownPlan> StandbyPlans = [];
         public bool FlownOk;
         public int FlyingSolves, FlyingRefused;
         public double LockedAtT = double.NaN, IgnitionActualZ = double.NaN;
@@ -519,6 +530,8 @@ internal static partial class CatchCorridorCheck
             ColdReferenceShift.Apply(xs, n, burnNew, x0, c, coastNew, keepEnd: true);
             s.Reseed(x0, xs, us, burnNew, trustRegion: Math.Clamp(s.TrustRegion, 0.05, s.TrustRegionMax), coastSigma: coastNew);
             pricing.Apply(s, n, c, burnNew + coastNew, burnNew, coastNew);
+            // THE PLAN-CHANGE PRICE's anchor on the standby (Ksa6DofGuidance.AnchorIgnition): the ignition the published plan promised, from now.
+            cold.Cfg.IgnitionAnchorS = published != null ? Math.Max(published.T + published.Coast - t, 0.0) : double.NaN;
             ScvxStatus status = s.Solve(o.TrackIterations);
             solverT = t;
             r.Tracks++;
@@ -530,6 +543,8 @@ internal static partial class CatchCorridorCheck
             if (ok)
             {
                 published = Publish(s, t, state!);
+                r.Promised.Add((t, t + published.Coast, published.Sigma, x0[2], published.X[c * NX + 2], false));
+                r.StandbyPlans.Add(published);
                 if (standbyKept)
                 {
                     endAnchor = Math.Min(endAnchor, t + published.Coast + published.Sigma);
@@ -588,6 +603,8 @@ internal static partial class CatchCorridorCheck
             r.HandoverZ = State(track[^1])[2];
             r.Reason = "as flown";
         }
+        if (Environment.GetCommandLineArgs().Contains("--coast-vs-track"))
+            CoastVsTrack(r, track, n, c);
         if (published == null || !double.IsFinite(r.HandoverT))
             return r;
         r.StandbyBurn = published.Sigma;
@@ -687,11 +704,14 @@ internal static partial class CatchCorridorCheck
                     break;
                 fly.Reseed(xNow, xs, us, burnNew, trustRegion: attempt == 0 ? 0.05 : fly.TrustRegionMax, coastSigma: coastNew);
                 flyPricing.Apply(fly, n, c, burnNew + coastNew, burnNew, coastNew);
+                // No plan-change price once touchdown has the craft (Ksa6DofGuidance.AnchorIgnition: the standby only).
+                flyCfg.IgnitionAnchorS = double.NaN;
                 fly.Solve(attempt == 0 ? 5 : 15);
                 ok = FlightGate(fly, xh[13], out double[]? stF, out _) <= 1.0 && Math.Abs(fly.CoastSigma - coastNew) < 10.0;
                 if (ok)
                 {
                     flying = Publish(fly, now, stF!);
+                    r.Promised.Add((now, now + flying.Coast, flying.Sigma, xNow[2], flying.X[c * NX + 2], true));
                     holdEndAt = Math.Min(holdEndAt, now + flying.Coast + flying.Sigma);
                 }
             }
@@ -837,10 +857,67 @@ internal static partial class CatchCorridorCheck
         return best;
     }
 
+    /// <summary>
+    /// --coast-vs-track: each published standby plan's coast flown against the logged track: at 2, 5 and 10 s on (inside the coast and the track), the plan's height,
+    /// sink, sideways position and speed less the track's, averaged over the plans, the first third and the last third of them.
+    /// </summary>
+    private static void CoastVsTrack(FlownResult r, double[][] track, int n, int c)
+    {
+        double end = track[^1][0];
+        foreach (double lead in new[] { 2.0, 5.0, 10.0 })
+        {
+            var rows = new List<(double T, double Dz, double Dvz, double Dh, double Dvh, double Along)>();
+            var xp = new double[NX];
+            var up = new double[r.StandbyPlans.Count > 0 ? r.StandbyPlans[0].U.Length / n : 1];
+            foreach (FlownPlan p in r.StandbyPlans)
+            {
+                if (p.T + lead > end || lead > p.Coast)
+                    continue;
+                PlanAt(p.X, p.U, n, c, p.Coast, p.Sigma, lead, xp, up);
+                double[] xt = StateAt(track, p.T + lead);
+                double dx = xp[0] - xt[0], dy = xp[1] - xt[1];
+                // Along: the plan's sideways miss along the track's own horizontal velocity (+ = the plan ahead of the craft).
+                double vh = Math.Sqrt(xt[3] * xt[3] + xt[4] * xt[4]);
+                double along = vh > 1e-6 ? (dx * xt[3] + dy * xt[4]) / vh : 0.0;
+                double dvh = Math.Sqrt(xp[3] * xp[3] + xp[4] * xp[4]) - vh;
+                rows.Add((p.T, xp[2] - xt[2], xp[5] - xt[5], Math.Sqrt(dx * dx + dy * dy), dvh, along));
+            }
+            if (rows.Count == 0)
+                continue;
+            string Part(List<(double T, double Dz, double Dvz, double Dh, double Dvh, double Along)> q)
+                => q.Count == 0 ? "-" : string.Create(CultureInfo.InvariantCulture,
+                    $"dz {q.Average(w => w.Dz),6:F1} m dvz {q.Average(w => w.Dvz),5:F2} m/s side {q.Average(w => w.Dh),5:F1} m (along {q.Average(w => w.Along),6:F1}) dvh {q.Average(w => w.Dvh),5:F2} m/s");
+            int third = Math.Max(rows.Count / 3, 1);
+            Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"      COAST vs TRACK {lead,4:F0} s on, {rows.Count} plans: all {Part(rows)} | first third {Part(rows.Take(third).ToList())} | last third {Part(rows.Skip(rows.Count - third).ToList())}"));
+        }
+    }
+
+    /// <summary>PROTOTYPE: the ignition's slide over the published plans (FlownResult.Promised).</summary>
+    private static void PrintIgnition(FlownResult r)
+    {
+        if (r.Promised.Count > 1)
+        {
+            // PROTOTYPE: the ignition's slide. Per phase: the promised ignition's first, last, range; its mean and largest move between published plans; the slide's
+            // rate (promised ignition moved per second of clock, 0 = a fixed ignition, 1 = always the same time away); the longest burn and the burn at the end.
+            foreach (bool flyingPhase in new[] { false, true })
+            {
+                var pr = r.Promised.Where(p => p.Flying == flyingPhase).ToList();
+                if (pr.Count < 2) continue;
+                double sumAbs = 0, maxAbs = 0;
+                for (int i = 1; i < pr.Count; i++) { double d = pr[i].Ign - pr[i - 1].Ign; sumAbs += Math.Abs(d); maxAbs = Math.Max(maxAbs, Math.Abs(d)); }
+                double span = pr[^1].T - pr[0].T;
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"      IGN {(flyingPhase ? "flying " : "standby")} {pr.Count} plans over {span:F1} s from {pr[0].Z:F0} m to {pr[^1].Z:F0} m: promised {pr[0].Ign - pr[0].T:F1} s out -> {pr[^1].Ign - pr[^1].T:F1} s out, ignition moved {pr[^1].Ign - pr[0].Ign:+0.0;-0.0} s (rate {(pr[^1].Ign - pr[0].Ign) / Math.Max(span, 1e-9):F2}), range {pr.Min(p => p.Ign) - pr[0].Ign:+0.0;-0.0}..{pr.Max(p => p.Ign) - pr[0].Ign:+0.0;-0.0}, |d| mean {sumAbs / (pr.Count - 1):F3} max {maxAbs:F2} s; burn {pr[0].Burn:F1} -> {pr[^1].Burn:F1} (max {pr.Max(p => p.Burn):F1}) s; lit {pr[0].LitZ:F0} -> {pr[^1].LitZ:F0} m (max {pr.Max(p => p.LitZ):F0})"));
+            }
+        }
+    }
+
     private static void PrintFlown(FlownResult r)
     {
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"    {r.Label,-14} hand-over {(double.IsFinite(r.HandoverT) ? $"at {r.HandoverZ:F0} m ({r.Reason})" : "NEVER")}, the rule due {(double.IsFinite(r.DueZ) ? $"at {r.DueZ:F0} m ({r.DueReason})" : "not before")}; {r.Tracks} re-solves, {r.Refused} refused{(r.Probes > 0 ? $", {r.Probes} probes ({r.ProbeIterations} iterations), {r.ProbesKept} kept" : "")}"));
+        PrintIgnition(r);
         if (!double.IsFinite(r.HandoverT))
         {
             foreach (string line in r.Steps)
@@ -941,7 +1018,7 @@ internal static partial class CatchCorridorCheck
     private static readonly string[] FlownKnobs =
     [
         "--floor", "--bias-up", "--track-dt", "--track-its", "--from-m", "--overfly-shift", "--handover-rule", "--free-seed", "--probe-period", "--probe-burns",
-        "--probe-coasts", "--probe-refine", "--probe-min-coast", "--catch-seed", "--families", "--rcs-weight", "--probe-at-handover", "--probe-floor", "--probe-sizing", "--probe-on-standby-solver", "--hold-ignition", "--probe-fly-tight", "--hold-end", "--upright-at-node", "--probe-beats-end", "--no-final-braking",
+        "--probe-coasts", "--probe-refine", "--probe-min-coast", "--catch-seed", "--families", "--rcs-weight", "--probe-at-handover", "--probe-floor", "--probe-sizing", "--probe-on-standby-solver", "--hold-ignition", "--probe-fly-tight", "--hold-end", "--upright-at-node", "--probe-beats-end", "--no-final-braking", "--prices-before", "--fuel-weight", "--fuel-price", "--ign-change-m",
     ];
 
     /// <summary>The upright window's sampled excess a flying loop's plan may carry, deg: as flown the plans kept to it within 0.15-0.53 deg between their nodes.</summary>
@@ -972,6 +1049,11 @@ internal static partial class CatchCorridorCheck
             Console.WriteLine("THE CATCH PROBE ON THE STANDBY (this build, with the probe while bellyflop flies; the hand-over as flown, the committed-ignition rule's due said)");
             FlownOptions so = FlownOptions.ThisBuild();
             so.StandbyProbe = true;
+            // The A/B knobs this run takes: the standby's spacing, the learnt bias, the prices of before.
+            so.TrackDtS = Arg("--track-dt", so.TrackDtS);
+            so.BiasUp = Arg("--bias-up", so.BiasUp);
+            so.PricesBefore = argv.Contains("--prices-before");
+            so.ByRule = argv.Contains("--handover-rule");
             FlownRun(spec, placed.Open, so, out List<FlownResult> withStandby, out _);
             int keptOnStandby = withStandby.Count(r => r.ProbesKept >= 1);
             bool standbyOk = withStandby.Count > 0 && keptOnStandby == withStandby.Count;
@@ -1042,9 +1124,11 @@ internal static partial class CatchCorridorCheck
     {
         _flownUprightLow = o.UprightAtIntervalLow;
         _flownFinalBraking = o.FinalBraking;
+        _flownPricesBefore = o.PricesBefore;
         string probe = o.ProbePeriodS > 0.0
             ? string.Create(CultureInfo.InvariantCulture, $"; the cold probe from burns of {string.Join(", ", o.ProbeBurns)} s at the coast rule + {string.Join(", ", o.ProbeCoastsPast)} s, refined {o.ProbeRefine} iterations, {(o.ProbePeriodS >= 1e6 ? "once" : $"every {o.ProbePeriodS:F1} s")}")
             : "";
+        Console.WriteLine("  " + (o.PricesBefore ? "prices before 2026-11-29 (fuel weight 1, no plan-change price)" : FlightPrices.Describe(FlownIsp)));
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"  plan floor {o.Floor:F4}{(o.ProbePeriodS > 0.0 ? $", the probe's {o.ProbeFloorOrPlans:F4} sized on {(o.ProbeSizedOnSeed ? "its own seed" : "the guidance flown")}" : "")}, bias up {o.BiasUp:F2} m/s^2, the standby re-solved every {o.TrackDtS:F2} s x {o.TrackIterations} iterations{probe}"));
         var tracks = new (string Name, double[][] Track)[] { ("p2 00:21", TrackP2), ("p3 00:21", TrackP3), ("p6 00:22", TrackP6) };

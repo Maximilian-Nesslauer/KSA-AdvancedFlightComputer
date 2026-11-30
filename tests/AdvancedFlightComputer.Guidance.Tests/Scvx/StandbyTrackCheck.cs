@@ -95,6 +95,8 @@ internal static class StandbyTrackCheck
             ThrottleFloor = 0.4,
         };
         var dyn = new Dynamics6Dof.Params { Gz = -9.81 };
+        // Flight's propellant price (FlightPrices; --fuel-weight 1 for the pricing before 2026-11-29).
+        FlightPrices.Apply(cfg, dyn.Isp);
         var solver = new Scvx6DofSolver(cfg, dyn) { SubproblemEps = Scvx6DofSolver.RealTimeEps };
 
         // Cold solve from a straight line, as the standby's first plan.

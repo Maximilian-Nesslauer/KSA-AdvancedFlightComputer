@@ -24,6 +24,9 @@ internal static class ProblemHashCheck
         ["coast"] = "41b518726b60d85d",
         ["torque-demand"] = "27b31a85036d4973",
         ["roll-free"] = "655f17cab1018970",
+        // Taken on 2026-11-29 when the propellant and plan-change prices were added (Cases).
+        ["fuel-priced"] = "492a73aad05f5b9e",
+        ["coast+plan-change"] = "ce2578a881013021",
     };
 
     internal static int Run(string? path, bool print)
@@ -81,6 +84,14 @@ internal static class ProblemHashCheck
             RcsMaxPosNm = [2e4, 2e4, 1e3], RcsMaxNegNm = [2e4, 2e4, 1e3], GimbalSlewPerS = 5.0,
         }, 0);
         yield return ("roll-free", new Scvx6DofConfig { Nodes = n, ProximalWeight = 0.05, TerminalRollFree = true, GlideSlopeDeg = 20.0 }, 0);
+        // 2026-11-29: the propellant price (Scvx6DofConfig.FuelWeight, flight's at 330 s) and the plan-change price on the ignition (IgnitionChangeWeight, its anchor
+        // 4.5 s out): pinned when added, so their assembly holds; the six above, with neither, unchanged.
+        yield return ("fuel-priced", new Scvx6DofConfig { Nodes = n, ProximalWeight = 0.05, FuelWeight = Scvx6DofConfig.FuelWeightFor(330.0) }, 0);
+        yield return ("coast+plan-change", new Scvx6DofConfig
+        {
+            Nodes = n, ProximalWeight = 0.05, CoastIntervals = 8, CoastSigmaMin = 0.0, CoastSigmaMax = 30.0, CoastRateWeight = 0.01,
+            TerminalMissWeight = 1e5, TerminalMissScaleM = 250.0, IgnitionChangeWeight = 400.0, IgnitionAnchorS = 4.5,
+        }, 8);
     }
 
     /// <summary>The hash of the problem the first iteration assembles for this case.</summary>

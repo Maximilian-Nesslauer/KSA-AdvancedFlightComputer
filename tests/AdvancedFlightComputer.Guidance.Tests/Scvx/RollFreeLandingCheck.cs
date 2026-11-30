@@ -273,6 +273,8 @@ internal static class RollFreeLandingCheck
             G0 = 9.80665, Isp = Isp,
             LArm = 0.52, Ixx = 573.0, Iyy = 643.0, Izz = 797.0,
         };
+        // Flight's propellant price (FlightPrices; --fuel-weight 1 for the pricing before 2026-11-29).
+        FlightPrices.Apply(cfg, Isp);
         return (cfg, dyn);
     }
 

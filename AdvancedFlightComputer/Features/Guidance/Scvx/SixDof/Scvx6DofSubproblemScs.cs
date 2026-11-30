@@ -40,6 +40,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly double[] _xs, _us;
 
     private readonly int _oX, _oU, _oW, _iSig, _oGs, _oVz, _oTm, _oAc, _oRr, _iSigC, _oGf, _oSv, _oTip, _oDz, _oDf, _nVars;
+    // The plan-change price's P entry (Scvx6DofConfig.IgnitionChangeWeight): decided at the build, as every entry of the pattern is.
+    private readonly bool _ignitionChangePattern;
 
     // The coast before ignition (Scvx6DofConfig.CoastIntervals): its interval count, and each phase's share of normalised time per interval.
     private readonly int _nCoast;
@@ -159,6 +161,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _oRr = _oAc + _nAc;
         // The coast's duration, LAST of all (Scvx6DofConfig.CoastIntervals); -1 without a coast.
         _iSigC = _nCoast > 0 ? _oRr + _nRr : -1;
+        _ignitionChangePattern = _iSigC >= 0 && cfg.IgnitionChangeWeight > 0.0;
         _nVars = _oRr + _nRr + (_nCoast > 0 ? 1 : 0);
         // THE PROGRESSIVE GLIDESLOPE'S OWN SLACK, one per glideslope node, after everything else so every earlier block keeps its offset (Scvx6DofConfig.GlideFunnelWeight): the funnel's narrowing beyond the plain cone is relaxed by this cheap slack, at most the gap between the two, and only past that by the glideslope's own.
         _nGf = cfg.GlideSlopeProgressive ? _nGs : 0;
@@ -324,6 +327,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     /// <summary>The coast's duration variable, or -1 without a coast.</summary>
     public int ISigmaCoast => _iSigC;
+
+    /// <summary>Whether this problem carries the plan-change price on the ignition (Scvx6DofConfig.IgnitionChangeWeight above 0 when it was built, and a coast).</summary>
+    public bool IgnitionChangePattern => _ignitionChangePattern;
 
     /// <summary>Whether interval k (node k to k+1) is in the coast.</summary>
     private bool CoastInterval(int k) => k < _nCoast;
@@ -564,9 +570,19 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     private void AssembleObjective(double mInit, ReadOnlySpan<double> xf, double[] xbar, double sigBar)
     {
-        _c[IX(_n - 1, Dynamics6Dof.IM)] = -1.0 / mInit * _colScale[IX(_n - 1, Dynamics6Dof.IM)];
+        // THE PROPELLANT PRICE (Scvx6DofConfig.FuelWeight): FuelWeight (m0 - mf) / m0.
+        _c[IX(_n - 1, Dynamics6Dof.IM)] = -_cfg.FuelWeight / mInit * _colScale[IX(_n - 1, Dynamics6Dof.IM)];
         // THE PRICE OF TIME (Scvx6DofConfig.TimeWeight), per second of burn.
         _c[_iSig] = _cfg.TimeWeight * _colScale[_iSig];
+        // THE PLAN-CHANGE PRICE on the ignition (Scvx6DofConfig.IgnitionChangeWeight): w (s - a)^2 with w per s^2 this solve's (IgnitionChangePerS2). Its P entry on
+        // every fill when the solver was built with a weight, zero while it is off, so the pattern holds; none at all otherwise, so a problem without it is unchanged.
+        if (_ignitionChangePattern)
+        {
+            double w = _cfg.IgnitionChangePerS2;
+            AddP(_iSigC, _iSigC, 2.0 * w);
+            if (w > 0.0)
+                _c[_iSigC] += -2.0 * w * _cfg.IgnitionAnchorS * _colScale[_iSigC];
+        }
 
         // WDu * sum_k,j ((U[k+1,j]-U[k,j])/Uscale[j])^2
         for (int k = 0; k < _n - 1; k++)

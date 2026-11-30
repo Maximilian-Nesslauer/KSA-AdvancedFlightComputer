@@ -192,6 +192,7 @@ public static partial class GuidanceWindow
         // and the warm re-solves from it otherwise stretch its end (CatchProbeEndCapS).
         next.SetEndCap(CatchProbeEndCapS, untilIgnition: true);
         next.ArmIgnitionCap(plan.HasCoast ? plan.IgnitionTime : double.NaN, plan.SolveTime + plan.Duration);
+        next.TakeCraft();
         Ksa6DofGuidance previous = _s.Guidance;
         _s.Guidance = next;
         _s.LastReplan = now;

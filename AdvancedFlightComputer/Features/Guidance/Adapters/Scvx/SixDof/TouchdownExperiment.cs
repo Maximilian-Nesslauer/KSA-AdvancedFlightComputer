@@ -35,6 +35,28 @@ internal static class TouchdownExperiment
         }
     }
 
+    /// <summary>
+    /// The number an AFC_XCFG_ variable sets the Scvx6DofConfig property <paramref name="property"/> to, or null: for a value the setup derives others from before
+    /// Apply runs (Ksa6DofSetup: the coast's rate price from FuelWeight), so an A/B of it moves what follows from it too.
+    /// </summary>
+    internal static double? Override(string property)
+    {
+        _overrides ??= Read();
+        foreach ((PropertyInfo p, object value) in _overrides)
+            if (string.Equals(p.Name, property, StringComparison.Ordinal) && value is double d)
+                return d;
+        return null;
+    }
+
+    /// <summary>AFC_X_PROPELLANT_PRICE: the propellant price per m/s of burn (Scvx6DofConfig.PropellantPricePerMs) for a harness A/B, one number for every craft whatever its engine; null unset.</summary>
+    internal static double? PropellantPricePerMs => Number("AFC_X_PROPELLANT_PRICE");
+
+    /// <summary>
+    /// AFC_X_PRICE_EVERYWHERE=1: the propellant price on every plan, its ignition decided or not and with or without a coast (the 2026-11-29 candidate), in place of
+    /// only while the ignition is free (Scvx6DofConfig.DecidedFuelWeight), for a harness A/B.
+    /// </summary>
+    internal static readonly bool PriceEverywhere = Number("AFC_X_PRICE_EVERYWHERE") is > 0.0;
+
     private static double? Number(string name)
         => double.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && v > 0.0 ? v : null;
 

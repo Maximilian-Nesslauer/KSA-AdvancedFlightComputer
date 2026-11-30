@@ -247,6 +247,8 @@ internal static class BrakingHandoverCheck
             G0 = 9.80665, Isp = Isp,
             LArm = o.Arm, Ixx = o.Inertia, Iyy = o.Inertia, Izz = o.InertiaZ,
         };
+        // Flight's propellant price (FlightPrices; --fuel-weight 1 for the pricing before 2026-11-29).
+        FlightPrices.Apply(cfg, Isp);
         return (cfg, dyn);
     }
 

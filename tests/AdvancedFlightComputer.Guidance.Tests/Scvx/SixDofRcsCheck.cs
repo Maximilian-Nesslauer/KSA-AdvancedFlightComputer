@@ -380,7 +380,8 @@ internal static class SixDofRcsCheck
         double speed = Math.Sqrt(x0[3] * x0[3] + x0[4] * x0[4] + x0[5] * x0[5]);
         double velocity = Math.Max(Math.Max(speed, Math.Sqrt(length * Gravity)), 1.0);
         double omegaScale = 60.0 * Math.PI / 180.0 / (sigma * 0.5);
-        return PathShaping.SoftEnd(new Scvx6DofConfig
+        // Flight's propellant and plan-change prices (FlightPrices).
+        return FlightPrices.Apply(PathShaping.SoftEnd(new Scvx6DofConfig
         {
             Nodes = n,
             CoastIntervals = coastIntervals,
@@ -401,7 +402,7 @@ internal static class SixDofRcsCheck
             AccelMax = AccelMax,
             WW = 0.002 / (n * 3.0 * omegaScale * omegaScale),
             // --coast-turn m/s: the coast's rate price as Ksa6DofSetup sizes it, turning at 0.05 rad/s through the coast priced as that much burn.
-            CoastRateWeight = coastIntervals > 1 && CoastTurnMs > 0.0 ? CoastTurnMs / (Isp * 9.80665) / ((coastIntervals - 1) * 0.05 * 0.05) : 0.0,
+            CoastRateWeight = coastIntervals > 1 && CoastTurnMs > 0.0 ? CoastTurnMs * FlightPrices.FuelWeight(Isp) / (Isp * 9.80665) / ((coastIntervals - 1) * 0.05 * 0.05) : 0.0,
             WDu = ProbeWdu,
             ProximalWeight = ProbeProx,
             UScale = ProbeUScale(dyn),
@@ -424,7 +425,7 @@ internal static class SixDofRcsCheck
             DemandRollPerN = Demand ? RollTorquePerN : 0.0,
             VirtualControlScale = [0, 0, 0, 5, 5, 5, 0, 0, 0, 0, 0, 0, 0, 0],
             XScale = [length, length, length, velocity, velocity, velocity, 1, 1, 1, 1, RateScale, RateScale, RateScale, x0[13]],
-        });
+        }), Isp);
     }
 
     /// <summary>The control scales as Scvx6DofConfig.ResolvedUScale would make them, with the RCS controls' times --uscale-rcs; null (the default) when that is 1.</summary>

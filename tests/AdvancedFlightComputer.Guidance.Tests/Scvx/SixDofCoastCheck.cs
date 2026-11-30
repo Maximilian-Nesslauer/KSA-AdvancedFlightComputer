@@ -310,6 +310,9 @@ internal static class SixDofCoastCheck
         var loopAdmm = new List<int>();
         double t = 0.0, mass0 = x0[13], peakRate = 0.0, ignitionAt = double.NaN, ignitionAlt = double.NaN, lockedIgnition = double.NaN;
         bool lit = c == 0;
+        // PROTOTYPE: each kept plan's promised ignition while the coast is free.
+        var promised = new List<(double T, double Ign, double Burn)>();
+        if (c > 0) promised.Add((0.0, plan.Coast, plan.Burn));
         while (t < 30.0)
         {
             double left = plan.Coast + plan.Burn - (t - plan.Start);
@@ -329,6 +332,8 @@ internal static class SixDofCoastCheck
                     }
                 }
                 Shift(plan, t - plan.Start, n, c, out double[] sx, out double[] su, out double ss, out double sc);
+                // No plan-change price: touchdown owns the ignition here (Ksa6DofGuidance.AnchorIgnition prices the standby only); --ign-flying prices it anyway (an A/B).
+                cfg.IgnitionAnchorS = c > 0 && !lit && Environment.GetCommandLineArgs().Contains("--ign-flying") ? Math.Max(plan.Start + plan.Coast - t, 0.0) : double.NaN;
                 ColdReferenceShift.Apply(sx, n, ss, x);
                 PathShaping.Anchor(cfg, su, coasting: sc > 0.0);
                 s.Reseed(x, sx, su, ss, trustRegion: Math.Clamp(s.TrustRegion, WarmTrustRegion, s.TrustRegionMax), coastSigma: sc);
@@ -348,6 +353,7 @@ internal static class SixDofCoastCheck
                 {
                     PathShaping.NoteDrift(s, n, sc > 0.0 ? double.PositiveInfinity : ss);
                     plan = new Plan(s.ReferenceX, s.ReferenceU, s.Sigma, s.CoastSigma, t);
+                    if (c > 0 && !lit && !cfg.CoastSigmaFixed.HasValue) promised.Add((t, t + s.CoastSigma, s.Sigma));
                     kept++;
                 }
                 else
@@ -382,8 +388,15 @@ internal static class SixDofCoastCheck
         double med = gates.Count > 0 ? gates[gates.Count / 2] : double.NaN;
         double miss = Math.Sqrt(x[0] * x[0] + x[1] * x[1]);
         double side = Math.Sqrt(x[3] * x[3] + x[4] * x[4]);
+        string ign = "";
+        if (promised.Count > 1)
+        {
+            double sa = 0, mx = 0;
+            for (int i = 1; i < promised.Count; i++) { double d = promised[i].Ign - promised[i - 1].Ign; sa += Math.Abs(d); mx = Math.Max(mx, Math.Abs(d)); }
+            ign = string.Create(CultureInfo.InvariantCulture, $" | IGN {promised.Count} plans: {promised[0].Ign:F2} -> {promised[^1].Ign:F2} s (moved {promised[^1].Ign - promised[0].Ign:+0.00;-0.00}, range {promised.Min(p => p.Ign) - promised[0].Ign:+0.00;-0.00}..{promised.Max(p => p.Ign) - promised[0].Ign:+0.00;-0.00}), |d| mean {sa / (promised.Count - 1):F3} max {mx:F2}; burn {promised[0].Burn:F2} -> {promised[^1].Burn:F2} (max {promised.Max(p => p.Burn):F2})");
+        }
         return string.Create(CultureInfo.InvariantCulture,
-            $"first plan {(planned ? "inside" : "OUTSIDE")} the gate; {kept} kept, {refused} refused, median gate {med:F2}x, SCS {SixDofRcsCheck.Median(loopAdmm)}/iteration; lit at {ignitionAt:F1} s, {ignitionAlt:F0} m; ends {x[2]:F1} m up, {miss:F1} m off, {-x[5]:F1} m/s down, {side:F1} m/s sideways; {mass0 - x[13]:F0} kg burned; peak rate {peakRate:F1} deg/s");
+            $"first plan {(planned ? "inside" : "OUTSIDE")} the gate; {kept} kept, {refused} refused, median gate {med:F2}x, SCS {SixDofRcsCheck.Median(loopAdmm)}/iteration; lit at {ignitionAt:F1} s, {ignitionAlt:F0} m; ends {x[2]:F1} m up, {miss:F1} m off, {-x[5]:F1} m/s down, {side:F1} m/s sideways; {mass0 - x[13]:F0} kg burned; peak rate {peakRate:F1} deg/s{ign}");
     }
 
     private sealed record Plan(double[] X, double[] U, double Burn, double Coast, double Start);

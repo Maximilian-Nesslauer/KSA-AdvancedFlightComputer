@@ -75,6 +75,9 @@ internal static class PathShaping
         cfg.TerminalHeightMissFactor = Arg("--end-height", 20.0);
         cfg.TerminalAttitudeWeight = Arg("--end-att", 5.0) * perM;
         cfg.TerminalRateWeight = Arg("--end-rate", 5.0) * perM;
+        // PROTOTYPE (2026-11-29): --descent-floor v, flight's descent floor (Ksa6DofSetup: 0.5 m/s).
+        if (Text("--descent-floor") != null)
+            cfg.DescentFloorMs = Arg("--descent-floor", 0.5);
         // --phase: flight's last-seconds prices against the check's metre of miss (400 a metre in flight: 100 a degree squared second of tilt, 25 a (deg/s) squared second of rate, over the last 3 s), and its cheap sideways end speed.
         if (Environment.GetCommandLineArgs().Contains("--phase"))
         {

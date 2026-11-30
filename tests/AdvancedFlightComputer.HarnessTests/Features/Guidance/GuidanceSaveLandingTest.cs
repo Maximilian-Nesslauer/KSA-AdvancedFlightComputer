@@ -206,6 +206,10 @@ public sealed class GuidanceSaveLandingTest : AfcTest
         double hPitch = double.NaN, hBank = double.NaN, hYaw = double.NaN, hVh = double.NaN, hVz = double.NaN, hRange = double.NaN, hTilt = double.NaN;
         double ignAt = double.NaN, ignAlt = double.NaN, ignTilt = double.NaN, ignRange = double.NaN, ignVh = double.NaN;
         double maxVhBurn = 0.0, vhAt100 = double.NaN, rangeAt100 = double.NaN;
+        // THROTTLE HEADROOM AND PROPELLANT (2026-11-30, the propellant-price runs): the throttle each step of the burn, for its share at full thrust over the last
+        // 4.5 s before contact (a plan riding full thrust to the ground has nothing left for what it does not model: the 2026-11-27 lunar lander broke its legs so).
+        var burnThrottle = new List<(double T, double Throttle)>();
+        double propHandover = double.NaN, propIgnition = double.NaN, propContact = double.NaN;
 
         while (sim < timeoutS)
         {
@@ -276,8 +280,15 @@ public sealed class GuidanceSaveLandingTest : AfcTest
                 if (flop.Count > 0)
                     (hPitch, hBank, hYaw) = (flop[^1].Pitch, flop[^1].Bank, flop[^1].Yaw);
             }
+            if (touchdownFlies && double.IsNaN(propHandover))
+                propHandover = craft.PropellantMass;
             if (touchdownFlies && engineOn && double.IsNaN(ignAt))
+            {
                 (ignAt, ignAlt, ignTilt, ignRange, ignVh) = (sim, alt, tilt, range, vh);
+                propIgnition = craft.PropellantMass;
+            }
+            if (!double.IsNaN(ignAt) && double.IsNaN(contactAt))
+                burnThrottle.Add((sim, engineOn ? inputs.EngineThrottle : 0.0));
             if (!double.IsNaN(ignAt) && double.IsNaN(contactAt))
             {
                 maxVhBurn = Math.Max(maxVhBurn, vh);
@@ -320,6 +331,7 @@ public sealed class GuidanceSaveLandingTest : AfcTest
             {
                 (contactAt, cSink, cSide, cMiss, cTilt, cRate) = (sim, -vz, vh, range, tilt, lastRate);
                 massContact = craft.TotalMass;
+                propContact = craft.PropellantMass;
                 t.Info($"  t {sim,7:F2}  CONTACT at {-vz:F2} m/s down, {vh:F2} m/s sideways, {range:F2} m from the site, tilt {tilt:F2} deg, turning {lastRate:F1} deg/s the step before");
             }
             if (!double.IsNaN(contactAt))
@@ -367,6 +379,15 @@ public sealed class GuidanceSaveLandingTest : AfcTest
             $" hand_pitch={F(hPitch)} hand_bank={F(hBank)} hand_yaw={F(hYaw)} hand_vh={F(hVh)} hand_vz={F(hVz)} hand_range={F(hRange)} hand_tilt={F(hTilt)}") +
             FormattableString.Invariant($" coast_s={F(ignAt - touchdownAt)} ign_alt={F(ignAlt)} ign_tilt={F(ignTilt)} ign_range={F(ignRange)} ign_vh={F(ignVh)} burn_s={F(contactAt - ignAt)} max_vh_burn={F(maxVhBurn)} vh_at100={F(vhAt100)} range_at100={F(rangeAt100)}") +
             FormattableString.Invariant($" flop_kg={F(massFlopStart - massHandover)} touchdown_kg={F(massHandover - massContact)}"));
+        double tailFrom = (double.IsNaN(contactAt) ? sim : contactAt) - 4.5;
+        var tail = burnThrottle.Where(s => s.T >= tailFrom).ToList();
+        double tailFull = tail.Count > 0 ? tail.Count(s => s.Throttle >= 0.99) / (double)tail.Count : double.NaN;
+        double tailMean = tail.Count > 0 ? tail.Average(s => s.Throttle) : double.NaN;
+        double tailMax = tail.Count > 0 ? tail.Max(s => s.Throttle) : double.NaN;
+        double burnFull = burnThrottle.Count > 0 ? burnThrottle.Count(s => s.Throttle >= 0.99) / (double)burnThrottle.Count : double.NaN;
+        t.Info(FormattableString.Invariant(
+            $"LANDING METRICS save={EnvText("AFC_SCENARIO_SAVE", "bellyflop")} ign_alt={F(ignAlt)} burn_s={F(contactAt - ignAt)} prop_handover={F(propHandover)} prop_ign={F(propIgnition)} prop_contact={F(propContact)} burned={F(propHandover - propContact)} ") +
+            FormattableString.Invariant($"tail45_full={F(tailFull)} tail45_mean={F(tailMean)} tail45_max={F(tailMax)} burn_full={F(burnFull)}"));
         t.Check("touchdown guidance took over", !double.IsNaN(touchdownAt));
         if (!t.Check("the craft came down on the ground", contacted, endReason))
             return;

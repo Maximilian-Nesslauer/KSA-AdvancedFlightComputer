@@ -563,7 +563,7 @@ public sealed class Scvx6DofSolver : IDisposable
         //  THE CATCH CORRIDOR IS PRICED THE SAME WAY (CatchCorridor.cs): every one of its rows is conservative and exact at its own reference, so its slack goes in both merits and its at-reference value in SoftLimitCost, and no true geometric excess (met only to the solver's tolerance) reaches the ratio test.
         double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
         double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x)
-                      + CatchTwistModelCost(x, sigma, coastSigma);
+                      + CatchTwistModelCost(x, sigma, coastSigma) + IgnitionChangeCost(coastSigma);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
         jTrue += convexSlack - SoftLimitCost(x, u);
@@ -669,7 +669,7 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + CatchTwistCost(x, sigma, coastSigma) + IgnitionChangeCost(coastSigma), worst);
     }
 
     /// <summary>
@@ -1198,10 +1198,14 @@ public sealed class Scvx6DofSolver : IDisposable
         return state;
     }
 
+    // THE PLAN-CHANGE PRICE on the ignition (Scvx6DofConfig.IgnitionChangeWeight), exact: the same quadratic the subproblem carries, and only where it carries it.
+    private double IgnitionChangeCost(double coastSigma) => _sub.IgnitionChangePattern ? _cfg.IgnitionChangeCost(coastSigma) : 0.0;
+
+    // THE PROPELLANT PRICE (Scvx6DofConfig.FuelWeight): the share of the mass burned, times the weight.
     private double Fuel(double[] x)
     {
         double mInit = _x0[Dynamics6Dof.IM];
-        return (mInit - x[(_n - 1) * NX + Dynamics6Dof.IM]) / mInit;
+        return _cfg.FuelWeight * (mInit - x[(_n - 1) * NX + Dynamics6Dof.IM]) / mInit;
     }
 
     private double Smoothing(double[] x, double[] u)

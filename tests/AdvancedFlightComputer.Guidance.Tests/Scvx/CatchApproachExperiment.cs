@@ -54,6 +54,9 @@ internal static partial class CatchCorridorCheck
         /// below is the plan's own states (TrueAt), so a phantom force in a plan would be flown as real motion and never show as a slide; this is what shows it.
         /// </summary>
         public List<double> WholeDefect = [];
+        /// <summary>PROTOTYPE: each accepted plan before the ignition: the time it was published, the ignition it promised and its end, absolute flight seconds, and its burn.</summary>
+        public List<(double T, double Ign, double End, double Burn)> Promised = [];
+        public double BurnAtIgnition = double.NaN, IgnitionH = double.NaN;
     }
 
     /// <summary>The whole-plan defect of the solver's plan with the dynamics' own states (ApproachFlight.WholeDefect).</summary>
@@ -240,7 +243,7 @@ internal static partial class CatchCorridorCheck
         int window = v.DecelMs2 > 0.0 ? CatchAimRules.FinalWindowNodes(n, c, windowBurn, v.WindowS) : 0;
         double tilt = 2.0 * Math.Acos(Math.Clamp(Math.Sqrt(x0[6] * x0[6] + x0[9] * x0[9]), 0, 1)) * 180 / Math.PI;
         double alpha = 1.0 / (FlownIsp * 9.80665);
-        return new Scvx6DofConfig
+        return FlightPrices.Apply(new Scvx6DofConfig
         {
             Nodes = n,
             CoastIntervals = c,
@@ -262,7 +265,8 @@ internal static partial class CatchCorridorCheck
             TerminalAccelNodes = window,
             CatchLayout = layout,
             WW = 0.002 / (n * 3.0 * omega * omega),
-            CoastRateWeight = c > 1 ? 1.0 * alpha / ((c - 1) * 0.05 * 0.05) : 0.0,
+            // As Ksa6DofSetup sizes it: a metre per second of burn's fuel price (FuelWeight alpha).
+            CoastRateWeight = c > 1 ? 1.0 * FlightPrices.FuelWeight(FlownIsp) * alpha / ((c - 1) * 0.05 * 0.05) : 0.0,
             WDu = 0.05,
             GlideSlopeDeg = 10.0,
             GlideFunnelHeightsM = [51.0, 300.0, 1000.0],
@@ -285,7 +289,7 @@ internal static partial class CatchCorridorCheck
             SigmaMax = burn * 4.0,
             SigmaScale = burn,
             XScale = [length, length, length, velocity, velocity, velocity, 1, 1, 1, 1, 1, 1, 1, x0[13]],
-        };
+        }, FlownIsp);
     }
 
     private static double[] TightVc(double mass) => [5, 5, 5, 5, 5, 5, 0.005, 0.005, 0.005, 0.005, 0.01, 0.01, 0.01, Scvx6DofConfig.CatchMassVirtualControlShare * mass];
@@ -369,6 +373,8 @@ internal static partial class CatchCorridorCheck
         if (st0 != null)
             f.WholeDefect.Add(WholePlanDefect(s, st0, x0[13]));
         var plan = new ApproachPlan(0.0, st0 ?? (double[])s.ReferenceX.Clone(), (double[])s.ReferenceU.Clone(), s.Sigma, s.CoastSigma, c);
+        Scvx6DofConfig cfgCur = cfg0;
+        if (c > 0) f.Promised.Add((0.0, plan.Coast, plan.End, plan.Sigma));
         int nu = plan.U.Length / n;
         double now = 0.0;
         double tPub = 0.0;
@@ -432,7 +438,9 @@ internal static partial class CatchCorridorCheck
                         PlanAt(plan.X, plan.U, n, plan.C, plan.Coast, plan.Sigma, elapsed + coastNew + burnNew * k / (n - 1), xsS.AsSpan(k * NX, NX), usS.AsSpan(k * nu, nu));
                     ColdReferenceShift.Apply(xsS, n, burnNew, x, 0, 0.0, keepEnd: true);
                     s.Dispose();
-                    s = Build(x, 0, burnNew, 0.0, burnNew, xsS, usS, out _);
+                    s = Build(x, 0, burnNew, 0.0, burnNew, xsS, usS, out cfgCur);
+                    f.BurnAtIgnition = burnNew;
+                    f.IgnitionH = x[2] - ApproachZf;
                     s.Reseed(x, xsS, usS, burnNew, trustRegion: s.TrustRegionMax, coastSigma: 0.0);
                     coastNew = 0.0;
                 }
@@ -441,6 +449,8 @@ internal static partial class CatchCorridorCheck
                     for (int k = 0; k < n; k++)
                         PlanAt(plan.X, plan.U, n, plan.C, plan.Coast, plan.Sigma, elapsed + NodeTime(k, n, plan.C, coastNew, burnNew), xsS.AsSpan(k * NX, NX), usS.AsSpan(k * nu, nu));
                     ColdReferenceShift.Apply(xsS, n, burnNew, x, plan.C, coastNew, keepEnd: true);
+                    // No plan-change price: touchdown has the craft (Ksa6DofGuidance.AnchorIgnition prices the standby only).
+                    cfgCur.IgnitionAnchorS = double.NaN;
                 }
                 bool ok = false;
                 var sc = System.Diagnostics.Stopwatch.StartNew();
@@ -456,6 +466,7 @@ internal static partial class CatchCorridorCheck
                         // The craft as it was at the re-solve's start: the disturbance from here on is new.
                         plan = new ApproachPlan(now, stF!, (double[])s.ReferenceU.Clone(), s.Sigma, s.CoastSigma, cNew);
                         f.WholeDefect.Add(WholePlanDefect(s, stF!, x0[13]));
+                        if (cNew > 0) f.Promised.Add((now, now + s.CoastSigma, now + s.CoastSigma + s.Sigma, s.Sigma));
                         Array.Clear(dp); Array.Clear(dv);
                     }
                 }
@@ -555,6 +566,17 @@ internal static partial class CatchCorridorCheck
         }
         double[] last = s[^1].X;
         double prop = s[0].X[13] - last[13];
+        // PROTOTYPE: the ignition's slide: the promised ignition first and last, its largest and mean move between accepted plans, the burn at the ignition.
+        string ign = "";
+        if (f.Promised.Count > 0)
+        {
+            var pr = f.Promised;
+            double sumAbs = 0, maxAbs = 0, sumEnd = 0;
+            for (int i = 1; i < pr.Count; i++) { double d = pr[i].Ign - pr[i - 1].Ign; sumAbs += Math.Abs(d); maxAbs = Math.Max(maxAbs, Math.Abs(d)); sumEnd += Math.Abs(pr[i].End - pr[i - 1].End); }
+            int m = Math.Max(pr.Count - 1, 1);
+            ign = string.Create(CultureInfo.InvariantCulture,
+                $" | IGN first {pr[0].Ign:F2} last {pr[^1].Ign:F2} lit {f.IgnitionT:F2}s slide {pr[^1].Ign - pr[0].Ign:+0.00;-0.00} |d| mean {sumAbs / m:F3} max {maxAbs:F2} endmove {sumEnd / m:F3} plans {pr.Count} burn0 {pr[0].Burn:F1} burnIgn {f.BurnAtIgnition:F1} hIgn {f.IgnitionH:F0}");
+        }
         double mean = f.SolveMs.Count > 0 ? f.SolveMs.Average() : 0.0, max = f.SolveMs.Count > 0 ? f.SolveMs.Max() : 0.0;
         double r30 = At(30, PinsR)[0], r10 = At(10, PinsR)[0], r5 = At(5, PinsR)[0], r1 = At(1, PinsR)[0];
         double tl30 = At(30, TiltOf)[0], tl10 = At(10, TiltOf)[0], tl1 = At(1, TiltOf)[0];
@@ -562,6 +584,6 @@ internal static partial class CatchCorridorCheck
         metrics = new ApproachMetrics(f.ColdOk, f.Solves, f.Refused, flipH, r30, r10, r5, r1, tl10, tl1, v10, v5, creep, t1 - t30, prop, mean, max, phys, PinsR(last),
                                       TiltOf(last), H(last), last[5]);
         return string.Create(CultureInfo.InvariantCulture,
-            $"cold {(f.ColdOk ? "ok" : "NOT")} {f.ColdIterations,2}it {f.ColdMs / 1e3,4:F1}s | flown {s[^1].T,4:F1}s | flip {flipH,6:F0}m@{flipT,5:F1}s | pins r 30/10/5/1 {r30,4:F1} {r10,4:F1} {r5,4:F1} {r1,4:F1} | tilt 30/10/1 {tl30,4:F1} {tl10,4:F1} {tl1,4:F1} | sink 10/5 {v10,4:F1} {v5,4:F1} | creep {creep,4:F1}s | 30->1 m {t1 - t30,4:F1}s | prop {prop,5:F0}kg | solves {f.Solves,3} refused {f.Refused,2} mean {mean,4:F0} max {max,4:F0}ms | funnel {funnel,5:F2} grown {grown,5:F2} hull {phys,5:F2}m ({physBox}) | end r {PinsR(last):F2} tilt {TiltOf(last):F1} h {H(last):F2} vz {last[5]:F2}{(f.Note.Length > 0 ? " | " + f.Note : "")}");
+            $"cold {(f.ColdOk ? "ok" : "NOT")} {f.ColdIterations,2}it {f.ColdMs / 1e3,4:F1}s | flown {s[^1].T,4:F1}s | flip {flipH,6:F0}m@{flipT,5:F1}s | pins r 30/10/5/1 {r30,4:F1} {r10,4:F1} {r5,4:F1} {r1,4:F1} | tilt 30/10/1 {tl30,4:F1} {tl10,4:F1} {tl1,4:F1} | sink 10/5 {v10,4:F1} {v5,4:F1} | creep {creep,4:F1}s | 30->1 m {t1 - t30,4:F1}s | prop {prop,5:F0}kg | solves {f.Solves,3} refused {f.Refused,2} mean {mean,4:F0} max {max,4:F0}ms | funnel {funnel,5:F2} grown {grown,5:F2} hull {phys,5:F2}m ({physBox}) | end r {PinsR(last):F2} tilt {TiltOf(last):F1} h {H(last):F2} vz {last[5]:F2}{ign}{(f.Note.Length > 0 ? " | " + f.Note : "")}");
     }
 }

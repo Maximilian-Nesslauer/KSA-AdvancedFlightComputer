@@ -319,7 +319,8 @@ internal static partial class CatchCorridorCheck
     /// <param name="windowBurn">The burn the final braking window is sized on, s, in place of <paramref name="burn"/> (the 2026-11-29 flights' CatchFinalBraking on the plan in hand).</param>
     /// <param name="finalBraking">The final braking cap (g + 5 m/s^2 over the last 4 s) as the 2026-11-29 flights flew it; false as this build flies a catch, with none.</param>
     private static Scvx6DofConfig Config(double[] x0, double[] xf, int n, int c, double burn, CatchCorridorLayout? layout, double tmax = Tmax, double floor = double.NaN,
-                                         double[]? xScale = null, double windowBurn = double.NaN, double twistWeight = 0.0, double rcsRollNm = 3.0e4, bool finalBraking = true)
+                                         double[]? xScale = null, double windowBurn = double.NaN, double twistWeight = 0.0, double rcsRollNm = 3.0e4, bool finalBraking = true,
+                                         double isp = Isp, bool pricesBefore = false)
     {
         double throttleFloor = double.IsFinite(floor) ? floor : Floor;
         double length = Math.Max(Math.Sqrt((x0[0] - xf[0]) * (x0[0] - xf[0]) + (x0[1] - xf[1]) * (x0[1] - xf[1]) + (x0[2] - xf[2]) * (x0[2] - xf[2])), 1.0);
@@ -330,7 +331,8 @@ internal static partial class CatchCorridorCheck
         double sizedWindow = double.IsFinite(windowBurn) && windowBurn > 0.0 ? windowBurn : burn;
         int window = Math.Clamp((int)Math.Ceiling(4.0 / (sizedWindow / burnIntervals) - 1e-9) + 1, 2, burnIntervals + 1);
         double tilt = 2.0 * Math.Acos(Math.Clamp(Math.Sqrt(x0[6] * x0[6] + x0[9] * x0[9]), 0, 1)) * 180 / Math.PI;
-        return new Scvx6DofConfig
+        // Flight's propellant and plan-change prices (FlightPrices), or as before 2026-11-29 for a replay of a flight that flew those (pricesBefore).
+        return FlightPrices.Apply(new Scvx6DofConfig
         {
             Nodes = n,
             CoastIntervals = c,
@@ -363,7 +365,7 @@ internal static partial class CatchCorridorCheck
             CatchLayout = layout,
             // --catch-twist: the catch twist's price (Scvx6DofConfig.CatchTwistWeight), 0 (none) for every other check.
             CatchTwistWeight = twistWeight,
-        };
+        }, isp, pricesBefore);
     }
 
     // ------------------------------------------------------------------- a solve

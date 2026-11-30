@@ -539,6 +539,9 @@ public static class Ksa6DofSetup
         };
     }
 
+    /// <summary>The terminal miss's weight, TerminalMissWeight per TerminalMissPriceM of miss: 400 a metre.</summary>
+    internal const double TerminalMissWeightBuilt = 1.0e5;
+
     /// <summary>The fixed length and speed the terminal miss is priced on, m and m/s (Scvx6DofConfig.TerminalMissScaleM): the scales of the hand-over the terminal weights were tuned at.</summary>
     internal const double TerminalMissPriceM = 250.0, TerminalSpeedPriceMs = 100.0;
 
@@ -808,6 +811,16 @@ public static class Ksa6DofSetup
         LastGlideFunnelHalfAngleDeg = funnelHalfAngleDeg;
 
         BodyAero6Dof.FinTable[] finTables = dyn.BodyAero?.Fins ?? [];
+        // AFC_XCFG_FuelWeight (TouchdownExperiment) read here, not only at Apply: the coast's rate price below is sized on it, so AFC_XCFG_FuelWeight=1 is the
+        // pricing before 2026-11-29 whole (2026-11-29 review: sized on the engine's weight, the knob left coast turning 3.4 times dearer against fuel than it was).
+        // AFC_X_PROPELLANT_PRICE (harness A/B) the price per m/s in place of PropellantPricePerMs, on this craft's engines as the default is.
+        // A PLAN WITH NO COAST HAS NO IGNITION TO DECIDE, so no price: DecidedFuelWeight (Scvx6DofConfig; a coast is priced until its ignition is locked or lit,
+        // Ksa6DofGuidance.CoastNow). AFC_X_PRICE_EVERYWHERE=1 prices it too (the 2026-11-29 candidate).
+        bool ignitionToDecide = coastIntervals > 0 && coastIntervals <= nodes - 3;
+        double fuelWeight = TouchdownExperiment.Override(nameof(Scvx6DofConfig.FuelWeight))
+            ?? (!ignitionToDecide && !TouchdownExperiment.PriceEverywhere ? Scvx6DofConfig.DecidedFuelWeight
+                : TouchdownExperiment.PropellantPricePerMs is double price && double.IsFinite(dyn.Isp) && dyn.Isp > 0.0 ? price * dyn.Isp * G0
+                : Scvx6DofConfig.FuelWeightFor(dyn.Isp, G0));
         cfg = new Scvx6DofConfig
         {
             Nodes = nodes,
@@ -864,9 +877,15 @@ public static class Ksa6DofSetup
 
             // Generous bounds. These only need to BRACKET the answer - sigma is a free variable and the solver picks it - but a bound that binds silently dictates the trajectory instead of the physics: sigma pinned at the max forces the vehicle to spend that long in the air, and if it cannot hover it loops to burn the time. Widening costs nothing, because conditioning comes from SigmaScale (the seed), not from the bounds.
             WW = wW,
-            // The coast's rate price (Scvx6DofConfig.CoastRateWeight): turning at CoastTurnRefRadS about one axis through the whole coast costs what CoastTurnPriceMs of burn does in fuel, whose term is -m_final/m_init, so a metre per second is alpha (1 / Isp g0) of it.
+            // THE PROPELLANT PRICE (Scvx6DofConfig.FuelWeight): a metre per second of burn costs PropellantPricePerMs on every craft, the weight PropellantPricePerMs x Isp g0 (1 / alpha) on this one's engines.
+            FuelWeight = fuelWeight,
+            // The coast's rate price (Scvx6DofConfig.CoastRateWeight): turning at CoastTurnRefRadS about one axis through the whole coast costs what CoastTurnPriceMs of burn does in fuel, whose term is FuelWeight (m0 - mf) / m0, so a metre per second is FuelWeight alpha (PropellantPricePerMs) of it.
             CoastRateWeight = coastIntervals > 1 && coastIntervals <= nodes - 3
-                ? CoastTurnPriceMs * alpha / ((coastIntervals - 1) * CoastTurnRefRadS * CoastTurnRefRadS)
+                ? CoastTurnPriceMs * fuelWeight * alpha / ((coastIntervals - 1) * CoastTurnRefRadS * CoastTurnRefRadS)
+                : 0.0,
+            // THE PLAN-CHANGE PRICE on the ignition (Scvx6DofConfig.IgnitionChangeWeight): moving the ignition by its whole time to go costs IgnitionChangeMissM metres of terminal miss; its anchor is set on each warm re-solve (Ksa6DofGuidance.Shorten). A plan with a coast only.
+            IgnitionChangeWeight = coastIntervals > 0 && coastIntervals <= nodes - 3
+                ? Scvx6DofConfig.IgnitionChangeWeightFor(TerminalMissWeightBuilt / TerminalMissPriceM)
                 : 0.0,
             WDu = Math.Max(controlSmoothWeight, 0.0),
             // Restores the conditioning the regularisers previously provide, without the bias. Measured on the reference problem at low weights: 91650 ADMM iterations / 4907 ms at 0, versus 23675 / 1295 ms at 0.05 - 3.8x faster for a burn time within 1.2% and a merit within 0.03%. Do NOT raise this chasing more speed: at 0.2 it is 7x faster but shifts burn time 6% and worsens merit 1%, because SCvx stops at a tolerance rather than exactly at X = Xbar, so a large proximal term leaves a residual pull and starts acting as a second trust region.
@@ -880,7 +899,7 @@ public static class Ksa6DofSetup
             VzMax = vzMaxMs,
             // Terminal position and speed are SOFT, heavily penalised. A hard terminal says "arrive exactly there, exactly at rest", and when that is not achievable the honest answer is a plan that misses rather than no plan at all - a descending booster cannot decline to land. The weights are high enough that both slacks sit at zero whenever the target is genuinely reachable, so this changes nothing on a normal descent.
             //  POSITION ABOVE SPEED. Both are normalised by the problem's scales (here ~250 m and ~100 m/s at a hand-over), so the weights alone do not say what trades for what. With speed at 1e5 and the miss at 1e3, 1 m/s cost as much as ~270 m of miss, and a squeezed plan stopped at rest 20-30 m over the pad - where a booster that cannot throttle below its weight floats and then climbs (2026-10-08, 17:42 and 17:53). At 1e5 and 1e4, 1 m of miss costs about as much as 4 m/s: a squeezed plan arrives a little fast rather than high, as Falcon 9 lands at ~2 m/s rather than stopping short.
-            TerminalMissWeight = 1.0e5,
+            TerminalMissWeight = TerminalMissWeightBuilt,
             // ATTITUDE, RATE AND SPEED ABOVE POSITION (2026-11-27, the user's call: there is margin in where the craft lands, none in how). Per unit, a metre of miss across costs 400; a m/s of end speed 2000, a degree of tilt 2000 and a deg/s of pitch or yaw rate 2000 - five metres each. The height miss goes up with the speed, 8000 a metre, so a squeezed plan still prefers arriving 4 m/s fast to stopping a metre high, as it did at 400 and 100.
             TerminalSpeedWeight = 2.0e5,
             TerminalHeightMissFactor = 20.0,

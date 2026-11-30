@@ -19,6 +19,10 @@ const int RowLen = NX + RefNU + NX + NX * NX + NX * RefNU;
 
 bool verbose = args.Contains("--verbose");
 
+// The propellant and plan-change prices of the checks that mirror flight (FlightPrices): --fuel-weight w, --fuel-price p, --ign-change-m m.
+if (args.Contains("--fuel-weight") || args.Contains("--fuel-price") || args.Contains("--ign-change-m"))
+    Console.Error.WriteLine("[" + FlightPrices.Describe(350.0) + "]");
+
 // The SCvx conic backend for every check below: --backend scs|clarabel (default: the mod's default, Clarabel).
 // --ir turns Clarabel's iterative refinement back on, --fresh builds a new Clarabel solver every solve instead of updating one in place, --eq N sets its equilibration iterations.
 {
@@ -78,6 +82,9 @@ if (args.Contains("--glide-funnel"))
 
 if (args.Contains("--touchdown"))
     return TouchdownContactCheck.Run();
+
+if (args.Contains("--throttle-share"))
+    return ThrottleShareCheck.Run();
 
 if (args.Contains("--slope"))
     return SiteSlopeCheck.Run();

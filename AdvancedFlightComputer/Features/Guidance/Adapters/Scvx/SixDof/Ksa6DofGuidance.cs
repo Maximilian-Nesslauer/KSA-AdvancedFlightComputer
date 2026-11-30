@@ -196,6 +196,23 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>NO LATER IGNITION is armed (ArmIgnitionCap).</summary>
     public bool IgnitionCapArmed => _ignitionCapArmed;
 
+    // Whether touchdown guidance has the craft (TakeCraft): the end of the standby, and of THE PLAN-CHANGE PRICE (AnchorIgnition).
+    private bool _touchdownHasCraft;
+
+    // The propellant price the setup built this guidance with (Scvx6DofConfig.FuelWeight): what CoastNow prices a free ignition at.
+    private readonly double _fuelWeightBuilt;
+
+    /// <summary>
+    /// Touchdown guidance has the craft from now on (the hand-over, PromoteSixDofStandby; every flying step, SixDof): THE PLAN-CHANGE PRICE stops (AnchorIgnition).
+    ///  WHY NOT ArmIgnitionCap (2026-11-29 review): a catch probe kept on the standby arms NO LATER IGNITION while the craft is still the bellyflop's and the hand-over
+    ///  rules still read the plan's promised ignition (FinishStandbyCatchProbe), so gated on the cap the price stopped at the first kept probe - not what
+    ///  --catch-flown --standby-probe measured, which prices the whole standby.
+    /// </summary>
+    public void TakeCraft() => _touchdownHasCraft = true;
+
+    /// <summary>Touchdown guidance has the craft (TakeCraft).</summary>
+    public bool TouchdownHasCraft => _touchdownHasCraft;
+
     /// <summary>
     /// NO LATER TOUCHDOWN (Scvx6DofConfig.EndGrowthCapS) for this guidance, s, negative for none, and whether it holds only until the engine lights (EndCapUntilIgnition):
     /// a catch probe's plan (GuidanceWindow.FinishCatchProbe). A rebuild carries both across (SeedFrom).
@@ -224,6 +241,19 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The time to ignition the next solve plans with, s, from a coast of <paramref name="coastLeft"/> s left on the plan it starts from - and the lock applied: pinned once locked or lit, locked when under IgnitionLockS. Sets the solver's pin (Scvx6DofConfig.CoastSigmaFixed).</summary>
     private double CoastNow(double simNow, double coastLeft)
     {
+        double coast = CoastNowPinned(simNow, coastLeft);
+        // THE PROPELLANT PRICE ONLY WHILE THE IGNITION IS FREE (Scvx6DofConfig.DecidedFuelWeight): a coast not yet locked or lit is priced as the setup built it;
+        // once the ignition is decided the burn is priced as before 2026-11-29, so its brake keeps the throttle it had in hand. AFC_X_PRICE_EVERYWHERE=1 keeps the
+        // price on (TouchdownExperiment).
+        if (!TouchdownExperiment.PriceEverywhere)
+            _cfg.FuelWeight = _cfg.HasCoast && _cfg.CoastSigmaFixed == null && !EngineLit ? _fuelWeightBuilt : Scvx6DofConfig.DecidedFuelWeight;
+        return coast;
+    }
+
+    private double CoastNowPinned(double simNow, double coastLeft)
+    {
+        // THE PLAN-CHANGE PRICE's anchor (Scvx6DofConfig.IgnitionAnchorS): none unless a warm re-solve sets it (Shorten); a cold, spread or restarted solve is not held to a plan.
+        _cfg.IgnitionAnchorS = double.NaN;
         if (!_cfg.HasCoast)
             return 0.0;
         // An unknown time to ignition (no sim time, or no ignition planned yet) is left free, never locked: locking it at zero would light the engine at once.
@@ -269,7 +299,28 @@ public sealed class Ksa6DofGuidance : IDisposable
         double newCoast = CoastNow(simNow, coast - elapsed);
         // A held ignition (IgnitionHeld) has burnt nothing past the plan's ignition.
         double burnt = IgnitionHeld && !EngineLit ? 0.0 : Math.Max(elapsed - coast, 0.0);
+        AnchorIgnition(simNow);
         return (sigma - burnt, newCoast);
+    }
+
+    /// <summary>
+    /// THE PLAN-CHANGE PRICE's anchor for a warm re-solve (Scvx6DofConfig.IgnitionChangeWeight): the ignition the published plan promises, from <paramref name="simNow"/>,
+    /// ON THE STANDBY ONLY - before touchdown has the craft (TakeCraft; not ArmIgnitionCap, which a catch probe kept on the standby arms too) - while the coast is free:
+    /// not once locked or lit (CoastSigmaFixed), nor while NO LIGHT ON
+    /// A POOR PLAN holds it (IgnitionHeld), whose re-solves may light later. From the published plan, not the working trajectory a refused re-solve left: the anchor
+    /// is what the hand-over rules have been told.
+    ///  WHY THE STANDBY ONLY (2026-11-29 overnight, offline). On the standby the ignition is a promise the hand-over rules act on (CatchIgnitionCommit) and the craft
+    ///  is not flying the plan yet, so a move the cost barely prefers buys nothing and costs the rules their reading: priced at 1 m, a catch standby's ignition moved
+    ///  0.10 s a re-solve instead of 0.52 (--catch-flown --standby-probe, r4). Once the craft flies the plan every move is a correction to what really happened, and holding
+    ///  them cost a booster landing (--6dof-coast, an unmodelled push and air moment) up to 8 m more miss and 1.7-3.4 times the refusals at 0.1, 0.3 and 1 m. NO LATER
+    ///  IGNITION holds the ignition from then on. Off by default (Scvx6DofConfig.IgnitionChangeMissM).
+    /// </summary>
+    private void AnchorIgnition(double simNow)
+    {
+        _cfg.IgnitionAnchorS = _cfg.IgnitionChangeWeight > 0.0 && _cfg.HasCoast && _cfg.CoastSigmaFixed == null && !IgnitionHeld && !EngineLit && !_touchdownHasCraft
+                               && _published != null && double.IsFinite(simNow) && double.IsFinite(_solveTime) && double.IsFinite(_planCoast)
+            ? Math.Max(_solveTime + _planCoast - simNow, 0.0)
+            : double.NaN;
     }
 
     /// <summary>The burn time of the solve in progress, which is not published yet. Read it only while the worker is idle.</summary>
@@ -751,6 +802,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     public Ksa6DofGuidance(Scvx6DofConfig cfg, Dynamics6Dof.Params dyn, double lateralTorqueLeadS = 0.0)
     {
         _cfg = cfg;
+        _fuelWeightBuilt = cfg.FuelWeight;
         _dyn = dyn;
         _baseGravity = new double3(dyn.Gx, dyn.Gy, dyn.Gz);
         _snapshot = SnapshotOf(dyn, default);
@@ -1538,6 +1590,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         EngineLit = prev.EngineLit;
         _lockedIgnition = prev._lockedIgnition;
         _ignitionCapArmed = prev._ignitionCapArmed;
+        _touchdownHasCraft = prev._touchdownHasCraft;
         _earliestIgnitionAt = prev._earliestIgnitionAt;
         _earliestEndAt = prev._earliestEndAt;
         // A probe's NO LATER TOUCHDOWN carries across a rebuild with the anchor it is on (SetEndCap).
