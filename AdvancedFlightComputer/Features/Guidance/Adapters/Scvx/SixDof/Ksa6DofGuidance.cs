@@ -1377,7 +1377,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         IgnitionSearch.Limits limits = IgnitionSearch.Limits.For(_solver.CatchValues, PositionDefectM, 2.0 * VelocityDefectMs);
         double[] seedX = xs, seedU = us;
         double seedSigma = burn0;
-        Ksa6DofPlan best = null;
+        Ksa6DofPlan best = null, earliestWorkable = null;
         int last = (_n - 1) * NX, ign = _cfg.CoastIntervals * NX;
 
         int tests = 0;
@@ -1407,7 +1407,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                 return new IgnitionSearch.Candidate
                 {
                     Coast = coast, Solved = false, Gate = LastGateRefusal ? LastGatedRatio : double.PositiveInfinity,
-                    Why = LastGateRefusal ? FormattableString.Invariant($"gate {LastGatedRatio:F2}x on {LastGatedDefectChannelName} at interval {LastGatedDefectNode}") : "no plan: " + Error,
+                    Why = LastGateRefusal && LastGatedRatio > 1.0 ? FormattableString.Invariant($"gate {LastGatedRatio:F2}x on {LastGatedDefectChannelName} at interval {LastGatedDefectNode}") : "no plan: " + Error,
                     Ms = testClock.Elapsed.TotalMilliseconds,
                 };
             Ksa6DofPlan p = _published;
@@ -1421,10 +1421,14 @@ public sealed class Ksa6DofGuidance : IDisposable
                 EndMassKg = px[last + Dynamics6Dof.IM], MassFloorKg = limits.MassFloorKg,
                 EndMissM = Math.Sqrt(dx * dx + dy * dy + dz * dz), EndSpeedMissMs = Math.Sqrt(dvx * dvx + dvy * dvy + dvz * dvz),
                 IgnitionHeightM = px[ign + 2],
+                ReserveOver = _cfg.HasCatch ? ReserveOver(px, p.U) : double.NaN,
+                ReserveShare = _cfg.HasCatch ? 1.0 - _cfg.PlanThrustShare : double.NaN,
             };
             c = c with { Why = IgnitionSearch.Judge(c, limits), Ms = testClock.Elapsed.TotalMilliseconds };
             if (c.Physical && (best == null || coast > best.Coast))
                 best = p;
+            if (c.Workable && (earliestWorkable == null || coast < earliestWorkable.Coast))
+                earliestWorkable = p;
             return c;
         }
 
@@ -1435,11 +1439,39 @@ public sealed class Ksa6DofGuidance : IDisposable
             return n > 0 && clock.Elapsed.TotalMilliseconds * (n + 1.0) / n > wallBudgetMs;
         });
         _cfg.CoastSigmaFixed = null;
+        // None met the thrust reserve: the earliest workable plan (IgnitionSearch.Result.ReserveMet).
+        if (best == null && result.Found && !result.ReserveMet)
+            best = earliestWorkable;
         if (best != null)
             AdoptPlan(best);
         SearchedPlan = best;
         LastSearchMs = clock.Elapsed.TotalMilliseconds;
         return result;
+    }
+
+    /// <summary>
+    /// A catch's THRUST RESERVE as plan <paramref name="x"/>, <paramref name="u"/> uses it (IgnitionSearch.Candidate.ReserveOver): the worst over its burning nodes of
+    /// its thrust over the ceiling (PlanThrustShare of full thrust) and its thrust acceleration over the acceleration limit there, as a share over each bound.
+    /// </summary>
+    private double ReserveOver(double[] x, double[] u)
+    {
+        double worst = double.NegativeInfinity;
+        double ceiling = _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, 0.0, 1.0);
+        int firstLimited = _cfg.AccelFirstNode(_n);
+        for (int k = _cfg.CoastIntervals; k < _n; k++)
+        {
+            double t = u[k * NU + Dynamics6Dof.IT];
+            if (ceiling > 0.0)
+                worst = Math.Max(worst, t / ceiling - 1.0);
+            double m = x[k * NX + Dynamics6Dof.IM];
+            if (k >= firstLimited && m > 0.0)
+            {
+                double bound = _cfg.AccelBoundAt(k, _n);
+                if (bound > 0.0)
+                    worst = Math.Max(worst, t / (m * bound) - 1.0);
+            }
+        }
+        return double.IsFinite(worst) ? worst : double.NaN;
     }
 
     /// <summary>The plan the last SearchIgnition found physical at the latest ignition, published on this guidance; null for none.</summary>
@@ -2196,6 +2228,15 @@ public sealed class Ksa6DofGuidance : IDisposable
                     $"({LastDefectGroup}) at interval {LastDefectNode} = " +
                     $"{LastDefectRaw:G3} {LastDefectUnits}]. " +
                     "Needs more iterations, or more nodes.";
+            return false;
+        }
+
+        // A CATCH'S KEEP-OUTS ARE HARD: a plan whose hull (any of its points along the axis, CatchCorridorBuilder.HullAxisPoints) is inside a keep-out box is not
+        //  physical, whatever its defects: refused here as the gate refuses them, so the plan flown stays the last one that kept out.
+        if (_cfg.HasCatch && _solver.CatchExcessOf(flightState) is { KeepOutInsideM: > IgnitionSearch.KeepOutInsideToleranceM } inside)
+        {
+            LastGateRefusal = true;
+            Error = FormattableString.Invariant($"plan is not physical - the hull is {inside.KeepOutInsideM:F2} m inside {inside.KeepOutInsideBox} at node {inside.KeepOutInsideNode}");
             return false;
         }
 

@@ -234,7 +234,8 @@ internal static partial class Program
         double[] tilted = CatchCorridorBuilder.InflatedFaces(Box("t", 0, 0, 0, 2, 3, 4, 1, tiltDeg: 5), hull, 3.0, 120.0);
         Check("a tilted box's across faces grow by sin(theta_c + beta)", Math.Abs(tilted[2] - (3 + 7.5 + 28 * Math.Sin(8 * Math.PI / 180) + 1)) < 1e-9, $"{tilted[2]}");
 
-        // The cap: two arms either side of the axis, their pads 10.5 m off it: grown toward the catch only to the funnel at their grown top plus 0.25 m.
+        // STRICT KEEP-OUTS (2026-11-30): two arms either side of the axis, their pads 10.5 m off it, kept out at the hull's four points along its axis, each box grown
+        // by the hull's radius and the clearance (no cap): the axis stays 2 m outside them, so the corridor down the catch's vertical is open.
         var arms = new CatchCorridorSpec
         {
             FunnelR0 = 0.5, FunnelS0 = 0.02, FunnelNeckM = 40, FunnelTopM = 300, FunnelRTopM = 90, UprightTiltDeg = 3,
@@ -243,12 +244,21 @@ internal static partial class Program
         var notes = new List<string>();
         CatchCorridorValues v = CatchCorridorBuilder.Build(arms, hull, -12.53, 120.0, 0.0, 0.0, notes);
         KeepOutBox plus = v.Boxes[0];
-        double keep = v.FunnelLoose!.F(plus.TopZ + 12.53 + 0.3) + CatchCorridorBuilder.CapClearanceM;
         double gap = plus.Distance(3, 0, 0, 0);   // the -across face (toward the axis): how far the axis is outside it
-        Check("an arm grown toward the catch stops at the funnel at its top plus 0.25 m", Math.Abs(gap - keep) < 1e-9 && notes.Count == 2, $"{gap} vs {keep}: {string.Join(" | ", notes)}");
-        Check("an arm's other faces grow in full", Math.Abs(plus.FaceHalf[2] - (1.5 + lateral)) < 1e-9, $"{plus.FaceHalf[2]}");
+        double grown = 7.5 + CatchCorridorBuilder.HullClearanceM;
+        Check("an arm is kept out at the engine base, CoM, tank top and nose, grown by the hull's radius and the clearance, the axis outside it",
+            Math.Abs(gap - (12 - 1.5 - grown)) < 1e-9 && notes.Count == 2 && v.Boxes.Length == 8
+            && v.Boxes.Take(4).Select(b => b.AxisOffsetM).SequenceEqual(new[] { -23.0, 0.0, 14.0, 28.0 }), $"{gap}: {string.Join(" | ", notes)}");
+        Check("an arm's other lateral faces grow by the same", Math.Abs(plus.FaceHalf[0] - (13 + grown)) < 1e-9, $"{plus.FaceHalf[0]}");
+        // A box whose hull points would close the corridor keeps the CoM-only growth, capped at the funnel, and says so.
+        var tightArms = arms with { Boxes = [Box("arm +", -8, 9, 0, 13, 1.5, 1.5, 1), Box("arm -", -8, -9, 0, 13, 1.5, 1.5, 1)] };
+        var tightNotes = new List<string>();
+        CatchCorridorValues vt = CatchCorridorBuilder.Build(tightArms, hull, -12.53, 120.0, 0.0, 0.0, tightNotes);
+        Check("arms too close for the hull keep the old CoM-only growth, four times over, and the log says why",
+            vt.Boxes.Length == 8 && vt.Boxes.All(b => b.AxisOffsetM == 0.0) && CatchCorridorBuilder.EndInside(vt, -12.53) == null
+            && tightNotes.Exists(n => n.Contains("KEPT THE COM-ONLY GROWTH", StringComparison.Ordinal)), string.Join(" | ", tightNotes));
         Check("the plan's end between the arms is clear of them", CatchCorridorBuilder.EndInside(v, -12.53) == null);
-        Check("the upright window holds below the boxes' grown tops", Math.Abs(v.Upright!.HuM - (v.Boxes.Max(b => b.TopZ) + 12.53)) < 1e-9, $"{v.Upright.HuM}");
+        Check("the upright window holds below the boxes' grown tops", Math.Abs(v.Upright!.HuM - (v.Boxes.Max(b => b.TopZ - b.AxisOffsetM) + 12.53)) < 1e-9, $"{v.Upright.HuM}");
         // A mount under the axis whose grown top is over the plan's end: the catch point is too low for this craft.
         CatchCorridorValues low = CatchCorridorBuilder.Build(new CatchCorridorSpec { Boxes = [Box("mount", 0, 0, -40, 10, 10, 7.5, 3)] }, hull, -12.53, 120.0, 0.0, 0.0);
         Check("a plan's end inside a grown box is found", CatchCorridorBuilder.EndInside(low, -12.53)?.Name == "mount");
@@ -281,7 +291,7 @@ internal static partial class Program
         for (int b = 0; b < soft.Boxes.Length; b++)
             for (int j = 0; j < 6; j++)
                 sameFaces &= soft.Boxes[b].FaceHalf[j] == none.Boxes[b].FaceHalf[j];
-        Check("the late tilt price does not shrink the boxes' growth: they grow as with no window, by the craft's own tilt", sameFaces && soft.Boxes.Length == 2);
+        Check("the late tilt price does not shrink the boxes' growth: they grow as with no window, by the craft's own tilt", sameFaces && soft.Boxes.Length == 8);
         Check("the late tilt price holds 1 deg under 30 m above the plan's end and opens above it",
             soft.Upright is { HuM: 30.0 } && Math.Abs(soft.Upright.TiltDeg(0) - 1.0) < 1e-9 && Math.Abs(soft.Upright.TiltDeg(30) - 1.0) < 1e-9 && soft.Upright.TiltDeg(40) > 5.0,
             $"{soft.Upright?.HuM} {soft.Upright?.TiltDeg(0)} {soft.Upright?.TiltDeg(40)}");

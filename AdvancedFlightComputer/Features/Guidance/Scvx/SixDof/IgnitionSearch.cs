@@ -83,11 +83,20 @@ public static class IgnitionSearch
         public double EndSpeedMissMs { get; init; } = double.NaN;
         /// <summary>The height the plan lights at, m (its ignition node's z).</summary>
         public double IgnitionHeightM { get; init; } = double.NaN;
+        /// <summary>
+        /// A catch's THRUST RESERVE (CatchThrustReserve), as the plan's worst use of it over its burning nodes: thrust over the ceiling (1 - r) of full thrust and
+        /// thrust acceleration over the acceleration limit, as a share over (0 at the bound, negative under it). NaN when there is none to meet.
+        /// </summary>
+        public double ReserveOver { get; init; } = double.NaN;
+        /// <summary>The reserve the plan was held to, the share of full thrust; NaN for none.</summary>
+        public double ReserveShare { get; init; } = double.NaN;
         /// <summary>Wall time the candidate took, ms.</summary>
         public double Ms { get; init; }
         /// <summary>Why it is not physical; empty when it is (Judge).</summary>
         public string Why { get; init; } = "";
         public bool Physical => Solved && Why.Length == 0;
+        /// <summary>Physical in every test but the thrust reserve: what the search falls back to, the earliest, when no candidate meets the reserve.</summary>
+        public bool Workable => Solved && (Why.Length == 0 || Why.StartsWith(ReservePrefix, StringComparison.Ordinal));
 
         /// <summary>The candidate for the events log.</summary>
         public string Text()
@@ -96,9 +105,18 @@ public static class IgnitionSearch
                 return FormattableString.Invariant($"{Coast:F2} s: {(Why.Length > 0 ? Why : "no plan")}");
             double massOver = double.IsFinite(EndMassKg) ? EndMassKg - MassFloorKg : double.NaN;
             return FormattableString.Invariant(
-                $"{Coast:F2} s (lit {IgnitionHeightM:F0} m, burn {Burn:F1} s): gate {Gate:F2}, whole {Whole:F2}x, phantom {Phantom.VelMs:F2} m/s {Phantom.PosM:F1} m, corridor {Excess?.Worst ?? 0.0:F2}{(Excess is { Worst: > 0.0 } x ? " " + x.Family : "")}, mass {massOver:+0;-0} kg, end {EndMissM:F2} m {EndSpeedMissMs:F2} m/s -> {(Physical ? "PHYSICAL" : Why)}");
+                $"{Coast:F2} s (lit {IgnitionHeightM:F0} m, burn {Burn:F1} s): gate {Gate:F2}, whole {Whole:F2}x, phantom {Phantom.VelMs:F2} m/s {Phantom.PosM:F1} m, corridor {Excess?.Worst ?? 0.0:F2}{(Excess is { Worst: > 0.0 } x ? " " + x.Family : "")}{(Excess is { KeepOutInsideM: > 0.0 } ki ? FormattableString.Invariant($" HULL {ki.KeepOutInsideM:F1} m INSIDE {ki.KeepOutInsideBox}") : "")}, reserve {ReserveShare:F2} used {ReserveOver:+0.00;-0.00}, mass {massOver:+0;-0} kg, end {EndMissM:F2} m {EndSpeedMissMs:F2} m/s -> {(Physical ? "PHYSICAL" : Why)}");
         }
     }
+
+    /// <summary>The start of Judge's answer when the thrust reserve alone is not met (Candidate.Workable).</summary>
+    public const string ReservePrefix = "the thrust reserve";
+
+    /// <summary>How far over the reserve's bounds a plan may be, as a share: the solve's own tolerance, no slack.</summary>
+    public const double ReserveTolerance = 0.01;
+
+    /// <summary>How far the hull may be inside a keep-out box, m: none past the solve's own tolerance.</summary>
+    public const double KeepOutInsideToleranceM = 0.05;
 
     /// <summary>Why <paramref name="c"/> is not physical under <paramref name="limits"/>, or empty when it is: every test the design names, the first failed.</summary>
     public static string Judge(Candidate c, Limits limits)
@@ -111,12 +129,17 @@ public static class IgnitionSearch
             return FormattableString.Invariant($"an interval {c.Whole:F2}x the gate");
         if (!(c.Phantom.VelMs <= limits.PhantomVelMs))
             return FormattableString.Invariant($"phantom {c.Phantom.VelMs:F2} m/s over {limits.PhantomVelMs:F2}");
+        if (c.Excess is { KeepOutInsideM: > KeepOutInsideToleranceM } ko)
+            return FormattableString.Invariant($"the hull {ko.KeepOutInsideM:F2} m inside {ko.KeepOutInsideBox}");
         if (c.Excess is { Worst: > 0.0 } x)
             return FormattableString.Invariant($"outside the corridor ({x.Family} {x.Worst:F2})");
         if (limits.MassFloorKg > 0.0 && !(c.EndMassKg >= limits.MassFloorKg))
             return FormattableString.Invariant($"{limits.MassFloorKg - c.EndMassKg:F0} kg under the mass floor");
         if (!(c.EndMissM <= limits.EndPosM) || !(c.EndSpeedMissMs <= limits.EndSpeedMs))
             return FormattableString.Invariant($"ends {c.EndMissM:F2} m, {c.EndSpeedMissMs:F2} m/s off the catch");
+        // LAST, so a candidate that fails it alone is Workable: the plan must leave the reserve unused, its thrust and acceleration within their bounds (no slack).
+        if (double.IsFinite(c.ReserveOver) && c.ReserveOver > ReserveTolerance)
+            return FormattableString.Invariant($"{ReservePrefix} not met ({c.ReserveOver:P1} over its bound)");
         return "";
     }
 
@@ -131,18 +154,23 @@ public static class IgnitionSearch
         public double MaxCoastS { get; init; } = double.PositiveInfinity;
     }
 
-    /// <summary>What a search found: the latest physical coast (NaN for none), every candidate in the order tried, and whether it stopped on its time.</summary>
-    public sealed record Result(bool Found, double Coast, double StartCoast, IReadOnlyList<Candidate> Tried, bool OutOfTime, string Note = "")
+    /// <summary>
+    /// What a search found: the latest physical coast (NaN for none), every candidate in the order tried, and whether it stopped on its time. ReserveMet false: none met
+    /// the thrust reserve, and Coast is the EARLIEST workable one (Candidate.Workable): lighting earlier is the safe side.
+    /// </summary>
+    public sealed record Result(bool Found, double Coast, double StartCoast, IReadOnlyList<Candidate> Tried, bool OutOfTime, string Note = "", bool ReserveMet = true)
     {
         public int Tests => Tried.Count;
-        public Candidate? Best => Found ? Tried.Where(c => c.Physical).MaxBy(c => c.Coast) : null;
+        public Candidate? Best => !Found ? null
+            : ReserveMet ? Tried.Where(c => c.Physical).MaxBy(c => c.Coast) : Tried.Where(c => c.Workable).MinBy(c => c.Coast);
         public static Result Nothing(double startCoast, string note) => new(false, double.NaN, startCoast, [], false, note);
 
         /// <summary>The search for the events log: from where, to what, and every candidate.</summary>
         public string Text()
         {
             string head = Found
-                ? FormattableString.Invariant($"from a {StartCoast:F2} s coast, the latest physical ignition is in {Coast:F2} s")
+                ? ReserveMet ? FormattableString.Invariant($"from a {StartCoast:F2} s coast, the latest physical ignition is in {Coast:F2} s")
+                : FormattableString.Invariant($"from a {StartCoast:F2} s coast, NONE MEETS THE THRUST RESERVE: the earliest workable ignition is in {Coast:F2} s")
                 : FormattableString.Invariant($"from a {StartCoast:F2} s coast, no physical ignition");
             if (Note.Length > 0)
                 head += " (" + Note + ")";
@@ -234,6 +262,13 @@ public static class IgnitionSearch
         foreach (Candidate c in tried)
             if (c.Physical && !(c.Coast <= best))
                 best = c.Coast;
-        return new Result(double.IsFinite(best), best, c0, tried, stopped);
+        if (double.IsFinite(best))
+            return new Result(true, best, c0, tried, stopped);
+        // None meets the thrust reserve: the earliest that is physical but for it, never the latest.
+        double earliest = double.NaN;
+        foreach (Candidate c in tried)
+            if (c.Workable && !(c.Coast >= earliest))
+                earliest = c.Coast;
+        return new Result(double.IsFinite(earliest), earliest, c0, tried, stopped, ReserveMet: !double.IsFinite(earliest));
     }
 }

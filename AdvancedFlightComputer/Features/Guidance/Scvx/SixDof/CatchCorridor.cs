@@ -142,6 +142,42 @@ public sealed class KeepOutBox
     public double HalfUp { get; }
     public double MarginM { get; }
 
+    /// <summary>
+    /// The HULL POINT this box keeps out, m along the craft's thrust axis from its CoM (+ toward the nose; CatchCorridorBuilder.HullAxisPoints): the box is grown by
+    /// the hull's radius and a clearance, and a node's point is its CoM plus this along its axis. 0 for the CoM, as a box grown for the whole hull has.
+    /// </summary>
+    public double AxisOffsetM { get; init; }
+
+    /// <summary>The position and quaternion's offsets in a state (Dynamics6Dof.IR, IQ), here so the pure checks build without the dynamics.</summary>
+    private const int StateR = 0, StateQ = 6;
+
+    /// <summary>The point this box keeps out for state <paramref name="x"/> at offset <paramref name="o"/>: the CoM plus AxisOffsetM along the thrust axis (body z through q).</summary>
+    public void PointOf(ReadOnlySpan<double> x, int o, out double px, out double py, out double pz)
+    {
+        px = x[o + StateR];
+        py = x[o + StateR + 1];
+        pz = x[o + StateR + 2];
+        if (AxisOffsetM == 0.0)
+            return;
+        double qw = x[o + StateQ], qx = x[o + StateQ + 1], qy = x[o + StateQ + 2], qz = x[o + StateQ + 3];
+        double n = qw * qw + qx * qx + qy * qy + qz * qz;
+        if (!(n > 1e-12))
+        {
+            pz += AxisOffsetM;
+            return;
+        }
+        px += AxisOffsetM * 2.0 * (qx * qz + qw * qy) / n;
+        py += AxisOffsetM * 2.0 * (qy * qz - qw * qx) / n;
+        pz += AxisOffsetM * (1.0 - 2.0 * (qx * qx + qy * qy) / n);
+    }
+
+    /// <summary>The clearance of this box's hull point for state <paramref name="x"/> at offset <paramref name="o"/>, m (PointClearance at PointOf).</summary>
+    public double ClearanceOf(ReadOnlySpan<double> x, int o)
+    {
+        PointOf(x, o, out double px, out double py, out double pz);
+        return PointClearance(px, py, pz);
+    }
+
     public KeepOutBox(string name, double[] center, double[] along, double[] across, double[] up, double[] faceHalf,
                       double halfAlong, double halfAcross, double halfUp, double marginM)
     {
@@ -168,8 +204,11 @@ public sealed class KeepOutBox
     public double Distance(int j, double x, double y, double z)
         => Normal(j, 0) * (x - Center[0]) + Normal(j, 1) * (y - Center[1]) + Normal(j, 2) * (z - Center[2]) - FaceHalf[j];
 
-    /// <summary>The largest signed face distance: positive outside the box, negative by the depth inside it.</summary>
-    public double Clearance(double x, double y, double z)
+    /// <summary>The largest signed face distance of an UPRIGHT craft whose CoM is at (x, y, z): its hull point (AxisOffsetM above) outside the box, negative by the depth inside it.</summary>
+    public double Clearance(double x, double y, double z) => PointClearance(x, y, z + AxisOffsetM);
+
+    /// <summary>The largest signed face distance of the point (x, y, z) itself: positive outside the box, negative by the depth inside it.</summary>
+    public double PointClearance(double x, double y, double z)
     {
         double best = double.NegativeInfinity;
         for (int j = 0; j < 6; j++)
@@ -340,6 +379,59 @@ public static class CatchCorridorBuilder
     /// <summary>A lateral face is one whose normal is within this of horizontal, deg.</summary>
     public const double LateralFaceDeg = 10.0;
 
+    /// <summary>A hull point's box is grown by the hull's radius and this, m (HullAxisPoints).</summary>
+    public const double HullClearanceM = 1.0;
+
+    /// <summary>The descent the hull points' boxes are checked against, m: the CoM on the catch's vertical, upright, from the plan's end to this far above it.</summary>
+    public const double CorridorCheckAboveM = 300.0;
+
+    /// <summary>
+    /// The points along the hull's axis the keep-outs hold, m from the CoM (+ toward the nose): the engine base, the CoM, the tank top and the nose. The tank top is
+    /// taken halfway from the CoM to the nose (the hull measurement has no tank of its own).
+    /// </summary>
+    public static double[] HullAxisPoints(CatchHull hull)
+        => [-Math.Max(hull.LDownM, 0.0), 0.0, 0.5 * Math.Max(hull.LUpM, 0.0), Math.Max(hull.LUpM, 0.0)];
+
+    /// <summary>The name of a hull point, for the logs.</summary>
+    public static string HullPointName(int i) => i switch { 0 => "ENGINE BASE", 1 => "COM", 2 => "TANK TOP", 3 => "NOSE", _ => "POINT " + i };
+
+    /// <summary>
+    /// One box per hull point (HullAxisPoints): the raw box grown by the hull's radius and HullClearanceM on its lateral faces, and by the clearance and the radius's
+    /// reach at <paramref name="tiltDeg"/> on its top and bottom. Null when a point's box would close the corridor: the CoM on the catch's vertical, upright, from
+    /// <paramref name="zf"/> to CorridorCheckAboveM above it, puts that point inside it (<paramref name="closedBy"/> says where).
+    /// </summary>
+    public static KeepOutBox[]? HullPointBoxes(CatchSiteBox raw, CatchHull hull, double tiltDeg, double zf, out string closedBy)
+    {
+        closedBy = "";
+        double[] points = HullAxisPoints(hull);
+        double[][] axes = [raw.Along, raw.Across, raw.Up];
+        double[] half = [raw.HalfAlong, raw.HalfAcross, raw.HalfUp];
+        double r = Math.Max(hull.RadiusM, 0.0);
+        double vertical = HullClearanceM + r * Math.Sin(Math.Clamp(double.IsFinite(tiltDeg) ? tiltDeg : 90.0, 0.0, 90.0) * Math.PI / 180.0);
+        var faces = new double[6];
+        for (int j = 0; j < 6; j++)
+        {
+            double nz = ((j & 1) == 0 ? 1.0 : -1.0) * axes[j >> 1][2];
+            bool lateral = Math.Asin(Math.Clamp(Math.Abs(nz), 0.0, 1.0)) * 180.0 / Math.PI <= LateralFaceDeg;
+            faces[j] = half[j >> 1] + (lateral ? r + HullClearanceM : vertical);
+        }
+        var boxes = new KeepOutBox[points.Length];
+        for (int i = 0; i < points.Length; i++)
+        {
+            boxes[i] = new KeepOutBox(raw.Name, raw.Center, raw.Along, raw.Across, raw.Up, (double[])faces.Clone(), raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM)
+            {
+                AxisOffsetM = points[i],
+            };
+            for (double z = zf; z <= zf + CorridorCheckAboveM; z += 0.5)
+                if (boxes[i].Clearance(0.0, 0.0, z) < 0.0)
+                {
+                    closedBy = FormattableString.Invariant($"THE {HullPointName(i)} INSIDE IT WITH THE COM {z - zf:F1} m ABOVE THE PLAN'S END");
+                    return null;
+                }
+        }
+        return boxes;
+    }
+
     /// <summary>A capped face stays this far outside the funnel, m.</summary>
     public const double CapClearanceM = 0.25;
 
@@ -459,11 +551,25 @@ public static class CatchCorridorBuilder
         // A soft window (a price on the tilt) says nothing of where the hull can reach a box: the boxes grow by the craft's own tilt limit.
         double growDeg = spec.UprightSoft ? double.NaN : uprightDeg;
 
-        // The boxes, grown and capped: an inflated lateral face that faces the catch's vertical stays outside the funnel (or the CapClearanceM without one) up to the box's inflated top.
-        var boxes = new KeepOutBox[spec.Boxes.Length];
+        // THE BOXES, STRICT (2026-11-30): each raw box kept out at every hull point along the axis (HullPointBoxes), grown by the hull's radius and a clearance, no cap.
+        //  WHY (the 11:27 catch). Grown for the whole hull and then capped so the CoM's gap stayed open ("GROWN 6.8 m TOWARD THE CATCH, NOT 40.2 m"), the tower's box
+        //  kept the CoM out alone, and a 9 m hull 50 m tall could pass through the tower. A box whose hull points would close the corridor (the CoM on the catch's
+        //  vertical puts a point inside it) keeps the old treatment, grown and capped for the CoM, so a catch is never made impossible; the log says which.
+        //  Every raw box gives HullAxisPoints' count of boxes either way (the old treatment repeats its one box), so the pattern does not change with the plan's end.
+        int perBox = HullAxisPoints(hull).Length;
+        var boxes = new KeepOutBox[spec.Boxes.Length * perBox];
         for (int b = 0; b < spec.Boxes.Length; b++)
         {
             CatchSiteBox raw = spec.Boxes[b];
+            KeepOutBox[]? strict = HullPointBoxes(raw, hull, growDeg, zf, out string closedBy);
+            if (strict != null)
+            {
+                notes?.Add(FormattableString.Invariant(
+                    $"{raw.Name.ToUpperInvariant()}: KEPT OUT AT {perBox} HULL POINTS ({string.Join(", ", HullAxisPoints(hull).Select(p => p.ToString("+0.0;-0.0", System.Globalization.CultureInfo.InvariantCulture)))} m ALONG THE AXIS), GROWN {hull.RadiusM + HullClearanceM:F1} m"));
+                Array.Copy(strict, 0, boxes, b * perBox, perBox);
+                continue;
+            }
+            var capNotes = new List<string>();
             double[] across = raw.Across;
             double[] faces = InflatedFaces(raw, hull, growDeg, craftTiltDeg);
             var box = new KeepOutBox(raw.Name, raw.Center, raw.Along, across, raw.Up, faces, raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM);
@@ -484,19 +590,22 @@ public static class CatchCorridorBuilder
                 {
                     double capped = Math.Max(cap, rawHalf[j]);
                     string inside = cap < rawHalf[j] + raw.MarginM ? " (INSIDE THE BOX'S MARGIN)" : "";
-                    notes?.Add(FormattableString.Invariant(
+                    capNotes.Add(FormattableString.Invariant(
                         $"{raw.Name.ToUpperInvariant()}: GROWN {capped - rawHalf[j]:F1} m TOWARD THE CATCH, NOT {faces[j] - rawHalf[j]:F1} m: THE GAP FOR THE COM IS {axisOut - capped:F1} m{inside}"));
                     faces[j] = capped;
                 }
             }
-            boxes[b] = box;
+            notes?.Add(FormattableString.Invariant($"{raw.Name.ToUpperInvariant()}: NOT KEPT OUT AT THE HULL POINTS, {closedBy}: KEPT THE COM-ONLY GROWTH"));
+            notes?.AddRange(capNotes);
+            for (int p = 0; p < perBox; p++)
+                boxes[b * perBox + p] = box;
         }
 
         UprightWindow? upLoose = null, upTight = null;
         if (double.IsFinite(uprightDeg) && uprightDeg > 0.0)
         {
             double hu = spec.UprightAboveM > 0.0 ? spec.UprightAboveM
-                : boxes.Length > 0 ? boxes.Max(b => b.TopZ) - zf
+                : boxes.Length > 0 ? boxes.Max(b => b.TopZ - b.AxisOffsetM) - zf
                 : DefaultUprightBelowM;
             hu = Math.Max(hu, 0.0);
             double ramp = Math.Max(spec.UprightRampM, 1.0);
@@ -587,6 +696,12 @@ public static class CatchCorridorBuilder
 /// <summary>How much of the standby's corridor margin a plan uses, worst node first, each family normalised by what the tightening took there (Scvx6DofSolver.CatchExcessOf). Zeros without a catch.</summary>
 public sealed record CatchExcess(double Worst, string Family, int Node, double FunnelM, double KeepOutM, double UprightDeg, double EnvelopeMs, double MassKg)
 {
+    /// <summary>How deep the hull is inside a keep-out box at its worst node, m (0 when it keeps out): a plan with any is not physical (IgnitionSearch.Judge, the gate).</summary>
+    public double KeepOutInsideM { get; init; }
+    /// <summary>The box and hull point of <see cref="KeepOutInsideM"/>, and its node; empty and -1 for none.</summary>
+    public string KeepOutInsideBox { get; init; } = "";
+    public int KeepOutInsideNode { get; init; } = -1;
+
     public static readonly CatchExcess None = new(0.0, "", -1, 0.0, 0.0, 0.0, 0.0, 0.0);
 
     /// <summary>

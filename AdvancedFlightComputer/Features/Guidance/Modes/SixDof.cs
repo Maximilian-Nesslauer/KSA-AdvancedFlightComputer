@@ -600,7 +600,7 @@ public static partial class GuidanceWindow
                                    catchLayout: CatchLayoutNow(vehicle, parent),
                                    glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
-                                   xScale: sizedOn?.StateScale))
+                                   xScale: sizedOn?.StateScale, reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg))
         {
             SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
             return null;
@@ -2967,6 +2967,14 @@ public static partial class GuidanceWindow
     private static double PlanBiasUp() => _s.SixDofBiasEnabled ? _s.Bias.Z : 0.0;
 
     /// <summary>The mass at the end of the last published plan, kg, or NaN with none: the weight the next plan's floor must sit under at its end.</summary>
+    /// <summary>Where the published plan's final braking starts, its speed and mass (CatchThrustReserve.FinalBraking): what a catch's thrust reserve is sized on. NaN for none.</summary>
+    private static (double SpeedMs, double MassKg) ReserveBrake()
+    {
+        Ksa6DofPlan plan = _s.Guidance?.Published;
+        return plan == null ? (double.NaN, double.NaN)
+            : AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.FinalBraking(plan.X, plan.U, plan.Nodes, plan.CoastIntervals);
+    }
+
     private static double PublishedEndMass()
     {
         Ksa6DofPlan plan = _s.Guidance?.Published;
@@ -3226,7 +3234,8 @@ public static partial class GuidanceWindow
                                      momentLimiterDampingPerPaMs: _s.MomentLimiterDampingPerPaMs,
                                      catchLayout: CatchLayoutNow(vehicle, parent),
                                      glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
-                                     accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing);
+                                     accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing,
+                                     reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg);
     }
 
     /// <summary>

@@ -102,6 +102,9 @@ public static class Ksa6DofSetup
         => rcs?.MaxPosNm is { Length: >= 3 } pos && rcs.MaxNegNm is { Length: >= 3 } neg ? Math.Max(Math.Min(pos[2], neg[2]), 0.0) : 0.0;
     public static double LastVacuumThrustN { get; private set; }
     public static double LastPressureThrustN { get; private set; }
+    /// <summary>The last catch build's thrust reserve (CatchThrustReserve), 0 for a landing that is not a catch, and the final-braking speed it was sized on (NaN for none).</summary>
+    public static double LastThrustReserve { get; private set; }
+    public static double LastThrustReserveBrakeMs { get; private set; } = double.NaN;
 
     /// <summary>
     /// Inertia about the model's body axes, in kg m^2.
@@ -445,6 +448,8 @@ public static class Ksa6DofSetup
     /// <param name="vzMaxMs">Largest allowed climb rate, m/s. Negative disables it.</param>
     /// <param name="x0">Initial model state - needed to SIZE THE PROBLEM, see XScale below.</param>
     /// <param name="xf">Terminal model state, same reason.</param>
+    /// <param name="reserveBrakeSpeedMs">A catch's: the speed where the last plan's final braking starts, m/s, NaN for none (CatchThrustReserve.FinalBraking).</param>
+    /// <param name="reserveBrakeMassKg">A catch's: the mass there, kg, NaN for none.</param>
     /// <param name="accelMaxMs2">Largest thrust acceleration the plan may use, m/s^2, or 0 for none; see Scvx6DofConfig.AccelMax.</param>
     /// <param name="terminalAccelMaxMs2">Largest thrust acceleration on the plan's last <paramref name="terminalAccelNodes"/> nodes, m/s^2, or 0 for none; see Scvx6DofConfig.TerminalAccelMax.</param>
     /// <param name="terminalAccelNodes">How many of the last nodes <paramref name="terminalAccelMaxMs2"/> holds.</param>
@@ -569,7 +574,8 @@ public static class Ksa6DofSetup
                                 AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorLayout catchLayout = null,
                                 double[] glideFunnelDeg = null, double sideSpeedPerM = 0.0, double lastSecondsSmooth = 0.0,
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
-                                bool descentFloor = true, double[] xScale = null)
+                                bool descentFloor = true, double[] xScale = null,
+                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN)
     {
         cfg = null!;
         dyn = null!;
@@ -807,6 +813,22 @@ public static class Ksa6DofSetup
         LastGlideFunnelHeightsM = funnelHeightsM;
         LastGlideFunnelHalfAngleDeg = funnelHalfAngleDeg;
 
+        // A CATCH'S THRUST RESERVE (CatchThrustReserve): the plan may use 1 - r of the lit group's thrust, hard, sized on the last plan's final braking (its speed and
+        //  mass there), and MAX BURN ACCEL is held to what that ceiling gives at the lightest the plan gets, so the user's limit is the one that binds when it is lower.
+        //  A landing that is not a catch keeps all of it.
+        bool catchReserve = catchLayout is { Any: true };
+        double reserveMass = double.IsFinite(reserveBrakeMassKg) && reserveBrakeMassKg > 0.0 ? reserveBrakeMassKg : vehicle.TotalMass;
+        double reserve = catchReserve ? AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Share(thrust / reserveMass, siteGravity, reserveBrakeSpeedMs) : 0.0;
+        LastThrustReserve = reserve;
+        LastThrustReserveBrakeMs = catchReserve ? reserveBrakeSpeedMs : double.NaN;
+        double lightest = double.IsFinite(endMassHint) && endMassHint > 0.0 ? Math.Min(endMassHint, vehicle.TotalMass) : double.NaN;
+        if (catchReserve && double.IsFinite(lightest))
+        {
+            double reserveAccel = (1.0 - reserve) * thrust / lightest;
+            accelMaxMs2 = accelMaxMs2 > 0.0 ? Math.Min(accelMaxMs2, reserveAccel) : accelMaxMs2;
+            terminalAccelMaxMs2 = terminalAccelMaxMs2 > 0.0 ? Math.Min(terminalAccelMaxMs2, reserveAccel) : terminalAccelMaxMs2;
+        }
+
         BodyAero6Dof.FinTable[] finTables = dyn.BodyAero?.Fins ?? [];
         cfg = new Scvx6DofConfig
         {
@@ -924,6 +946,8 @@ public static class Ksa6DofSetup
         };
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
+        if (catchReserve)
+            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, 1.0 - reserve);
         // Validate every derived value before handing the problem to the native solver because one non-finite value can make the complete matrix invalid.
         //  The realistic path is not exotic: `gScale = Mu / |siteCci|^2` is Infinity if the site has not resolved yet, and `Math.Max(NaN, x)` RETURNS NaN, so a single bad intermediate propagates silently through the scale chain.
         (string Name, double Value)[] mustBeFinitePositive =

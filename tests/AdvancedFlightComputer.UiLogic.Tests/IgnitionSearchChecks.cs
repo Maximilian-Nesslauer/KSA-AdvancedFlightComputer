@@ -133,5 +133,25 @@ internal static partial class Program
             IgnitionSearchRules.Committed(104.0));
         Check("ffi rules: uncommitted, only bellyflop's ground less the lead hands over; committed, the ignition less the lead",
             dueUncommitted == 128.0 && dueCommitted == 99.0 && why == HandoverReason.Ignition);
+
+        // THE THRUST RESERVE (CatchThrustReserve, IgnitionSearch.Judge): sized on the 11:27 catch, met with no slack, and the earliest workable kept when none meets it.
+        double r1127 = CatchThrustReserve.Share(23.5, 9.81, 37.0);
+        Check("reserve: on the 11:27 numbers (2.4 g, 37 m/s where the final braking starts, a 0.5 s lag) about 0.16 of the thrust",
+            r1127 > 0.15 && r1127 < 0.17, FormattableString.Invariant($"{r1127:F3}"));
+        Check("reserve: more at a slower braking start, within its bounds, the default without a plan",
+            CatchThrustReserve.Share(23.5, 9.81, 20.0) > r1127 && CatchThrustReserve.Share(23.5, 9.81, 5.0) == CatchThrustReserve.MaxShare
+            && CatchThrustReserve.Share(23.5, 9.81, 500.0) == CatchThrustReserve.MinShare && CatchThrustReserve.Share(23.5, 9.81, double.NaN) == CatchThrustReserve.DefaultShare);
+        var limitsR = new IgnitionSearch.Limits(1.0, 2.0, 1.0, 0.0);
+        var goodR = new IgnitionSearch.Candidate { Coast = 3.0, Solved = true, Gate = 0.5, Whole = 0.5, Phantom = new IgnitionSearch.Phantom(0.1, 0.1, 0.0, 0.0), EndMissM = 0.1, EndSpeedMissMs = 0.1 };
+        Check("reserve: a plan at its bound is physical, one using the reserve is only workable",
+            IgnitionSearch.Judge(goodR with { ReserveOver = 0.0 }, limitsR) == ""
+            && (goodR with { ReserveOver = 0.08, Why = IgnitionSearch.Judge(goodR with { ReserveOver = 0.08 }, limitsR) }) is { Physical: false, Workable: true });
+        Check("keep-outs: the hull inside a box is not physical, nor workable",
+            (goodR with { Excess = CatchExcess.None with { KeepOutInsideM = 2.0, KeepOutInsideBox = "tower" } } is var ko && (ko with { Why = IgnitionSearch.Judge(ko, limitsR) }) is { Physical: false, Workable: false }));
+        IgnitionSearch.Result fallbackR = IgnitionSearch.Run(5.0, c => goodR with { Coast = c, ReserveOver = 0.1, Why = IgnitionSearch.Judge(goodR with { ReserveOver = 0.1 }, limitsR) },
+            new IgnitionSearch.Options { MinCoastS = 1.0 });
+        Check("reserve: none meets it, the search keeps the EARLIEST workable ignition, not the latest",
+            fallbackR.Found && !fallbackR.ReserveMet && fallbackR.Coast == fallbackR.Tried.Min(c => c.Coast) && fallbackR.Best?.Coast == fallbackR.Coast,
+            FormattableString.Invariant($"{fallbackR.Coast:F2} of {string.Join(" ", fallbackR.Tried.Select(c => c.Coast))}"));
     }
 }

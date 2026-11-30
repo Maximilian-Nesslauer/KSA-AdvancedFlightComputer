@@ -316,7 +316,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
     /// <summary>How far inside box b (plus the standby's clearance) x0 starts, m: the keep-out entry allowance's size.</summary>
     internal static double KeepOutEntry(CatchCorridorValues v, int b, ReadOnlySpan<double> x0)
-        => Math.Max(0.0, v.KeepOutDeltaM - v.Boxes[b].Clearance(x0[Dynamics6Dof.IR], x0[Dynamics6Dof.IR + 1], x0[Dynamics6Dof.IR + 2]));
+        => Math.Max(0.0, v.KeepOutDeltaM - v.Boxes[b].ClearanceOf(x0, 0));
 
     /// <summary>How much faster than the envelope x0 sinks, m/s: the envelope's entry allowance's size.</summary>
     internal static double EnvelopeEntry(Scvx6DofConfig cfg, CatchCorridorValues v, ReadOnlySpan<double> x0)
@@ -1338,8 +1338,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 bool active = false;
                 if (box != null)
                 {
-                    double ax = xbar[first * NX], ay = xbar[first * NX + 1], az = xbar[first * NX + 2];
-                    double bx = xbar[(i + 1) * NX], by = xbar[(i + 1) * NX + 1], bz = xbar[(i + 1) * NX + 2];
+                    // The box's hull point (KeepOutBox.AxisOffsetM) at the reference's attitude: exact at the reference, as the rest of the row.
+                    box.PointOf(xbar, first * NX, out double ax, out double ay, out double az);
+                    box.PointOf(xbar, (i + 1) * NX, out double bx, out double by, out double bz);
                     lambda = GlideSlopeAllowanceAt(KeepOutEntry(v!, b, x0), i + 1, _n);
                     face = box.ChooseFace(ax, ay, az, bx, by, bz, _faces[i * _nBox + b], delta - lambda, out double score);
                     _faces[i * _nBox + b] = face;
@@ -1353,7 +1354,10 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                     if (active)
                     {
                         double nc = box!.Normal(face, 0) * box.Center[0] + box.Normal(face, 1) * box.Center[1] + box.Normal(face, 2) * box.Center[2];
-                        _b[row++] = -(nc + box.FaceHalf[face] + delta - lambda);
+                        // The hull point's offset from the CoM, frozen at the reference's attitude: n . (p_k + o_k) >= ..., with o_k a constant.
+                        box.PointOf(xbar, k * NX, out double hx, out double hy, out double hz);
+                        double no = box.Normal(face, 0) * (hx - xbar[k * NX]) + box.Normal(face, 1) * (hy - xbar[k * NX + 1]) + box.Normal(face, 2) * (hz - xbar[k * NX + 2]);
+                        _b[row++] = -(nc + box.FaceHalf[face] + delta - lambda - no);
                     }
                     else
                         _b[row++] = 0.0;

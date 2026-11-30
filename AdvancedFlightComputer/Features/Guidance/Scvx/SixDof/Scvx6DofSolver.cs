@@ -905,7 +905,10 @@ public sealed class Scvx6DofSolver : IDisposable
             for (int b = 0; b < cl.Boxes; b++)
             {
                 double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), i + 1, _n);
-                double clearance = v.Boxes[b].IntervalClearance(x[first], x[first + 1], x[first + 2], x[second], x[second + 1], x[second + 2]);
+                KeepOutBox box = v.Boxes[b];
+                box.PointOf(x, first, out double ax, out double ay, out double az);
+                box.PointOf(x, second, out double bx, out double by, out double bz);
+                double clearance = box.IntervalClearance(ax, ay, az, bx, by, bz);
                 keepOut += Math.Max(0.0, v.KeepOutDeltaM - lambda - clearance);
             }
         }
@@ -929,6 +932,9 @@ public sealed class Scvx6DofSolver : IDisposable
             return CatchExcess.None;
         double zf = _xf[Dynamics6Dof.IR + 2];
         double worst = 0.0, funnelM = 0.0, keepM = 0.0, upDeg = 0.0, envMs = 0.0, massKg = 0.0;
+        double insideM = 0.0;
+        string insideBox = "";
+        int insideNode = -1;
         string family = "";
         int worstNode = -1;
         void Note(double normalised, string what, int node)
@@ -952,8 +958,16 @@ public sealed class Scvx6DofSolver : IDisposable
             for (int b = 0; b < v.Boxes.Length; b++)
             {
                 double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), node, _n);
-                double over = v.KeepOutDeltaM - lambda - v.Boxes[b].Clearance(x[o], x[o + 1], z);
+                double clearance = v.Boxes[b].ClearanceOf(x, o);
+                double over = v.KeepOutDeltaM - lambda - clearance;
                 keepM = Math.Max(keepM, over);
+                // THE HULL INSIDE THE BOX (CatchExcess.KeepOutInsideM): past the entry's own allowance, a plan that is not physical.
+                if (-clearance - lambda > insideM)
+                {
+                    insideM = -clearance - lambda;
+                    insideNode = node;
+                    insideBox = v.Boxes[b].Name + (v.Boxes[b].AxisOffsetM == 0.0 ? " (the CoM)" : FormattableString.Invariant($" (the hull {v.Boxes[b].AxisOffsetM:+0.0;-0.0} m along the axis)"));
+                }
                 if (over > 0.2)
                     Note(over / CatchCorridorBuilder.TightenKeepOutM, "BOXES", node);
             }
@@ -996,6 +1010,9 @@ public sealed class Scvx6DofSolver : IDisposable
             GeometryWorst = geometryWorst,
             GeometryFamily = geometryFamily,
             GeometryNode = geometryNode,
+            KeepOutInsideM = insideM,
+            KeepOutInsideBox = insideBox,
+            KeepOutInsideNode = insideNode,
         };
     }
 
