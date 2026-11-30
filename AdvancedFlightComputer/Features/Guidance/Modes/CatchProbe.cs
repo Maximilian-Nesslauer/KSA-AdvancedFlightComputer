@@ -53,7 +53,8 @@ public static partial class GuidanceWindow
     ///  18-19 s burns lit at 450-480 m; with it at 0.5 s they kept 12.7-17.0 s, lit at 335-451 m (1.0 s: much the same). Let go at the ignition: past it the check has no
     ///  evidence, and an over-powered floor under the upright window may need a later end than the plan promised.
     /// </summary>
-    private const double CatchProbeEndCapS = 0.5;
+    // Q3 EXPERIMENT: AFC_X_PROBE_ENDCAP=s sets it (negative: no NO LATER TOUCHDOWN on a probe's plan); 0.5 as built.
+    private static readonly double CatchProbeEndCapS = double.TryParse(System.Environment.GetEnvironmentVariable("AFC_X_PROBE_ENDCAP"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double cap) ? cap : 0.5;
 
     /// <summary>AFC_X_CATCH_PROBE=0 turns the probe off, for a harness A/B.</summary>
     private static readonly bool CatchProbeOff = Environment.GetEnvironmentVariable("AFC_X_CATCH_PROBE") == "0";

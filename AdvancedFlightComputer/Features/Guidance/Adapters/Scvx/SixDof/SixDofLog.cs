@@ -33,13 +33,16 @@ internal static class SixDofLog
     private static int _cycleIndex;
     private static double _lastPlanSnapshot = double.NegativeInfinity;
 
+    /// <summary>Q3 DIAGNOSTIC: AFC_X_DEFECT_LOG=1 adds every interval's nonlinear defect, every channel, and the whole-plan defect to plan.csv.</summary>
+    internal static readonly bool DefectLog = System.Environment.GetEnvironmentVariable("AFC_X_DEFECT_LOG") == "1";
+
     internal static bool Enabled { get; private set; }
     internal static string Directory { get; private set; } = "";
     internal static string RunName { get; private set; } = "";
     internal static int RowsWritten { get; private set; }
 
     /// <summary>Snapshot the full plan at most this often, in seconds of sim time.</summary>
-    internal static double PlanSnapshotInterval = 1.0;
+    internal static double PlanSnapshotInterval = DefectLog ? 0.25 : 1.0;
 
     /// <summary>
     /// The vehicle this log belongs to. One log, one craft: guidance is per-vehicle now, so a second craft engaging must not silently take the file over and a first craft disengaging must not stop the log of one still flying.
@@ -114,7 +117,8 @@ internal static class SixDofLog
                 "toContact", "legsM", "cutShortM", "cutAction", "latencyS", "leadS",
                 "error"));
 
-            _plan.AppendLine("cycle,t,node,x,y,z,vx,vy,vz,thrustN,tiltDeg,qw,qx,qy,qz,wx,wy,wz,mass,tdx,tdy,tauRoll,solveTime,sigma,rcsX,rcsY,rcsZ,coast,coastIntervals,kind");
+            _plan.AppendLine("cycle,t,node,x,y,z,vx,vy,vz,thrustN,tiltDeg,qw,qx,qy,qz,wx,wy,wz,mass,tdx,tdy,tauRoll,solveTime,sigma,rcsX,rcsY,rcsZ,coast,coastIntervals,kind"
+                + (DefectLog ? ",d_rx,d_ry,d_rz,d_vx,d_vy,d_vz,d_qw,d_qx,d_qy,d_qz,d_wx,d_wy,d_wz,d_m,wholeDefect" : ""));
 
             _events.AppendLine($"# navbox 6-DOF run {RunName}");
             _events.AppendLine($"# vehicle: {vehicleName}   body: {bodyName}");
@@ -309,6 +313,16 @@ internal static class SixDofLog
                 F(sb, plan.U[r]); F(sb, plan.U[r + 1]); F(sb, plan.U[r + 2]);
                 F(sb, plan.Coast);
                 sb.Append(plan.CoastIntervals).Append(',').Append(kind);
+                if (DefectLog)
+                {
+                    for (int ch = 0; ch < 14; ch++)
+                    {
+                        sb.Append(',');
+                        double d = plan.IntervalDefects != null && k < plan.Nodes - 1 ? plan.IntervalDefects[k * 14 + ch] : 0.0;
+                        sb.Append(d.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    sb.Append(',').Append(plan.WholeDefect.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                }
                 sb.AppendLine();
             }
         }

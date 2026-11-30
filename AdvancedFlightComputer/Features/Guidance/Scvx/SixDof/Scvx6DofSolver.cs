@@ -244,7 +244,20 @@ public sealed class Scvx6DofSolver : IDisposable
     public int CoastIntervals => _nCoast;
 
     /// <summary>The dynamics interval k is flown with: the engine off in the coast.</summary>
-    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? _dynCoast : _dyn;
+    private Dynamics6Dof.Params ParamsOf(int k) => k < _nCoast ? CoastParams() : _dyn;
+
+    /// <summary>Q3 EXPERIMENT (AFC_X_COAST_BIAS=1): the coast's engine-off params follow what the guidance writes into the burn's each dispatch (the learnt acceleration bias in Gx/Gy/Gz, the inertia, the arm). As built they are a copy taken when the solver was made.</summary>
+    private static readonly bool CoastFollowsDyn = System.Environment.GetEnvironmentVariable("AFC_X_COAST_BIAS") == "1";
+
+    private Dynamics6Dof.Params CoastParams()
+    {
+        if (CoastFollowsDyn)
+        {
+            _dynCoast.Gx = _dyn.Gx; _dynCoast.Gy = _dyn.Gy; _dynCoast.Gz = _dyn.Gz;
+            _dynCoast.Ixx = _dyn.Ixx; _dynCoast.Iyy = _dyn.Iyy; _dynCoast.Izz = _dyn.Izz; _dynCoast.LArm = _dyn.LArm;
+        }
+        return _dynCoast;
+    }
 
     /// <summary>Interval k's duration at these phase durations, s.</summary>
     private double IntervalDt(int k, double sigma, double coastSigma) => k < _nCoast ? _dtauC * coastSigma : _dtauB * sigma;
@@ -500,7 +513,7 @@ public sealed class Scvx6DofSolver : IDisposable
                 _b.AsSpan(k * NX * NU, NX * NU));
         // The ignition node once more with the engine off, for the far end of the last coast interval.
         if (_nCoast > 0)
-            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), _dynCoast, _f0J, _aJ, _bJ);
+            Dynamics6Dof.Jacobian(_xbar.AsSpan(_nCoast * NX, NX), _ubar.AsSpan(_nCoast * NU, NU), CoastParams(), _f0J, _aJ, _bJ);
 
         // 2. Solve the convex subproblem inside the current trust region. Warm-started from the previous solve's iterate: the problem changes between iterations, but only within the trust region, so the last point is a good ADMM start. ScsWorkspace refuses to carry forward an unusable solution, so a failed solve cannot poison this.
         _sub.Assemble(_x0, _xf, _xbar, _ubar, _sigBar, TrustRegion, _a, _b, _f0, _sigCBar, _aJ, _bJ, _f0J, CatchValues);
@@ -1170,6 +1183,28 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
         return worst;
+    }
+
+    /// <summary>Q3 DIAGNOSTIC (AFC_X_DEFECT_LOG): every interval's nonlinear collocation defect, every channel, of <paramref name="state"/> against the reference controls and durations, (n - 1) * NX, in each channel's own units; null when the shapes do not fit.</summary>
+    public double[]? IntervalDefects(ReadOnlySpan<double> state)
+    {
+        if (state.Length < _n * NX || _ubar.Length < _n * NU)
+            return null;
+        var d = new double[(_n - 1) * NX];
+        Span<double> fk = stackalloc double[NX];
+        Span<double> fk1 = stackalloc double[NX];
+        for (int k = 0; k < _n - 1; k++)
+        {
+            Dynamics6Dof.Params pk = ParamsOf(k);
+            if (k == 0 || k == _nCoast)
+                Dynamics6Dof.Eval(state.Slice(k * NX, NX), _ubar.AsSpan(k * NU, NU), pk, fk);
+            Dynamics6Dof.Eval(state.Slice((k + 1) * NX, NX), _ubar.AsSpan((k + 1) * NU, NU), pk, fk1);
+            double half = 0.5 * IntervalDt(k, _sigBar, _sigCBar);
+            for (int i = 0; i < NX; i++)
+                d[k * NX + i] = state[(k + 1) * NX + i] - state[k * NX + i] - half * (fk[i] + fk1[i]);
+            fk1.CopyTo(fk);
+        }
+        return d;
     }
 
     /// <summary>Copy the reference with mass integrated from measured mass and the planned thrust.</summary>
