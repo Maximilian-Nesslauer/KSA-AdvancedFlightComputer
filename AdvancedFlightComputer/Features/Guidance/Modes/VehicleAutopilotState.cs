@@ -1217,6 +1217,32 @@ public sealed class VehicleAutopilotState
     /// <summary>Touchdown guidance holds a catch's ignition as of its last flying step, its plan not physical over the whole of it (GuidanceWindow.StepCatchIgnitionHold); each change is said once.</summary>
     internal bool CatchIgnitionHolding;
 
+    // ---------------------------------------------------------------- THE FEASIBILITY-FIRST IGNITION (GuidanceWindow.StepIgnitionSearch)
+
+    /// <summary>The catch's ignition search's own worker, its thread below the plan flown's (never in place of a re-solve); null until a search is dispatched.</summary>
+    internal Ksa6DofSolveWorker IgnitionSearchWorker;
+
+    /// <summary>The search on the worker, or landed and waiting for the worker of the plan flown to be idle before its answer is put in; null with none.</summary>
+    internal GuidanceWindow.IgnitionSearchJob IgnitionSearchOut;
+
+    /// <summary>The ignition the searches have locked, sim s, NaN while none has found one: pushed into the guidance flying (Ksa6DofGuidance.SetSearchedIgnition).</summary>
+    internal double IgnitionSearchLockedAt = double.NaN;
+
+    /// <summary>When the last search was dispatched, sim s; a search due at once (the hand-over).</summary>
+    internal double IgnitionSearchDispatchedAt = double.NaN;
+    internal bool IgnitionSearchDueNow;
+
+    /// <summary>Measured: the wall time an SCvx iteration of a search took, ms, and the tests a search took (IgnitionSearchRules.Average); NaN before the first.</summary>
+    internal double IgnitionSearchMsPerIteration = double.NaN;
+    internal double IgnitionSearchTests = double.NaN;
+
+    /// <summary>Searches landed this approach, those that found an ignition, and the last one's answer, for the log and the hand-over's hold.</summary>
+    internal int IgnitionSearches, IgnitionSearchesFound;
+    internal string IgnitionSearchLast = "";
+
+    /// <summary>The last reason a search was not dispatched, said once a change.</summary>
+    internal AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.Skip IgnitionSearchSkip;
+
     /// <summary>The time to ignition the coast's cold solve starts from, s: entry guidance's, as of the last standby step.</summary>
     internal double SixDofCoastSeedS;
 

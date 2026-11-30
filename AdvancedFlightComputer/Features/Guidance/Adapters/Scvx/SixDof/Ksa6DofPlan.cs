@@ -26,6 +26,9 @@ public sealed record Ksa6DofPlan(double[] X, double[] U, double Sigma, double So
     /// <summary>A catch plan's worst defect over every interval as a multiple of the warm gate's tolerances, no far slack (Ksa6DofGuidance.WholePlanDefect): over 1, it brakes on phantom force somewhere, and ends heavier than it will. NaN without a catch.</summary>
     public double WholeDefect { get; init; } = double.NaN;
 
+    /// <summary>A DIAGNOSTIC (AFC_X_DEFECT_LOG=1): every interval's nonlinear defect, every channel ((Nodes - 1) * 14, Scvx6DofSolver.IntervalDefects); null when off.</summary>
+    public double[] IntervalDefects { get; init; }
+
     /// <summary>The whole plan's duration, s: the coast and the burn.</summary>
     public double Duration => Coast + Sigma;
 

@@ -220,7 +220,8 @@ public static partial class GuidanceWindow
     private static bool TryDispatchStandbyCatchProbe(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now)
     {
         Ksa6DofPlan plan = _s.Guidance?.Published;
-        if (CatchProbeOff || _s.Catch == null || CatchWaveOffClimbing || !_s.SixDofStandby || _s.Active || !_s.SixDofCoastPending || _s.Converging
+        // Never with the feasibility-first ignition (IgnitionSearchRules.On), which replaces it (StepIgnitionSearch).
+        if (CatchProbeOff || IgnitionSearchRules.On || _s.Catch == null || CatchWaveOffClimbing || !_s.SixDofStandby || _s.Active || !_s.SixDofCoastPending || _s.Converging
             || plan == null || !plan.HasCoast || _s.Worker == null || _s.CatchStandbyProbeRunning || !_s.Worker.IsIdle || NodeRebuildRunning)
             return false;
         bool first = !ReferenceEquals(_s.CatchStandbyProbeRanOn, _s.Guidance);
@@ -354,7 +355,8 @@ public static partial class GuidanceWindow
         coastLeftS = double.NaN;
         Ksa6DofGuidance g = _s.Guidance;
         Ksa6DofPlan plan = g?.Published;
-        if (!_s.Active || _s.Catch == null || CatchWaveOffClimbing || !_s.SixDofCoastPending || g == null || !g.HasCoast || g.EngineLit || plan == null
+        // Never with the feasibility-first ignition (IgnitionSearchRules.On): its searched ignition is physical by construction and locked (StepIgnitionSearch).
+        if (IgnitionSearchRules.On || !_s.Active || _s.Catch == null || CatchWaveOffClimbing || !_s.SixDofCoastPending || g == null || !g.HasCoast || g.EngineLit || plan == null
             || !(plan.WholeDefect > 1.0))
             return false;
         double radius = siteCci.Length() + x[2];

@@ -1,0 +1,137 @@
+using AdvancedFlightComputer.Features.LandingSites;
+using AdvancedFlightComputer.Guidance.Scvx.SixDof;
+
+// THE FEASIBILITY-FIRST IGNITION's pure parts (IgnitionSearch: the bracket, the judge, the integrated phantom; IgnitionSearchRules: when a search is due, how long it
+// may take and how early a candidate may light, what a landed answer does, when a catch's plan is committed). The candidates' solves are the flight's and the
+// replay's (--ignition-alt); here a coast is physical when a rule of the check's says so.
+internal static partial class Program
+{
+    private static void IgnitionSearchChecks()
+    {
+        // ---------------------------------------------------------------- the bracket
+        static Func<double, IgnitionSearch.Candidate> Upto(double latest, List<double> asked)
+            => c =>
+            {
+                asked.Add(c);
+                return new IgnitionSearch.Candidate { Coast = c, Solved = true, Why = c <= latest ? "" : "too late" };
+            };
+        var o = new IgnitionSearch.Options();
+        var asked = new List<double>();
+        IgnitionSearch.Result up = IgnitionSearch.Run(5.0, Upto(7.3, asked), o);
+        Check("ffi: physical where it starts, it steps up until a coast is not, then halves to the tolerance",
+            up.Found && up.Coast <= 7.3 && 7.3 - up.Coast <= o.ToleranceS && asked[0] == 5.0 && asked[1] == 6.0 && asked[2] == 7.0 && asked[3] == 9.0,
+            FormattableString.Invariant($"found {up.Coast:F3}, asked {string.Join(" ", asked)}"));
+        Check("ffi: each coast is tested once", asked.Distinct().Count() == asked.Count && up.Tests == asked.Count);
+        asked.Clear();
+        IgnitionSearch.Result down = IgnitionSearch.Run(10.0, Upto(7.3, asked), o);
+        Check("ffi: not physical where it starts, it steps down until one is (9, 8, 6), then halves",
+            down.Found && down.Coast <= 7.3 && 7.3 - down.Coast <= o.ToleranceS && asked[1] == 9.0 && asked[2] == 8.0 && asked[3] == 6.0,
+            FormattableString.Invariant($"found {down.Coast:F3}, asked {string.Join(" ", asked)}"));
+        asked.Clear();
+        IgnitionSearch.Result floor = IgnitionSearch.Run(10.0, Upto(2.0, asked), o with { MinCoastS = 3.0 });
+        Check("ffi: no candidate lights sooner than the earliest a candidate may, and none physical there is none found",
+            !floor.Found && double.IsNaN(floor.Coast) && asked.All(c => c >= 3.0) && asked.Contains(3.0));
+        asked.Clear();
+        IgnitionSearch.Result top = IgnitionSearch.Run(5.0, Upto(100.0, asked), o with { MaxCoastS = 8.0 });
+        Check("ffi: up to the latest a candidate may, and no further", top.Found && top.Coast == 8.0 && asked.Max() == 8.0);
+        asked.Clear();
+        IgnitionSearch.Result allUp = IgnitionSearch.Run(5.0, Upto(100.0, asked), o);
+        Check("ffi: every step up physical: the last step's coast (the steps bound a search)", allUp.Found && allUp.Coast == 13.0 && asked.Count == 5);
+        asked.Clear();
+        int calls = 0;
+        IgnitionSearch.Result late = IgnitionSearch.Run(5.0, Upto(7.3, asked), o, () => ++calls > 1);
+        Check("ffi: out of time, it stops with what it has (the first test always runs)", late.OutOfTime && late.Found && late.Coast == 6.0 && asked.Count == 2);
+        asked.Clear();
+        IgnitionSearch.Result never = IgnitionSearch.Run(5.0, c => { asked.Add(c); return new IgnitionSearch.Candidate { Coast = c, Solved = false, Why = "gate 3x" }; }, o);
+        Check("ffi: nothing solves: none found, down to the floor", !never.Found && asked.Min() == 0.0 && never.Best == null);
+        Check("ffi: the result's text names the candidates", up.Text().Contains("PHYSICAL") || up.Text().Contains("too late"));
+
+        // ---------------------------------------------------------------- the judge
+        var values = new CatchCorridorValues
+        {
+            Funnel = new FunnelWall(3.0, 0.02, 0.0, 40.0, 300.0),
+            Envelope = new ApproachEnvelope(0.0, 1.0),
+            MassFloorKg = 86_400.0,
+        };
+        IgnitionSearch.Limits lim = IgnitionSearch.Limits.For(values, 1.0, 1.0);
+        Check("ffi: limits from the catcher's numbers: the envelope's end speed for the phantom and the end, the funnel's radius for the end, the mass floor",
+            lim.PhantomVelMs == 1.0 && lim.EndSpeedMs == 1.0 && lim.EndPosM == 3.0 && lim.MassFloorKg == 86_400.0);
+        IgnitionSearch.Limits fallback = IgnitionSearch.Limits.For(null, 1.0, 1.0);
+        Check("ffi: without a corridor, the fallbacks (the gate's own tolerances) and no mass floor",
+            fallback.PhantomVelMs == 1.0 && fallback.EndPosM == 1.0 && fallback.MassFloorKg == 0.0);
+        var good = new IgnitionSearch.Candidate
+        {
+            Coast = 12.0, Solved = true, Gate = 0.4, Whole = 0.8, Phantom = new IgnitionSearch.Phantom(4.0, 0.6, -3.0, -0.5), Excess = CatchExcess.None,
+            EndMassKg = 90_000.0, MassFloorKg = 86_400.0, EndMissM = 0.2, EndSpeedMissMs = 0.1, Burn = 12.0, IgnitionHeightM = 210.0,
+        };
+        Check("ffi: a plan through every test is physical", IgnitionSearch.Judge(good, lim) == "");
+        Check("ffi: over the gate", IgnitionSearch.Judge(good with { Gate = 1.2 }, lim).StartsWith("gate"));
+        Check("ffi: an interval over the gate anywhere (no far slack)", IgnitionSearch.Judge(good with { Whole = 1.3 }, lim).Contains("interval"));
+        Check("ffi: the integrated phantom velocity over the end speed the catcher takes (the q3d1 plans: 2.8-5.4 m/s)",
+            IgnitionSearch.Judge(good with { Phantom = new IgnitionSearch.Phantom(60.0, 4.1, -60.0, -4.1) }, lim).StartsWith("phantom"));
+        Check("ffi: the phantom's position alone is not judged (velocity is the test)",
+            IgnitionSearch.Judge(good with { Phantom = new IgnitionSearch.Phantom(20.0, 0.9, -20.0, -0.9) }, lim) == "");
+        Check("ffi: outside the corridor", IgnitionSearch.Judge(good with { Excess = new CatchExcess(0.4, "FUNNEL", 12, 0.3, 0, 0, 0, 0) }, lim).StartsWith("outside"));
+        Check("ffi: under the mass floor", IgnitionSearch.Judge(good with { EndMassKg = 86_000.0 }, lim).Contains("mass floor"));
+        Check("ffi: not at the catch: ending off its place or its speed (q3d1: 10 m short at 14 m/s)",
+            IgnitionSearch.Judge(good with { EndMissM = 10.0, EndSpeedMissMs = 14.0 }, lim).StartsWith("ends")
+            && IgnitionSearch.Judge(good with { EndSpeedMissMs = 1.5 }, lim).StartsWith("ends"));
+        Check("ffi: an unsolved candidate keeps its own reason", IgnitionSearch.Judge(new IgnitionSearch.Candidate { Coast = 3.0, Why = "gate 2x" }, lim) == "gate 2x");
+
+        // The integrated phantom: a velocity defect carried to the end of the plan.
+        var defects = new double[3 * 14];
+        defects[0 * 14 + 5] = -0.5;   // interval 0 takes 0.5 m/s down from virtual control
+        defects[2 * 14 + 2] = 0.25;   // interval 2 jumps 0.25 m up
+        IgnitionSearch.Phantom ph = IgnitionSearch.PhantomOf(defects, 4, k => 2.0 * k);
+        Check("ffi: the phantom's velocity sums the intervals' and its position carries each to the end (-0.5 m/s 4 s from the end: -2 m, +0.25 m)",
+            Math.Abs(ph.Vz + 0.5) < 1e-12 && Math.Abs(ph.Z - (-2.0 + 0.25)) < 1e-12 && Math.Abs(ph.VelMs - 0.5) < 1e-12);
+        Check("ffi: an unusable defect array is unknown", double.IsNaN(IgnitionSearch.PhantomOf(new double[3], 4, k => k).VelMs));
+
+        // ---------------------------------------------------------------- the rules
+        const double lockS = 1.0;
+        double expected = IgnitionSearchRules.ExpectedWallS(20.0, 5.0);
+        Check("ffi rules: a search is expected to take its tests at the measured iteration (20 ms x 8 x 5 = 0.8 s), and may take twice that",
+            Math.Abs(expected - 0.8) < 1e-12 && Math.Abs(IgnitionSearchRules.WallBudgetS(expected) - 1.6) < 1e-12);
+        Check("ffi rules: the earliest candidate is the budget at the game's speed and one lock (1.6 s at 2x and 1 s: 4.2 s)",
+            Math.Abs(IgnitionSearchRules.MinCandidateCoastS(1.6, 2.0, lockS) - 4.2) < 1e-12);
+        Check("ffi rules: a measured average starts at its first sample and moves by the weight",
+            IgnitionSearchRules.Average(double.NaN, 10.0) == 10.0 && Math.Abs(IgnitionSearchRules.Average(10.0, 20.0) - 13.0) < 1e-12
+            && IgnitionSearchRules.Average(10.0, double.NaN) == 10.0);
+        IgnitionSearchRules.Skip Due(bool on = true, bool applicable = true, bool running = false, double now = 100.0, double last = 99.0, bool dueNow = false,
+                                     double coast = 15.0, double min = 3.0)
+            => IgnitionSearchRules.Due(on, applicable, running, now, last, dueNow, coast, min, 1.0);
+        Check("ffi rules: due a second after the last", Due() == IgnitionSearchRules.Skip.None && Due(last: 99.5) == IgnitionSearchRules.Skip.NotDue);
+        Check("ffi rules: the first search, and one due at once (the hand-over), whatever the period",
+            Due(last: double.NaN) == IgnitionSearchRules.Skip.None && Due(last: 99.9, dueNow: true) == IgnitionSearchRules.Skip.None);
+        Check("ffi rules: never two at once, nor with FFI off, nor for anything but a catch in its coast",
+            Due(running: true, dueNow: true) == IgnitionSearchRules.Skip.Running && Due(on: false) == IgnitionSearchRules.Skip.Off
+            && Due(applicable: false) == IgnitionSearchRules.Skip.NotApplicable);
+        Check("ffi rules: not once the coast left is under the earliest candidate", Due(coast: 2.9) == IgnitionSearchRules.Skip.CoastTooShort
+            && Due(coast: double.NaN) == IgnitionSearchRules.Skip.CoastTooShort);
+        (IgnitionSearchRules.Action a, _) = IgnitionSearchRules.Answer(double.NaN, 100.0, 112.0, lockS);
+        Check("ffi rules: none found keeps the lock in force", a == IgnitionSearchRules.Action.Keep);
+        (a, _) = IgnitionSearchRules.Answer(100.8, 100.0, 112.0, lockS);
+        Check("ffi rules: an answer that lights inside the lock by the time it lands is not put in", a == IgnitionSearchRules.Action.Keep);
+        (a, _) = IgnitionSearchRules.Answer(115.0, 100.0, 112.0, lockS, lockEngaged: true);
+        Check("ffi rules: nor once the plan flown's own lock has the ignition", a == IgnitionSearchRules.Action.Keep);
+        (a, _) = IgnitionSearchRules.Answer(115.0, 100.0, 112.0, lockS);
+        Check("ffi rules: an ignition 3 s from the plan flown's: locked, and the search's plan put in", a == IgnitionSearchRules.Action.LockAndAdopt);
+        (a, string within) = IgnitionSearchRules.Answer(112.2, 100.0, 112.0, lockS);
+        Check("ffi rules: within the search's resolution of the plan flown's: still put in (the search's plan is physical over all of it), and said",
+            a == IgnitionSearchRules.Action.LockAndAdopt && within.Contains("resolution"));
+        (a, _) = IgnitionSearchRules.Answer(112.2, 100.0, double.NaN, lockS);
+        Check("ffi rules: a plan flown with no ignition takes the search's", a == IgnitionSearchRules.Action.LockAndAdopt);
+        Check("ffi rules: committed once a search has locked an ignition, not before",
+            IgnitionSearchRules.Committed(112.0) && !IgnitionSearchRules.Committed(double.NaN));
+        Check("ffi rules: the hand-over's hold says the search", IgnitionSearchRules.UncommittedText(3, "no physical ignition").Contains("NOT FOUND BY THE SEARCH")
+            && IgnitionSearchRules.UncommittedText(0, "").Contains("0 SEARCHES"));
+
+        // THE HAND-OVER ON A COMMITTED IGNITION (CatchApproachRules.HandoverDue, as Bellyflop asks it with FFI on): no ignition rule before a search has found one.
+        (double dueUncommitted, _) = CatchApproachRules.HandoverDue(100.0, 104.0, 5.0, 140.0, 12.0, double.PositiveInfinity, true, false, 10.0,
+            IgnitionSearchRules.Committed(double.NaN));
+        (double dueCommitted, HandoverReason why) = CatchApproachRules.HandoverDue(100.0, 104.0, 5.0, 140.0, 12.0, double.PositiveInfinity, true, false, 10.0,
+            IgnitionSearchRules.Committed(104.0));
+        Check("ffi rules: uncommitted, only bellyflop's ground less the lead hands over; committed, the ignition less the lead",
+            dueUncommitted == 128.0 && dueCommitted == 99.0 && why == HandoverReason.Ignition);
+    }
+}

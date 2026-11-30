@@ -341,12 +341,17 @@ internal static partial class CatchCorridorCheck
         cfg = sizing != null
             ? Config(x0, xf, n, c, sizing.SigmaS, layout, FlownTmax, floor, sizing.XScale, sizing.WindowBurnS, finalBraking: _flownFinalBraking)
             : Config(x0, xf, n, c, burn, layout, FlownTmax, floor, finalBraking: _flownFinalBraking);
+        // --ignition-alt: built on the gravity Ksa6DofGuidance is built on (no learnt bias), the bias written in after (CommitInputs), as flight does; NaN, as given.
+        double gzKeep = dyn.Gz;
+        if (double.IsFinite(_altBuildGz))
+            dyn.Gz = _altBuildGz;
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
             MaxSubproblemIterations = 20000,
             EscalatedSubproblemIterations = 40000,
         };
+        dyn.Gz = gzKeep;
         double[] xs, us;
         if (xSeed != null && uSeed != null)
         {

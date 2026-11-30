@@ -893,7 +893,10 @@ public static class Ksa6DofSetup
             // THE LAST SECONDS FOR SMOOTHNESS (LAST SECONDS SMOOTH, VehicleAutopilotState.SixDofLastSecondsSmooth): over the last 3 s, ramped in, at 1 two degrees of tilt held a second cost 400 - a metre of miss - and 4 deg/s of pitch-yaw rate the same. 0.3 by default since 2026-11-27 (the setting's default): headless the booster then stood upright at contact; offline it had cost the low-authority boosters 3-29 m of miss, which those flights did not show.
             TerminalPhaseS = lastSecondsSmooth > 0.0 ? 3.0 : 0.0,
             // NO LATER IGNITION (Scvx6DofConfig.CoastGrowthCapS), 0.2 s: after a low bellyflop hand-over the re-solves pushed the Starship's ignition 2.8 s past what the plan had promised, and the late burn could not take out the divert (12 m/s sideways at contact). Headless 2026-11-27: Starship 8 of 8 standing with it, 1 of 4 without.
-            CoastGrowthCapS = 0.2,
+            //  Not for a catch with the feasibility-first ignition on (IgnitionSearchRules.On, the default): a search over the coast finds the latest physical ignition
+            //  about once a second and locks it in both directions between searches (Ksa6DofGuidance.SetSearchedIgnition), so this cap is not needed there; held to
+            //  the earliest ignition ever promised, it pinned the catch's plans to an ignition its re-solves could only meet on phantom force (Q2, Q3 2026-11-30).
+            CoastGrowthCapS = catchLayout is { Any: true } && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.On ? -1.0 : 0.2,
             // THE DESCENT FLOOR (Scvx6DofConfig.DescentFloorMs), 0.5 m/s tapering to the plan's end sink: the last metres flown descending, never hovering. Headless 2026-11-27: the lunar lander 13 of 13 with every leg (it hovered at 1-5 m to take out a 0.4 m miss and the stall cut dropped it, 6 of 8 without), the booster 8 of 8 and the Starship 4 of 4 unchanged.
             //  Off (descentFloor false) for a plan meant to climb, a catch wave-off's climb to its hover (SixDof, CatchWaveOffClimbing): a floor on the sink would price every metre of it, as the climb-rate limit it also drops.
             DescentFloorMs = descentFloor ? 0.5 : 0.0,

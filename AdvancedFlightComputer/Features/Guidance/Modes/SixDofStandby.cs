@@ -433,7 +433,10 @@ public static partial class GuidanceWindow
             .WithCatch(CatchCorridorNow(vehicle, parent, 1.0));
         if (!_s.SixDofStandbyPredicted)
             LogAeroCheck(vehicle, x, now, "standby");
-        // A CATCH PROBE ON THE STANDBY in place of this re-solve when one is due (TryDispatchStandbyCatchProbe), on the inputs just set.
+        // THE FEASIBILITY-FIRST IGNITION (StepIgnitionSearch): a catch's search for its latest physical ignition, on a worker of its own, on the inputs just set.
+        StepIgnitionSearch(vehicle, parent, siteCci, x, now);
+        // A CATCH PROBE ON THE STANDBY in place of this re-solve when one is due (TryDispatchStandbyCatchProbe), on the inputs just set. Not with the feasibility-first
+        // ignition, which replaces it.
         if (TryDispatchStandbyCatchProbe(vehicle, parent, siteCci, x, now))
             return;
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.
@@ -567,6 +570,8 @@ public static partial class GuidanceWindow
         // (CancelStandbyCatchProbe; what it found by then is judged by FinishCatchProbe), and none runs after the hand-over (2026-11-29 19:24: one held the worker 5.2 s,
         // the plan flown went 7.2 s stale and the ship was lost).
         CancelStandbyCatchProbe();
+        // THE FEASIBILITY-FIRST IGNITION searches again at once on the corridor as flown (StepIgnitionSearch); one still out lands for this same guidance.
+        _s.IgnitionSearchDueNow = true;
         _s.TouchdownArmed = false;
         _s.SixDofSeenDescending = _s.SixDofTookBurn;
         _s.SixDofToContact = false;
