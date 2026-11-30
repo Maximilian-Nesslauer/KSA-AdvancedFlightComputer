@@ -7,16 +7,16 @@ namespace AdvancedFlightComputer.Guidance.Scvx.SixDof;
 ///  at ignition ran the throttle floor through the flip and then 100 % for the last 50 m. The ship lagged its plan by about 0.5 s and arrived at 25 m at 40 m/s.
 ///  THE RULE. The final braking at the plan's ceiling, a_n = (1 - r) a - g, from v_b (the speed where it starts) stops in v_b^2 / (2 a_n). Started tau late, the ship
 ///  has v_b tau less of that distance, and full thrust (a - g) must still stop it: v_b^2 / (2 (a - g)) &lt;= v_b^2 / (2 a_n) - v_b tau, so
-///  1 / a_n = 1 / (a - g) + 2 tau / v_b and r = 1 - (a_n + g) / a. On the 11:27 numbers (a 23.5 m/s^2, v_b 37 m/s from 50 m, tau 0.5 s): r = 0.16.
+///  1 / a_n = 1 / (a - g) + 2 tau / v_b and r = 1 - (a_n + g) / a. On the 11:27 numbers (a 23.5 m/s^2, v_b 37 m/s from 50 m, tau 0.5 s): r = 0.16; with the 1.5 s the user set after the 12:01 flight (lit 169 m, still too optimistic), r = 0.31.
 /// </summary>
 public static class CatchThrustReserve
 {
     // The state and control offsets (Dynamics6Dof.NX, IV, IM, IT) written out, so the pure checks build without the dynamics: 14 states, velocity at 3, mass at 13, thrust at 2.
     /// <summary>The tracking lag the reserve is sized for, s: the 11:27 catch's, measured, and the floor on any other.</summary>
-    public const double LagS = 0.5;
+    public const double LagS = 1.5;
 
     /// <summary>The reserve's bounds, and its value when there is no plan to read v_b off yet.</summary>
-    public const double MinShare = 0.10, MaxShare = 0.30, DefaultShare = 0.20;
+    public const double MinShare = 0.10, MaxShare = 0.45, DefaultShare = 0.30;
 
     /// <summary>
     /// The reserve for full-thrust acceleration <paramref name="aMaxMs2"/> (thrust over mass), gravity <paramref name="gMs2"/>, a lag of <paramref name="lagS"/> (no

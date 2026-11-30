@@ -136,8 +136,8 @@ internal static partial class Program
 
         // THE THRUST RESERVE (CatchThrustReserve, IgnitionSearch.Judge): sized on the 11:27 catch, met with no slack, and the earliest workable kept when none meets it.
         double r1127 = CatchThrustReserve.Share(23.5, 9.81, 37.0);
-        Check("reserve: on the 11:27 numbers (2.4 g, 37 m/s where the final braking starts, a 0.5 s lag) about 0.16 of the thrust",
-            r1127 > 0.15 && r1127 < 0.17, FormattableString.Invariant($"{r1127:F3}"));
+        Check("reserve: on the 11:27 numbers (2.4 g, 37 m/s where the final braking starts, a 1.5 s lag) about 0.31 of the thrust",
+            r1127 > 0.30 && r1127 < 0.32, FormattableString.Invariant($"{r1127:F3}"));
         Check("reserve: more at a slower braking start, within its bounds, the default without a plan",
             CatchThrustReserve.Share(23.5, 9.81, 20.0) > r1127 && CatchThrustReserve.Share(23.5, 9.81, 5.0) == CatchThrustReserve.MaxShare
             && CatchThrustReserve.Share(23.5, 9.81, 500.0) == CatchThrustReserve.MinShare && CatchThrustReserve.Share(23.5, 9.81, double.NaN) == CatchThrustReserve.DefaultShare);
