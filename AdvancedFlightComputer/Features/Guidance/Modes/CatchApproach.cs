@@ -207,8 +207,10 @@ public static partial class GuidanceWindow
     /// </summary>
     private static double3 BellyflopAimOffset(IParentBody parent, KsaFrameBridge.SiteFrame frame, double3 bearing)
     {
-        bool overfly = CatchOpenLocal(parent, frame, out double3 open) && _s.Catch?.Spec is { OverflyM: > 0.0 };
-        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, overfly, _s.Catch?.Spec?.OverflyM ?? 0.0, open.X, open.Y);
+        double3 open = default;
+        bool hasOpen = _s.Catch != null && CatchOpenLocal(parent, frame, out open);
+        bool overfly = hasOpen && _s.Catch?.Spec is { OverflyM: > 0.0 };
+        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, overfly, _s.Catch?.Spec?.OverflyM ?? 0.0, open.X, open.Y, hasOpen);
         return new double3(x, y, 0.0);
     }
 

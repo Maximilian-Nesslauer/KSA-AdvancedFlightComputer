@@ -516,6 +516,8 @@ internal static partial class Program
         (double cx, double cy) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, true, 150, 0.0, 1.0);
         Check("a catch aims its overfly past the catch point on the open side, AIM SHORT not read", cx == 0.0 && cy == -150.0);
         (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, false, 150, 1, 0);
+        (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, false, 0, 0.0, 1.0, catchOpen: true);
+        Check("bellyflop aim: a catch with an open side and no overfly aims short along the open side, off the bearing", Math.Abs(ox) < 1e-9 && Math.Abs(oy - 50) < 1e-9, FormattableString.Invariant($"({ox:F1}, {oy:F1})"));
         Check("AIM SHORT 0 is today's zero offset", zx == 0.0 && zy == 0.0);
         Check("the along-track part of a catch's overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
         // The flip heading: turned toward the catch (-open) in the window only, at most the rate.
