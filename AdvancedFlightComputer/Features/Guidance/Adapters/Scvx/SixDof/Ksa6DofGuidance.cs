@@ -2360,6 +2360,15 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>Whether the last <see cref="Command"/> fell in the plan's coast, before ignition: the engine is to be off.</summary>
     public bool InCoast { get; private set; }
 
+    /// <summary>
+    /// A CATCH'S GIMBAL AT IGNITION, model body axes, N m per newton (as TrimTorquePerNewton): the deflection of the published plan's ignition node, (L tdy/T, -L tdx/T, 0),
+    /// set by Command in a catch's coast and zero otherwise. The plan's slew limit lets the step onto the burn be free ("the nozzle may already be where the burn wants
+    /// it", Scvx6DofSubproblemScs), but only an off-centre trim was put on the gimbals before ignition: the 12:15 and 12:17 catches (2026-11-30) lit with the nozzle parked
+    /// 2.7 deg the other way and took 0.65-0.75 s at the 20 deg/s slew to reach the ~10 deg the plan's flip had from the first instant. SixDof puts the nozzles here
+    /// in the last seconds of the coast instead, so the flip starts with the torque it was planned with.
+    /// </summary>
+    public double3 IgnitionTorquePerNewton { get; private set; }
+
     /// <summary>What the attitude feedback added on the last command - default when there was none.</summary>
     public AttitudeFeedback6Dof.Result AttitudeCorrection { get; private set; }
 
@@ -2467,6 +2476,15 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // IN THE COAST the engine is off: no thrust, no gimbal, no engine roll - only the RCS, below. The coast's last interval ends on the ignition node, whose controls are the burn's, so they must not be blended in.
         InCoast = plan.InCoast(t);
+        IgnitionTorquePerNewton = default;
+        int ignitionNode = plan.CoastIntervals;
+        if (InCoast && _cfg.HasCatch && ignitionNode < Math.Min(plan.Nodes, _n))
+        {
+            double ignitionThrust = Lerp(plan.U, 2, ignitionNode, 0.0);
+            if (ignitionThrust > 0.0)
+                IgnitionTorquePerNewton = new double3(_dyn.LArm * Lerp(plan.U, 1, ignitionNode, 0.0) / ignitionThrust,
+                                                      -_dyn.LArm * Lerp(plan.U, 0, ignitionNode, 0.0) / ignitionThrust, 0.0);
+        }
         double tdx = InCoast ? 0.0 : Lerp(plan.U, 0, k, f);
         double tdy = InCoast ? 0.0 : Lerp(plan.U, 1, k, f);
         double thrust = InCoast ? 0.0 : Lerp(plan.U, 2, k, f);

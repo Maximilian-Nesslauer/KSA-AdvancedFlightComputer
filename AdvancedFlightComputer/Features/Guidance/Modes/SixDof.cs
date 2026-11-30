@@ -3126,7 +3126,11 @@ public static partial class GuidanceWindow
         KsaFrameBridge.BodyAxes(vehicle, out double3 mx, out double3 my, out double3 mz);
         // THE TRIM BEFORE IGNITION: an off-centre engine choice needs its trim deflection (Ksa6DofGuidance.TrimTorquePerNewton) from the first instant it burns, and the gimbal takes its time to slew there (a 5 deg trim at 4 deg/s is over a second of an unheld moment). With no engine lit the allocator previews on every gimbal's Data.MaximumThrust, so the trim torque at that thrust puts the nozzles where the burn starts. The engine is off, so it costs nothing.
         double toIgnition = coasting ? _s.Guidance.TimeToIgnition(now) : double.NaN;
+        // A CATCH'S GIMBAL AT IGNITION (Ksa6DofGuidance.IgnitionTorquePerNewton): the plan's ignition-node deflection, trim included, in place of the trim alone, so the flip starts with its planned torque.
         double3 trimPerN = _s.Guidance.TrimTorquePerNewton;
+        double3 ignitionPerN = _s.Guidance.IgnitionTorquePerNewton;
+        if (ignitionPerN.X != 0.0 || ignitionPerN.Y != 0.0)
+            trimPerN = ignitionPerN;
         if (toIgnition <= TrimPrepositionLeadS && (trimPerN.X != 0.0 || trimPerN.Y != 0.0))
             torqueModel += trimPerN * Ksa6DofSetup.PlanningThrust(vehicle);
         double3 torqueKsa = torqueModel.X * mx + torqueModel.Y * my + torqueModel.Z * mz;

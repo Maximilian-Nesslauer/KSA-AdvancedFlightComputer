@@ -698,12 +698,11 @@ public static class Ksa6DofSetup
 
         // THE TORQUE MARGIN (Scvx6DofConfig.PlanTorqueShare): the plan gets this share of the gimbals' torque, their roll and the RCS's, and the attitude feedback the rest (AttitudeFeedback6Dof). The cone is shrunk in torque, through its tangent; the gimbals' slew stays the hardware's full deflections a second of that smaller cone, so the plan slews at the same share of the hardware's rate in degrees and the feedback has the rest. It was widened by the share to keep the hardware's whole rate until 2026-11-27: the last plans of two Starship landings then swung the gimbal at its full 20 deg/s on nearly every interval, the feedback's deflection came on top, and the gimbal sat on its rate cap in 35-46 % of the last 4 s, 175 ms behind its command. After the roll model, so a margin cannot by itself decide the roll is left free.
         double torqueShare = Math.Clamp(1.0 - (double.IsFinite(torqueMargin) ? torqueMargin : 0.0), 0.5, 1.0);
-        // A CATCH'S TURNING-AUTHORITY LIMIT (CatchTurnAuthority): at most 0.6 of the torque, a 15 deg/s turn rate and the gimbal's slew always on, so its planned flip is one the craft can follow. Catches only.
+        // A CATCH'S TORQUE LIMIT (CatchTurnAuthority): at most 0.6 of the torque and the gimbal's slew always on, so the feedback has 40 % to follow its planned flip with; the turn rate stays SixDofRateMaxDegS. Catches only.
         bool catchTurn = catchLayout is { Any: true };
         if (catchTurn)
         {
             torqueShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchTurnAuthority.PlanTorqueShare(torqueShare);
-            rateMaxDegS = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchTurnAuthority.RateMax(rateMaxDegS);
             gimbalRateLimit = true;
         }
         gimbalDeg = Math.Atan(Math.Tan(gimbalDeg * Math.PI / 180.0) * torqueShare) * 180.0 / Math.PI;
