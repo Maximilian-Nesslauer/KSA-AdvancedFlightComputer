@@ -189,6 +189,114 @@ public static class GuidanceModeGuards
         return reSolvesTried < CatchOffArmsReSolves && pinsAboveCatchM > 0.0 ? CatchOffArms.ReSolve : CatchOffArms.WaveOff;
     }
 
+    // ---------------------------------------------------------------- the wave-off's budget (r4 p4 and p5, 2026-11-29)
+
+    /// <summary>
+    /// THE WAVE-OFF'S BUDGET, s: how long the craft can go on hovering, solving or flying back to the axis and still pay for the wave-off it would fly now, from the same
+    /// physics the late wave-off sizes its climb on (CatchApproachRules.ClimbHeightM): the propellant, less the climb to the least height (the tail clear of every box,
+    /// <paramref name="leastClimbM"/> above the catch point, from <paramref name="comAboveCatchM"/>) at <paramref name="climbKgPerM"/>, less the divert's landing with
+    /// 20 % on it, over the flow that holds the craft (<paramref name="holdKgS"/>, never under the floor's). Negative: the climb is already not paid for. No flow: unbounded
+    /// while anything is spare.
+    ///  WHY (r4 p4): with the pins 5.3 m off the arms at the plan's end, the re-solve to the axis hung the ship at the floor (TWR about 1) for 2.5 s, failed, and the
+    ///  wave-off it then chose found no propellant for the climb, diverted from 14 m under the catch beside the tower, and ran dry. Every second of trying is propellant
+    ///  the wave-off needs; the budget says how many seconds there are.
+    /// </summary>
+    public static double CatchWaveOffBudgetS(double propellantKg, double comAboveCatchM, double leastClimbM, double climbKgPerM, double divertKg, double holdKgS)
+    {
+        double climbM = double.IsFinite(leastClimbM) && double.IsFinite(comAboveCatchM) ? Math.Max(leastClimbM - comAboveCatchM, 0.0) : 0.0;
+        double spare = propellantKg - climbM * Math.Max(double.IsFinite(climbKgPerM) ? climbKgPerM : 0.0, 0.0) - 1.2 * Math.Max(double.IsFinite(divertKg) ? divertKg : 0.0, 0.0);
+        if (!double.IsFinite(spare))
+            return double.NaN;
+        if (holdKgS > 0.0 && double.IsFinite(holdKgS))
+            return spare / holdKgS;
+        return spare > 0.0 ? double.PositiveInfinity : double.NegativeInfinity;
+    }
+
+    /// <summary>
+    /// The time to bring the pins <paramref name="offAxisM"/> back to the axis at <paramref name="lateralAccelMs2"/>, from rest to rest (half the way speeding up, half
+    /// braking): 2 sqrt(d / a), s. Infinite without lateral authority.
+    /// </summary>
+    public static double CatchBackToAxisS(double offAxisM, double lateralAccelMs2)
+        => lateralAccelMs2 > 0.0 && double.IsFinite(lateralAccelMs2)
+            ? 2.0 * Math.Sqrt(Math.Max(double.IsFinite(offAxisM) ? offAxisM : 0.0, 0.0) / lateralAccelMs2)
+            : double.PositiveInfinity;
+
+    /// <summary>
+    /// The lateral acceleration a catch beside the arms can count on to get back to the axis, m/s^2: the thrust (never under the weight: it holds its height on the way)
+    /// over the mass, at <paramref name="tiltDeg"/> of tilt.
+    /// </summary>
+    public static double CatchLateralAccelMs2(double thrustN, double massKg, double gravityMs2, double tiltDeg)
+    {
+        if (!(massKg > 0.0) || !double.IsFinite(tiltDeg))
+            return double.NaN;
+        double accel = Math.Max(double.IsFinite(thrustN) ? thrustN / massKg : 0.0, Math.Max(gravityMs2, 0.0));
+        return accel * Math.Sin(Math.Clamp(tiltDeg, 0.0, 90.0) * Math.PI / 180.0);
+    }
+
+    /// <summary>
+    /// Whether the off-arms re-solve to the axis may start (CatchOffArmsAction's ReSolve): the budget covers the solve's own allowance (<paramref name="solveS"/>) and the
+    /// way back (<paramref name="backS"/>). Not known: no, the wave-off is the safe side.
+    /// </summary>
+    public static bool CatchReSolveAffordable(double budgetS, double solveS, double backS)
+        => !double.IsNaN(budgetS) && budgetS > Math.Max(solveS, 0.0) + Math.Max(backS, 0.0);
+
+    /// <summary>Whether a try at the axis under way (solving, or flying its plan back) must wave off now: the budget is down to the way back, so the climb is still paid for.</summary>
+    public static bool CatchWaveOffDue(double budgetS, double backS)
+        => !(budgetS > Math.Max(backS, 0.0));
+
+    /// <summary>
+    /// Whether the pins miss the arms' gate at the plan's end, from the flight now: <paramref name="offAxisM"/> off the axis, opening at <paramref name="openingMs"/>
+    /// (negative closing), <paramref name="leftS"/> of the plan left, and at most <paramref name="lateralAccelMs2"/> to turn it round: off + opening t - a t^2 / 2 past
+    /// <paramref name="gateM"/>. Used before the plan's end to wave off while the climb is still paid for, when the re-solve would not be (r4 p4: visible from 271.6 s).
+    /// THE TURN-ROUND IS CREDITED whether the pins close or not: crediting none to pins not closing (2026-11-30, for phys1wb) waved off phys4f 11.6 m over the rails,
+    /// 1.18 m off and steady with 3.6 s left, a catch its plan was bringing in, and its climb then found no plan and was lost. A plan that holds the pins off the axis
+    /// is what the live plan's last line is for (CatchLivePlanWaveOffDue, phys1wb). Pins INSIDE the gate now are left to the plan's end: a plan swinging them across the
+    /// axis predicts a miss from the crossing's speed alone (phys3wa, 0.13 s frames: 0.19 m off, crossing at 1.5 m/s, 0.6 s left, waved off below the rails' top).
+    /// </summary>
+    public static bool CatchPinsMissPredicted(double offAxisM, double openingMs, double leftS, double lateralAccelMs2, double gateM)
+    {
+        if (!double.IsFinite(offAxisM) || !double.IsFinite(leftS) || leftS < 0.0 || !(offAxisM > gateM))
+            return false;
+        double open = double.IsFinite(openingMs) ? openingMs : 0.0;
+        double a = lateralAccelMs2 > 0.0 && double.IsFinite(lateralAccelMs2) ? lateralAccelMs2 : 0.0;
+        return offAxisM + open * leftS - 0.5 * a * leftS * leftS > gateM;
+    }
+
+    /// <summary>
+    /// Whether a catch FLYING ITS PLAN must wave off now on its budget alone: the pins outside the arms' gate (<paramref name="offAxisM"/> past <paramref name="gateM"/>),
+    /// the budget down to the way back (CatchWaveOffDue), and the pins not closing fast enough to reach the gate within the plan's <paramref name="leftS"/> on their own
+    /// motion (<paramref name="openingMs"/>, negative closing). The predicted-miss rule waves off only where no re-solve is paid for; this is the last line, while the
+    /// climb still is (phys1wb, 2026-11-30: 25 s at the floor from 60 m, the climb unpaid 12 s before the miss rule fired).
+    /// </summary>
+    public static bool CatchLivePlanWaveOffDue(double budgetS, double backS, double offAxisM, double openingMs, double leftS, double gateM)
+    {
+        if (!double.IsFinite(offAxisM) || !(offAxisM > gateM) || !CatchWaveOffDue(budgetS, backS))
+            return false;
+        double open = double.IsFinite(openingMs) ? openingMs : 0.0;
+        bool closingInTime = open < 0.0 && double.IsFinite(leftS) && leftS >= 0.0 && offAxisM + open * leftS <= gateM;
+        return !closingInTime;
+    }
+
+    /// <summary>
+    /// A catch with NO PLAN in its burn (touchdown converging on a restart, no live plan): wave off now when the budget is down to the way back
+    /// (<paramref name="budgetS"/>, <paramref name="backS"/>), when the solve has had its allowance (<paramref name="convergingS"/> past <paramref name="allowanceS"/>: a
+    /// catch has no G-FOLD to fall back to, and only flew on toward the tower before), or when the time left to the catch height, falling at
+    /// <paramref name="sinkMs"/> and braking evenly to it (2 h / v), is under the way back: a plan landing then could no longer bring the pins to the axis.
+    /// WHY (r4 p5): its re-solves were refused from 240.6 s, the cold restart from 243.7 s to 250.5 s accepted no step, and the craft reached the catch height 38 m off
+    /// the axis, where the lost plan was handed to the ground's terminal hover, which flew it down past the tower to the ground; at 300-180 m a wave-off had both
+    /// height and propellant.
+    /// </summary>
+    public static bool CatchNoPlanWaveOff(double budgetS, double backS, double convergingS, double allowanceS, double comAboveCatchM, double sinkMs)
+    {
+        if (CatchWaveOffDue(budgetS, backS))
+            return true;
+        if (double.IsFinite(convergingS) && double.IsFinite(allowanceS) && convergingS >= allowanceS)
+            return true;
+        if (!(comAboveCatchM > 0.0) || !(sinkMs > 0.0))
+            return false;
+        return 2.0 * comAboveCatchM / sinkMs < backS;
+    }
+
     /// <summary>Whether the stall rule cuts the engine this step: CatchStallState is Cut.</summary>
     public static bool ShouldCutStalledOnCatch(bool catchAim, bool held, bool waveOff, bool engineLit,
                                                double verticalSpeedMs, double pinsAboveCatchM, double stripTopM,
