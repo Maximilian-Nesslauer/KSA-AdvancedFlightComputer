@@ -1985,7 +1985,7 @@ public sealed class VehicleAutopilotState
     public double OrbitalEntryHeatMaxKWm2 = 440.0;
 
     /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it.</summary>
-    public double OrbitalEntryBellyflopAimUprangeM = 0.0;
+    public double OrbitalEntryBellyflopAimUprangeM = 50.0;
     /// <summary>How far short of the site the entry aims its hand-over when RETRO BURN follows it, km (RETRO AIM SHORT).</summary>
     public double OrbitalEntryRetroAimShortKm = 30.0;
     /// <summary>Nose radius for the heating estimate, m.</summary>
