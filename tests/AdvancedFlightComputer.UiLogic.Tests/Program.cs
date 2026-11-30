@@ -80,6 +80,7 @@ internal static partial class Program
         CatchAimRuleChecks();
         CatchApproachChecks();
         RcsPulseSchedulerChecks();
+        CatchBudgetChecks();
 
         Console.WriteLine(_failures == 0
             ? $"PASS {_checks} checks"
