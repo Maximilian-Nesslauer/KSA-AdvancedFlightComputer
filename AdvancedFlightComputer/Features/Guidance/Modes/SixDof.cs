@@ -1856,6 +1856,18 @@ public static partial class GuidanceWindow
         return GuidanceModeGuards.CatchBackToAxisS(offAxisM, lateralAccel);
     }
 
+    /// <summary>
+    /// The catcher's reach at the rails, m off the axis (GuidanceModeGuards.CatchReachM): the catch file's funnel at the catch point (its heights are the fitting's over
+    /// the catch point, the rails' top), where the arms take the hull, and its capture box where it declares one.
+    /// </summary>
+    private static double CatchReachAtRails(CatchAim aim)
+    {
+        CatchPointSpec spec = aim?.Spec;
+        double funnel = spec?.Funnel is { } f ? FunnelWall.From(f.RadiusM, f.Slope, f.NeckM, f.TopM, f.RadiusTopM)?.F(0.0) ?? f.RadiusM : double.NaN;
+        double capture = spec?.Capture is { } c ? Math.Min(c.AlongM, c.AcrossM) : double.NaN;
+        return GuidanceModeGuards.CatchReachM(funnel, capture);
+    }
+
     /// <summary>The time a re-solve to the axis is given, s of game time: the cold solve's allowance (SixDofGfoldAfterS, after which the off-arms rule waves off), or the last measured solve's latency where that was longer.</summary>
     private static double CatchSolveAllowanceS()
         => Math.Max(SixDofGfoldAfterS, double.IsFinite(_s.SolveLatencyLastS) ? _s.SolveLatencyLastS : 0.0);
@@ -1922,19 +1934,19 @@ public static partial class GuidanceWindow
         if (!CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
             return false;
         double back = CatchBackS(vehicle, parent, floorThrust, offAxis, out double lateral);
-        // THE BUDGET'S LAST LINE on a live plan, as the try at the axis has it (CatchBudgetSpent): the pins outside the gate and not closing in time, and the budget down
-        // to the way back, so the climb is still paid for.
-        if (GuidanceModeGuards.CatchLivePlanWaveOffDue(budget, back, offAxis, opening, left, GuidanceModeGuards.CatchStallOffAxisM))
+        double solve = CatchSolveAllowanceS();
+        // An arrival the arms can still take is flown on (CatchArrivingInReach, q4br4); otherwise the budget's last line on a live plan, as the try at the axis has it
+        // (CatchBudgetSpent), then the predicted miss with no re-solve paid for (GuidanceModeGuards.CatchLivePlanWaveOff).
+        GuidanceModeGuards.CatchLiveWaveOff rule = GuidanceModeGuards.CatchLivePlanWaveOff(budget, back, solve, offAxis, opening, left, lateral,
+            pinsAbove, -x[5], CatchReachAtRails(aim));
+        if (rule == GuidanceModeGuards.CatchLiveWaveOff.LastLine)
         {
             CatchOffArmsWaveOff(vehicle, parent, aim, now,
                 FormattableString.Invariant($"THE PINS ARE {offAxis:F2} m OFF THE AXIS (OPENING {opening:F2} m/s, {left:F1} s OF PLAN LEFT) AND THE PROPELLANT IS DOWN TO THE WAY BACK ({budget:F1} s SPARE AFTER THE WAVE-OFF, {back:F1} s BACK TO THE AXIS)"),
                 FormattableString.Invariant($"pins {pinsAbove:F2} m over the rails, {offAxis:F2} m off the axis, {twist:F1} deg off the line, {x[5]:F2} m/s"));
             return true;
         }
-        if (!GuidanceModeGuards.CatchPinsMissPredicted(offAxis, opening, left, lateral, GuidanceModeGuards.CatchStallOffAxisM))
-            return false;
-        double solve = CatchSolveAllowanceS();
-        if (GuidanceModeGuards.CatchReSolveAffordable(budget, solve, back))
+        if (rule != GuidanceModeGuards.CatchLiveWaveOff.PredictedMiss)
             return false;
         CatchOffArmsWaveOff(vehicle, parent, aim, now,
             FormattableString.Invariant($"THE PINS WILL END MORE THAN {GuidanceModeGuards.CatchStallOffAxisM:F1} m OFF THE AXIS ({offAxis:F2} m OFF, OPENING {opening:F2} m/s, {left:F1} s OF PLAN LEFT), AND NO RE-SOLVE IS PAID FOR ({budget:F1} s SPARE AFTER THE WAVE-OFF, {solve:F1} s TO SOLVE AND {back:F1} s BACK TO THE AXIS)"),

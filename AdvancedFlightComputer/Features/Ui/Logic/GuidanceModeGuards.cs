@@ -278,6 +278,80 @@ public static class GuidanceModeGuards
     }
 
     /// <summary>
+    /// THE CATCHER'S REACH, m off the axis: how far off the pins may come into the capture band and still be taken by the arms, as the catch file declares it - the
+    /// funnel's radius at the rails (<paramref name="funnelRadiusM"/>; KSAStarship's is 3 m, its tower's own capture box along the arms (the open side), 5 m across them) and the
+    /// capture box's half-width where one is declared (<paramref name="captureM"/>, the smaller of along and across), the smaller of the two; never under the rails'
+    /// gate CatchStallOffAxisM, which is where a pin is over its rail with the arms still open (the stall rule's cut), not where the arms can take the hull.
+    /// Neither declared: the rails' gate.
+    /// </summary>
+    public static double CatchReachM(double funnelRadiusM, double captureM)
+    {
+        double reach = double.PositiveInfinity;
+        if (funnelRadiusM > 0.0 && double.IsFinite(funnelRadiusM))
+            reach = funnelRadiusM;
+        if (captureM > 0.0 && double.IsFinite(captureM))
+            reach = Math.Min(reach, captureM);
+        return double.IsFinite(reach) ? Math.Max(reach, CatchStallOffAxisM) : CatchStallOffAxisM;
+    }
+
+    /// <summary>
+    /// ARRIVING INSIDE THE CATCHER'S REACH: the pins <paramref name="pinsAboveM"/> over the rails reach them within the plan's <paramref name="leftS"/> at their sink
+    /// (<paramref name="sinkMs"/>, down positive; at or under the rails already counts), inside the catcher's reach at the rails <paramref name="reachM"/> off the axis
+    /// now, and still inside it when they get there on the miss rule's own prediction (off + opening t - a t^2 / 2, the turn-round at
+    /// <paramref name="lateralAccelMs2"/> credited as CatchPinsMissPredicted credits it). The budget's wave-offs on a live plan (CatchLivePlanWaveOffDue, and the predicted miss with no re-solve paid for) are for a miss of the catcher and
+    /// a craft hanging off it; a wave-off never catches, so neither may take an arrival the arms can still take.
+    ///  WHY (2026-11-30 harness A/B, profiles 3 and 4): the live plan's last line, on the rails' 0.8 m gate, waved off q4br4 with the pins 1.50 m off, 4.8 m over the
+    ///  rails, sinking 1.1 m/s with 5.2 s of plan left, and the ship was lost; and q4brB6 at 0.84 m off, 2.5 m over, 1.0 s left (the wave-off cut the engine and the
+    ///  ship fell into the arms, caught by luck). The base flies such arrivals on: q4baseB4 entered the capture band 1.5 m off at 2.1 m/s and the arms took it.
+    /// </summary>
+    public static bool CatchArrivingInReach(double offAxisM, double openingMs, double pinsAboveM, double sinkMs, double leftS, double lateralAccelMs2, double reachM)
+    {
+        if (!double.IsFinite(offAxisM) || !double.IsFinite(pinsAboveM) || !(reachM > 0.0) || !(offAxisM <= reachM) || !double.IsFinite(leftS) || leftS < 0.0)
+            return false;
+        double toRails;
+        if (pinsAboveM <= 0.0)
+            toRails = 0.0;
+        else if (sinkMs > 0.0 && double.IsFinite(sinkMs))
+            toRails = pinsAboveM / sinkMs;
+        else
+            return false;
+        if (!(toRails <= leftS))
+            return false;
+        double open = double.IsFinite(openingMs) ? openingMs : 0.0;
+        double a = lateralAccelMs2 > 0.0 && double.IsFinite(lateralAccelMs2) ? lateralAccelMs2 : 0.0;
+        return offAxisM + open * toRails - 0.5 * a * toRails * toRails <= reachM;
+    }
+
+    /// <summary>Which of the budget's wave-offs a catch flying its plan takes now (CatchLivePlanWaveOff).</summary>
+    public enum CatchLiveWaveOff
+    {
+        /// <summary>None: flown on.</summary>
+        None,
+        /// <summary>The live plan's last line (CatchLivePlanWaveOffDue).</summary>
+        LastLine,
+        /// <summary>The pins will end off the arms' gate with no re-solve paid for (CatchPinsMissPredicted, CatchReSolveAffordable).</summary>
+        PredictedMiss,
+    }
+
+    /// <summary>
+    /// The budget's wave-offs on a live catch plan, in order (SixDof.CatchMissWithoutBudget): an arrival inside the catcher's reach (CatchArrivingInReach,
+    /// <paramref name="reachM"/>) is flown on; otherwise the last line (CatchLivePlanWaveOffDue) on the rails' gate CatchStallOffAxisM; otherwise a miss predicted
+    /// on that gate (CatchPinsMissPredicted) waves off when no re-solve is paid for (CatchReSolveAffordable, <paramref name="solveS"/> and <paramref name="backS"/>).
+    /// <paramref name="sinkMs"/> is down positive.
+    /// </summary>
+    public static CatchLiveWaveOff CatchLivePlanWaveOff(double budgetS, double backS, double solveS, double offAxisM, double openingMs, double leftS,
+                                                       double lateralAccelMs2, double pinsAboveM, double sinkMs, double reachM)
+    {
+        if (CatchArrivingInReach(offAxisM, openingMs, pinsAboveM, sinkMs, leftS, lateralAccelMs2, reachM))
+            return CatchLiveWaveOff.None;
+        if (CatchLivePlanWaveOffDue(budgetS, backS, offAxisM, openingMs, leftS, CatchStallOffAxisM))
+            return CatchLiveWaveOff.LastLine;
+        if (CatchPinsMissPredicted(offAxisM, openingMs, leftS, lateralAccelMs2, CatchStallOffAxisM) && !CatchReSolveAffordable(budgetS, solveS, backS))
+            return CatchLiveWaveOff.PredictedMiss;
+        return CatchLiveWaveOff.None;
+    }
+
+    /// <summary>
     /// A catch with NO PLAN in its burn (touchdown converging on a restart, no live plan): wave off now when the budget is down to the way back
     /// (<paramref name="budgetS"/>, <paramref name="backS"/>), when the solve has had its allowance (<paramref name="convergingS"/> past <paramref name="allowanceS"/>: a
     /// catch has no G-FOLD to fall back to, and only flew on toward the tower before), or when the time left to the catch height, falling at

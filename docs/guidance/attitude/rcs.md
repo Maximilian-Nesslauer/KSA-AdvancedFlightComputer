@@ -95,6 +95,7 @@ Offline (UiLogic's `RcsPulseSchedulerChecks`, the game's schedule replayed for f
 Before (2026-11-29), the pulses were planned on a fixed 0.1 s period that started only at a run 0.1 s after the last start, and the grid restarts every frame: a duty held through 0.05 to 0.1 s frames came out at 0.56 to 0.9 of itself.
 A thruster without propellant is skipped.
 What fired is counted on the worker, and the main thread reads it back after the workers join (`TakeDelivered`): the logs' RCS torque and flow under the phase plane are what was delivered over the last frame, not what was commanded.
+They are still the controller's own count. What the RCS burned is measured in the orbital entry log's `massDropKg`, the craft's mass lost since its first row: with the engines off, that is the RCS's propellant, and it is what builds are compared on.
 
 ## Phase-plane RCS
 
