@@ -79,79 +79,79 @@ halfUpM = 11.7501
 marginM = 3
 
 [[keepOut]]
-# port arm: the arm's beam, rail and pad, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
+# port arm: the arm's beam, rail and pad, posed 20.1932 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "port arm"
-centerX = 20.8171
+centerX = 20.3947
 centerY = -6.0001
-centerZ = -13.7955
+centerZ = -13.7255
 upX = 0
 upY = 1
 upZ = 0
-alongX = 0.9581
+alongX = 0.9385
 alongY = 0
-alongZ = -0.2863
+alongZ = -0.3452
 halfAlongM = 13
 halfAcrossM = 1.99
 halfUpM = 6
 marginM = 1
 
 [[keepOut]]
-# port arm root: the arm's turned members at its hinge, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
+# port arm root: the arm's turned members at its hinge, posed 20.1932 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "port arm root"
-centerX = 6.3657
-centerY = -8.0187
-centerZ = -5.9375
+centerX = 6.2952
+centerY = -8.0121
+centerZ = -5.4521
 upX = 0
 upY = 1
 upZ = 0
-alongX = -0.5011
+alongX = -0.5145
 alongY = 0
-alongZ = 0.8654
-halfAlongM = 6.331
-halfAcrossM = 1.7377
-halfUpM = 7.5187
+alongZ = 0.8575
+halfAlongM = 5.9316
+halfAcrossM = 1.8167
+halfUpM = 7.5121
 marginM = 1
 
 [[keepOut]]
-# starboard arm: the arm's beam, rail and pad, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
+# starboard arm: the arm's beam, rail and pad, posed 20.1932 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "starboard arm"
-centerX = 20.8171
+centerX = 20.3947
 centerY = -5.9999
-centerZ = 13.7956
+centerZ = 13.7256
 upX = 0
 upY = 1
 upZ = 0
-alongX = 0.9581
+alongX = 0.9385
 alongY = 0
-alongZ = 0.2863
+alongZ = 0.3452
 halfAlongM = 13
 halfAcrossM = 1.99
 halfUpM = 6
 marginM = 1
 
 [[keepOut]]
-# starboard arm root: the arm's turned members at its hinge, posed 16.6342 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
+# starboard arm root: the arm's turned members at its hinge, posed 20.1932 deg (display), its pad face 12 m from an upright ship on the catch axis; the declaring part's frame
 part = "KSAStarbase_Subpart_Carriage"
 catch = "OLIT-1"
 name = "starboard arm root"
-centerX = 6.3657
-centerY = -8.0186
-centerZ = 5.9376
+centerX = 6.2952
+centerY = -8.012
+centerZ = 5.4522
 upX = 0
 upY = 1
 upZ = 0
-alongX = -0.5011
+alongX = -0.5145
 alongY = 0
-alongZ = -0.8654
-halfAlongM = 6.331
-halfAcrossM = 1.7377
-halfUpM = 7.5187
+alongZ = -0.8575
+halfAlongM = 5.9317
+halfAcrossM = 1.8167
+halfUpM = 7.5121
 marginM = 1
 
 [[keepOut]]
