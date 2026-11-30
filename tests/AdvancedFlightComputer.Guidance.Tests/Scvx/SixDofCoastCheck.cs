@@ -16,6 +16,7 @@ internal static class SixDofCoastCheck
 
     // The cross-wind push the plan does not model, m/s^2, site frame: entry guidance's logged cross-flow bias was 0.4-0.8 m/s^2.
     private static readonly double[] Push = [0.0, 0.5, 0.0];
+    private static double PreShare = 1.0;
 
     // The glide: the logged 11:16 booster 1.4 km up, 104 m/s, coasting at the logged 2 deg off the air. Each case starts this long before the coast reaches 240 m, where entry guidance lit it, with this many nodes and coast intervals.
     private static readonly double[] GlideR = [457.0, 15.0], GlideV = [-44.0, -2.0, -95.0];
@@ -30,6 +31,7 @@ internal static class SixDofCoastCheck
         SixDofRcsCheck.RateMaxDegS = Num("--rate-max", 15.0);
         SixDofRcsCheck.ProbeEps = Num("--eps", 1e-3);
         Push[1] = Num("--push", 0.5);
+        PreShare = Num("--pre-share", 1.0);
         SixDofRcsCheck.AbsTerminal = args.Contains("--abs-terminal");
         SixDofRcsCheck.RateScale = Num("--rate-scale", 1.0);
         int only = (int)Num("--case", -1);
@@ -316,6 +318,8 @@ internal static class SixDofCoastCheck
             if (left > 0.4 && t > 0.0)
             {
                 // THE IGNITION LOCK: a second out the ignition time is pinned, and once lit, the coast is pinned at zero.
+                // --pre-share s (2026-11-30 ignition alternatives): the plan's thrust ceiling before ignition, full once lit.
+                cfg.PlanThrustShare = lit ? 1.0 : PreShare;
                 if (c > 0)
                 {
                     if (lit)

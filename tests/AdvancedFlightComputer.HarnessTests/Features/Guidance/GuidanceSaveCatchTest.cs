@@ -256,6 +256,13 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         double3 lastV = default;
         bool haveV = false;
         GuidanceWindow.OrbitalEntryPhase lastPhase = GuidanceWindow.OrbitalEntryPhase.Idle;
+        // PLAN METRICS (2026-11-30, the propellant-price runs): every plan touchdown publishes, standby and flying, its promised ignition (sim clock) and burn, so
+        // the ignition's slide across the standby can be read off one flight; the propellant at the hand-over, the ignition and the end; the hand-over's rule.
+        var plans = new List<(double Solve, double Ign, double Sigma, double LitAt, double EndProp, bool Standby)>();
+        Ksa6DofPlan? lastPlan = null;
+        string handoverRule = "-";
+        double handoverProp = double.NaN, ignSim = double.NaN, ignAlt = double.NaN, ignProp = double.NaN, lastBurnSim = double.NaN, endProp = double.NaN;
+        double handoverPlanLitIn = double.NaN, handoverPlanBurn = double.NaN, handoverPlanEndProp = double.NaN, ignPlanEndProp = double.NaN;
 
         while (sim < timeoutS)
         {
@@ -279,10 +286,24 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 Thread.Sleep(TimeSpan.FromSeconds(ahead));
             while (GuidanceLines.TryDequeue(out string? line))
                 if (!line.Contains("UPFG Burn") && !line.Contains("UPFG Prep"))
+                {
                     t.Info($"  t {sim,7:F2}  | {line}");
+                    if (handoverRule == "-" && line.StartsWith("HANDOVER FROM BELLYFLOP", StringComparison.Ordinal))
+                        handoverRule = line.Contains("TURNING AWAY") ? "turnaway" : line.Contains("GROUND LESS THE LEAD") ? "backstop12s" : line.Contains("AT THE LATEST") ? "ignition"
+                            : line.Contains("NO PLAN") ? "noplan" : "margin";
+                }
 
             var st = state.OrbitalEntry;
             bool touchdownFlies = state.Active || state.EngagePending;
+            double dryKg = craft.TotalMass - craft.PropellantMass;
+            if (state.Guidance?.Published is { } pub && !ReferenceEquals(pub, lastPlan) && pub.Nodes > 1)
+            {
+                lastPlan = pub;
+                int c = pub.CoastIntervals;
+                double litAt = pub.X[c * 14 + 2], planEndProp = pub.X[(pub.Nodes - 1) * 14 + 13] - dryKg;
+                plans.Add((pub.SolveTime, pub.IgnitionTime, pub.Sigma, litAt, planEndProp, !touchdownFlies));
+                t.Info(FormattableString.Invariant($"  t {sim,7:F2}  PLAN {(touchdownFlies ? "flying" : "standby")} solve {pub.SolveTime:F2} lit_in {pub.Coast:F2} ign {pub.IgnitionTime:F2} burn {pub.Sigma:F2} lit_at {litAt:F0} end_prop {planEndProp:F0}"));
+            }
             double3 up = Normalize(target.Vehicle.Orbit.StateVectors.PositionCci);
             CatchTarget? now = CatchPointRegistry.TryLocate(target.Vehicle, target.PartId, target.Spec, out CatchTarget located) ? located : null;
             double catchAlt = (now ?? target).AltitudeM;
@@ -335,8 +356,22 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             if (touchdownFlies && double.IsNaN(handoverAt))
             {
                 (handoverAt, handoverAlt, handoverRange) = (sim, alt, range);
+                handoverProp = craft.PropellantMass;
+                if (lastPlan != null)
+                    (handoverPlanLitIn, handoverPlanBurn, handoverPlanEndProp) = (lastPlan.Coast, lastPlan.Sigma, plans[^1].EndProp);
                 t.Info($"  t {sim,7:F2}  TOUCHDOWN TAKES OVER at {alt:F0} m over the catch point, {range:F0} m off, {vSurface.Length():F0} m/s");
             }
+            if (touchdownFlies && engineOn)
+            {
+                if (double.IsNaN(ignSim))
+                {
+                    (ignSim, ignAlt, ignProp) = (sim, alt, craft.PropellantMass);
+                    if (plans.Count > 0)
+                        ignPlanEndProp = plans[^1].EndProp;
+                }
+                lastBurnSim = sim;
+            }
+            endProp = craft.PropellantMass;
             if (double.IsFinite(dz))
             {
                 double pinRange = Math.Sqrt(ey * ey + ez * ez);
@@ -419,6 +454,32 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                $"handover_alt={F(handoverAlt)} handover_off={F(handoverRange)} band_dz={F(bandDz)} band_ey={F(bandEy)} band_ez={F(bandEz)} band_tilt={F(bandTilt)} band_vz={F(bandVz)} band_vh={F(bandVh)} band_off={F(bandRange)} " +
                $"min_pin_off={F(minPinRange)} at_dz={F(minPinRangeDz)} max_tilt_below50={F(maxTiltBelow50)} knock={F(knockMag)} knock_dz={F(knockDz)} " +
                $"states={(states.Length > 0 ? states : "-")} abort=\"{abortReason}\" ship_parts={shipParts0}->{shipEnd} site_parts={siteParts0}->{siteEnd} sim={F(sim)} wall={F(wall.Elapsed.TotalSeconds)}");
+
+        // The ignition's slide: the least-squares slope of the promised ignition (sim clock) on the solve time, over the standby's plans (0: a fixed ignition, 1: one
+        // that keeps its lead), over its last 10 s, and over the flying plans before the ignition; and the mean move of the ignition between consecutive plans.
+        static (double Slope, double Move, int N) Slide(List<(double Solve, double Ign, double Sigma, double LitAt, double EndProp, bool Standby)> ps)
+        {
+            if (ps.Count < 3) return (double.NaN, double.NaN, ps.Count);
+            double ms = ps.Average(p => p.Solve), mi = ps.Average(p => p.Ign), sxx = 0, sxy = 0, move = 0;
+            for (int i = 0; i < ps.Count; i++)
+            {
+                sxx += (ps[i].Solve - ms) * (ps[i].Solve - ms);
+                sxy += (ps[i].Solve - ms) * (ps[i].Ign - mi);
+                if (i > 0) move += Math.Abs(ps[i].Ign - ps[i - 1].Ign);
+            }
+            return (sxx > 0 ? sxy / sxx : double.NaN, move / (ps.Count - 1), ps.Count);
+        }
+        var standbyPlans = plans.Where(p => p.Standby).ToList();
+        double lastStandby = standbyPlans.Count > 0 ? standbyPlans[^1].Solve : double.NaN;
+        var sAll = Slide(standbyPlans);
+        var sLate = Slide(standbyPlans.Where(p => p.Solve >= lastStandby - 10.0).ToList());
+        var sFly = Slide(plans.Where(p => !p.Standby && p.Ign > p.Solve).ToList());
+        t.Info(FormattableString.Invariant(
+            $"CATCH METRICS rule={handoverRule} handover_alt={F(handoverAlt)} handover_prop={F(handoverProp)} ho_plan_lit_in={F(handoverPlanLitIn)} ho_plan_burn={F(handoverPlanBurn)} ho_plan_end_prop={F(handoverPlanEndProp)} ") +
+            FormattableString.Invariant(
+            $"ign_alt={F(ignAlt)} ign_prop={F(ignProp)} ign_plan_end_prop={F(ignPlanEndProp)} burn_s={F(lastBurnSim - ignSim)} end_prop={F(endProp)} burned={F(handoverProp - endProp)} ") +
+            FormattableString.Invariant(
+            $"standby_plans={sAll.N} slide={F(sAll.Slope)} move={F(sAll.Move)} slide_last10={F(sLate.Slope)} move_last10={F(sLate.Move)} fly_plans={sFly.N} fly_slide={F(sFly.Slope)} fly_move={F(sFly.Move)}"));
 
         t.Check("touchdown guidance took over", !double.IsNaN(handoverAt));
         t.Check($"caught and held {settleS:F0} s", endReason == "caught", endReason);
