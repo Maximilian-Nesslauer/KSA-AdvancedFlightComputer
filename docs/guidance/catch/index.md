@@ -9,7 +9,7 @@ The design rule is that **a catch is a ground landing at chopstick height**.
 The ship's plan ends with its catch pins on the rail top, as a landing's ends with its legs on the pad.
 A catch adds as few rules as it can to that landing, mainly keep-outs that keep the hull off the tower.
 
-![An early catch test: the ship upright and lit above a tower's arms](../reference-material/images/chopstick_catch.png)
+![A catch: the ship lit and coming down between the tower's chopsticks](../reference-material/images/chopstick_catch.webp)
 
 !!! warning "Branch code, 2026-11-29"
     This section describes code that is not on `main`.
