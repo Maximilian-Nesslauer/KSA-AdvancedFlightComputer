@@ -263,19 +263,22 @@ internal static class Program
     private static void HandoverCancelledProbeKeepsResolveCadence()
     {
         const int iterationMs = 35, iterations = 55, frameMs = 20, cadenceMs = 100, solveMs = 30, flyMs = 1200, standbyMs = 150;
-        (double First, double MaxGap, int ProbeIterations, bool ProbeLanded) Fly(bool cancel, bool probe)
+        (double First, double MaxGap, int ProbeIterations, bool ProbeLanded, double IterMs, double FrameMs) Fly(bool cancel, bool probe)
         {
             using var worker = new Ksa6DofSolveWorker();
             var guidance = new Ksa6DofGuidance { Solve = (_, _, _) => { Thread.Sleep(solveMs); return true; } };
             var deadline = new AdvancedFlightComputer.Features.LandingSites.CatchProbeDeadline(5.0);
             int ran = 0;
+            double iterMs = 0.0, frameMsSeen = 0.0;
             if (probe)
                 Require(worker.TryDispatchProbe((_, _, _) =>
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     for (int i = 0; i < iterations && !deadline.Late(clock.Elapsed.TotalSeconds); i++)
                     {
+                        double t0 = clock.Elapsed.TotalMilliseconds;
                         Thread.Sleep(iterationMs);
+                        iterMs = Math.Max(iterMs, clock.Elapsed.TotalMilliseconds - t0);
                         ran++;
                     }
                     return null;
@@ -287,9 +290,13 @@ internal static class Program
             var dispatches = new List<double>();
             double lastReplan = double.NegativeInfinity;
             bool landed = false;
+            double lastFrame = double.NaN;
             while (wall.ElapsedMilliseconds < flyMs)
             {
                 double now = wall.Elapsed.TotalMilliseconds;
+                if (!double.IsNaN(lastFrame))
+                    frameMsSeen = Math.Max(frameMsSeen, now - lastFrame);
+                lastFrame = now;
                 if (worker.TryCollect(out var r) && r.Job == Ksa6DofJob.Probe)
                     landed = true;
                 if (now - lastReplan >= cadenceMs && worker.TryDispatchUpdate(guidance, [now], now, 5))
@@ -303,7 +310,7 @@ internal static class Program
             double maxGap = 0.0;
             for (int i = 1; i < dispatches.Count; i++)
                 maxGap = Math.Max(maxGap, dispatches[i] - dispatches[i - 1]);
-            return (dispatches.Count > 0 ? dispatches[0] : double.PositiveInfinity, maxGap, ran, landed);
+            return (dispatches.Count > 0 ? dispatches[0] : double.PositiveInfinity, maxGap, ran, landed, iterMs, frameMsSeen);
         }
 
         var baseline = Fly(cancel: false, probe: false);
@@ -313,8 +320,13 @@ internal static class Program
             $"  re-solve cadence: no probe first {baseline.First:F0} ms, gap {baseline.MaxGap:F0} ms; probe cancelled at the hand-over first {cancelled.First:F0} ms, gap {cancelled.MaxGap:F0} ms, probe {cancelled.ProbeIterations} iterations; not cancelled first {control.First:F0} ms"));
         Require(cancelled.ProbeLanded && cancelled.ProbeIterations < iterations, "the cancelled probe gives up and lands");
         // Within the cadence the loop has with no probe, plus one probe iteration to give up in (and a frame either side of slack).
-        Require(cancelled.First <= baseline.First + iterationMs + 2 * frameMs, "the first re-solve after the hand-over comes within one probe iteration");
-        Require(cancelled.MaxGap <= Math.Max(baseline.MaxGap, cadenceMs) + 2 * frameMs, "the re-solve cadence is unchanged while the probe is cancelled");
+        // An iteration and a frame are what this machine's sleeps actually took, never less than asked: a CI runner's
+        // Thread.Sleep can overshoot several times over (macOS runners took 96-155 ms for a 35 ms iteration plus 20 ms frames).
+        double iter = Math.Max(iterationMs, cancelled.IterMs);
+        double frame = Math.Max(frameMs, Math.Max(baseline.FrameMs, cancelled.FrameMs));
+        Console.WriteLine(FormattableString.Invariant($"  measured: probe iteration up to {cancelled.IterMs:F0} ms (asked {iterationMs}), frame up to {frame:F0} ms (asked {frameMs})"));
+        Require(cancelled.First <= baseline.First + iter + 2 * frame, "the first re-solve after the hand-over comes within one probe iteration");
+        Require(cancelled.MaxGap <= Math.Max(baseline.MaxGap, cadenceMs) + 2 * frame, "the re-solve cadence is unchanged while the probe is cancelled");
         Require(control.First >= flyMs - 2 * frameMs || control.First >= (iterations * iterationMs - standbyMs) * 0.8,
             "control: an uncancelled probe holds the worker from the plan flown's re-solves");
     }
