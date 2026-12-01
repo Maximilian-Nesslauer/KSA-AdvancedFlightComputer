@@ -54,10 +54,17 @@ internal static class CatchApproachRules
     /// aims that far PAST the catch point along the open side (-overfly * open), so a fall with no ignition lands away from the structure and the flip and burn come
     /// back into the funnel from the open side. AIM SHORT is not read for such a catch.
     /// </summary>
-    public static (double X, double Y) BellyflopAimOffset(double aimShortM, double bearingX, double bearingY, bool catchOverfly, double overflyM, double openX, double openY)
+    /// <remarks>A catch that declares an open side but no overfly takes BELLYFLOP AIM SHORT along that open side, out from the catch point away from
+    /// the tower (<paramref name="catchOpen"/>), not along the bearing: along the bearing the short point sat off the arms' centreline by the aim short
+    /// times the sine of the angle between the approach and the arms (the user, 2026-11-30: "consistently off to the side, but still aligned with the
+    /// target"). On the open side every approach ends on the arms' centreline, short of the arms and drifting back toward them.</remarks>
+    public static (double X, double Y) BellyflopAimOffset(double aimShortM, double bearingX, double bearingY, bool catchOverfly, double overflyM, double openX, double openY,
+        bool catchOpen = false)
         => catchOverfly && double.IsFinite(openX) && double.IsFinite(openY)
             ? (-Math.Max(overflyM, 0.0) * openX, -Math.Max(overflyM, 0.0) * openY)
-            : (Math.Max(aimShortM, 0.0) * bearingX, Math.Max(aimShortM, 0.0) * bearingY);
+            : catchOpen && double.IsFinite(openX) && double.IsFinite(openY) && (openX * openX + openY * openY) > 0.25
+                ? (Math.Max(aimShortM, 0.0) * openX, Math.Max(aimShortM, 0.0) * openY)
+                : (Math.Max(aimShortM, 0.0) * bearingX, Math.Max(aimShortM, 0.0) * bearingY);
 
     /// <summary>The offset's part along the bearing, m: what the entry's range target adds (bellyflop takes the crossrange).</summary>
     public static double AlongTrack((double X, double Y) offset, double bearingX, double bearingY) => offset.X * bearingX + offset.Y * bearingY;

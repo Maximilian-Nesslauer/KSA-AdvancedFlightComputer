@@ -75,7 +75,8 @@ public static partial class GuidanceWindow
         aim.HullNextMs = now + CatchHullRefreshMs;
         if (KsaVehicleHeight.TryMeasure(vehicle, out KsaVehicleHeight.Result h) && h.TopM > 0.0 && h.RadiusM > 0.0)
         {
-            aim.Hull = new CatchHull(Math.Max(h.DeployedM, h.CurrentM), h.TopM, h.RadiusM, double.IsFinite(aim.FittingAboveComM) ? aim.FittingAboveComM : 0.0);
+            var measured = new CatchHull(Math.Max(h.DeployedM, h.CurrentM), h.TopM, h.RadiusM, double.IsFinite(aim.FittingAboveComM) ? aim.FittingAboveComM : 0.0);
+            aim.Hull = measured with { PointRadiiM = CatchCorridorBuilder.PointRadii(measured, h.Sections ?? []) };
             aim.HullMeasured = true;
         }
         else if (!aim.HullMeasured)
@@ -206,8 +207,10 @@ public static partial class GuidanceWindow
     /// </summary>
     private static double3 BellyflopAimOffset(IParentBody parent, KsaFrameBridge.SiteFrame frame, double3 bearing)
     {
-        bool overfly = CatchOpenLocal(parent, frame, out double3 open) && _s.Catch?.Spec is { OverflyM: > 0.0 };
-        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, overfly, _s.Catch?.Spec?.OverflyM ?? 0.0, open.X, open.Y);
+        double3 open = default;
+        bool hasOpen = _s.Catch != null && CatchOpenLocal(parent, frame, out open);
+        bool overfly = hasOpen && _s.Catch?.Spec is { OverflyM: > 0.0 };
+        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, overfly, _s.Catch?.Spec?.OverflyM ?? 0.0, open.X, open.Y, hasOpen);
         return new double3(x, y, 0.0);
     }
 
@@ -338,6 +341,7 @@ public static partial class GuidanceWindow
         if (target.KeepOuts.Count == 0 || !KsaVehicleHeight.TryMeasure(vehicle, out KsaVehicleHeight.Result h) || !(h.RadiusM > 0.0))
             return "";
         var hull = new CatchHull(Math.Max(h.DeployedM, h.CurrentM), h.TopM, h.RadiusM, fittingAboveComM);
+        hull = hull with { PointRadiiM = CatchCorridorBuilder.PointRadii(hull, h.Sections ?? []) };
         var spec = new CatchCorridorSpec { Boxes = SiteBoxes(body, frame, target.KeepOuts), UprightTiltDeg = target.Spec.UprightTiltDeg,
             FunnelR0 = target.Spec.Funnel?.RadiusM ?? double.NaN, FunnelS0 = target.Spec.Funnel?.Slope ?? double.NaN, FunnelNeckM = target.Spec.Funnel?.NeckM ?? 0.0,
             FunnelTopM = target.Spec.Funnel?.TopM ?? double.NaN, FunnelRTopM = target.Spec.Funnel?.RadiusTopM ?? double.NaN };

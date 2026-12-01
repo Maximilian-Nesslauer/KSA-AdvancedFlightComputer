@@ -368,7 +368,21 @@ public sealed record CatchCorridorSpec
 }
 
 /// <summary>The craft's hull for the corridor: a cylinder of RadiusM about the thrust axis from LDownM under the CoM to LUpM over it, and its fitting's height above the CoM, m.</summary>
-public readonly record struct CatchHull(double LDownM, double LUpM, double RadiusM, double FittingAboveComM);
+public readonly record struct CatchHull(double LDownM, double LUpM, double RadiusM, double FittingAboveComM)
+{
+    /// <summary>
+    /// The hull's own reach off the axis at each of CatchCorridorBuilder.HullAxisPoints, m (CatchCorridorBuilder.PointRadii from the measured sections); null for
+    /// RadiusM at every point. RadiusM is the farthest anything reaches anywhere on the craft (flaps included); a point's box grows by what the hull reaches there.
+    /// </summary>
+    public double[]? PointRadiiM { get; init; }
+
+    /// <summary>The reach at hull point <paramref name="i"/>: its own when measured, else RadiusM.</summary>
+    public double RadiusAt(int i) => PointRadiiM != null && i >= 0 && i < PointRadiiM.Length && double.IsFinite(PointRadiiM[i]) && PointRadiiM[i] > 0.0
+        ? PointRadiiM[i] : Math.Max(RadiusM, 0.0);
+}
+
+/// <summary>One collider seen along the thrust axis: its span from LowM to HighM above the CoM (negative under it) and how far it reaches off the axis, m.</summary>
+public readonly record struct HullSection(double LowM, double HighM, double ReachM);
 
 /// <summary>Builds the corridor's values from the catcher's spec, the craft's hull and the plan's end, and says what it had to change.</summary>
 public static class CatchCorridorBuilder
@@ -392,12 +406,31 @@ public static class CatchCorridorBuilder
     public static double[] HullAxisPoints(CatchHull hull)
         => [-Math.Max(hull.LDownM, 0.0), 0.0, 0.5 * Math.Max(hull.LUpM, 0.0), Math.Max(hull.LUpM, 0.0)];
 
+    /// <summary>
+    /// Each hull point's reach off the axis (CatchHull.PointRadiiM): the farthest reach of the sections that span the point to within HullClearanceM along the axis;
+    /// NaN where none does (the point then takes the hull's overall radius).
+    /// </summary>
+    public static double[] PointRadii(CatchHull hull, IReadOnlyList<HullSection> sections)
+    {
+        double[] points = HullAxisPoints(hull);
+        var radii = new double[points.Length];
+        for (int i = 0; i < points.Length; i++)
+        {
+            double r = double.NaN;
+            foreach (HullSection s in sections)
+                if (double.IsFinite(s.ReachM) && s.LowM - HullClearanceM <= points[i] && points[i] <= s.HighM + HullClearanceM)
+                    r = double.IsNaN(r) ? s.ReachM : Math.Max(r, s.ReachM);
+            radii[i] = r;
+        }
+        return radii;
+    }
+
     /// <summary>The name of a hull point, for the logs.</summary>
     public static string HullPointName(int i) => i switch { 0 => "ENGINE BASE", 1 => "COM", 2 => "TANK TOP", 3 => "NOSE", _ => "POINT " + i };
 
     /// <summary>
-    /// One box per hull point (HullAxisPoints): the raw box grown by the hull's radius and HullClearanceM on its lateral faces, and by the clearance and the radius's
-    /// reach at <paramref name="tiltDeg"/> on its top and bottom. Null when a point's box would close the corridor: the CoM on the catch's vertical, upright, from
+    /// One box per hull point (HullAxisPoints): the raw box grown by the hull's reach at that point (CatchHull.RadiusAt) and HullClearanceM on its lateral faces,
+    /// and by the clearance and that reach's rise at <paramref name="tiltDeg"/> on its top and bottom. Null when a point's box would close the corridor: the CoM on the catch's vertical, upright, from
     /// <paramref name="zf"/> to CorridorCheckAboveM above it, puts that point inside it (<paramref name="closedBy"/> says where).
     /// </summary>
     public static KeepOutBox[]? HullPointBoxes(CatchSiteBox raw, CatchHull hull, double tiltDeg, double zf, out string closedBy)
@@ -406,19 +439,21 @@ public static class CatchCorridorBuilder
         double[] points = HullAxisPoints(hull);
         double[][] axes = [raw.Along, raw.Across, raw.Up];
         double[] half = [raw.HalfAlong, raw.HalfAcross, raw.HalfUp];
-        double r = Math.Max(hull.RadiusM, 0.0);
-        double vertical = HullClearanceM + r * Math.Sin(Math.Clamp(double.IsFinite(tiltDeg) ? tiltDeg : 90.0, 0.0, 90.0) * Math.PI / 180.0);
-        var faces = new double[6];
-        for (int j = 0; j < 6; j++)
-        {
-            double nz = ((j & 1) == 0 ? 1.0 : -1.0) * axes[j >> 1][2];
-            bool lateral = Math.Asin(Math.Clamp(Math.Abs(nz), 0.0, 1.0)) * 180.0 / Math.PI <= LateralFaceDeg;
-            faces[j] = half[j >> 1] + (lateral ? r + HullClearanceM : vertical);
-        }
+        double sinTilt = Math.Sin(Math.Clamp(double.IsFinite(tiltDeg) ? tiltDeg : 90.0, 0.0, 90.0) * Math.PI / 180.0);
         var boxes = new KeepOutBox[points.Length];
         for (int i = 0; i < points.Length; i++)
         {
-            boxes[i] = new KeepOutBox(raw.Name, raw.Center, raw.Along, raw.Across, raw.Up, (double[])faces.Clone(), raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM)
+            // The hull's own reach at this point, not the craft's farthest reach anywhere (2026-11-30: the flaps' and the bounds' corners grew every point 8.5 m).
+            double r = hull.RadiusAt(i);
+            double vertical = HullClearanceM + r * sinTilt;
+            var faces = new double[6];
+            for (int j = 0; j < 6; j++)
+            {
+                double nz = ((j & 1) == 0 ? 1.0 : -1.0) * axes[j >> 1][2];
+                bool lateral = Math.Asin(Math.Clamp(Math.Abs(nz), 0.0, 1.0)) * 180.0 / Math.PI <= LateralFaceDeg;
+                faces[j] = half[j >> 1] + (lateral ? r + HullClearanceM : vertical);
+            }
+            boxes[i] = new KeepOutBox(raw.Name, raw.Center, raw.Along, raw.Across, raw.Up, faces, raw.HalfAlong, raw.HalfAcross, raw.HalfUp, raw.MarginM)
             {
                 AxisOffsetM = points[i],
             };
@@ -565,7 +600,7 @@ public static class CatchCorridorBuilder
             if (strict != null)
             {
                 notes?.Add(FormattableString.Invariant(
-                    $"{raw.Name.ToUpperInvariant()}: KEPT OUT AT {perBox} HULL POINTS ({string.Join(", ", HullAxisPoints(hull).Select(p => p.ToString("+0.0;-0.0", System.Globalization.CultureInfo.InvariantCulture)))} m ALONG THE AXIS), GROWN {hull.RadiusM + HullClearanceM:F1} m"));
+                    $"{raw.Name.ToUpperInvariant()}: KEPT OUT AT {perBox} HULL POINTS ({string.Join(", ", HullAxisPoints(hull).Select(p => p.ToString("+0.0;-0.0", System.Globalization.CultureInfo.InvariantCulture)))} m ALONG THE AXIS), GROWN {string.Join(", ", Enumerable.Range(0, perBox).Select(i => (hull.RadiusAt(i) + HullClearanceM).ToString("F1", System.Globalization.CultureInfo.InvariantCulture)))} m"));
                 Array.Copy(strict, 0, boxes, b * perBox, perBox);
                 continue;
             }

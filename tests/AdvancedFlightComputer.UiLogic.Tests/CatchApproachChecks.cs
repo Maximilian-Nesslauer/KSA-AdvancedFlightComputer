@@ -34,9 +34,9 @@ internal static partial class Program
             return;
         CatchPointSpec s = f.Catches[0];
         // The 2026-11-29 16:25 file (the arms ARMED at 12 m): the funnel 3 m wide at the catch point, no capture box, no overfly, no upright window or envelope of its own.
-        Check("KSAStarship's catch has its approach groups: open side, no overfly, wave-off, a 3 m funnel; no capture box, upright window or envelope",
+        Check("KSAStarship's catch has its approach groups: open side, no overfly, wave-off, a 0.8 m funnel (the wave-off gate); no capture box, upright window or envelope",
             s.HasOpen && s.OverflyM == 0 && s.WaveOffM == 38 && s.WaveOffAcrossM == 0 && s.WaveOffLateM == 80 && s.WaveOffHoverUpM == 40 && s.WaveOffHoverOutM == 30
-            && s.Funnel is { RadiusM: 3, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && s.Funnel.C >= 0.0
+            && s.Funnel is { RadiusM: 0.8, Slope: 0.02, NeckM: 40, TopM: 300, RadiusTopM: 90 } && s.Funnel.C >= 0.0
             && s.Capture == null && double.IsNaN(s.UprightTiltDeg) && s.ApproachDecelMs2 == 0 && s.ApproachEndSpeedMs == 1, $"{s}");
         KsaStarshipCatchFixture.Placed p = KsaStarshipCatchFixture.Place(f);
         bool atRest = Math.Abs(p.CatchTower[0] - 120.0) < 1e-3 && Math.Abs(p.CatchTower[1] - 32.0) < 1e-3 && Math.Abs(p.CatchTower[2]) < 1e-3;
@@ -65,7 +65,7 @@ internal static partial class Program
         // The funnel as declared, and AFC's late tilt price in place of an upright window of the file's own (as CatchApproach builds it: the fixture's placed spec).
         FunnelWall? wall = v.FunnelLoose;
         Check("KSAStarship's funnel is built as declared, with AFC's soft late tilt price",
-            wall != null && Math.Abs(wall.F(0) - 3.0) < 1e-12 && v.UprightSoft && v.Upright is { HuM: 30.0 } && Math.Abs(v.Upright.TiltDeg(0) - 1.0) < 1e-9
+            wall != null && Math.Abs(wall.F(0) - 0.8) < 1e-12 && v.UprightSoft && v.Upright is { HuM: 30.0 } && Math.Abs(v.Upright.TiltDeg(0) - 1.0) < 1e-9
             && CatchCorridorLayout.Of(v).UprightWeight == CatchAimRules.LateTiltWeight && !notes.Exists(n => n.StartsWith("FUNNEL", StringComparison.Ordinal)),
             $"{wall?.F(0):F2} m, soft {v.UprightSoft}, {v.Upright?.HuM} m | {string.Join(" | ", notes)}");
         // The arms ARMED wide (12 m): the grown arm boxes are capped at the funnel, so the CoM's gap between them is the funnel at their tops plus the cap's clearance.
@@ -250,6 +250,21 @@ internal static partial class Program
             Math.Abs(gap - (12 - 1.5 - grown)) < 1e-9 && notes.Count == 2 && v.Boxes.Length == 8
             && v.Boxes.Take(4).Select(b => b.AxisOffsetM).SequenceEqual(new[] { -23.0, 0.0, 14.0, 28.0 }), $"{gap}: {string.Join(" | ", notes)}");
         Check("an arm's other lateral faces grow by the same", Math.Abs(plus.FaceHalf[0] - (13 + grown)) < 1e-9, $"{plus.FaceHalf[0]}");
+        // EACH POINT BY ITS OWN REACH (2026-11-30): the measured sections give the engine base a 4.5 m skirt, the CoM a 7.5 m flap span, the nose a 2 m tip; each
+        // point's box grows by that and the clearance, not the craft's farthest reach (7.5 m everywhere grew the tower 8.5 m at the engine base).
+        HullSection[] sections = [new(-23.5, -15, 4.5), new(-15, 10, 4.5), new(-5, 5, 7.5), new(10, 27, 4.5), new(27, 28.2, 2.0)];
+        double[] radii = CatchCorridorBuilder.PointRadii(hull, sections);
+        Check("hull points take the farthest reach of the sections spanning them (to within the clearance)",
+            radii.Length == 4 && radii[0] == 4.5 && radii[1] == 7.5 && radii[2] == 4.5 && radii[3] == 4.5, string.Join(" ", radii));
+        double[] baseOnly = CatchCorridorBuilder.PointRadii(hull, [new(-23, 0, 4.5)]);
+        Check("a point no section spans has none, and takes the hull's overall radius", double.IsNaN(baseOnly[3]) && (hull with { PointRadiiM = baseOnly }).RadiusAt(3) == 7.5);
+        CatchCorridorValues vp = CatchCorridorBuilder.Build(arms, hull with { PointRadiiM = radii }, -12.53, 120.0, 0.0, 0.0);
+        Check("each hull point's box grows by its own reach and the clearance: the engine base 5.5 m, the CoM 8.5 m",
+            Math.Abs(vp.Boxes[0].FaceHalf[0] - (13 + 4.5 + CatchCorridorBuilder.HullClearanceM)) < 1e-9 && Math.Abs(vp.Boxes[1].FaceHalf[0] - (13 + grown)) < 1e-9,
+            $"{vp.Boxes[0].FaceHalf[0]} {vp.Boxes[1].FaceHalf[0]}");
+        Check("the engine base inside its own grown box is still kept out", vp.Boxes[0].Clearance(0, 12 - 1.5 - 5.5 + 0.1, 23) < 0.0
+            && vp.Boxes[0].Clearance(0, 12 - 1.5 - 5.5 - 0.1, 23) > 0.0, $"{vp.Boxes[0].Clearance(0, 5.1, 23)}");
+
         // A box whose hull points would close the corridor keeps the CoM-only growth, capped at the funnel, and says so.
         var tightArms = arms with { Boxes = [Box("arm +", -8, 9, 0, 13, 1.5, 1.5, 1), Box("arm -", -8, -9, 0, 13, 1.5, 1.5, 1)] };
         var tightNotes = new List<string>();
@@ -501,6 +516,8 @@ internal static partial class Program
         (double cx, double cy) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, true, 150, 0.0, 1.0);
         Check("a catch aims its overfly past the catch point on the open side, AIM SHORT not read", cx == 0.0 && cy == -150.0);
         (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, false, 150, 1, 0);
+        (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, false, 0, 0.0, 1.0, catchOpen: true);
+        Check("bellyflop aim: a catch with an open side and no overfly aims short along the open side, off the bearing", Math.Abs(ox) < 1e-9 && Math.Abs(oy - 50) < 1e-9, FormattableString.Invariant($"({ox:F1}, {oy:F1})"));
         Check("AIM SHORT 0 is today's zero offset", zx == 0.0 && zy == 0.0);
         Check("the along-track part of a catch's overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
         // The flip heading: turned toward the catch (-open) in the window only, at most the rate.
