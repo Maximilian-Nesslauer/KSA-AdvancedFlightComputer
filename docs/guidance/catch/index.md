@@ -11,20 +11,20 @@ A catch adds as few rules as it can to that landing, mainly keep-outs that keep 
 
 ![A catch: the ship lit and coming down between the tower's chopsticks](../reference-material/images/chopstick_catch.webp)
 
-!!! warning "Branch code, 2026-11-29"
-    This section describes code that is not on `main`.
-    The AFC side is on the branch `feature/tower-catch` (uncommitted changes on top of e8a10520).
-    The tower side is on KSAStarship's `feature/starbase-catch` (uncommitted changes on top of 05d3453).
-    Code is cited as `File.cs:line` in those working trees, as evidence for a claim. The line numbers will drift.
-    **Baseline: the working trees before round two, that is, close to the code of the day's last flights (15:01 to 15:11) plus the hand-over guard written after them.** Round two is being built into both working trees now (since about 16:20 that day) and has not been flown. Each page says what it changes under **Round two**: what is already in the working tree, unflown and with values that may still change, and what is only planned.
+!!! info "On `main`; flight records from 2026-11-29"
+    The AFC side of the catch is on `main`: PR #346 (merged 2026-11-30) and PR #348 (merged 2026-12-01).
+    The tower side is KSAStarship's (KSAStarbase) and cannot be checked from this repository. [The tower](tower.md) page has not been re-checked since 2026-11-29.
+    The flight records and figures in this section are from the 2026-11-29 flights and are kept as **as flown** history.
+    Code is cited as `File.cs:line` in the 2026-11-29 trees, as evidence for a claim. Those line numbers drift; material added since cites names only.
+    Each page marks what has changed since as **Since 2026-11-29**. Most of it was checked offline and in the harness; few of these changes have been flown in the game.
 
 ## Pages
 
 | Page | What it covers |
 | --- | --- |
-| [Approach](approach.md) | Bellyflop and its catch yaw reference, the hand-over to touchdown guidance and its guard, the catch probe, the flip about the pin axis, the landing burn's catch corridor, and where the plan ends. |
-| [The last metres](contact.md) | What happens after the plan: the post-plan rules that cut the engine, the floor thrust-to-weight near 1, the stall cut and its gates, Held and WaveOff, relights and the wave-off. |
-| [The tower](tower.md) | The tower's states, its ready pose, the arms' drive and governor, the closing schedule, the sprung strips, the pads, the stall contact, seating, clamping and aborts. It has an interactive model of the tower logic. |
+| [Approach](approach.md) | Bellyflop and its catch yaw reference, the hand-over to touchdown guidance on a committed ignition, the ignition search, the catch probe (off by default), the coast and the flip about the pin axis, the thrust reserve and turning authority, the landing burn's catch corridor and its hull-point keep-outs, and where the plan ends. |
+| [The last metres](contact.md) | What happens after the plan: the post-plan rules that cut the engine, the floor thrust-to-weight near 1, the stall cut, the arms' gate on every post-plan cut, the wave-off's budget, a lost plan, Held, Cradled and WaveOff, relights and the wave-off. |
+| [The tower](tower.md) | KSAStarship's side, as of 2026-11-29: the tower's states, its ready pose, the arms' drive and governor, the closing schedule, the sprung strips, the pads, the stall contact, seating, clamping and aborts. It has an interactive model of the tower logic. |
 
 ## Words used on these pages
 
@@ -45,27 +45,30 @@ SCvx never flies a rule-flown phase. In the logs the boundary is the line "TOUCH
 
 ## The sequence
 
+The chart is the sequence on `main`; the table below it marks what was different as flown on 2026-11-29.
+
 ```mermaid
 flowchart TD
-    E([Entry glide]) --> B[Bellyflop<br/>belly-first glide, pins turned onto the catch line]
-    B -->|45 s before its ground| S[Touchdown standby<br/>solves, flies nothing]
-    S -->|hand-over rules,<br/>no earlier than 25 s before bellyflop's ground| C[Touchdown coast<br/>catch probe]
-    C --> F[Flip about the pin axis<br/>landing burn in the catch corridor]
-    F -->|plan end: pins on the rail top,<br/>0.3 m/s sink| R[Post-plan rules<br/>arrival, drop, stall cut]
+    E([Entry glide]) --> B[Bellyflop<br/>belly-first glide, pins turned onto the catch line,<br/>aimed 50 m short on the open side]
+    B -->|45 s before its ground| S[Touchdown standby<br/>solves, flies nothing;<br/>ignition search about once a second]
+    S -->|hand-over rules,<br/>on a committed ignition| C[Touchdown coast<br/>ignition locked by the search,<br/>nozzle to the burn's deflection]
+    C --> F[Flip about the pin axis<br/>landing burn in the catch corridor:<br/>thrust reserve, 60 % torque,<br/>keep-outs at four hull points]
+    F -->|plan end: pins on the rail top,<br/>0.3 m/s sink| R[Post-plan rules<br/>arrival, drop, stall cut,<br/>behind the arms' gate]
+    R -->|pins off the arms| W[One re-solve to the axis,<br/>then wave-off]
     F -.->|strips met 0.4 m above the plan end| K
     R -->|engine cut| K[Sprung strips arrest the fall]
     K -->|both strips bearing, 3 readings| H[Held: AFC cuts and ends the landing]
     H --> T[Tower: SEATED, CLAMP, HOLD]
 ```
 
-| Phase | Who flies the ship | What ends it | Tower at the same time |
+| Phase | Who flies the ship | What ends it | Tower at the same time (as flown, 2026-11-29) |
 | --- | --- | --- | --- |
-| Bellyflop glide | Bellyflop's planner (3-DOF, belly first). For a catch, its yaw prices pull the pin line onto the catch line. | Hand-over to touchdown guidance | ARM: the carriage goes to CATCH-READY (−13 m), then ARMED drives the arms to the 8.6 m standoff. |
-| Touchdown standby | Still bellyflop. Touchdown guidance solves from 45 s before bellyflop's ground in a tightened corridor and writes nothing. | The hand-over rules: ignition − 5 s, the turn-away, the corridor margin, or bellyflop's ground − 12 s. A catch's plan rules wait until 25 s before bellyflop's ground. | ARMED, waiting. The arms do not chase a hull that is not near the arms' band. |
-| Coast and flip | **Plan-flown.** The catch probe may swap the plan for a lower, harder-braking one. The flip turns about the pin line. | Ignition | ARMED. Each arm holds itself open where the hull, or its flaps, will come past. |
-| Landing burn | **Plan-flown**, inside the catch corridor: a funnel, keep-out boxes and a mass floor, with a twist price. | The plan's end, with the pins on the rail top | TRACK from pins about 19 m: the arms follow a 1:4 closing line. CLOSE at pins about 2 m. The snug starts at pins 1.4 m. |
+| Bellyflop glide | Bellyflop's planner (3-DOF, belly first). For a catch, its yaw prices pull the pin line onto the catch line. Since 2026-11-29 it aims BELLYFLOP AIM SHORT, 50 m, out along the open side (0 m as flown). | Hand-over to touchdown guidance | ARM: the carriage goes to CATCH-READY (−13 m), then ARMED drives the arms to the 8.6 m standoff. |
+| Touchdown standby | Still bellyflop. Touchdown guidance solves from 45 s before bellyflop's ground in a tightened corridor and writes nothing. Since 2026-11-29 the ignition search runs on its own worker about once a second. | The hand-over rules: ignition − 5 s, the turn-away, the corridor margin, or bellyflop's ground − 12 s. As flown, a catch's plan rules waited until 25 s before bellyflop's ground; since 2026-11-29 they wait for a **committed ignition**. | ARMED, waiting. The arms do not chase a hull that is not near the arms' band. |
+| Coast and flip | **Plan-flown.** As flown, the catch probe could swap the plan for a lower, harder-braking one. Since 2026-11-29 the **ignition search** locks the latest physical ignition and puts its plan in, and in the last 3 s of coast the nozzle goes to the burn's deflection. The flip turns about the pin line. | Ignition | ARMED. Each arm holds itself open where the hull, or its flaps, will come past. |
+| Landing burn | **Plan-flown**, inside the catch corridor: a funnel, keep-out boxes and a mass floor, with a twist price. Since 2026-11-29: a **thrust reserve** (0.90 of the lit thrust once lit), at most **60 % of the torque**, keep-outs at **four hull points**, and a late tilt price. | The plan's end, with the pins on the rail top | TRACK from pins about 19 m: the arms follow a 1:4 closing line. CLOSE at pins about 2 m. The snug starts at pins 1.4 m. |
 | Strip stroke (0.40 m) | **Still plan-flown at first.** The plan ends at the rail top, so the pins meet the strip tops 0.4 m before its end. The plan does not model the strips. | A post-plan rule fires, or Held arrives | The strips push the ship as a spring and damper force. |
-| After the plan | **Rule-flown**: the arrival rule, then the drop rule (cut when a fall ends below 3 m/s), the stall cut, or the no-plan law. | Engine cut | The strips arrest the fall. |
+| After the plan | **Rule-flown**: the arrival rule, then the drop rule (cut when a fall ends below 3 m/s), the stall cut, or the no-plan law. Since 2026-11-29 every post-plan cut waits behind **the arms' gate** (pins within 0.8 m and 8°); outside it, one re-solve toward the axis, then a wave-off. | Engine cut | The strips arrest the fall. |
 | Held | Nobody: AFC cuts the engine (if still lit), lets go of the steering and ends the landing. | — | CONTACT after 3 readings, then SEATED, CLAMP at 100 kN, and HOLD. |
 
 ## How it flew on 2026-11-29
@@ -77,32 +80,43 @@ flowchart TD
 
 The analyses behind these numbers are in the AFC repository's `reports/` folder and the session notes they cite. They are not on this site.
 
-## Round two
+## Since 2026-11-29
 
-!!! info "Round two: partly in the working trees, not flown (2026-11-29 afternoon)"
-    The user's direction after the day's flights: the ship should drop straight into place and the arms should swing in from the sides, rather than the ship flipping high, hovering over narrow arms and creeping down.
-    Round two was being written into both working trees while these pages were written. Details are on each page.
+!!! info "Since 2026-11-29: on `main`, checked offline and in the harness"
+    The user's direction after the 2026-11-29 flights: the ship should drop straight into place and the arms should swing in from the sides, rather than the ship flipping high, hovering over narrow arms and creeping down. The work since then is in the `[Unreleased]` section of the [changelog](../CHANGELOG.md). Details are on each page.
 
-    **In the working tree, unflown (values may change):**
+    **AFC, on `main`:**
 
-    - **Tower:** no TRACK state. The arms wait wide in ARMED (12 m standoff) and each closes on **time to go**, not on height. The first pad touch re-centres the catch on the hull, the far arm closes at once, and the tower reports a new kind, **Cradled**. A reach hold keeps both arms open when either cannot reach the hull, with aborts off too. A strip pushes only with its pin clearly over the rail.
-    - **AFC approach:** the catch file's funnel is 3 m and the capture shrink is no longer applied; a soft late tilt price over the last 30 m; the final braking cap is no longer flown. Offline this flips at about 125 m and arrives at about 13 m/s at pins 10 m and 8 m/s at pins 5 m, so the arms' schedule must meet a faster arrival.
-    - **AFC, Cradled:** AFC takes the new kind, latches its centre of mass's $x, y$ on the first report, moves its plan end there and keeps descending.
+    - **Hand-over on a committed ignition**, in place of the 25 s floor and the swing test ([Approach](approach.md#committed-ignition)).
+    - **The feasibility-first ignition search** finds the latest ignition whose plan is physical, locks it both ways and puts its plan in ([Approach](approach.md#the-ignition-search)). It replaces, for a catch, the probe, NO LATER IGNITION, NO LATER TOUCHDOWN and NO LIGHT ON A POOR PLAN. The coast now takes the burn's bias.
+    - **A thrust reserve** before ignition and **60 % of the torque** ([Approach](approach.md#thrust-reserve-and-turning-authority)).
+    - **Keep-outs at four hull points**, each grown by the hull's own reach there plus 1 m, with no cap ([Approach](approach.md#keep-out-boxes)).
+    - The funnel as the file declares it (0.8 m in the test fixture), a soft late tilt price, and no final braking cap.
+    - BELLYFLOP AIM SHORT 50 m, along the open side for a catch.
+    - **Cradled**: AFC latches where the fitting is and moves its plan's end there ([The last metres](contact.md#since-2026-11-29)).
+    - **The arms' gate on every post-plan cut**, the wave-off's budget, and no ground hover after a lost plan ([The last metres](contact.md#the-arms-gate-on-every-post-plan-cut)).
 
-    **Planned, not yet in the tree:** a terminal defect gate that refuses sideways defects all in one direction, and a catch gate on the post-plan arrival rule and the drop rule, so that no rule cuts the engine far off the axis.
+    **Not built:** a terminal defect gate.
 
-    The hand-over guard (25 s earliest, swung plans wait until 4 s before ignition) is part of the baseline: it was written after the 15:01 to 15:11 flights, before round two, and has not been flown either.
+    **Flown:** the changelog records in-game catches on 2026-11-30 (11:27, 12:01, 12:15, 12:17, and 12:38 to 16:07) that led to the thrust reserve, the turning-authority limit, the nozzle at ignition, the cold-seeded later search steps and the per-point hull reach. The final forms of those changes were checked offline and in the harness, not flown.
+
+    **Tower (KSAStarship; as described on 2026-11-29, not re-checked here):** no TRACK state. The arms wait wide in ARMED (12 m standoff) and each closes on **time to go**, not on height. The first pad touch re-centres the catch on the hull, the far arm closes at once, and the tower reports a new kind, **Cradled**. A reach hold keeps both arms open when either cannot reach the hull, with aborts off too. A strip pushes only with its pin clearly over the rail. See [The tower](tower.md#round-two).
 
 ## Code map
 
-| Side | Files (branch working trees) | Role |
+| Side | Files (AFC on `main`; the tower as of 2026-11-29) | Role |
 | --- | --- | --- |
 | AFC | `Features/LandingSites/CatchPointFile.cs` | reads the catch file (`[[catch]]`, `[[fitting]]`) |
-| AFC | `Features/LandingSites/CatchAimRules.cs`, `CatchApproachRules.cs` | the plan-end height and heading, the twist price, the braking cap (no longer flown in round two) and the late tilt price; bellyflop's aim and yaw reference, the hand-over, the wave-off |
-| AFC | `Features/Guidance/Modes/Bellyflop.cs`, `CatchApproach.cs`, `CatchAim.cs`, `CatchProbe.cs` | the catch through bellyflop, the hand-over, the probe and the aim's life |
-| AFC | `Features/Guidance/Modes/SixDof.cs`, `Ui/Logic/GuidanceModeGuards.cs` | the post-plan rules and the catch stall cut |
-| AFC | `Features/Guidance/Scvx/SixDof/CatchCorridor.cs`, `Scvx6DofSubproblemScs.cs`, `Guidance/Adapters/Scvx/SixDof/Ksa6DofSetup.cs` | the corridor's rows and prices in the touchdown problem |
+| AFC | `Features/LandingSites/CatchAimRules.cs`, `CatchApproachRules.cs` | the plan-end height and heading, the twist price, the braking cap (not flown) and the late tilt price, the fitting's place; bellyflop's aim and yaw reference, the hand-over and its committed ignition (`CatchIgnitionCommit`), the wave-off |
+| AFC | `Features/LandingSites/IgnitionSearchRules.cs` | the ignition search's cadence, budget, earliest candidate, answer and commitment |
+| AFC | `Features/Guidance/Modes/Bellyflop.cs`, `CatchApproach.cs`, `CatchAim.cs`, `CatchProbe.cs` | the catch through bellyflop, the hand-over, the wave-off and its budget, the probe (only with `AFC_X_FFI=0`) and the aim's life |
+| AFC | `Features/Guidance/Modes/CatchIgnitionSearch.cs`, `Guidance/Scvx/SixDof/IgnitionSearch.cs` | the ignition search: its worker, lock and log; its steps and its judge |
+| AFC | `Features/Guidance/Modes/SixDof.cs`, `Ui/Logic/GuidanceModeGuards.cs` | the post-plan rules, the catch stall cut, the arms' gate (`CatchPinsState`, `CatchHoldsPostPlanCut`, `CatchOffArmsAction`), the wave-off's budget and the live plan's wave-offs, a lost plan |
+| AFC | `Features/Guidance/Scvx/SixDof/CatchCorridor.cs`, `Scvx6DofSubproblemScs.cs`, `Guidance/Adapters/Scvx/SixDof/Ksa6DofSetup.cs` | the corridor's rows and prices in the touchdown problem, the hull-point keep-outs (`HullPointBoxes`, `PointRadii`) |
+| AFC | `Features/Guidance/Scvx/SixDof/CatchThrustReserve.cs`, `CatchTurnAuthority.cs` | the thrust reserve and the torque share |
+| AFC | `Features/Guidance/Scvx/SixDof/Scvx6DofSolver.cs` | the coast following the burn's model (`CoastFollowsDyn`) |
 | AFC | `Features/Guidance/Scvx/Bellyflop/BellyflopConfig.cs`, `BellyflopPlanner.cs` | bellyflop's planner, with the yaw reference |
+| AFC | `tests/fixtures/ksastarship/AfcCatchPoints.toml` | the test fixture's copy of KSAStarship's catch file (0.8 m funnel, arm boxes at 20.2°) |
 | Tower | `src/KSAStarbase/Core/CatchCore.cs`, `CatchMachine.cs` | the catch's states and each arm's target |
 | Tower | `Core/ArmPlant.cs`, `ArmController.cs`, `CatchGeometry.cs` | the arm's drive, governor and geometry |
 | Tower | `Core/CatchStrips.cs`, `CatchPads.cs`, `ClampLoop.cs`, `CatchContact.cs` | the strips, the pads' spring, the clamp, the contact gate |
