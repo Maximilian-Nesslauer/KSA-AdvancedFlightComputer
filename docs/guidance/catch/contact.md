@@ -8,9 +8,11 @@ It keeps two things apart:
 
 In the four catches held from 13:20 to 13:36 on 2026-11-29, the engine was cut by a post-plan rule, the drop rule, every time. Neither the plan nor the tower's Held cut it. In the 15:11 catch, by the user's account (not re-checked in the logs here), the engine was cut on Held.
 
-!!! warning "Branch code, 2026-11-29"
-    AFC `feature/tower-catch`, uncommitted on e8a10520; tower KSAStarship `feature/starbase-catch`, uncommitted on 05d3453. AFC citations are relative to `AdvancedFlightComputer/Features/`, tower ones to `src/KSAStarbase/`.
-    **Baseline: the working trees before round two**, as flown on 2026-11-29. **Round two** says what is now in the working trees (unflown, values may change) and what is only planned.
+!!! info "On `main`; flight records from 2026-11-29"
+    The AFC side of the catch is on `main`: PR #346 (merged 2026-11-30) and PR #348 (merged 2026-12-01). The tower side is KSAStarship's and is not checked from this repository.
+    The flight records and figures on this page are from the 2026-11-29 flights and are kept as **as flown** history.
+    Code is cited as `File.cs:line` in the 2026-11-29 trees, AFC's relative to `AdvancedFlightComputer/Features/` and the tower's to `src/KSAStarbase/`. Those line numbers drift; material added since cites names only.
+    Sections marked **Since 2026-11-29** describe code merged after those flights. Most of it was checked offline and in the harness, and few of these changes have been flown in the game.
 
 ## Heights that matter
 
@@ -35,7 +37,7 @@ The Starship lands on one engine at the 0.40 throttle floor, about 894 kN (`Guid
 
 **The tracker has nothing in hand.** A flying catch plans on the engines' own floor, without the standby's margin (`SixDof.cs:1220`). The thrust tracker corrects along the thrust axis only (`Guidance/Adapters/Scvx/SixDof/Tracker6Dof.cs:9-19`). At the floor it cannot take thrust off.
 
-**It routes the rules.** With $\tau$ above `SixDofHoverMaxMinTwr` = 0.9 the craft counts as unable to hover (`SixDof.cs:1316`). Then the climb cut fires at $v_z \ge 0$ even under a live plan, the post-plan path is the drop rule rather than the sink to contact, and the craft is never handed to terminal hover. A catch with $\tau \le 0.9$ takes the other branches.
+**It routes the rules.** With $\tau$ above `SixDofHoverMaxMinTwr` = 0.9 the craft counts as unable to hover (`SixDof.cs:1316`). Then the climb cut fires at $v_z \ge 0$ even under a live plan, the post-plan path is the drop rule rather than the sink to contact, and the craft is never handed to terminal hover. A catch with $\tau \le 0.9$ takes the other branches. Since 2026-11-29 no catch is handed to terminal hover at any $\tau$ ([Lost plan](#lost-plan-near-the-catch)).
 
 **The strips cannot be loaded statically while lit.** The strips' spring is $k = 0.95\,W/S$ with $S = 0.40$ m (see [the tower](tower.md#the-sprung-strips)). Lit at the floor, the static compression is
 
@@ -57,13 +59,28 @@ This fits what the tower replays showed: in 13:20, 13:28 and 13:36 one strip bor
 
 ## The order of the rules each step
 
-In `Step6DofCore` (`SixDof.cs`):
+In `Step6DofCore` (`SixDof.cs`), as flown:
 
 1. A pending wave-off during the sink to contact leaves the sink and solves again for the divert (`:1720-1732`).
 2. Once flying to contact, `StepSixDofToContact` runs and returns (`:1734-1737`). Nothing below runs again, the climb cut included.
 3. `NoPlanNearGround` (`:1377-1436`), in order: the catch stall cut, the climb cut, the plan-end arrival rule, and a lost plan handed to hover.
 4. The touchdown and Held block (`:1838-1865`).
 5. The cut supervisor, after all modes (`Guidance/Modes/CutSupervisorStep.cs`).
+
+**Since 2026-11-29**, the same order with the catch's new rules in it (`SixDof.cs`, by name):
+
+1. A pending wave-off during the sink to contact, as before.
+2. Flying to contact, `StepSixDofToContact`: the catch stall cut, then [the arms' gate](#the-arms-gate-on-every-post-plan-cut) (`CatchOffTheArms`), then the sink to contact or the drop rule, the no-plan law and the relight. The gate comes before every rule there that can cut the engine.
+3. `NoPlanNearGround`, in order:
+    1. a catch flying its plan: [the live plan's wave-offs](#the-live-plans-wave-offs) (`CatchMissWithoutBudget`);
+    2. the catch stall cut;
+    3. a re-solve toward the axis under way or being flown: waved off when [the budget](#the-wave-offs-budget) is spent, otherwise no post-plan rule runs until its plan's end;
+    4. the climb cut, held by the arms' gate;
+    5. the plan-end arrival rule, held by the arms' gate;
+    6. a lost plan: for a catch `CatchLostPlan`, never terminal hover; for a ground landing, terminal hover as before.
+4. The touchdown and Held block, as before.
+5. In a cold solve with no plan in the burn, a catch is waved off on `CatchNoPlanWaveOff` ([Lost plan](#lost-plan-near-the-catch)).
+6. The cut supervisor, after all modes, as before.
 
 ## The post-plan rules
 
@@ -78,13 +95,14 @@ After the ship has once sunk faster than 1 m/s, with the engine lit and no conta
 - never during a wave-off's climb.
 
 The engine goes off, flying to contact starts, and one relight is allowed. For a catch this is what would cut a lit ship that the strips have stopped and begun to push back up. It is not checked again once flying to contact. On the day's flights $v_z$ never reached 0 before the arrival rule fired.
+**Since 2026-11-29**, for a catch it is held by [the arms' gate](#the-arms-gate-on-every-post-plan-cut). This came from a harness run (2026-11-29 20:50, p4): the plan ended 0.4 m short with the pins 4.3 m across the arms, the climb cut took the engine off at 0.03 m/s up, and the ship fell past the arms.
 
 ### Plan-end arrival rule
 
 It fires with a published plan, after the descent, with no contact and no climb, when the centre of mass is within **1.0 m** above the plan end and one of: the plan has run out, the ship is at or below the end, or $\lvert v_z\rvert \le 0.1$ m/s (`SixDof.cs:1298-1300`, `:1404-1417`). It logs "TOUCHDOWN AT PLAN END WITHOUT CONTACT … FLYING TO CONTACT".
 
 In the 13:20 to 13:36 catches it fired with the pins 0.4 to 0.6 m over the rail top (0 to 0.2 m over the strip tops), sinking 0.05 to 0.09 m/s. That slow arrival came mostly from the floor thrust being about the weight; in 13:24 no strip had pressed yet, and in the other three one strip had begun to bear.
-**It tests height only.** There is no catch gate and no sideways test. At 15:01 it fired with the pins 7.3 m off the axis, 50 ms after the stall cut had refused to cut there for being off the axis.
+**As flown, it tested height only.** There was no catch gate and no sideways test. At 15:01 it fired with the pins 7.3 m off the axis, 50 ms after the stall cut had refused to cut there for being off the axis. **Since 2026-11-29** it is held by [the arms' gate](#the-arms-gate-on-every-post-plan-cut).
 
 ### Drop rule ($\tau > 0.9$)
 
@@ -96,7 +114,7 @@ $$
 
 At rest that is pins ≤ 0.459 m, 6 cm above the strip tops; at 0.3 m/s sink, 0.454 m.
 The 3 m/s is measured to the rail top, the bottom of the stroke. The real meeting with the strips is gentler: from 6 cm above the strip top the pins meet it at about 1.1 m/s. The 0.40 m stroke was chosen so this rule needs no catch exception: a 0.40 m fall is 2.80 m/s.
-**It has no sideways gate either.** A ship far off the axis is cut over empty space.
+**As flown, it had no sideways gate either.** A ship far off the axis was cut over empty space. **Since 2026-11-29** it is held by [the arms' gate](#the-arms-gate-on-every-post-plan-cut), as is every rule flying to contact.
 
 ### No-plan law: "STOPPED SHORT"
 
@@ -106,7 +124,7 @@ $$
 T = \frac{m\big(v^2/(2h) + g - b\big)}{\cos\theta},\qquad h = \max(h_\text{pins}, 0.1\ \text{m}),
 $$
 
-lit at ≥ 1.0 of minimum thrust and held lit down to 0.9 of it. Zero sink means zero demand, and the engine goes off.
+lit at ≥ 1.0 of minimum thrust and held lit down to 0.9 of it. Zero sink means zero demand, and the engine goes off. Since 2026-11-29 a catch's lit engine is kept lit by this law while a wave-off climbs, while a divert is pending, and while a re-solve toward the axis is solving or being flown; its cut flying to contact is held by [the arms' gate](#the-arms-gate-on-every-post-plan-cut).
 
 - **The hover trap.** With the pins 0.46 to 1.0 m up and nearly stopped, the demand is about the weight, so a lit engine stays lit while $W \ge 0.9\,T_\text{min}$, that is $\tau \le 1.11$. With $\tau < 1$ the ship sinks, slowly gaining speed at $g(1-\tau)$. 13:24 hung for 1.08 s at 41 % throttle, its sink drifting from 0.05 to 0.27 m/s, pins 0.13 to 0.24 m over the strips, before the drop rule cut it.
 - **Below the rail top**, $h$ is clamped to 0.1 m, the demand becomes huge and the throttle goes to 100 %. This is the 15:01 "RELIGHT 1 OF 1 … STOPPING ON PAD AT 100 % THROTTLE", 0.36 s after the off-axis cut, when the fall reached about 3.5 m/s.
@@ -130,19 +148,78 @@ Why 1.0 s: at 13:24 the ship was still gaining sink, and its starboard pin came 
 
 ### Sink to contact ($\tau \le 0.9$)
 
-Hold the sink at 0.3 m/s at or below the plan end, plus 0.5 m/s per metre above it, at most 5 m/s, with a gain of 2/s (`SixDof.cs:1302-1310`, `:1658-1669`). It cuts only when the demand falls below the minimum thrust while rising faster than 0.1 m/s. On a catch the engine throttles down against the strips' push and stays lit through the stroke until Held. A catch-only floor-thrust hold existed in the committed branch and has been deleted in the working tree.
+Hold the sink at 0.3 m/s at or below the plan end, plus 0.5 m/s per metre above it, at most 5 m/s, with a gain of 2/s (`SixDof.cs:1302-1310`, `:1658-1669`). It cuts only when the demand falls below the minimum thrust while rising faster than 0.1 m/s. On a catch the engine throttles down against the strips' push and stays lit through the stroke until Held. **The catch-only floor-thrust hold is gone** on `main`: a catch's flight to contact follows the ground rules, with [the arms' gate](#the-arms-gate-on-every-post-plan-cut) in front of them.
 
-### Lost plan near the catch ($\tau \le 0.9$ only)
+### Lost plan near the catch
 
-A plan lost within 100 m of the plan end hands the craft to terminal hover (`SixDof.cs:1296`, `:1421-1434`). Terminal hover measures its height to the terrain under the craft, not to the catch point, and has no catch handling (`Guidance/Modes/TerminalHover.cs:108-115`). This path is a hazard on paper; it has not been flown.
+**As flown ($\tau \le 0.9$ only):** a plan lost within 100 m of the plan end handed the craft to terminal hover (`SixDof.cs:1296`, `:1421-1434`). Terminal hover measures its height to the terrain under the craft, not to the catch point, and has no catch handling (`Guidance/Modes/TerminalHover.cs:108-115`). In a harness run (2026-11-29, r4 p5) a catch that reached the catch height 38 m off the axis with no plan was handed to it, and it flew the ship down past the tower to the ground.
+
+**Since 2026-11-29 a catch is never handed to terminal hover**, at any $\tau$ (`CatchLostPlan`). With no plan within 100 m of the plan end, not held and not in a wave-off:
+
+- with the engine lit, the pins above the rails, the one [re-solve](#the-arms-gate-on-every-post-plan-cut) not yet used and [paid for](#the-wave-offs-budget): it solves again to the catch's end with the engine held lit, flying the no-plan law until the plan lands ("TOUCHDOWN … : NOT HANDED TO THE HOVER. ENGINE KEPT LIT, SOLVING AGAIN TO THE CATCH");
+- otherwise it waves off.
+
+A catch with **no plan in its burn** (touchdown converging, the engine lit or the burn taken over) waves off when any of these holds (`GuidanceModeGuards.CatchNoPlanWaveOff`): the budget is down to the way back; the solve has had its allowance (the larger of 6 s and the last measured solve latency); or the time left to the catch height, $2h/v$ falling at the present sink, is under the way back from the centre of mass's distance off the axis. A first cold solve in the coast before ignition goes on solving.
 
 ### Relights
 
-Flying to contact, the engine may relight **once** (`SixDofMaxContactRelights = 1`, `SixDof.cs:1628-1655`). The stall cut and a supervisor cut use the relight up. At 15:01 the one relight produced no thrust, for an unknown reason. A design should not count on a relight in the last metres.
+Flying to contact, the engine may relight **once** (`SixDofMaxContactRelights = 1`, `SixDof.cs:1628-1655`). The stall cut and a supervisor cut use the relight up. At 15:01 the one relight produced no thrust, for an unknown reason. A design should not count on a relight in the last metres. Since 2026-11-29 the relight's limit, like every rule flying to contact, runs only past [the arms' gate](#the-arms-gate-on-every-post-plan-cut).
 
 ### Attitude after the plan
 
 `HoldPlanEndAttitude` flies the last node's attitude on the gimbals and RCS, or on the RCS alone with the engine off (`SixDof.cs:1478-1509`). **Nothing holds position sideways after the plan.**
+
+## The arms' gate on every post-plan cut
+
+**Since 2026-11-29** (`Ui/Logic/GuidanceModeGuards.cs`: `CatchPinsState`, `CatchHoldsPostPlanCut`, `CatchOffArmsAction`; `SixDof.cs`: `CatchOffTheArms`).
+
+The gate is the stall cut's: the pins **within 0.8 m** of the catch's vertical and **within 8°** of its line (`CatchStallOffAxisM`, `CatchStallTwistDeg`), where a rail is under each pin (`CatchPinsState`). The vertical is the catcher's centre, or where it re-centred on the hull once it reported Cradled. A distance or twist that is not known counts as outside.
+
+**What it holds.** For a catch aim not held by the tower, not in a wave-off, with the engine lit and the pins outside the gate (`CatchHoldsPostPlanCut`), none of these may cut the engine or fly the ship to contact:
+
+- the climb cut;
+- the plan-end arrival rule;
+- the drop rule;
+- the no-plan law's cut;
+- the last relight's limit.
+
+**What it does instead** (`CatchOffArmsAction`):
+
+1. **One re-solve toward the axis** (`CatchOffArmsReSolves` = 1), if the pins are above the rails and the re-solve is [paid for](#the-wave-offs-budget). The engine stays lit, touchdown guidance solves again from where the ship is to the catch's end on the axis, and the no-plan law flies the ship meanwhile. No post-plan rule runs while that solve is out or while its first plan is flown. At that plan's end the rules judge the pins again. The log says "CATCH: … WITH THE PINS MORE THAN 0.8 m OFF THE AXIS: NOT CUT. ENGINE KEPT LIT, SOLVING AGAIN TO THE AXIS".
+2. **A wave-off** after that: when the pins end outside the gate again, when they are at or below the rails, when the re-solve is not paid for, or when it gives no plan within the solve's allowance.
+
+**Why.** As flown, the arrival rule and the drop rule had no sideways test, and at 15:01 they cut the engine 7.3 m off the axis. A harness run that night (20:50, p4) lost a ship to the climb cut 4.3 m across the arms. The stall cut's own gates had already held its cut in both.
+
+## The wave-off's budget
+
+**Since 2026-11-29** (`GuidanceModeGuards.CatchWaveOffBudgetS`, `CatchReSolveAffordable`, `CatchWaveOffDue`; `CatchApproach.cs`: `CatchWaveOffBudget`). For a catch whose file declares an open side, so that a late wave-off climbs.
+
+**The budget, s,** is how long the craft can go on hovering, solving or flying back to the axis and still pay for the wave-off it would fly now:
+
+$$
+\text{budget} = \frac{m_\text{prop} - \max(0, h_\text{least} - h)\,c_\text{climb} - 1.2\,m_\text{divert}}{\dot m_\text{hold}},
+$$
+
+from the same sizing as the late wave-off's climb (`WaveOffClimbCosts`): the propellant, less the climb to the least height (the tail clear of every box) at its cost per metre, less the divert's landing with 20 % on it, over the flow that holds the craft's weight (never under the throttle floor's).
+
+**The way back** to the axis from $d$ off it is $2\sqrt{d/a}$, from rest to rest (`CatchBackToAxisS`), with $a$ the floor thrust's acceleration (never under $g$) at 5° of tilt (`CatchLateralAccelMs2`, `CatchBackTiltDeg`).
+
+- **A re-solve toward the axis starts only while it is paid for** (`CatchReSolveAffordable`): the budget covers the solve's allowance (the larger of 6 s and the last measured solve latency) plus the way back. Otherwise the catch waves off at once, while the climb is still paid for.
+- **A try under way** (solving, or flying its plan back) waves off once the budget is down to the way back (`CatchWaveOffDue`).
+
+**Why** (harness, 2026-11-29 night, r4 p4). With the pins 5.3 m off the arms at the plan's end, the re-solve to the axis hung the ship at the floor for 2.5 s and failed. The wave-off it then chose found no propellant for the climb, diverted from 14 m under the catch beside the tower, and ran dry.
+
+### The live plan's wave-offs
+
+A catch still flying its plan, lit and not held, is checked each step in this order (`CatchLivePlanWaveOff`):
+
+1. **Arriving inside the catcher's reach: flown on** (`CatchArrivingInReach`). The pins reach the rails within the plan's time left at their present sink, and are inside the catcher's reach both now and when they get there, on the same prediction the miss rule makes. The reach is the catch file's funnel radius at the rails, or its capture box's half-width where it declares one, whichever is smaller, never under the 0.8 m gate (`CatchReachM`). With the test fixture's 0.8 m funnel the reach is 0.8 m. A wave-off never catches, so neither rule below may take an arrival the arms can still take.
+2. **The last line** (`CatchLivePlanWaveOffDue`): the pins outside the 0.8 m gate, the budget down to the way back, and the pins not closing fast enough to reach the gate within the plan's time left on their own motion.
+3. **The predicted miss** (`CatchPinsMissPredicted`): the pins will end outside the 0.8 m gate, $d + \dot d\,t - a t^2/2 > 0.8$ m with the turn-round credited, and no re-solve is paid for. Pins inside the gate now predict no miss.
+
+A miss that the budget pays a re-solve for is left to the plan's end, where the arms' gate solves again.
+
+**Why.** In the harness (2026-11-30, profiles 3 and 4) the last line, judged on the 0.8 m gate alone, waved off a ship 1.50 m off and 4.8 m over the rails with 5.2 s of plan left, and it was lost; the base build flew such arrivals on, and the arms took one 1.5 m off.
 
 ## Held and WaveOff
 
@@ -156,7 +233,8 @@ The tower reports to AFC through `AdvancedFlightComputer.Api.ExternalContact.Rep
 
 The pins resting on the rail collider are not contact to AFC; only Held is. For the KSAStarship tower Held means CONTACT: both strips bearing at least 5 % of the weight, the rails loaded, or the tower's stall contact, for 3 readings.
 
-**WaveOff** diverts the catch (`CatchAim.cs:188-192`, `CatchApproach.cs:358-456`). With the tower's aborts off, which is the default, WaveOff comes only from ABORT pressed, a lost ship, or a disarm or manual takeover during a capture (TRACK or CLOSE as flown; round two has no TRACK, and the capture is under way once the arms close). AFC also waves itself off with "NO TOUCHDOWN PLAN" (see [Approach](approach.md#no-plan-at-all)).
+**WaveOff** diverts the catch (`CatchAim.cs:188-192`, `CatchApproach.cs:358-456`). With the tower's aborts off, which is the default, WaveOff comes only from ABORT pressed, a lost ship, or a disarm or manual takeover during a capture (TRACK or CLOSE as flown; the tower's round two has no TRACK, and the capture is under way once the arms close). AFC also waves itself off with "NO TOUCHDOWN PLAN" (see [Approach](approach.md#no-plan-at-all)).
+**Since 2026-11-29** AFC waves a catch off on its own in more places: [the arms' gate](#the-arms-gate-on-every-post-plan-cut) after its one re-solve, [the wave-off's budget](#the-wave-offs-budget) and the live plan's wave-offs, and a [lost plan](#lost-plan-near-the-catch) or no plan in the burn. A late wave-off cuts nothing on the way: the no-plan law keeps a lit engine lit while it climbs.
 
 ### The wave-off (plan-flown legs)
 
@@ -165,7 +243,7 @@ The pins resting on the rail collider are not contact to AFC; only Held is. For 
 - **Divert:** a ground landing at the first candidate clear of the boxes by 5 m: the apron 38 m out on the open side, the declared divert site, the nearest pad within 3 km, or the ground under the catch.
 - A ship with $\tau > 0.9$ cuts its engine for the divert and coasts to a relight its plan chooses, which is a relight-dependent hoverslam from 40 to 60 m.
 
-The late wave-off has not been flown to completion.
+The late wave-off has not been flown to completion. The changelog records a fault found in the harness and not changed on `main` (2026-11-30): a late wave-off's climb ends at its first step, because touchdown guidance is pending, not active, when the climb is next checked, so the divert's rules then take the ship about 70 m over the ground beside the tower. Until the climb flies, a wave-off near the tower is likely to lose the ship.
 
 ## The cut supervisor is inert for a catch
 
@@ -199,7 +277,7 @@ At 15:01, every accepted re-solve from 74183 on had its worst defect in $v_y$ at
 | 74194.12 | about 1.3 g knock | — |
 | 74194.62 | about 16 g stop after a 5.8 m fall, pins about 5 m below the rail top; a part broke. What it struck is inferred: most likely a forward flap on the starboard arm | — |
 
-The tower tracked and closed on that ship although the far arm could not reach it: as flown, with aborts off, there was no reach test for closing. Round two's reach hold works with aborts off ([The tower](tower.md#round-two)).
+The tower tracked and closed on that ship although the far arm could not reach it: as flown, with aborts off, there was no reach test for closing. The tower's round two has a reach hold that works with aborts off ([The tower](tower.md#round-two)). On AFC's side, [the arms' gate](#the-arms-gate-on-every-post-plan-cut) now holds the arrival and drop cuts that dropped it.
 
 ## Plan-flown and rule-flown, as flown
 
@@ -211,26 +289,28 @@ The tower tracked and closed on that ship although the far arm could not reach i
 | 15:01 | the drift on accepted defects | the arrival rule, the off-axis drop cut, the dead relight |
 | 15:11 | to Held, by the user's account | none: the engine was cut on Held (not re-checked in the logs here) |
 
-## Round two
+## Since 2026-11-29
 
-!!! info "Round two: partly in the working trees, not flown"
-    **AFC, in the working tree (unflown, values may change)**
+!!! info "Since 2026-11-29: on `main`, checked offline and in the harness"
+    **The plan's approach** (see [Approach](approach.md#since-2026-11-29-status)): the final braking cap is no longer flown, the funnel is as the file declares it without the capture shrink (0.8 m in the test fixture), and there is a soft late tilt price. Offline the 2026-11-29 design arrived at 13.3 m/s at pins 10 m and 8.1 m/s at pins 5 m, every plan ending within 0.07 m and sinking 0.13 to 0.37 m/s, so more of the braking moves into the last 5 m. The ignition search, the thrust reserve, the torque share and the hull-point keep-outs came after that check.
 
-    - The final braking cap is no longer flown, the funnel is 3 m without the shrink, and there is a soft late tilt price (see [Approach](approach.md#round-two)). Offline this arrives at 13.3 m/s at pins 10 m and 8.1 m/s at pins 5 m, every plan ending within 0.07 m and sinking 0.13 to 0.37 m/s, so more of the braking moves into the last 5 m.
-    - A third report kind, **Cradled** (`Api/ExternalContact.cs:38`, `Cradled = 3`; `KindsKnown = 3`, the contact book's maximum kind 2 → 3). On the first report AFC latches its centre of mass's $x, y$ (`CatchAim.cs:345-358`), the plan end moves there on each re-solve (`SixDof.cs` `PlanEndState`, `Ksa6DofGuidance.TargetHorizontal`), and the craft keeps descending with nothing cut; the tower's Held still ends the landing. The stall cut then measures its 0.8 m off-axis gate from that point. Moving the ship 0.4 m in 1 s at 100 t would take about 80 kN, against a pad cap of 15 kN; the catch moves to the ship instead.
+    **Cradled.** A third report kind, `ExternalContact.Cradled` (3), with `KindsKnown` = 3 (the contact book's maximum kind 2 → 3); `SchemaVersion` stays 1. On the first report AFC latches **where the craft's fitting is**, its pins, not its centre of mass (`CatchAimRules.FittingAt`, `CatchAim.CradleAt`). Leaning 4°, a centre-of-mass latch would stand the hull up about 0.9 m off the touching pad. The plan's end then moves there on each re-solve (`Ksa6DofGuidance.TargetHorizontal`), and the craft keeps descending with nothing cut; the tower's Held still ends the landing. The stall cut and the arms' gate measure their 0.8 m from that point. With no cradle the flight sends the axis itself, so a latch does not outlive its aim. Moving the ship 0.4 m in 1 s at 100 t would take about 80 kN, against a pad cap of 15 kN; the catch moves to the ship instead.
 
-    **AFC, planned, not yet in the tree**
+    **The arms' gate on every post-plan cut** (the 2026-11-29 plan's "catch gate on the arrival rule and the drop rule", built wider): see [above](#the-arms-gate-on-every-post-plan-cut). One re-solve toward the axis, then a wave-off.
 
-    - A **terminal defect gate**: a limit on virtual acceleration that refuses sideways defects all in one direction.
-    - A **catch gate on the post-plan arrival rule and the drop rule**, using the stall cut's gates (0.8 m, 8°). Outside them, hold the floor or wave off.
+    **The wave-off's budget, the live plan's wave-offs, and no ground hover after a lost plan**: see [The wave-off's budget](#the-wave-offs-budget) and [Lost plan](#lost-plan-near-the-catch).
 
-    **Tower, in the working tree:** wide arms closing on time to go, a reach hold that keeps the arms open, the first pad touch re-centring on the hull and sending Cradled, and a strip pushing only with its pin clearly over the rail. See [The tower](tower.md#round-two).
+    **The floor-thrust hold is gone**: a catch's flight to contact follows the ground rules again, behind the arms' gate.
 
-    **Still open after round two:** the climb cut is not re-checked while flying to contact; the $\tau \le 0.9$ lost-plan hover aims at the ground under the tower; Held while lit is a narrow transient; the relight's missing thrust is unexplained; the bias filter learns the strips' push.
+    **Not built:** a **terminal defect gate**. The defect gate still accepts 0.5 m/s per interval (see [Approach](approach.md#what-the-plan-cannot-correct-by-itself)).
+
+    **Tower:** wide arms closing on time to go, a reach hold that keeps the arms open, the first pad touch re-centring on the hull and sending Cradled, and a strip pushing only with its pin clearly over the rail. See [The tower](tower.md#round-two), which has not been re-checked since 2026-11-29.
+
+    **Still open:** the climb cut is not re-checked while flying to contact; Held while lit is a narrow transient; the relight's missing thrust is unexplained; the bias filter learns the strips' push; a late wave-off's climb ends at its first step.
 
 ## Not checked
 
 - The strip-transient numbers in [Floor thrust-to-weight near 1](#floor-thrust-to-weight-near-1) are worked from the formulas, not flown separately. The 9.57 m pin-centre span is the declared one; the share of the flown tilt that lay along the pin line was not separated out.
 - The 15:11 catch is described from the user's account, not from its logs.
-- The bias's effect on the plan floor, the terminal-hover hazard and the wave-off's climb height on this tower are inferred.
+- The bias's effect on the plan floor, the terminal-hover hazard as flown and the wave-off's climb height on this tower are inferred.
 - That KSA's `HasAnyContact` leaves out contact with another vehicle is from the strips' design notes, not re-read here.

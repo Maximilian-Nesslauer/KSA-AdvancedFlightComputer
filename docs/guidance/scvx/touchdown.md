@@ -1,6 +1,6 @@
 # Touchdown guidance (6-DOF)
 
-Touchdown guidance is AFC's six-degree-of-freedom SCvx planner. It plans the last part of a landing as a rigid body: position, velocity, attitude, body rates and mass, steered by the gimbals, the roll torque, the RCS and any control surfaces. It takes over in one of four ways. Entry guidance can hand it the craft in the glide, 5 s before entry's planned ignition or 12 s before entry's planned touchdown, whichever comes first. It then plans the rest of the coast and the ignition as well as the burn. It can also take a landing burn already under way, from entry guidance's burn or from the braking burn of DEORBIT + LAND, after a standby solve has converged in the background. Or it can be engaged directly. Each plan ends with the craft upright, at the height where its first foot meets the ground, sinking at 0.3 m/s. When the plan has run out, a set of fallback rules flies the rest: the sink to contact, the climb cut, the no-plan stopping law, and terminal hover if the plan is lost near the ground. These rules are not part of the 6-DOF plan. [Touchdown guidance on the craft](../scvx-bridge.md) covers how a plan becomes actuator commands. A landing on a tower's arms adds a corridor, a twist price and its own end; it is on [Tower catch](../catch/index.md) (branch code, not on `main`).
+Touchdown guidance is AFC's six-degree-of-freedom SCvx planner. It plans the last part of a landing as a rigid body: position, velocity, attitude, body rates and mass, steered by the gimbals, the roll torque, the RCS and any control surfaces. It takes over in one of four ways. Entry guidance can hand it the craft in the glide, 5 s before entry's planned ignition or 12 s before entry's planned touchdown, whichever comes first. It then plans the rest of the coast and the ignition as well as the burn. It can also take a landing burn already under way, from entry guidance's burn or from the braking burn of DEORBIT + LAND, after a standby solve has converged in the background. Or it can be engaged directly. Each plan ends with the craft upright, at the height where its first foot meets the ground, sinking at 0.3 m/s. When the plan has run out, a set of fallback rules flies the rest: the sink to contact, the climb cut, the no-plan stopping law, and terminal hover if the plan is lost near the ground. These rules are not part of the 6-DOF plan. [Touchdown guidance on the craft](../scvx-bridge.md) covers how a plan becomes actuator commands. A landing on a tower's arms adds a corridor, a twist price and its own end; it is on [Tower catch](../catch/index.md).
 
 This page states the problem in continuous form, then says how each part becomes convex. The machinery every SCvx planner shares is on [Successive convexification](index.md).
 
@@ -307,7 +307,7 @@ $$
 
 A hard linear row at every node (`GroundFloor`). It is only a guard: the target height $h_f$ and the soft limits keep the plan above the ground.
 
-A tower catch's plan ends some 14 to 15 m *under* its site, the catch point, so on the catch branch the floor is $\min(-1, h_f - 1)$ m, a metre under the plan's end (`GroundFloorFor`). See [Catch approach](../catch/approach.md#where-the-plan-ends).
+A tower catch's plan ends some 14 to 15 m *under* its site, the catch point, so for a catch the floor is $\min(-1, h_f - 1)$ m, a metre under the plan's end (`GroundFloorFor`). See [Catch approach](../catch/approach.md#where-the-plan-ends).
 
 ### Glide slope
 
@@ -620,6 +620,8 @@ Two forces the plan does fly are taken out as well, so the bias does not learn t
 
 The standby uses the gimbal direction but no RCS term. At the promotion from standby, the sideways bias is zeroed (the vertical kept) when the gimbal direction is measured: the standby's sideways estimate was learnt under another mode's control.
 
+**The coast takes the bias too** (since 2026-11-29, `Scvx6DofSolver.CoastFollowsDyn`). The coast's engine-off model was a copy made when the solver was built, so it never had the bias written into the burn's model at each re-solve (`Ksa6DofGuidance.CommitInputs`). Over 40 catch flights the coasts planned the ship falling about 0.61 m/s² harder than it did, and each re-solve found the ship higher and slower than its plan and lit 0.2 to 1 s a second later. Now the coast takes the burn's gravity, bias, inertia and engine arm at every interval, on every 6-DOF landing with a coast. `AFC_X_COAST_BIAS=0` gives the old copy, for an A/B. Checked offline (`--coast-bias`).
+
 ### Soft path constraints from node 1
 
 The glide slope and funnel, descent floor, climb rate and turn rate start at node 1, since node 0 is the craft and cannot be changed; the tip-over line is at the last node. All soft limits carry L1 slacks, priced on their normalised violation so the weights are dimensionless. The acceleration limit applies at node 0 too, because the thrust there is still free. See [Soft constraints and slacks](index.md#soft-constraints-and-slacks).
@@ -649,7 +651,7 @@ At the transition, the reference trajectory is resampled onto the new grid so th
 
 ### After the plan and safety guards
 
-There is no planned hand-off to a hover controller: the plan itself ends at first contact. On a tower catch (catch branch only, not on `main`) it does not: the plan ends with the pins on the rail top, and the sprung strips are met 0.4 m before that (see [The last metres of a catch](../catch/contact.md)). Outside the plan, the mode enforces strict safety guards, and a cut supervisor watches the last metres.
+There is no planned hand-off to a hover controller: the plan itself ends at first contact. On a tower catch it does not: the plan ends with the pins on the rail top, and the sprung strips are met 0.4 m before that (see [The last metres of a catch](../catch/contact.md)). Outside the plan, the mode enforces strict safety guards, and a cut supervisor watches the last metres.
 
 ### Cut supervisor
 
