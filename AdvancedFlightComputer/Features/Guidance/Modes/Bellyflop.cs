@@ -45,7 +45,11 @@ public static partial class GuidanceWindow
         if (!EntryFlips || !st.TablesReady || st.Aero?.BellyBodyAero == null || st.Plan == null)
             return;
         var frame = BellyflopSiteFrame(parent, out double siteRadius);
-        BellyflopModel model = KsaBellyflopSetup.Build(vehicle, parent, frame, siteRadius, st.Aero, new double3(1, 0, 0), BellyflopForceScale(st), out _);
+        // THE FALL ALONG THE APPROACH: the bearing from the craft to the site, the way the entry flies in, not site +x (east): the model turns with the body, so its
+        // Coriolis terms, the vertical one above all, change the fall's time and range with the heading (review, 2026-12-06). Build falls back to +x where the craft
+        // is over the site.
+        double[] xNow = KsaFrameBridge.ToModelState(vehicle, frame);
+        BellyflopModel model = KsaBellyflopSetup.Build(vehicle, parent, frame, siteRadius, st.Aero, new double3(-xNow[0], -xNow[1], 0), BellyflopForceScale(st), out _);
         if (model == null)
             return;
         var p = st.Plan;
@@ -93,8 +97,8 @@ public static partial class GuidanceWindow
     /// <summary>Time constant of bellyflop's force-scale low-pass, s, as the entry's.</summary>
     private const double BellyflopScaleSmoothS = 5.0;
 
-    /// <summary>Default bellyflop configuration cached to avoid per-step allocations when reading default gates.</summary>
-    private static readonly BellyflopConfig DefaultBellyflopConfig = new();
+    /// <summary>Default bellyflop configuration cached to avoid per-step allocations when reading default gates; through the AFC_XBF_ overrides as BellyflopConfigNow is, so the warm-seed gate and the catch yaw clamp read what the planner gates on (review, 2026-12-06: an A/B on GateDefect or YawMaxDeg moved the planner's and not these).</summary>
+    private static readonly BellyflopConfig DefaultBellyflopConfig = BellyflopExperiment.Apply(new());
 
     /// <summary>
     /// Bellyflop's force scale from this step's measured aero force against its own model's at the angles flown, with scale 1: the air and the tables together, as the craft flies now. The entry's density scale cannot stand in once the craft is belly first, because it compares the drag with the entry's model at its own angle of attack (it read 1.9 in the first flight, doubling the force bellyflop planned with).
@@ -137,7 +141,11 @@ public static partial class GuidanceWindow
         double[] x14 = KsaFrameBridge.ToModelState(vehicle, frame);
         double[] x = [x14[0], x14[1], x14[2], x14[3], x14[4], x14[5]];
         // The yaw reference: the bearing to the site, followed until the take-over and held from then.
-        if (!flying)
+        // A SITE MOVED UNDER A FLYING BELLYFLOP (a catch diverted or waved off, a LAND AT pick: BellyflopSiteMoved): the bearing is followed to the new site again,
+        // as before the take-over, until a plan solved for it is flown, and the solves start cold. Held, the old bearing went on setting the cone, the crossrange
+        // axis, the yaw limit and BELLYFLOP AIM SHORT about the old site (review, 2026-12-06).
+        bool siteMoved = flying && BellyflopSiteMoved(parent, bf.Model);
+        if (!flying || siteMoved)
         {
             var toSite = new double3(-x[0], -x[1], 0).NormalizeOrZero();
             if (toSite.Length() > 0.5)
@@ -152,12 +160,14 @@ public static partial class GuidanceWindow
         var (aNow, bNow, pNow) = KsaBellyflopSetup.AnglesNow(vehicle, frame, model, bellyBody, x);
         bf.PitchDeg = aNow * 180.0 / Math.PI; bf.BankDeg = bNow * 180.0 / Math.PI; bf.YawDeg = pNow * 180.0 / Math.PI;
         MeasureBellyflopForceScale(st, model, x, aNow, bNow, pNow, dt);
-        model = model with { ForceScale = BellyflopForceScale(st) };
+        model = model with { ForceScale = BellyflopForceScale(st), SiteLatDeg = _s.SiteLatDeg, SiteLonDeg = _s.SiteLonDeg };
         // A catch: the yaw the plan's yaw prices pull to, so the fitting line lies along the catch's line before the flip (BellyflopCatchYawRefDeg); 0 for a landing.
         double catchYawRefDeg = BellyflopCatchYawRefDeg(vehicle, parent, frame, bf, bellyBody, x14, flying, DefaultBellyflopConfig.YawMaxDeg);
 
         // ---- plans: take what the worker published, ask for the next ----
-        if (Interlocked.Exchange(ref bf.Pending, null) is { } res)
+        // A STALE RESULT IS DROPPED: one from a worker since disposed (BellyflopState.Reset: a stop, a re-engage, a vehicle switch) whose solve was still running
+        // and published into the state afresh; Source is set on the worker before it publishes, so this test on the main thread has no window (review, 2026-12-06).
+        if (Interlocked.Exchange(ref bf.Pending, null) is { } res && res.Source != null && ReferenceEquals(res.Source, bf.Worker))
         {
             bf.Solves++;
             var p = res.Plan;
@@ -170,7 +180,7 @@ public static partial class GuidanceWindow
             {
                 bf.RefusedInRow = 0;
                 bf.Plan = p;
-                bf.Model = bf.PendingModel ?? bf.Model;
+                AdoptBellyflopModel(bf, res.Model, x);
                 GuidanceLog.Debug(vehicle, $"Bellyflop solve {bf.Solves}: {text}.");
             }
             else
@@ -180,13 +190,13 @@ public static partial class GuidanceWindow
                 bf.LastRefusal = res.Why.Length > 0 ? res.Why : "no plan";
                 // Before the take-over the entry is still flying to the hand-over, so a site out of reach from here is expected: said once in the game log, then in the debug log.
                 // Under bellyflop a refused plan is still shot from the craft's state, so its landing is what flying it gives: flown when nearer than the plan flown now would land from the same state. Flying the last converged plan on through a run of refusals (2026-11-24, from 15 km down) held its schedule from a state long gone: a 70 deg turn at 13 km, past the site, 1.4 km off.
-                bool better = flying && p != null && bf.PendingModel != null && p.MissM < bf.PendingFlownMissM;
+                bool better = flying && p != null && res.Model != null && p.MissM < res.FlownMissM;
                 if (better)
                 {
                     bf.Plan = p;
-                    bf.Model = bf.PendingModel;
+                    AdoptBellyflopModel(bf, res.Model, x);
                 }
-                string flown = better ? FormattableString.Invariant($"; flown, the plan before would land {bf.PendingFlownMissM:F0} m off") : "";
+                string flown = better ? FormattableString.Invariant($"; flown, the plan before would land {res.FlownMissM:F0} m off") : "";
                 if (flying || bf.Refusals == 1)
                     GuidanceLog.Info(vehicle, $"Bellyflop solve {bf.Solves}: {text}{flown}{(flying ? "" : " (the entry still flies to the hand-over)")}.");
                 else
@@ -200,8 +210,15 @@ public static partial class GuidanceWindow
             cfg.YawRefDeg = catchYawRefDeg;
             LimitBellyflopBankToRollTrim(vehicle, st, cfg, mach, aNow);
             // A run of refusals means the warm start no longer leads anywhere from the real state (2026-11-23: 40 in a row, each seeded from the same stale plan): start cold.
-            bool cold = bf.RefusedInRow >= BellyflopColdAfterRefusals;
-            BellyflopPlan warm = cold ? null : bf.Plan ?? bf.Warm;
+            // So does a plan for a site since moved (siteMoved): it leads to the old one.
+            bool cold = bf.RefusedInRow >= BellyflopColdAfterRefusals || siteMoved;
+            if (siteMoved)
+                GuidanceLog.Debug(vehicle, "Bellyflop: the site moved under the plan flown; the bearing follows the new site and the solve starts cold.");
+            // THE PLAN FLOWN IN THIS SOLVE'S YAW REFERENCE (BellyflopPlan.YawIn): its yaw is measured from the bearing of the model it was solved with, which a catch's
+            // flip bearing (StepCatchFlipBearing) or a moved site turns since; re-measured at its nodes, it seeds and is shot (ShotMiss) as the attitudes it flies.
+            BellyflopModel flownModel = bf.Model;
+            BellyflopPlan planNow = bf.Plan != null && flownModel != null ? bf.Plan.YawIn(flownModel, model) : bf.Plan;
+            BellyflopPlan warm = cold ? null : planNow ?? bf.Warm;
             if (cold)
             {
                 bf.RefusedInRow = 0;
@@ -210,15 +227,19 @@ public static partial class GuidanceWindow
             BellyflopModel solveModel = model;
             bf.AimOffsetLocal = BellyflopAimOffset(parent, frame, bf.BearingLocal);
             double[] xAim = BellyflopAimState(x, bf.AimOffsetLocal);
-            BellyflopPlan flownPlan = flying ? bf.Plan : null;
+            BellyflopPlan flownPlan = flying ? planNow : null;
             double a0 = aNow, b0 = bNow, p0 = pNow;
             bf.NextSolveAt = now + Math.Max(_s.OrbitalEntryBellyflopResolveS, 0.25);
-            bf.Worker.TryRun(bf, ct =>
+            Ksa3DofWorker worker = bf.Worker;
+            worker.TryRun(bf, ct =>
             {
                 var r = bf.Planner.Solve(solveModel, cfg, xAim, now, a0, b0, p0, warm);
-                bf.PendingFlownMissM = flownPlan != null ? BellyflopPlanner.ShotMiss(solveModel, cfg, xAim, now, a0, b0, p0, flownPlan) : double.PositiveInfinity;
-                bf.PendingModel = solveModel;
-                bf.Pending = r;
+                // Nothing is published once the worker is disposed (BellyflopState.Reset), as the aim worker's (OrbitalEntryAim); the step also drops a result whose
+                // Source is not its worker, for one that gets past this test as the reset comes.
+                if (ct.IsCancellationRequested)
+                    return;
+                double flownMiss = flownPlan != null ? BellyflopPlanner.ShotMiss(solveModel, cfg, xAim, now, a0, b0, p0, flownPlan) : double.PositiveInfinity;
+                bf.Pending = new BellyflopPlanner.Result { Plan = r.Plan, Why = r.Why, Model = solveModel, FlownMissM = flownMiss, Source = worker };
             });
         }
 
@@ -245,6 +266,31 @@ public static partial class GuidanceWindow
             StepBellyflopTouchdown(vehicle, parent, st, x14, now);
         }
     }
+
+    /// <summary>
+    /// The model a newly flown plan was solved with, taken as bf.Model; RE-BASING THE YAW COMMAND on it. The command filter's yaw (BellyflopAttitude) is measured from
+    /// the bearing of the model flown, and a catch's flip bearing (StepCatchFlipBearing) or a moved site turns that bearing between plans: kept as a number, the
+    /// commanded nose stepped by the turn since the last plan at every new one, about 5 deg a second at the flip bearing's rate, the step the filter is there to
+    /// prevent (review, 2026-12-06). So the command's attitude at the craft's state is re-measured in the new model's reference (BellyflopModel.PsiIn): the same nose
+    /// and belly, the filter's rate kept. Unchanged where the bearing is (a landing, held from the take-over) or before the filter has started.
+    /// </summary>
+    private static void AdoptBellyflopModel(BellyflopState bf, BellyflopModel next, double[] x)
+    {
+        if (next == null)
+            return;
+        BellyflopModel was = bf.Model;
+        if (was != null && double.IsFinite(bf.CmdAt) && double.IsFinite(bf.CmdAlpha) && double.IsFinite(bf.CmdBeta) && double.IsFinite(bf.CmdPsi))
+            bf.CmdPsi = Math.IEEERemainder(was.PsiIn(next, x, bf.CmdAlpha, bf.CmdBeta, bf.CmdPsi), 2.0 * Math.PI);
+        bf.Model = next;
+    }
+
+    /// <summary>How far the site may move under a flying bellyflop before its bearing is taken again, m (BellyflopSiteMoved): over a catch carriage's few metres of follow (CatchAim, CatchFollowM), under the hundreds of metres to km of a divert or a wave-off leg.</summary>
+    private const double BellyflopSiteMovedM = 100.0;
+
+    /// <summary>The site has moved more than BellyflopSiteMovedM from the one the plan flown was solved for (BellyflopModel.SiteLatDeg); false where that is unknown.</summary>
+    private static bool BellyflopSiteMoved(IParentBody parent, BellyflopModel flown)
+        => flown != null && double.IsFinite(flown.SiteLatDeg) && double.IsFinite(flown.SiteLonDeg)
+           && LandingSiteRules.DistanceM(flown.SiteLatDeg, flown.SiteLonDeg, _s.SiteLatDeg, _s.SiteLonDeg, parent.MeanRadius) > BellyflopSiteMovedM;
 
     /// <summary>Natural frequency of the critically damped filter on bellyflop's commanded angles, rad/s (BellyflopAttitude): a step settles in about 2 s, and a turn the plan starts at 7 deg/s asks at most about 5 deg/s^2, inside what the flaps spare at Mach 5.</summary>
     private const double BellyflopCommandOmega = 2.0;
@@ -404,11 +450,19 @@ public static partial class GuidanceWindow
         // A catch with a speed envelope brakes at the envelope's rate from the fall to the floor's speed, so the cold seed already lights near the height the corridor asks for: the coast's duration moves only a little each iteration, and a seed lit at the minimum-fuel height left the burn too late to bring back (CatchCorridor.cs).
         // Never shorter than the craft's own full thrust less gravity can stop it in: a craft that cannot brake at the envelope's rate needs the longer burn, and its
         // coast to it is the shorter (CatchIgnitionHeld).
+        // THE BURN'S HEIGHT AT THE SPEED IT ENDS AT: an envelope's burn brakes to its end speed, not to rest, so it covers 0.5 (v + v_end) t; read as a stop to rest
+        // it came out short by 0.5 v_end t and the coast long (review, 2026-12-06). A burn the craft's own full thrust sets stops it, and ends at rest.
+        double endSpeed = 0.0;
         if (_s.Catch?.Spec is { ApproachDecelMs2: > 0.0 } catchSpec)
-            burn = Math.Max(Math.Max(Math.Max(speed - catchSpec.ApproachEndSpeedMs, 0.0) / catchSpec.ApproachDecelMs2, SixDofStandbyMinSeedS),
-                            accel > gravity ? speed / (accel - gravity) : 0.0) + BellyflopFlipSeedS;
+        {
+            double envelope = Math.Max(Math.Max(speed - catchSpec.ApproachEndSpeedMs, 0.0) / catchSpec.ApproachDecelMs2, SixDofStandbyMinSeedS);
+            double stop = accel > gravity ? speed / (accel - gravity) : 0.0;
+            burn = Math.Max(envelope, stop) + BellyflopFlipSeedS;
+            if (envelope >= stop)
+                endSpeed = Math.Clamp(catchSpec.ApproachEndSpeedMs, 0.0, speed);
+        }
         double sink = Math.Max(-x[5], 1.0);
-        double coast = Math.Max((x[2] - endZ - sink * BellyflopFlipSeedS - 0.5 * speed * (burn - BellyflopFlipSeedS)) / sink, 0.0);
+        double coast = Math.Max((x[2] - endZ - sink * BellyflopFlipSeedS - 0.5 * (speed + endSpeed) * (burn - BellyflopFlipSeedS)) / sink, 0.0);
         return (burn, coast);
     }
 
@@ -419,7 +473,11 @@ public static partial class GuidanceWindow
     {
         var bf = st.Bellyflop;
         BellyflopPlan plan = bf.Plan;
-        if (!_s.OrbitalEntryBellyflopTouchdown || plan == null || !(plan.EndTime - now <= _s.OrbitalEntryBellyflopTouchdownS) || now < bf.TouchdownHandoffRetryAt)
+        if (!_s.OrbitalEntryBellyflopTouchdown || plan == null || now < bf.TouchdownHandoffRetryAt)
+            return;
+        // TOUCHDOWN FROM STARTS THE STANDBY ONLY: once it runs it is stepped every frame. Gated on every frame, a re-solve whose plan put bellyflop's ground back over
+        // TOUCHDOWN FROM left the standby running unstepped, its solve stalled and restarted cold after SixDofStandbyStaleRestartS (review, 2026-12-06).
+        if (!bf.TouchdownStandby && !(plan.EndTime - now <= _s.OrbitalEntryBellyflopTouchdownS))
             return;
         double3 siteCci = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
         // THE LANDING GROUP chosen on LAND, switched on before touchdown's standby builds its model, as RETRO BURN does at its engage (PrepareSelectedLandingEngines): ORBITAL ENTRY never applied it, so bellyflop handed touchdown every engine that was active, a Starship's three sea-level Raptors whose 39 % floor is more than twice its weight (2026-11-24). Bellyflop flies on while the engines are switched; a group that cannot be confirmed is said once, and touchdown plans on the engines active then.
@@ -664,8 +722,16 @@ public static partial class GuidanceWindow
         if (!double.IsFinite(bf.CmdAt))
         {
             const double toRad = Math.PI / 180.0;
-            (bf.CmdAlpha, bf.CmdBeta, bf.CmdPsi) = double.IsFinite(bf.PitchDeg) && double.IsFinite(bf.BankDeg) && double.IsFinite(bf.YawDeg)
-                ? (bf.PitchDeg * toRad, bf.BankDeg * toRad, bf.YawDeg * toRad) : (ta, tb, tp);
+            bool measured = double.IsFinite(bf.PitchDeg) && double.IsFinite(bf.BankDeg) && double.IsFinite(bf.YawDeg);
+            (bf.CmdAlpha, bf.CmdBeta, bf.CmdPsi) = measured ? (bf.PitchDeg * toRad, bf.BankDeg * toRad, bf.YawDeg * toRad) : (ta, tb, tp);
+            // The yaw flown, measured in the reference of the model flown (bf.Model, the plan's), not the step's: before the take-over the bearing follows the
+            // site, so the plan's was taken a solve earlier (AdoptBellyflopModel).
+            if (measured && st.Aero?.BellyBodyAero is { } bellyTable)
+            {
+                var (_, _, psiFlown) = KsaBellyflopSetup.AnglesNow(vehicle, frame, model, KsaBellyflopSetup.BellyAxisBody(bellyTable), x14.AsSpan(0, 6));
+                if (double.IsFinite(psiFlown))
+                    bf.CmdPsi = psiFlown;
+            }
             bf.CmdAlphaRate = bf.CmdBetaRate = bf.CmdPsiRate = 0.0;
             bf.CmdAt = now;
         }

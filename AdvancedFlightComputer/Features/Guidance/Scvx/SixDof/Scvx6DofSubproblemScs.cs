@@ -302,6 +302,11 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     internal static int UprightLowNode(ReadOnlySpan<double> x, int node, int n)
         => node + 1 < n && x[(node + 1) * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] < x[node * Dynamics6Dof.NX + Dynamics6Dof.IR + 2] ? node + 1 : node;
 
+    /// <summary>
+    /// NOT WIDENED BY THE HULL POINT'S TURN (2026-12-06 review, B6): adding the most the trust region lets the attitude swing a point 28 m off the CoM (about 11 m at tr 0.1)
+    /// made many more keep-out rows active, put --catch's re-solves at ten times the time and turned its structural case's first plan from PROPELLANT to SPEED. The 10 m
+    /// already covers about 17 deg at a 33 m lever, and a point a step does carry into a box past an inactive row is charged in the ratio test (Scvx6DofSolver.KeepOutModelGap).
+    /// </summary>
     internal static double CatchReachM(Scvx6DofConfig cfg, double tr) => Math.Sqrt(3.0) * tr * cfg.XScale[Dynamics6Dof.IR] + 10.0;
 
     /// <summary>The funnel's widening at node k: the entry allowance's shape (GlideSlopeAllowanceAt) from how far outside the wall x0 starts.</summary>
@@ -855,7 +860,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = coast ? 0.0 : -_cfg.Tmin;
             AddA(row, IU(k, Dynamics6Dof.IT), 1.0);
             // The plan's ceiling: PlanThrustShare of full thrust (Scvx6DofConfig.PlanThrustShare), the rest left to the feedback.
-            _b[row++] = coast ? 0.0 : _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, Math.Min(1.0, 1.05 * _cfg.ThrottleFloor), 1.0);
+            _b[row++] = coast ? 0.0 : _cfg.PlanThrustCeiling;
             // |tau_roll| <= TauRollMax, or <= (TauRollMax / Tmax) T when the roll comes from the gimbals; the thrust column is always present so the pattern does not depend on the mode.
             double rollPerNewton = _cfg.RollTorqueFollowsThrust && _cfg.Tmax > 0.0 ? _cfg.TauRollMax / _cfg.Tmax : 0.0;
             AddA(row, IU(k, Dynamics6Dof.ITAU), 1.0);
@@ -1327,12 +1332,21 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         //  A half-space outside the box, so conservative; one face for both ends, so the segment between them stays out too. The face is the one the reference
         //  clears best, kept from the last iteration only while the reference still clears it (KeepOutBox.ChooseFace): the row then costs nothing at zero step,
         //  and its value at the reference is the interval's clearance itself, which is what Scvx6DofSolver.SoftLimitCost prices.
-        //  Intervals whose reference clears the box by more than a trust-region step and 10 m are written inactive: 0 <= kappa.
+        //  Intervals whose reference clears the box by more than a trust-region step and 10 m are written inactive: 0 <= kappa (CatchReachM: why not more for a hull point's turn).
+        //  So is a slot that repeats the box before it (KeepOutBox.Repeats): the box is held once.
+        //  NOT IN ATTITUDE (2026-12-06 review, B6): the hull point is p_k + o(q_k), and the row freezes o at the reference's attitude, so it is exact there but blind to
+        //  the 10-16 deg a step may turn the craft, metres at the engine base or the nose 20-33 m off the CoM. What a step's turn puts inside a box past its row is
+        //  charged in the ratio test's actual merit (Scvx6DofSolver.KeepOutModelGap), so rho sees it. The row is NOT given o's slope in q (KeepOutBox.PointJacobianQ):
+        //  WHY. With it the subproblem bought keep-out room by tilting, and --catch's converged cases paid in the upright window (case "D toward" from 0 to 2.67 deg
+        //  over it, WARN) and in propellant (case A +1.5 t, 73 iterations against 32) for no more clearance. The upright window's price against what a degree of
+        //  turn clears on four hull points is an owner's decision; until it is made, the subproblem clears a box by moving the CoM only, as before.
         for (int i = 0; i < _n - 1; i++)
             for (int b = 0; b < _nBox; b++)
             {
                 int first = Math.Max(i, 1);
                 KeepOutBox? box = v?.Boxes[b];
+                if (box is { Repeats: true })
+                    box = null;
                 int face = -1;
                 double lambda = 0.0, delta = v?.KeepOutDeltaM ?? 0.0;
                 bool active = false;
@@ -1539,6 +1553,45 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         return cost;
     }
 
+    private double[]? _koZ, _koAz;
+
+    /// <summary>
+    /// The least keep-out slack, m, each interval and box (<paramref name="needs"/>[i * boxes + b]) needs for the states <paramref name="x"/> (N * NX, SI) under the keep-out
+    /// rows AS ASSEMBLED (the last Assemble's reference, faces, activity, and hull offsets frozen at the reference's attitude): what the linearised rows see at x, without SCS's tolerance. 0 for an inactive row.
+    /// Scvx6DofSolver.KeepOutModelGap sets it against the true box distance at x, so the ratio test sees what a step's attitude puts inside a box past its row (2026-12-06 review, B6).
+    /// </summary>
+    internal void KeepOutRowNeedsM(double[] x, double[] needs)
+    {
+        Array.Clear(needs);
+        if (_nBox == 0)
+            return;
+        // Buffers kept between calls: this runs on every Iterate, on the solve worker. Only the state columns are set; the rest stay 0.
+        double[] z = _koZ ??= new double[_nVars];
+        double[] az = _koAz ??= new double[_nCone];
+        for (int i = 0; i < _n * NX; i++) z[_oX + i] = x[i] / _colScale[_oX + i];
+        MultiplyCcsInto(_A, z, az);
+        // The slack's column holds only a few rows (its interval's), so finding a row's coefficient in it is short.
+        int[] jc = _A.ColumnPointers, ir = _A.RowIndices;
+        double[] pr = _A.Values;
+        int r = _rKo;
+        for (int i = 0; i < _n - 1; i++)
+            for (int b = 0; b < _nBox; b++)
+            {
+                int col = _oKap + i * _nBox + b;
+                double need = 0.0;
+                for (int node = Math.Max(i, 1); node <= i + 1; node++, r++)
+                {
+                    double coef = 0.0;
+                    for (int k = jc[col]; k < jc[col + 1]; k++)
+                        if (ir[k] == r) { coef = pr[k]; break; }
+                    // b - A z + |coef| kappa >= 0 on the row, the slack's coefficient negative.
+                    if (coef < 0.0)
+                        need = Math.Max(need, -(_b[r] - az[r]) / -coef);
+                }
+                needs[i * _nBox + b] = need * _colScale[col];
+            }
+    }
+
     /// <summary>
     /// Packs a known SI primal point into scaled coordinates, for auditing an
     /// externally produced solution against this formulation - same purpose and
@@ -1737,11 +1790,18 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private static double[] MultiplyCcs(CcsAssembler m, double[] z, int rows)
     {
         var y = new double[rows];
+        MultiplyCcsInto(m, z, y);
+        return y;
+    }
+
+    /// <summary>y = m z, into a caller's buffer (cleared first).</summary>
+    private static void MultiplyCcsInto(CcsAssembler m, double[] z, double[] y)
+    {
+        Array.Clear(y);
         int[] jc = m.ColumnPointers, ir = m.RowIndices;
         double[] pr = m.Values;
         for (int col = 0; col < m.Cols; col++)
             for (int k = jc[col]; k < jc[col + 1]; k++)
                 y[ir[k]] += pr[k] * z[col];
-        return y;
     }
 }

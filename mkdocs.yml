@@ -131,6 +131,7 @@ nav:
           - Touchdown terminal phase (design): guidance/touchdown-terminal-design.md
           - Touchdown on the craft: guidance/scvx-bridge.md
           - Dev notes: guidance/scvx-bridge-devnotes.md
+          - What the models leave out: guidance/model-gaps.md
       - Tower catch:
           - guidance/catch/index.md
           - Approach: guidance/catch/approach.md
