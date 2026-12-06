@@ -84,6 +84,20 @@ internal static class EntryBurnCheck
         Check("it lands just under the limit", ratio <= 1.0 && ratio > 0.99, FormattableString.Invariant($"{ratio:F4}"));
         Check("and the peaks before are the coast's", Math.Abs(before.PeakAeroAccel / l.PeakAeroAccel - 1.0) < 0.01, FormattableString.Invariant($"{before.PeakAeroAccel:F2} against {l.PeakAeroAccel:F2}"));
 
+        // ---- from the apex: the flight's glide sizes long before the interface, from a booster still near the top of its arc.
+        {
+            double[] apex = [R + 140000.0, 0.0, 0.0, -150.0, -1250.0 + Omega * (R + 140000.0), 0.0];
+            ImpactPrediction pa = Fly(apex, opt);
+            EntryLoads la = pa.Loads;
+            var lim = new EntryLimits(double.PositiveInfinity, 0.6 * la.PeakAeroAccel, double.PositiveInfinity);
+            Span<double> na = stackalloc double[3];
+            double fromApex = EntryBurn.Size(in sys, apex, opt, scratch, lim, 2500.0, na, out _, out _);
+            double[] ia = [la.InterfaceRx, la.InterfaceRy, la.InterfaceRz, la.InterfaceVx, la.InterfaceVy, la.InterfaceVz];
+            double atInterface = EntryBurn.Size(in sys, ia, opt, scratch, lim, 2500.0, na, out _, out EntryLoads afterA);
+            Console.WriteLine(FormattableString.Invariant($"  from the apex: peak {la.PeakAeroAccel / 9.80665:F2} g; sized there {fromApex:F1} m/s, at its interface {atInterface:F1} m/s ({lim.Ratio(afterA):F4} of the limit)"));
+            Check("sized at the interface of a coast from the apex", atInterface > 0.0 && double.IsFinite(atInterface) && lim.Ratio(afterA) <= 1.0, FormattableString.Invariant($"{atInterface:F1} m/s"));
+        }
+
         var noLoads = opt;
         noLoads.TrackLoads = false;
         ImpactPrediction at = Fly(xi, noLoads);

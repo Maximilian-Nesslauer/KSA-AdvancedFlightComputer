@@ -184,20 +184,29 @@ public static partial class GuidanceWindow
             GuidanceLog.Info(vehicle, FormattableString.Invariant($"Entry burn: needed ({_s.EntryBurnBinding} at {_s.EntryBurnRatio:P0} of its limit) but the {vehicle.PropellantMass / 1000.0:F1} t aboard is all the landing's ({_s.EntryBurnReserveKg / 1000.0:F1} t)."));
             return;
         }
+        // SIZED AT THE INTERFACE, as the plan sizes it (BoostbackOracle.EntryDv), not from where the booster is: the burn ends there, and from near the apex no impulse along the null direction
+        // brought the loads under - three flights on 2026-12-06 fell back to the speed scaling every time, which started at 93 m/s on a burn that needed 700-830. Where the coast is past the interface
+        // already, from where it is.
         _s.ImpactScratch ??= new AdvancedFlightComputer.Guidance.Numerics.Dual[ImpactPredictor.ScratchLength];
+        Span<double> xi = stackalloc double[ImpactPredictor.N];
+        if (loads.InterfaceReached && loads.InterfaceTime > 0.0)
+        {
+            xi[0] = loads.InterfaceRx; xi[1] = loads.InterfaceRy; xi[2] = loads.InterfaceRz;
+            xi[3] = loads.InterfaceVx; xi[4] = loads.InterfaceVy; xi[5] = loads.InterfaceVz;
+        }
+        else
+            _s.GlideCoastX0.CopyTo(xi);
         Span<double> n = stackalloc double[3];
-        double dv = EntryBurn.Size(in _s.GlideCoastSys, _s.GlideCoastX0, _s.GlideCoastOpt, _s.ImpactScratch, limits, AdvancedFlightComputer.Guidance.Scvx.Ascent.BoostbackOracle.MaxEntryDvMs, n, out _, out _);
+        double dv = EntryBurn.Size(in _s.GlideCoastSys, xi, _s.GlideCoastOpt, _s.ImpactScratch, limits, AdvancedFlightComputer.Guidance.Scvx.Ascent.BoostbackOracle.MaxEntryDvMs, n, out _, out _);
         if (!(dv >= 0.0) || !double.IsFinite(dv))
         {
-            // No impact-holding burn does it: priced from the entry's scaling (peak g and q go as the speed squared), flown retrograde if it comes to that.
-            double vx = _s.GlideCoastX0[3] + _s.GlideCoastSys.OmegaZ * _s.GlideCoastX0[1], vy = _s.GlideCoastX0[4] - _s.GlideCoastSys.OmegaZ * _s.GlideCoastX0[0], vz = _s.GlideCoastX0[5];
+            // No impact-holding burn does it: priced from the entry's scaling at the interface (peak g and q go as the speed squared), flown along the slowing direction it has, retrograde where it has none.
+            double vx = xi[3] + _s.GlideCoastSys.OmegaZ * xi[1], vy = xi[4] - _s.GlideCoastSys.OmegaZ * xi[0], vz = xi[5];
             double speed = Math.Sqrt(vx * vx + vy * vy + vz * vz);
             dv = speed * (1.0 - 1.0 / Math.Sqrt(Math.Max(_s.EntryBurnRatio, 1.0)));
             if (first)
-                GuidanceLog.Info(vehicle, "Entry burn: no impact-holding direction brings the loads under; sized from the entry speed, flown along the slowing direction it has, retrograde where it has none.");
+                GuidanceLog.Info(vehicle, FormattableString.Invariant($"Entry burn: no impact-holding direction brings the loads under; sized from the speed at the interface, {speed:F0} m/s, flown along the slowing direction it has, retrograde where it has none."));
         }
-        else
-            _s.EntryBurnDir = new double3(n[0], n[1], n[2]);
         _s.EntryBurnDv = dv;
 
         // HOW LONG IT BURNS: at the structural limit, or at full thrust where that is less.
