@@ -76,6 +76,13 @@ internal static partial class Program
         Check("emergency brake does not trigger while climbing or hovering",
             !GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM: 50.0, verticalSpeedMs: -2.0,
                 maxThrustN: 1.55e6, massKg: 55_000.0, gravityMs2: 9.81));
+        // 2026-12-06: Super Heavy handed to entry guidance at 57 km, 1498 m/s sink, on INNER 3 (7.3 MN on 250 t): past the vacuum trigger at once, 38 s from the ground at that sink, so the cold solve's grace holds it.
+        Check("a booster handed over at 57 km, 1498 m/s, is already past the vacuum trigger",
+            GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM: 57_200.0, verticalSpeedMs: -1498.0,
+                maxThrustN: 7.3e6, massKg: 250_000.0, gravityMs2: 9.7));
+        Check("but 38 s from the ground, beyond twice the cold solve's grace",
+            Math.Abs(GuidanceModeGuards.SecondsToGround(57_200.0, -1498.0) - 38.2) < 0.1);
+        Check("seconds to the ground: infinite when not descending", double.IsPositiveInfinity(GuidanceModeGuards.SecondsToGround(1000.0, 3.0)));
         Check("emergency brake does not trigger without thrust",
             !GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM: 200.0, verticalSpeedMs: -150.0,
                 maxThrustN: 0.0, massKg: 55_000.0, gravityMs2: 9.81));
