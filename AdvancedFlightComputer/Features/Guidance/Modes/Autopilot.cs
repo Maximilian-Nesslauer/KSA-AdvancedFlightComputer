@@ -1075,6 +1075,7 @@ public static partial class GuidanceWindow
         {
             _s.BoostbackEngagePending = false;
             _s.BoostbackPhase = BoostbackPhase.Idle;
+            RestoreBoostbackEngines();
         }
 
         // The 6-DOF standby the 3-DOF's burn keeps is for 6-DOF only; anything else taking the craft ends it.
@@ -1880,6 +1881,7 @@ public static partial class GuidanceWindow
             ClearDeorbitPlanState();
         }
         _s.BoostbackPhase = BoostbackPhase.Idle;
+        RestoreBoostbackEngines();
         if (_s.ThreeDofPhase != ThreeDofPhase.Idle)
         {
             Reset3Dof();

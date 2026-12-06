@@ -1652,6 +1652,24 @@ public sealed class VehicleAutopilotState
     public GuidanceWindow.BoostbackPhase BoostbackKeepClearPassed = GuidanceWindow.BoostbackPhase.Idle;
     public bool BoostbackKeepClearLitLast, BoostbackKeepClearHeldLogged;
 
+    /// <summary>
+    /// The boostback's automatic engine count (BoostbackEngineCount, GuidanceWindow.UpdateBoostbackEngines): the engines it judges, as the rule's spots and their controllers, the removal units, how many
+    /// it has shut down, and when the thrusts were last read. Null units until the run first lights; an empty array when nothing may be shut down.
+    /// </summary>
+    internal EngineController[] BoostbackEngines;
+    internal BoostbackEngineCount.Spot[] BoostbackEngineSpots;
+    public int[][] BoostbackEngineUnits;
+    public int BoostbackEnginesDropped;
+    /// <summary>The engines on the craft match the count since the run began (any an earlier run left off and this one keeps are on again).</summary>
+    public bool BoostbackEnginesSynced;
+    public double BoostbackEngineSpotsTime = double.NegativeInfinity;
+    /// <summary>The engines the boostback has shut down, and the craft, so that they are lit again when its burn ends (the glide, an abort, a release). When the last were sent off, sim time.</summary>
+    public readonly List<EngineController> BoostbackEnginesOff = [];
+    public Vehicle BoostbackEnginesVehicle;
+    public double BoostbackEnginesOffSent = double.NegativeInfinity;
+    /// <summary>The boostback commanded its engine on at the last step.</summary>
+    public bool BoostbackEngineOnLast;
+
     /// <summary>When the settling burn lit, sim time; NaN until it has. It lights only once the booster is clear AND a burn is coming (Boostback's Separation phase): one whose predicted miss is within BoostbackGlideMissKm goes straight to the glide with its engine off, keeping its propellant for the landing.</summary>
     public double BoostbackSettleFrom = double.NaN;
 

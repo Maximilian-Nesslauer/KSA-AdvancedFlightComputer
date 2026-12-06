@@ -62,6 +62,7 @@ internal static partial class Program
         SiteSlopeRules();
         IdleEngineParkingRules();
         BoosterKeepClearChecks();
+        BoostbackEngineCountChecks();
         AscentEscapeGuardRules();
         AscentTerminalCutoffRules();
         UpfgGuidanceRules();
