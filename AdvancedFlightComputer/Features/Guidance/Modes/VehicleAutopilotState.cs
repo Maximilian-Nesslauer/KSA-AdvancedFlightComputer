@@ -1808,6 +1808,28 @@ public sealed class VehicleAutopilotState
     /// <summary>Dynamic pressure, Pa, the lateral acceleration asked for, m/s^2, and the time to impact it was sized on, s, at the last update.</summary>
     public double GlideQ, GlideAccelCmd, GlideTgo = double.NaN;
 
+    /// <summary>
+    /// The glide's coast prediction as last made (UpdateGlidePid), for the entry burn (#170): the system and options it ran on, its loads (EntryLoads: peaks and the entry interface, times from <see cref="GlideCoastTime"/>), and its
+    /// velocity Jacobian, whose null direction the burn thrusts along. Valid only with <see cref="GlideCoastValid"/>.
+    /// </summary>
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.DragCoastSystem GlideCoastSys;
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.ImpactOptions GlideCoastOpt;
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.EntryLoads GlideCoastLoads;
+    public readonly double[] GlideCoastDG = new double[9];
+    public readonly double[] GlideCoastX0 = new double[6];
+    public double GlideCoastTime = double.NaN;
+    public bool GlideCoastValid;
+
+    /// <summary>Where the entry burn is (BoostbackEntryBurn.cs): none needed or not yet judged, waiting for its time, turning to its direction, lit, or over for this glide.</summary>
+    public enum EntryBurnStage { None, Waiting, Pointing, Burning, Done }
+    public EntryBurnStage EntryBurn;
+    /// <summary>The last sizing: its dv, m/s, and when, s; the thrust direction, CCI; the burn's time and when it lit; the propellant the landing keeps, kg.</summary>
+    public double EntryBurnDv = double.NaN, EntryBurnSizedAt = double.NegativeInfinity, EntryBurnTime = double.NaN, EntryBurnLitAt = double.NaN, EntryBurnReserveKg = double.NaN;
+    public double3 EntryBurnDir;
+    /// <summary>The loads' share of their limits on the last prediction (EntryLimits.Ratio), and what bound.</summary>
+    public double EntryBurnRatio = double.NaN;
+    public string EntryBurnBinding = "";
+
     /// <summary>The ground track in CCI, carried through a near-vertical fall from the last step that had one.</summary>
     public double3 GlideHeadingCci;
     public bool GlideHeadingValid;

@@ -706,6 +706,12 @@ public static partial class GuidanceWindow
                     GuidanceLog.Debug(vehicle, FormattableString.Invariant($"apex at {altAsl / 1000.0:F1} km: turning from nose first to the glide."));
                 }
                 want = GlideDirection(vehicle, orbit, parent, now, dt);
+                // THE ENTRY BURN (BoostbackEntryBurn.cs): over its limits, the booster turns to the burn and lights before the air builds, and the landing waits for it.
+                if (StepEntryBurn(vehicle, orbit, parent, now, vUp, out double3 entryDir))
+                {
+                    want = entryDir;
+                    break;
+                }
                 // Close enough to impact for the air to be worth planning in: the 3-DOF glide-and-burn landing takes the craft from here (Modes/ThreeDof.cs). It flies the PID glide itself until its first plan, from the same glide state, so the hand-over does not move the command.
                 // ON DYNAMIC PRESSURE, falling past the apex. Entry guidance engages on standby at ThreeDofStandbyQkPa: it solves and re-solves its plan while the craft goes on holding the planned glide, and takes the glide at ThreeDofEngageQkPa with a plan already in hand (ThreeDofStandby). The boostback's glide only holds its planned angle above that. Its time to impact, ThreeDofEngageTgoS, is kept as a backstop for an atmosphere too thin to reach the pressure.
                 double standbyQ = Math.Min(_s.ThreeDofStandbyQkPa > 0.0 ? _s.ThreeDofStandbyQkPa : _s.ThreeDofEngageQkPa, _s.ThreeDofEngageQkPa) * 1000.0;
@@ -1064,6 +1070,12 @@ public static partial class GuidanceWindow
                 _s.BoostbackEngineOn = true;
                 break;
 
+            case BoostbackPhase.Glide when EntryBurnLit:
+                // The entry burn, at full throttle on the engines the count leaves lit, held to the structural limit below.
+                _s.BoostbackThrottle = 1.0;
+                _s.BoostbackEngineOn = true;
+                break;
+
             default:
                 _s.BoostbackThrottle = 0.0;
                 _s.BoostbackEngineOn = false;
@@ -1093,7 +1105,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static void UpdateBoostbackEngines(Vehicle vehicle, double now)
     {
-        if (_s.BoostbackPhase is not (BoostbackPhase.Separation or BoostbackPhase.Rotation or BoostbackPhase.Boostback))
+        if (_s.BoostbackPhase is not (BoostbackPhase.Separation or BoostbackPhase.Rotation or BoostbackPhase.Boostback) && !EntryBurnLit)
         {
             RestoreBoostbackEngines();
             return;
@@ -1119,7 +1131,7 @@ public static partial class GuidanceWindow
         double limit = KsaEnginePerf.StructuralAccelerationLimit(vehicle);
         double mass = vehicle.TotalMass;
         double force = limit * mass;
-        bool burn = _s.BoostbackPhase == BoostbackPhase.Boostback;
+        bool burn = _s.BoostbackPhase == BoostbackPhase.Boostback || EntryBurnLit;
         int dropped = BoostbackEngineCount.Dropped(spots, units, _s.BoostbackEnginesDropped, force, burn);
         (double thrust, double floor) = BoostbackEngineCount.Remaining(spots, units, dropped);
         if (dropped > _s.BoostbackEnginesDropped || !_s.BoostbackEnginesSynced)

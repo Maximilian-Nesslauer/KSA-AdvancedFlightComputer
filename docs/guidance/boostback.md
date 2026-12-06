@@ -40,6 +40,7 @@ stateDiagram-v2
   - Cuts off to `Glide` when `planTgo <= 0`, `!BoostbackLocked && missDv < 5 m/s` (`BoostbackCutoffDvMs`), tanks run dry, or the backstop expires.
 - **`Glide` ("GLIDE"):** Engine off. While climbing after a small/skipped burn (`BoostbackClimbHold`), holds nose-first along airflow until apex, then runs a single apex recheck (restarting a boostback burn if `apexKm > 3.0 km`).
   - **Vacuum & dynamic-pressure continuity:** above the atmosphere (`q < 10 Pa`), holds the planned orientation, or while climbing the entry attitude mirrored about the horizon, $-(\mathbf v_{\text{air}} - 2v_{\uparrow}\hat{\mathbf r})$ (`VacuumClimbHoldMaxQPa`), which meets retrograde at apogee, and updates `ImpactPredictor` / `_s.GlideTgo` *before* returning so `ThreeDofEngageTgoS` never freezes on `NaN`.
+  - **Entry burn (#170, `BoostbackEntryBurn.cs`):** the glide's coast prediction also tracks the entry's loads (`EntryLoads`: peak aerodynamic acceleration, peak dynamic pressure, a Sutton-Graves heat flux $k\sqrt{\rho}\,v^3$ at a 1 m nose radius, and the state where $q$ first reaches the 3-DOF's standby pressure). Over `0.85` (`BoosterEntryLoadShare`) of what destroys the booster (stock's g limit, `0.9 x EffectiveMaxGLoad`, and `200 kPa`), it sizes an entry burn from the present state (`EntryBurn.Size`), turns to it `25 s` ahead and lights so that the burn, at the structural limit, ends at the interface. It thrusts along the slowing null direction of the impact's velocity Jacobian, re-read from every prediction, so the impact stays where the boostback put it; where no such direction slows it, it burns retrograde and says so. It stops when the coast from where it is stays under the limits (`0.99`), when the propellant is down to what the landing keeps, or when $q$ reaches the 3-DOF's take-over pressure; the 3-DOF's hand-over waits for it. The engine count runs as in the boostback burn. Heating limits nothing: KSA models no aerodynamic heating.
   - **`RETRO BURN` hand-over:** engages [Entry (3-DOF)](scvx/entry.md) in standby pre-planning at `0.5 kPa` (`ThreeDofStandbyQkPa`) with active take-over at `1.0 kPa` (`ThreeDofEngageQkPa`), backed by a time-to-go backstop at `GlideTgo <= 45 s` (`ThreeDofEngageTgoS`).
 
 ## Aerodynamic glide steering (`BoostbackGlide.cs`)
@@ -56,14 +57,18 @@ Convex ascent sizes each returning booster's propellant reserve inside the ascen
 
 ### Rocket-equation reserve model
 
-For a required boostback impulse $\Delta v_{\text{bb}}$, `AscentRecovery.RequiredKg` computes:
+For a required boostback impulse $\Delta v_{\text{bb}}$ and entry burn $\Delta v_{\text{entry}}$, `BoostbackOracle.RequiredKg` computes:
 
 $$
-m_{\text{res}}(\Delta v_{\text{bb}}) = m_{\text{dry,booster}}\!\left[\exp\!\left(\frac{1.25\,\Delta v_{\text{bb}} + 100\ \text{m/s}}{v_{e,\text{bb}}} + \frac{\Delta v_{\text{land}}}{v_{e,\text{land}}}\right) - 1\right],
+m_{\text{res}} = m_{\text{dry,booster}}\!\left[\exp\!\left(\frac{1.25\,\Delta v_{\text{bb}} + 1.2\,\Delta v_{\text{entry}} + 100\ \text{m/s}}{v_{e,\text{bb}}} + \frac{\Delta v_{\text{land}}}{v_{e,\text{land}}}\right) - 1\right],
 $$
 
 where $\Delta v_{\text{land}}$ is derived from sea-level terminal velocity $v_{\text{term}} = \sqrt{2 m_{\text{dry}} g / (\rho_0 C_D(0.3, 0) A)}$ as $1.1\,v_{\text{term}}\,a / (a - g)$ with $a = \max(a_{\text{land}}, 1.2 g)$ (or $1.3\,v_{\text{term}}$ if landing acceleration is unknown).
-For `OPTIMAL RETURN` (downrange drone ship), $\Delta v_{\text{bb}} = 0$ and only landing plus `100 m/s` correction reserve is kept.
+For `OPTIMAL RETURN` (downrange drone ship), $\Delta v_{\text{bb}} = 0$ and only the landing, the entry burn and the `100 m/s` correction reserve are kept.
+
+### Entry burn reserve (#170)
+
+`BoostbackOracle.EntryDv` predicts the booster's coast after its boostback impulse with its loads (`ImpactOptions.TrackLoads`). If a peak passes `AscentRecovery.EntryLimits` (set by the convex ascent to `0.85` of stock's g limit for the booster's own bounding radius, half its swept box's diagonal, and of `200 kPa`), `EntryBurn.Size` finds the smallest impulse at the entry interface ($q$ = `500 Pa`, `EntryInterfaceQPa`) along the slowing null direction of that point's velocity Jacobian that brings the peaks back under: a bracket from the ballistic-entry scaling $\Delta v \approx v\,(1 - 1/\sqrt{r})$, then Illinois regula falsi to `0.005 m/s`, ending on the feasible side. The impulse keeps the impact where the boostback put it, to first order: on the offline check a 688 m/s burn moved it 0.5 km, against 10.8 km for the same burn retrograde. It is priced with `EntryMargin = 1.2` (flown higher up than the interface, gravity puts speed back, held to the structural limit), and its finite-difference slope is added to the boostback's. The plan's status line shows `ENTRY ... m/s (PEAKS ... WITHOUT, ... WITH)` or `NO ENTRY BURN (PEAKS ...)`. A plan with the limit can keep less than one without: it reshapes the climb so the booster separates where a smaller burn will do, and pays for it in orbit (offline: a 163 m/s burn, 7.47 t to orbit against 7.87 t).
 
 ### SCvx coupling (`AscentCase`, `AscentSubproblem`)
 
@@ -95,4 +100,6 @@ For `OPTIMAL RETURN` (downrange drone ship), $\Delta v_{\text{bb}} = 0$ and only
 | [ImpactPredictor.cs](../../AdvancedFlightComputer/Features/Guidance/Numerics/Flight/ImpactPredictor.cs) | `ImpactPredictor.Predict`, `VelocityJacobian` | Dual-number RK4 drag coast and co-rotating Jacobian |
 | [ImpactSteering.cs](../../AdvancedFlightComputer/Features/Guidance/Numerics/Flight/ImpactSteering.cs) | `ImpactSteering.Correction`, `FreeDirection` | Damped Gauss-Newton impulse and Jacobian null-space |
 | [AscentRecovery.cs](../../AdvancedFlightComputer/Features/Guidance/Scvx/Ascent/AscentRecovery.cs) | `AscentRecovery.RequiredKg`, `BoostbackOracle.Evaluate` | Rocket-equation reserve model and finite-difference gradients |
+| [EntryLoads.cs](../../AdvancedFlightComputer/Features/Guidance/Numerics/Flight/EntryLoads.cs) | `EntryLoads.Tracker`, `EntryLimits`, `EntryBurn.Size` | Entry peaks on the coast prediction, and the impact-holding entry burn |
+| [BoostbackEntryBurn.cs](../../AdvancedFlightComputer/Features/Guidance/Modes/BoostbackEntryBurn.cs) | `StepEntryBurn`, `SizeEntryBurn` | In-flight entry burn in the glide: timing, direction, cutoff |
 | [BoosterReturn.cs](../../AdvancedFlightComputer/Features/Guidance/Scvx/Ascent/BoosterReturn.cs) | `BoosterReturn.Compute` | Ground-fixed return tracks and `OptimalReturn` site placement |

@@ -57,6 +57,24 @@ public static partial class GuidanceWindow
 
     private static double QPlanHighest => AscentMaxQ.Highest(BreakupQMargin * BreakupQ);
 
+    /// <summary>
+    /// The share of the destroying loads a returning booster's planned entry is held under (#170, AscentRecovery.EntryLimits): of the structural acceleration limit stock holds the throttle to (itself 0.9 of the g that
+    /// destroys the booster) and of <see cref="BreakupQ"/>. The coast it is judged on is a model - its drag is the sweep's, at the glide's nominal angle of attack - so the plan keeps room.
+    /// </summary>
+    private const double BoosterEntryLoadShare = 0.85;
+
+    /// <summary>
+    /// The entry limits for a booster of the measured aero <paramref name="a"/>: KSA's g limit goes with the bounding radius (VehicleStructuralLimits.EffectiveMaxGLoad), here half the box's diagonal. No heating: KSA models
+    /// none, so the Sutton-Graves proxy (EntryLoads) is tracked and shown but limits nothing.
+    /// </summary>
+    private static EntryLimits BoosterEntryLimits(KsaAeroSweep.Result a)
+    {
+        double3 e = a.BoxExtents;
+        double radius = 0.5 * Math.Sqrt(e.X * e.X + e.Y * e.Y + e.Z * e.Z);
+        double accel = radius > 0.0 && double.IsFinite(radius) ? KsaEnginePerf.StructuralAccelerationLimitAtRadius(radius) : double.PositiveInfinity;
+        return new EntryLimits(BoosterEntryLoadShare * BreakupQ, BoosterEntryLoadShare * accel, double.PositiveInfinity);
+    }
+
     // --- request and collection, from the sim step ---------------------------
 
     /// <summary>Picks up a Calculate request and collects a finished solve. Runs from the vehicle's sim step for the focused craft; a fault costs the plan, never the step.</summary>
@@ -707,6 +725,8 @@ public static partial class GuidanceWindow
                 Air = aero.Atmosphere,
                 // An expendable booster falls empty.
                 LandingFactor = booster.ComesHome ? 1.3 : 0.0,
+                // A booster that comes home keeps an entry burn when its entry would pass its limits (#170).
+                EntryLimits = booster.ComesHome ? BoosterEntryLimits(boosterAero) : EntryLimits.None,
             };
             tracks.Add((rec, booster.RootId, booster.Name, booster.Mode, RecoverySiteKey(booster),
                 ReturnableStageIdText(_s.ReturnableStages, boosterIndex)));
@@ -1071,7 +1091,7 @@ public static partial class GuidanceWindow
         if (rs.Length == 0 || !double.IsFinite(rs[0].ReserveKg))
             return "";
         if (rs.Length == 1)
-            return FormattableString.Invariant($" BOOSTER RESERVE {rs[0].ReserveKg / 1000.0:F2} t: BOOSTBACK {rs[0].BoostbackDv:F0} m/s, LANDING {rs[0].LandingDv:F0} m/s.");
+            return FormattableString.Invariant($" BOOSTER RESERVE {rs[0].ReserveKg / 1000.0:F2} t: BOOSTBACK {rs[0].BoostbackDv:F0} m/s, {EntryText(rs[0])}LANDING {rs[0].LandingDv:F0} m/s.");
         var parts = new List<string>();
         int lastStage = -1;
         foreach (AscentRecoveryResult r in rs)
@@ -1082,6 +1102,18 @@ public static partial class GuidanceWindow
             parts.Add(FormattableString.Invariant($"{r.ReserveKg / 1000.0:F2} t AT STAGE {r.Stage + 1}"));
         }
         return " BOOSTER RESERVES " + string.Join(", ", parts) + ".";
+    }
+
+    /// <summary>The plan status's entry part for one booster (#170): its entry burn and the peaks without it and with it, or the peaks it meets with none. Empty where the entry was not judged.</summary>
+    private static string EntryText(AscentRecoveryResult r)
+    {
+        if (!r.EntryBefore.Tracked)
+            return "";
+        static string Peaks(in EntryLoads l) => FormattableString.Invariant(
+            $"{l.PeakAeroAccel / StandardGravity:F1} g, {l.PeakQPa / 1000.0:F0} kPa, {l.PeakHeatFluxWm2 / 1000.0:F0} kW/m2");
+        return r.EntryDv > 0.0
+            ? FormattableString.Invariant($"ENTRY {r.EntryDv:F0} m/s (PEAKS {Peaks(r.EntryBefore)} WITHOUT, {(r.EntryAfter.Tracked ? Peaks(r.EntryAfter) : "?")} WITH), ")
+            : $"NO ENTRY BURN (PEAKS {Peaks(r.EntryBefore)}), ";
     }
 
     /// <summary>The part with InstanceId <paramref name="rootId"/> on <paramref name="vehicle"/>, or null.</summary>

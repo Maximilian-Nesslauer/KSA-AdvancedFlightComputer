@@ -106,6 +106,12 @@ public static class AscentProblemFile
         public double LandingFactor { get; set; }
         public double BoostbackMargin { get; set; }
         public double[]? LiftTable { get; set; }
+        // The entry's limits (#170): null is off, and missing in an older dump, which keeps no entry burn.
+        public double? EntryQLimitPa { get; set; }
+        public double? EntryAccelLimit { get; set; }
+        public double? EntryHeatFluxLimitWm2 { get; set; }
+        public double EntryInterfaceQPa { get; set; } = 500.0;
+        public double EntryMargin { get; set; } = 1.2;
     }
 
     private static readonly double[] MachSamples = AeroTable.DefaultMachBreakpoints;
@@ -222,7 +228,14 @@ public static class AscentProblemFile
                 LiftTable = rec.Lift is { } lift
                     ? MachSamples.SelectMany(m => AeroTable.DefaultAlphaBreakpointsDeg.Select(a => lift.Cd(m, a * Math.PI / 180.0))).ToArray()
                     : null,
+                EntryQLimitPa = Limit(rec.EntryLimits.QPa),
+                EntryAccelLimit = Limit(rec.EntryLimits.AeroAccel),
+                EntryHeatFluxLimitWm2 = Limit(rec.EntryLimits.HeatFluxWm2),
+                EntryInterfaceQPa = rec.EntryInterfaceQPa,
+                EntryMargin = rec.EntryMargin,
     };
+
+    private static double? Limit(double v) => v > 0.0 && double.IsFinite(v) ? v : null;
 
     public static AscentProblem FromJson(string json)
     {
@@ -282,6 +295,9 @@ public static class AscentProblemFile
                 Air = ka.Atmosphere,
                 LandingFactor = r.LandingFactor,
                 BoostbackMargin = r.BoostbackMargin,
+                EntryLimits = new EntryLimits(r.EntryQLimitPa ?? double.PositiveInfinity, r.EntryAccelLimit ?? double.PositiveInfinity, r.EntryHeatFluxLimitWm2 ?? double.PositiveInfinity),
+                EntryInterfaceQPa = r.EntryInterfaceQPa,
+                EntryMargin = r.EntryMargin,
             });
         return new AscentProblem
         {

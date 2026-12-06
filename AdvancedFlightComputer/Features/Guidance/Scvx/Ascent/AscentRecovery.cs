@@ -7,8 +7,8 @@ namespace AdvancedFlightComputer.Guidance.Scvx.Ascent;
 /// A booster the ascent plans to bring home (#84): which stage it is, what it weighs and burns, where it lands and how it flies there. With one on the problem, the propellant it keeps back is not fixed beforehand but chosen by the solve, held to what the booster needs from wherever the plan separates it.
 ///
 /// WHAT THE BOOSTER NEEDS. Two burns, by the booster's own rocket equation from its dry mass:
-///   R_req = m_dry (exp((BoostbackMargin dv_boostback + dv_landing) / v_e) - 1)
-/// dv_boostback is the smallest impulse at separation that puts the ballistic impact on the site, solved on the same drag-and-lift coast the in-flight return estimate and the boostback glide use (ImpactPredictor, ImpactSteering); dv_landing is LandingFactor times the booster's terminal velocity at sea level, engine first. See <see cref="BoostbackOracle"/>.
+///   R_req = m_dry (exp((BoostbackMargin dv_boostback + EntryMargin dv_entry) / v_e + dv_landing / v_e,sl) - 1)
+/// dv_boostback is the smallest impulse at separation that puts the ballistic impact on the site, solved on the same drag-and-lift coast the in-flight return estimate and the boostback glide use (ImpactPredictor, ImpactSteering); dv_entry is the entry burn the coast after it needs to stay under <see cref="EntryLimits"/>, zero when it does without one; dv_landing is LandingFactor times the booster's terminal velocity at sea level, engine first. See <see cref="BoostbackOracle"/>.
 /// </summary>
 public sealed class AscentRecovery
 {
@@ -78,6 +78,19 @@ public sealed class AscentRecovery
     /// How long the booster coasts from separation before its boostback burn, s: clearing the stage it left (30 m, about 5 s), the settling burn (0.2 s) and the flip (5 to 8 s). The impulse is priced from where that coast leaves it, not from the separation itself - at staging speed every second of it is kilometres further from the site.
     /// </summary>
     public double BurnDelayS { get; init; } = 15.0;
+    /// <summary>
+    /// What the booster's entry may reach (#170): its peak aerodynamic acceleration, dynamic pressure and heat flux on the coast home (EntryLoads). Over any of them, the reserve keeps an entry burn too: the impulse along the coast's
+    /// slowing null direction, which leaves the impact where it was, that brings the peaks back under (EntryBurn). <see cref="EntryLimits.None"/> keeps none.
+    /// </summary>
+    public EntryLimits EntryLimits { get; init; } = EntryLimits.None;
+    /// <summary>
+    /// The dynamic pressure, Pa, at which the entry burn is priced as an impulse: where the air starts to matter. The burn is flown before it, so it is done before the loads build, and the 3-DOF takes the booster after.
+    /// </summary>
+    public double EntryInterfaceQPa { get; init; } = 500.0;
+    /// <summary>
+    /// What a real entry burn costs over its impulse, as a factor on its dv: it is flown higher up than the interface it is priced at, gravity puts some speed back after it, and it is held under the structural limit, so it is long.
+    /// </summary>
+    public double EntryMargin { get; init; } = 1.2;
 
     /// <summary>The same booster, its reserve starting at <paramref name="initialReserveKg"/>.</summary>
     public AscentRecovery WithInitialReserve(double initialReserveKg) => new()
@@ -85,6 +98,7 @@ public sealed class AscentRecovery
         Stage = Stage, InitialReserveKg = initialReserveKg, BoosterDryKg = BoosterDryKg, BoostersOnStage = BoostersOnStage, FlowShare = FlowShare, OptimalReturn = OptimalReturn, ExhaustVelocity = ExhaustVelocity, LandingExhaustVelocity = LandingExhaustVelocity, LandingAccel = LandingAccel, LandingMargin = LandingMargin, CorrectionDv = CorrectionDv, BurnDelayS = BurnDelayS,
         SiteCci = SiteCci, ReferenceArea = ReferenceArea, Drag = Drag, Lift = Lift, Alpha = Alpha, Air = Air,
         LandingFactor = LandingFactor, BoostbackMargin = BoostbackMargin,
+        EntryLimits = EntryLimits, EntryInterfaceQPa = EntryInterfaceQPa, EntryMargin = EntryMargin,
     };
 
     public string Validate(AscentProblem p)
@@ -103,8 +117,9 @@ public sealed class AscentRecovery
     }
 }
 
-/// <summary>One booster brought home, as a plan has it (AscentSolution.Recoveries): the stage it leaves at; the reserve that stage keeps, kg, shared by every booster leaving there; what this booster needs from the plan's separation, kg; that need's boostback impulse and landing burn, m/s; and when it separates, s from lift-off.</summary>
-public readonly record struct AscentRecoveryResult(int Stage, double ReserveKg, double RequiredKg, double BoostbackDv, double LandingDv, double SeparationTime);
+/// <summary>One booster brought home, as a plan has it (AscentSolution.Recoveries): the stage it leaves at; the reserve that stage keeps, kg, shared by every booster leaving there; what this booster needs from the plan's separation, kg; that need's boostback impulse and landing burn, m/s; when it separates, s from lift-off; and its entry burn, m/s, zero for none, with the entry's loads without it and with it (#170).</summary>
+public readonly record struct AscentRecoveryResult(int Stage, double ReserveKg, double RequiredKg, double BoostbackDv, double LandingDv, double SeparationTime, double EntryDv = 0.0,
+                                                 EntryLoads EntryBefore = default, EntryLoads EntryAfter = default);
 
 /// <summary>
 /// What a booster separated at a given state and time needs to come home, and how that moves with the state: the ascent's recovery row (AscentSubproblem) is that need linearised.
@@ -128,6 +143,8 @@ public sealed class BoostbackOracle
     /// <summary>The most the impulse may change in one step, m/s. A site far off the coast's impact - 1500 km, on the first linearisation - asked for 76 km/s in one step, which leaves the atmosphere and never lands; capped, it walks there.</summary>
     private const double MaxStepMs = 1500.0;
     private const double StepPositionM = 200.0, StepVelocityMs = 2.0, StepTimeS = 2.0;
+    /// <summary>The largest entry burn sized, m/s: beyond it the booster does not come home through the air at all.</summary>
+    public const double MaxEntryDvMs = 2500.0;
 
     private readonly AscentRecovery _r;
     private readonly DragCoastSystem _sys;
@@ -141,6 +158,10 @@ public sealed class BoostbackOracle
     public double TerminalVelocity { get; }
     /// <summary>Why the last boostback solve failed, for the log: the coast's status, or where the iteration stopped.</summary>
     public string LastFailure { get; private set; } = "";
+    /// <summary>The last entry sizing's loads without the burn and with it, and what bound (EntryLimits.Binding); and why it fell back to the scaling estimate, empty when it did not.</summary>
+    public EntryLoads LastEntryBefore { get; private set; }
+    public EntryLoads LastEntryAfter { get; private set; }
+    public string LastEntryNote { get; private set; } = "";
 
     public BoostbackOracle(AscentProblem p, AscentRecovery r) : this(p.Mu, p.BodyRadius, p.Omega, r) { }
 
@@ -176,6 +197,7 @@ public sealed class BoostbackOracle
         _opt = ImpactOptions.Default(siteRadius);
         _opt.MaxTime = 1800.0;
         _opt.PathStride = 0;
+        _opt.InterfaceQPa = r.EntryInterfaceQPa > 0.0 ? r.EntryInterfaceQPa : 500.0;
     }
 
     /// <summary>
@@ -192,14 +214,99 @@ public sealed class BoostbackOracle
         return r.LandingMargin * terminal * a / (a - g);
     }
 
-    /// <summary>The propellant the booster needs for a boostback of <paramref name="boostbackDv"/>, kg: the boostback high up at the vacuum exhaust velocity, then the landing burn at the sea-level one (AscentRecovery.LandingExhaustVelocity).</summary>
-    public double RequiredKg(double boostbackDv)
-        => _r.BoosterDryKg * (Math.Exp((_r.BoostbackMargin * boostbackDv + _r.CorrectionDv) / _r.ExhaustVelocity + LandingDv / _r.LandingVe) - 1.0);
+    /// <summary>The propellant the booster needs for a boostback of <paramref name="boostbackDv"/> and an entry burn of <paramref name="entryDv"/>, kg: both high up at the vacuum exhaust velocity, then the landing burn at the sea-level one (AscentRecovery.LandingExhaustVelocity).</summary>
+    public double RequiredKg(double boostbackDv, double entryDv = 0.0)
+        => _r.BoosterDryKg * (Math.Exp(Exponent(boostbackDv, entryDv)) - 1.0);
 
     /// <summary>d(RequiredKg)/d(boostback dv), kg per m/s.</summary>
-    public double RequiredKgSlope(double boostbackDv)
-        => _r.BoosterDryKg * _r.BoostbackMargin / _r.ExhaustVelocity
-           * Math.Exp((_r.BoostbackMargin * boostbackDv + _r.CorrectionDv) / _r.ExhaustVelocity + LandingDv / _r.LandingVe);
+    public double RequiredKgSlope(double boostbackDv, double entryDv = 0.0)
+        => _r.BoosterDryKg * _r.BoostbackMargin / _r.ExhaustVelocity * Math.Exp(Exponent(boostbackDv, entryDv));
+
+    /// <summary>d(RequiredKg)/d(entry dv), kg per m/s.</summary>
+    public double RequiredKgEntrySlope(double boostbackDv, double entryDv)
+        => _r.BoosterDryKg * _r.EntryMargin / _r.ExhaustVelocity * Math.Exp(Exponent(boostbackDv, entryDv));
+
+    private double Exponent(double boostbackDv, double entryDv)
+        => (_r.BoostbackMargin * boostbackDv + _r.EntryMargin * Math.Max(entryDv, 0.0) + _r.CorrectionDv) / _r.ExhaustVelocity + LandingDv / _r.LandingVe;
+
+    /// <summary>
+    /// The entry burn the booster needs, m/s (#170): its coast from separation state (<paramref name="r"/>, <paramref name="v"/>), with <paramref name="impulse"/> (or null) fired after the coast to the burn as the boostback flies it, is
+    /// predicted with its loads, and if a peak passes AscentRecovery.EntryLimits the impulse along the slowing null direction at the entry interface that brings it back under is sized (EntryBurn.Size). Zero when the loads are
+    /// under the limits or none is set.
+    /// <para>
+    /// WHERE THE NULL DIRECTION CANNOT DO IT (square to the airflow, or past <see cref="MaxEntryDvMs"/>) the burn is priced from the ballistic entry's scaling instead - peak deceleration and dynamic pressure go as the speed
+    /// squared - and <see cref="LastEntryNote"/> says so: the reserve is still kept, and the flight decides what it can do with it.
+    /// </para>
+    /// </summary>
+    public double EntryDv(ReadOnlySpan<double> r, ReadOnlySpan<double> v, double[]? impulse)
+    {
+        LastEntryBefore = LastEntryAfter = default;
+        LastEntryNote = "";
+        if (!_r.EntryLimits.Any)
+            return 0.0;
+        double[] rr = r.ToArray(), vv = v.ToArray();
+        CoastToBurn(rr, vv);
+        Span<Dual> x0 = stackalloc Dual[ImpactPredictor.N];
+        for (int i = 0; i < 3; i++)
+        {
+            x0[i] = rr[i];
+            x0[3 + i] = vv[i] + (impulse != null ? impulse[i] : 0.0);
+        }
+        ImpactOptions opt = _opt;
+        opt.TrackLoads = true;
+        ImpactPrediction pred = ImpactPredictor.Predict(in _sys, x0, in opt, _scratch, default);
+        if (!pred.Hit)
+        {
+            LastEntryNote = $"the coast ends {pred.Status}";
+            return 0.0;
+        }
+        EntryLoads before = pred.Loads;
+        LastEntryBefore = LastEntryAfter = before;
+        double ratio = _r.EntryLimits.Ratio(in before);
+        if (!(ratio > 1.0))
+            return 0.0;
+        Span<double> xi = stackalloc double[ImpactPredictor.N];
+        if (before.InterfaceReached)
+        {
+            xi[0] = before.InterfaceRx; xi[1] = before.InterfaceRy; xi[2] = before.InterfaceRz;
+            xi[3] = before.InterfaceVx; xi[4] = before.InterfaceVy; xi[5] = before.InterfaceVz;
+        }
+        else
+            for (int i = 0; i < ImpactPredictor.N; i++)
+                xi[i] = x0[i].V;
+        Span<double> n = stackalloc double[3];
+        double dv = EntryBurn.Size(in _sys, xi, _opt, _scratch, _r.EntryLimits, MaxEntryDvMs, n, out _, out EntryLoads after);
+        if (double.IsFinite(dv))
+        {
+            LastEntryAfter = after;
+            return dv;
+        }
+        double ax = xi[3] + _omega * xi[1], ay = xi[4] - _omega * xi[0], az = xi[5];
+        double speed = Math.Sqrt(ax * ax + ay * ay + az * az);
+        LastEntryNote = "no impact-holding entry burn brings the loads under; priced from the entry speed";
+        return Math.Min(MaxEntryDvMs, speed * (1.0 - 1.0 / Math.Sqrt(ratio)));
+    }
+
+    // The coast from separation to the boostback burn (BurnDelayS): engine off, on the same drag the coast after it flies.
+    private void CoastToBurn(double[] rr, double[] vv)
+    {
+        double delay = Math.Max(_r.BurnDelayS, 0.0);
+        if (!(delay > 0.0))
+            return;
+        Span<Dual> s0 = stackalloc Dual[ImpactPredictor.N];
+        Span<Dual> s1 = stackalloc Dual[ImpactPredictor.N];
+        for (int i = 0; i < 3; i++)
+        {
+            s0[i] = rr[i];
+            s0[3 + i] = vv[i];
+        }
+        Rk4.Integrate(in _sys, 0.0, s0, delay, 1.0, s1, _scratch.AsSpan(0, Rk4.IntegrateScratch(ImpactPredictor.N)));
+        for (int i = 0; i < 3; i++)
+        {
+            rr[i] = s1[i].V;
+            vv[i] = s1[3 + i].V;
+        }
+    }
 
     /// <summary>
     /// The smallest impulse at separation, state (<paramref name="r"/>, <paramref name="v"/>) in SI at <paramref name="tSep"/> s after lift-off, that lands the booster on the site; <paramref name="dv"/> carries the starting guess in and the impulse out. False if the coast never lands or the correction cannot be solved.
@@ -210,22 +317,7 @@ public sealed class BoostbackOracle
         double[] rr = r.ToArray(), vv = v.ToArray();
         // The coast to the burn (BurnDelayS): engine off, on the same drag the coast after it flies. The burn is then at tSep + delay, and the site has turned that much further.
         double delay = Math.Max(_r.BurnDelayS, 0.0);
-        if (delay > 0.0)
-        {
-            Span<Dual> s0 = stackalloc Dual[ImpactPredictor.N];
-            Span<Dual> s1 = stackalloc Dual[ImpactPredictor.N];
-            for (int i = 0; i < 3; i++)
-            {
-                s0[i] = rr[i];
-                s0[3 + i] = vv[i];
-            }
-            Rk4.Integrate(in _sys, 0.0, s0, delay, 1.0, s1, _scratch.AsSpan(0, Rk4.IntegrateScratch(ImpactPredictor.N)));
-            for (int i = 0; i < 3; i++)
-            {
-                rr[i] = s1[i].V;
-                vv[i] = s1[3 + i].V;
-            }
-        }
+        CoastToBurn(rr, vv);
         double a = _omega * (tSep + delay), c = Math.Cos(a), s = Math.Sin(a);
         double[] site0 = _r.SiteCci;
         double sx = c * site0[0] - s * site0[1], sy = s * site0[0] + c * site0[1], sz = site0[2];
@@ -395,55 +487,53 @@ public sealed class BoostbackOracle
         return true;
     }
 
-    /// <summary>The unit direction J maps to nothing: the cross product of the two of its rows that are furthest from parallel. J's rows are the impact's three ground coordinates, held to the surface, so they span a plane.</summary>
-    private static bool NullDirection(double[] g, out double nx, out double ny, out double nz)
-    {
-        nx = ny = nz = 0.0;
-        double best = 0.0;
-        for (int i = 0; i < 3; i++)
-            for (int j = i + 1; j < 3; j++)
-            {
-                double cx = g[i * 3 + 1] * g[j * 3 + 2] - g[i * 3 + 2] * g[j * 3 + 1];
-                double cy = g[i * 3 + 2] * g[j * 3] - g[i * 3] * g[j * 3 + 2];
-                double cz = g[i * 3] * g[j * 3 + 1] - g[i * 3 + 1] * g[j * 3];
-                double n = Math.Sqrt(cx * cx + cy * cy + cz * cz);
-                if (n > best)
-                {
-                    best = n;
-                    nx = cx / n; ny = cy / n; nz = cz / n;
-                }
-            }
-        return best > 0.0;
-    }
+    private static bool NullDirection(double[] g, out double nx, out double ny, out double nz) => EntryBurn.NullDirection(g, out nx, out ny, out nz);
 
     /// <summary>A booster's need at one separation, and its slopes.</summary>
-    public readonly record struct Need(bool Ok, double BoostbackDv, double RequiredKg, double[] Impulse, double[] GradPosition, double[] GradVelocity, double GradTime);
+    public readonly record struct Need(bool Ok, double BoostbackDv, double RequiredKg, double[] Impulse, double[] GradPosition, double[] GradVelocity, double GradTime, double EntryDv = 0.0,
+                                      EntryLoads EntryBefore = default, EntryLoads EntryAfter = default, string EntryNote = "");
 
     /// <summary>
     /// The need at separation state (<paramref name="r"/>, <paramref name="v"/>), SI, <paramref name="tSep"/> s after lift-off, and with <paramref name="gradient"/> its slope in kg per m, per m/s and per s. <paramref name="guess"/> warm-starts the impulse: the last answer, from a nearby state.
     /// </summary>
     public Need Evaluate(ReadOnlySpan<double> r, ReadOnlySpan<double> v, double tSep, double[]? guess, bool gradient)
     {
-        // An optimal return flies no boostback: its need is the landing burn wherever it separates, so it has no slope.
+        double[] r0 = r.ToArray(), v0 = v.ToArray();
+        double[] dv;
+        double mag;
+        // An optimal return flies no boostback: its need is the landing burn, and the entry burn its coast needs, wherever it separates.
         if (_r.OptimalReturn)
-            return new Need(true, 0.0, RequiredKg(0.0), new double[3], new double[3], new double[3], 0.0);
-
-        double[] dv = guess != null ? (double[])guess.Clone() : new double[3];
-        if (!Boostback(r, v, tSep, dv, out double mag, out _))
         {
-            // A warm start that has wandered off a solution is retried cold.
             dv = new double[3];
-            if (!Boostback(r, v, tSep, dv, out mag, out _))
-                return new Need(false, double.NaN, double.NaN, [], [], [], double.NaN);
+            mag = 0.0;
         }
-        double need = RequiredKg(mag);
-        if (!gradient)
-            return new Need(true, mag, need, dv, [], [], double.NaN);
+        else
+        {
+            dv = guess != null ? (double[])guess.Clone() : new double[3];
+            if (!Boostback(r, v, tSep, dv, out mag, out _))
+            {
+                // A warm start that has wandered off a solution is retried cold.
+                dv = new double[3];
+                if (!Boostback(r, v, tSep, dv, out mag, out _))
+                    return new Need(false, double.NaN, double.NaN, [], [], [], double.NaN);
+            }
+        }
+        double entry = EntryDv(r, v, _r.OptimalReturn ? null : dv);
+        EntryLoads entryBefore = LastEntryBefore, entryAfter = LastEntryAfter;
+        string entryNote = LastEntryNote;
+        double need = RequiredKg(mag, entry);
+        if (!gradient || (_r.OptimalReturn && !(entry > 0.0)))
+        {
+            // An optimal return's need has always come with zero slopes, asked for or not.
+            bool zeros = gradient || _r.OptimalReturn;
+            return new Need(true, mag, need, dv, zeros ? new double[3] : [], zeros ? new double[3] : [], zeros ? 0.0 : double.NaN, entry, entryBefore, entryAfter, entryNote);
+        }
 
-        double slope = RequiredKgSlope(mag);
+        double slope = _r.OptimalReturn ? 0.0 : RequiredKgSlope(mag, entry);
+        double entrySlope = RequiredKgEntrySlope(mag, entry);
         var gr = new double[3];
         var gv = new double[3];
-        double[] r0 = r.ToArray(), v0 = v.ToArray();
+        // The need's change for a step h in one input: the boostback re-solved from the nominal answer, and the entry burn re-sized after it while there is one. Zero where a perturbed solve fails.
         double Perturbed(int which, double h, double dt)
         {
             var rr = (double[])r0.Clone();
@@ -451,17 +541,30 @@ public sealed class BoostbackOracle
             if (which >= 0 && which < 3) rr[which] += h;
             else if (which >= 3) vv[which - 3] += h;
             double[] w = (double[])dv.Clone();
-            return Boostback(rr, vv, tSep + dt, w, out double m, out _) ? m : double.NaN;
+            double m = 0.0;
+            if (!_r.OptimalReturn && !Boostback(rr, vv, tSep + dt, w, out m, out _))
+                return double.NaN;
+            double d = slope * (m - mag);
+            if (entry > 0.0)
+            {
+                double e = EntryDv(rr, vv, _r.OptimalReturn ? null : w);
+                if (double.IsFinite(e))
+                    d += entrySlope * (e - entry);
+            }
+            return d;
         }
         for (int i = 0; i < 3; i++)
         {
             double up = Perturbed(i, StepPositionM, 0.0);
-            gr[i] = double.IsFinite(up) ? slope * (up - mag) / StepPositionM : 0.0;
+            gr[i] = double.IsFinite(up) ? up / StepPositionM : 0.0;
             up = Perturbed(3 + i, StepVelocityMs, 0.0);
-            gv[i] = double.IsFinite(up) ? slope * (up - mag) / StepVelocityMs : 0.0;
+            gv[i] = double.IsFinite(up) ? up / StepVelocityMs : 0.0;
         }
         double later = Perturbed(-1, 0.0, StepTimeS);
-        double gt = double.IsFinite(later) ? slope * (later - mag) / StepTimeS : 0.0;
-        return new Need(true, mag, need, dv, gr, gv, gt);
+        double gt = double.IsFinite(later) ? later / StepTimeS : 0.0;
+        LastEntryBefore = entryBefore;
+        LastEntryAfter = entryAfter;
+        LastEntryNote = entryNote;
+        return new Need(true, mag, need, dv, gr, gv, gt, entry, entryBefore, entryAfter, entryNote);
     }
 }

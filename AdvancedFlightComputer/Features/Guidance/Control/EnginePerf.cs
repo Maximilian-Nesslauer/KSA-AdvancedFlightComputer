@@ -105,6 +105,13 @@ internal static class KsaEnginePerf
         return limit > 0.0 && double.IsFinite(limit) ? limit : double.PositiveInfinity;
     }
 
+    // The same limit for a vehicle of bounding radius radiusM that is not flying on its own yet (a booster still on the stack), m/s^2: VehicleStructuralLimits.EffectiveMaxGLoad with stock's margin.
+    internal static double StructuralAccelerationLimitAtRadius(double radiusM)
+    {
+        double limit = StockGLoadMargin * (float)VehicleStructuralLimits.EffectiveMaxGLoad(radiusM) * StandardGravity;
+        return limit > 0.0 && double.IsFinite(limit) ? limit : double.PositiveInfinity;
+    }
+
     internal static double ThrustAtThrottle(Vehicle vehicle, double throttle, double ambientPressure)
         => ActivePerformance(vehicle, throttle, ambientPressure).thrust;
 
