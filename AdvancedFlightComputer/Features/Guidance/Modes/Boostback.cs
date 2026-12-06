@@ -1127,7 +1127,12 @@ public static partial class GuidanceWindow
         IParentBody parent = vehicle.Orbit.Parent;
         double altAsl = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius;
         double mass = vehicle.TotalMass;
-        double litAccel = mass > 0.0 ? throttle * KsaEnginePerf.ActiveThrustCapability(vehicle, KsaEnginePerf.AmbientPressureAt(parent, altAsl)) / mass : double.NaN;
+        // The thrust stock delivers at this throttle: held to the engines' minimum, and to stock's g-load cap (itself never below the minimum). Not throttle times ActiveThrustCapability, which is already capped: at a 40 % floor that
+        // read a Super Heavy's 61 m/s2 as 24.5 (2026-12-06).
+        double pa = KsaEnginePerf.AmbientPressureAt(parent, altAsl);
+        double litAccel = mass > 0.0
+            ? KsaEnginePerf.UncappedAtThrottle(vehicle, Math.Min(throttle, KsaEnginePerf.StructuralThrottleCap(vehicle, pa)), pa).thrust / mass
+            : double.NaN;
         double angle = dist > 1e-6 ? AngleBetween(KsaFrameBridge.ThrustAxisCci(vehicle), unit) : 0.0;
         double stageAccel = double.IsFinite(_s.BoostbackKeepClearCoastAccel) ? _s.BoostbackKeepClearCoastAccel : 0.0;
         double margin = Math.Max(_s.BoostbackClearanceM, 0.0);
