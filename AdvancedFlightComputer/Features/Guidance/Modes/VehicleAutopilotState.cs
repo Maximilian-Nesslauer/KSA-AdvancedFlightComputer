@@ -1641,6 +1641,17 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public Vehicle BoostbackClearOf;
 
+    /// <summary>
+    /// The same stage, kept while the booster's thrust could still reach it (BoosterKeepClear, GuidanceWindow.BoosterKeepClearAllows): the settle, the lit flip and the burn each light only once, lit, the booster cannot come within
+    /// BoostbackClearanceM of it. Set with BoostbackClearOf, let go past BoosterKeepClear.ReleaseGapM or once the stage is gone.
+    /// </summary>
+    public Vehicle BoostbackKeepClearOf;
+    /// <summary>BoostbackKeepClearOf's last opening speed, m/s, and when, sim time; the stage's opening acceleration measured while the booster coasts, m/s2, low-passed.</summary>
+    public double BoostbackKeepClearPrevV = double.NaN, BoostbackKeepClearPrevT = double.NaN, BoostbackKeepClearCoastAccel = double.NaN;
+    /// <summary>The phase the keep-clear rule has let light, held lit through it; the booster was lit on the last check; the hold has been logged.</summary>
+    public GuidanceWindow.BoostbackPhase BoostbackKeepClearPassed = GuidanceWindow.BoostbackPhase.Idle;
+    public bool BoostbackKeepClearLitLast, BoostbackKeepClearHeldLogged;
+
     /// <summary>When the settling burn lit, sim time; NaN until it has. It lights only once the booster is clear AND a burn is coming (Boostback's Separation phase): one whose predicted miss is within BoostbackGlideMissKm goes straight to the glide with its engine off, keeping its propellant for the landing.</summary>
     public double BoostbackSettleFrom = double.NaN;
 

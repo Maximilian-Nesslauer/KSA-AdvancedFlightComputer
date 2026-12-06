@@ -298,7 +298,10 @@ public static partial class GuidanceWindow
 
             // A manual start has no departing stage to clear.
             if (!(_s.HandoverPendingUntil > SimNow()))
+            {
                 _s.BoostbackClearOf = null;
+                _s.BoostbackKeepClearOf = null;
+            }
         }
         finally
         {
@@ -365,6 +368,7 @@ public static partial class GuidanceWindow
         _s.LandingCutPending = true;   // the one-shot engine cut in ApplyAutopilot
         _s.HasCommand = false;
         _s.BoostbackClearOf = null;
+        _s.BoostbackKeepClearOf = null;
         _s.BoostbackStatus = "BOOSTBACK STOPPED";
     }
 
@@ -1062,6 +1066,97 @@ public static partial class GuidanceWindow
                 _s.BoostbackEngineOn = false;
                 break;
         }
+
+        // KEEP CLEAR OF THE STAGE IT LEFT: whatever the phase wants, it lights only when, lit, it cannot reach that stage (BoosterKeepClear).
+        if (!BoosterKeepClearAllows(vehicle, now, _s.BoostbackEngineOn ? _s.BoostbackThrottle : 0.0))
+        {
+            _s.BoostbackThrottle = 0.0;
+            _s.BoostbackEngineOn = false;
+        }
+    }
+
+    /// <summary>
+    /// Whether a booster handed over at separation may light at this throttle with the stage it left still near (BoosterKeepClear), measuring the opening as it goes: its speed along the line between them, and while the booster coasts, the
+    /// stage's own opening acceleration. A phase passed once stays lit through it, so the engine never blinks; the next lit phase is judged again at its own throttle. Past BoosterKeepClear.ReleaseGapM, or with the stage gone, the stage is
+    /// let go for good. True with no stage kept.
+    /// </summary>
+    private static bool BoosterKeepClearAllows(Vehicle vehicle, double now, double throttle)
+    {
+        Vehicle stage = _s.BoostbackKeepClearOf;
+        if (stage == null)
+            return true;
+        if (stage.IsDisposed)
+        {
+            ReleaseKeepClear(vehicle, "the stage it separated from is gone");
+            return true;
+        }
+
+        double3 line = stage.Orbit.StateVectors.PositionCci - vehicle.Orbit.StateVectors.PositionCci;
+        double dist = line.Length();
+        double gap = dist - _s.BoostbackClearFromM;
+        double3 unit = dist > 1e-6 ? line / dist : default;
+        double opening = double3.Dot(stage.Orbit.StateVectors.VelocityCci - vehicle.Orbit.StateVectors.VelocityCci, unit);
+        double dt = now - _s.BoostbackKeepClearPrevT;
+        // The stage's opening acceleration, measured only while the booster coasts (lit, the booster's own thrust is in it), low-passed over about a second.
+        if (!_s.BoostbackKeepClearLitLast && double.IsFinite(_s.BoostbackKeepClearPrevV) && dt > 1e-3 && dt < 1.0)
+        {
+            double a = (opening - _s.BoostbackKeepClearPrevV) / dt;
+            _s.BoostbackKeepClearCoastAccel = double.IsFinite(_s.BoostbackKeepClearCoastAccel)
+                ? _s.BoostbackKeepClearCoastAccel + dt * (a - _s.BoostbackKeepClearCoastAccel)
+                : a;
+        }
+        _s.BoostbackKeepClearPrevV = opening;
+        _s.BoostbackKeepClearPrevT = now;
+
+        if (gap >= BoosterKeepClear.ReleaseGapM)
+        {
+            ReleaseKeepClear(vehicle, FormattableString.Invariant($"{gap:F0} m clear of '{stage.Id}'"));
+            return true;
+        }
+        if (!(throttle > 0.0))
+        {
+            _s.BoostbackKeepClearLitLast = false;
+            return true;
+        }
+        if (_s.BoostbackKeepClearPassed == _s.BoostbackPhase)
+        {
+            _s.BoostbackKeepClearLitLast = true;
+            return true;
+        }
+
+        IParentBody parent = vehicle.Orbit.Parent;
+        double altAsl = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius;
+        double mass = vehicle.TotalMass;
+        double litAccel = mass > 0.0 ? throttle * KsaEnginePerf.ActiveThrustCapability(vehicle, KsaEnginePerf.AmbientPressureAt(parent, altAsl)) / mass : double.NaN;
+        double angle = dist > 1e-6 ? AngleBetween(KsaFrameBridge.ThrustAxisCci(vehicle), unit) : 0.0;
+        double stageAccel = double.IsFinite(_s.BoostbackKeepClearCoastAccel) ? _s.BoostbackKeepClearCoastAccel : 0.0;
+        double margin = Math.Max(_s.BoostbackClearanceM, 0.0);
+        if (BoosterKeepClear.MayLight(gap, opening, litAccel, stageAccel, angle, margin))
+        {
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+                $"keep-clear: lights in {BoostbackPhaseName(_s.BoostbackPhase)} {gap:F0} m from '{stage.Id}', opening {opening:F1} m/s (the stage {stageAccel:F1} m/s2), thrust {angle * 180.0 / Math.PI:F0} deg off it at {litAccel:F1} m/s2."));
+            _s.BoostbackKeepClearPassed = _s.BoostbackPhase;
+            _s.BoostbackKeepClearHeldLogged = false;
+            _s.BoostbackKeepClearLitLast = true;
+            return true;
+        }
+        if (!_s.BoostbackKeepClearHeldLogged)
+        {
+            _s.BoostbackKeepClearHeldLogged = true;
+            double least = BoosterKeepClear.LeastGapLit(gap, opening, litAccel, stageAccel, angle, BoosterKeepClear.AssumedTurnDegS * Math.PI / 180.0);
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+                $"keep-clear: engine held off in {BoostbackPhaseName(_s.BoostbackPhase)}, {gap:F0} m from '{stage.Id}', opening {opening:F1} m/s (the stage {stageAccel:F1} m/s2), thrust {angle * 180.0 / Math.PI:F0} deg off it: lit at {litAccel:F1} m/s2 it would come within {least:F0} m (keeps {margin:F0})."));
+        }
+        _s.BoostbackStatus = FormattableString.Invariant($"KEEPING CLEAR OF THE STAGE: {gap:F0} M. ENGINE OFF UNTIL IT CANNOT REACH IT.");
+        _s.BoostbackKeepClearLitLast = false;
+        return false;
+    }
+
+    private static void ReleaseKeepClear(Vehicle vehicle, string why)
+    {
+        GuidanceLog.Debug(vehicle, $"keep-clear released: {why}.");
+        _s.BoostbackKeepClearOf = null;
+        _s.BoostbackKeepClearLitLast = false;
     }
 
     private static void EnterBoostbackPhase(BoostbackPhase phase, double now)
