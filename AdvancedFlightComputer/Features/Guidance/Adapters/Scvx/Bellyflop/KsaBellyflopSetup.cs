@@ -86,14 +86,9 @@ internal static class KsaBellyflopSetup
         double3 spanL = double3.Cross(bellyL, noseL);
         var v = new V3(x[3], x[4], x[5]);
         var (a, b) = BellyflopModel.AnglesOf(v, ToV3(noseL), ToV3(spanL), ToV3(bellyL));
-        double psi = 0.0;
-        if (model.Axes(x, 0, 0, 0, out V3 n0, out _, out _, out double speed))
-        {
-            V3 f = v / speed;
-            V3 np = ToV3(noseL) - f * V3.Dot(ToV3(noseL), f);
-            if (np.Length > 1e-6)
-                psi = Math.Atan2(V3.Dot(V3.Cross(n0, np), f), V3.Dot(n0, np));
-        }
+        // The yaw from the model's body at the pitch and bank flown, the exact inverse of Axes (BellyflopModel.AttitudeOf): measured from its reference nose at zero
+        // angles, it read several deg off whenever pitch and bank were both held (review, 2026-12-06), and every re-solve started from a yaw the craft was not flying.
+        double psi = model.AttitudeOf(x, ToV3(noseL), ToV3(spanL), ToV3(bellyL), out _, out _, out double p) ? p : 0.0;
         return (a, b, psi);
     }
 

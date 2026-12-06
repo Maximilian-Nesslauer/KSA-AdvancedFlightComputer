@@ -35,6 +35,9 @@ public sealed record BellyflopModel
     /// <summary>Corrections from flight: density and air force scales.</summary>
     public double DensityScale { get; init; } = 1.0;
     public double ForceScale { get; init; } = 1.0;
+    /// <summary>The site the frame is centred on, deg, as the caller names it; NaN where unnamed. Not used by the physics: it tells a plan solved for one site from one solved for another (GuidanceWindow, A SITE MOVED UNDER A FLYING BELLYFLOP).</summary>
+    public double SiteLatDeg { get; init; } = double.NaN;
+    public double SiteLonDeg { get; init; } = double.NaN;
 
     public const int NX = 6, NU = 3;
     public const int IA = 0, IB = 1, IPsi = 2;
@@ -140,6 +143,41 @@ public sealed record BellyflopModel
         double vb = V3.Dot(velocity, belly);
         return (Math.Atan2(V3.Dot(velocity, nose), vb), Math.Atan2(V3.Dot(velocity, span), vb));
     }
+
+    /// <summary>
+    /// THE EXACT INVERSE OF AXES: the controls (alpha, beta, psi) that build the belly-axes attitude (<paramref name="nose"/>, <paramref name="span"/>, <paramref name="belly"/>, site frame, span = belly x nose) at the state <paramref name="x"/>. Alpha and beta are the airflow's angles (AnglesOf). Psi turns the whole body rigidly about the velocity after the (alpha, beta) rotation, so it is measured about the velocity from this model's body at (alpha, beta, 0), not from its reference nose at zero angles: the minimal rotation itself turns the nose's part across the velocity by atan2(en.Y, en.X) whenever alpha and beta are both non-zero, and measured from the reference the yaw read back 4.6 deg off at 50 deg of pitch and 10 of bank, 19.6 off at 55 and 45 (review, 2026-12-06). From the nose, or from the span where the nose lies nearer the airflow. False, psi 0, with too little speed or an attitude with nothing across the airflow.
+    /// </summary>
+    public bool AttitudeOf(ReadOnlySpan<double> x, V3 nose, V3 span, V3 belly, out double alpha, out double beta, out double psi)
+    {
+        psi = 0.0;
+        var v = new V3(x[3], x[4], x[5]);
+        (alpha, beta) = AnglesOf(v, nose, span, belly);
+        if (!Axes(x, alpha, beta, 0.0, out V3 n0, out V3 s0, out _, out double speed))
+            return false;
+        V3 f = v / speed;
+        V3 n0p = n0 - f * V3.Dot(n0, f), s0p = s0 - f * V3.Dot(s0, f);
+        bool byNose = n0p.Length >= s0p.Length;
+        V3 from = byNose ? n0p : s0p;
+        V3 to = byNose ? nose - f * V3.Dot(nose, f) : span - f * V3.Dot(span, f);
+        if (!(from.Length > 1e-9) || !(to.Length > 1e-9))
+            return false;
+        psi = Math.Atan2(V3.Dot(V3.Cross(from, to), f), V3.Dot(from, to));
+        return true;
+    }
+
+    /// <summary>
+    /// The yaw, in <paramref name="other"/>'s reference, of the attitude this model builds from (alpha, beta, psi) at <paramref name="x"/>: the same nose and belly, re-measured (AttitudeOf), the nearest turn to <paramref name="psi"/> so a series stays continuous. Alpha and beta are the airflow's and the same in both. Psi itself where either model cannot build it. For a reference that moves between plans (a catch's flip bearing, a site moved under bellyflop): GuidanceWindow re-bases the yaw command and the plans it seeds with on it.
+    /// </summary>
+    public double PsiIn(BellyflopModel other, ReadOnlySpan<double> x, double alpha, double beta, double psi)
+    {
+        if (!Axes(x, alpha, beta, psi, out V3 nose, out V3 span, out V3 belly, out _)
+            || !other.AttitudeOf(x, nose, span, belly, out _, out _, out double p) || !double.IsFinite(p))
+            return psi;
+        return psi + Math.IEEERemainder(p - psi, 2.0 * Math.PI);
+    }
+
+    /// <summary>True where the two models reference yaw to the same bearing, so a psi means the same attitude in both.</summary>
+    public bool SameYawReference(BellyflopModel other) => BearingX == other.BearingX && BearingY == other.BearingY;
 }
 
 /// <summary>A small 3-vector for the model's geometry.</summary>

@@ -175,5 +175,15 @@ internal static partial class Program
         Check("reserve: none meets it, the search keeps the EARLIEST workable ignition, not the latest",
             fallbackR.Found && !fallbackR.ReserveMet && fallbackR.Coast == fallbackR.Tried.Min(c => c.Coast) && fallbackR.Best?.Coast == fallbackR.Coast,
             FormattableString.Invariant($"{fallbackR.Coast:F2} of {string.Join(" ", fallbackR.Tried.Select(c => c.Coast))}"));
+        // NO LATER IGNITION (IgnitionSearchRules.CoastGrowthCapS, 2026-12-06 review B2): off only where the search replaces it, a catch aim's coast with FFI on. A
+        // wave-off's legs keep the structure's boxes (a corridor) but no aim, so no search: the cap stays.
+        Check("no later ignition: off for a catch the search runs for",
+            IgnitionSearchRules.CoastGrowthCapS(on: true, catchLayout: true, searchRuns: true) < 0.0);
+        Check("no later ignition: kept on a wave-off's legs (the boxes' corridor, no aim, no search)",
+            IgnitionSearchRules.CoastGrowthCapS(on: true, catchLayout: true, searchRuns: false) == IgnitionSearchRules.NoLaterIgnitionS);
+        Check("no later ignition: kept with FFI off, and on a ground landing",
+            IgnitionSearchRules.CoastGrowthCapS(on: false, catchLayout: true, searchRuns: true) == 0.2
+            && IgnitionSearchRules.CoastGrowthCapS(on: true, catchLayout: false, searchRuns: false) == 0.2
+            && IgnitionSearchRules.CoastGrowthCapS(on: true, catchLayout: false, searchRuns: true) == 0.2);
     }
 }
