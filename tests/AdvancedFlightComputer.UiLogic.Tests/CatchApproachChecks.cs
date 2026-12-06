@@ -517,8 +517,11 @@ internal static partial class Program
         Check("a catch aims its overfly past the catch point on the open side, AIM SHORT not read", cx == 0.0 && cy == -150.0);
         (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, false, 150, 1, 0);
         (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, false, 0, 0.0, 1.0, catchOpen: true);
-        Check("bellyflop aim: a catch with an open side and no overfly aims short along the open side, off the bearing", Math.Abs(ox) < 1e-9 && Math.Abs(oy - 50) < 1e-9, FormattableString.Invariant($"({ox:F1}, {oy:F1})"));
+        Check("bellyflop aim: a catch with an open side and no overfly aims short along the open side, off the bearing (out on the open side: the aim point is the site less the offset)", Math.Abs(ox) < 1e-9 && Math.Abs(oy + 50) < 1e-9, FormattableString.Invariant($"({ox:F1}, {oy:F1})"));
         Check("AIM SHORT 0 is today's zero offset", zx == 0.0 && zy == 0.0);
+        Check("the open side's AIM SHORT points the same way as the overfly", Math.Sign(oy) == Math.Sign(cy));
+        Check("approaching from the open side, the open side's AIM SHORT is short along the track as a landing's is",
+            CatchApproachRules.AlongTrack(CatchApproachRules.BellyflopAimOffset(50, 0.0, -1.0, false, 0, 0.0, 1.0, catchOpen: true), 0.0, -1.0) > 0);
         Check("the along-track part of a catch's overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
         // The flip heading: turned toward the catch (-open) in the window only, at most the rate.
         (double hx, double hy) = CatchApproachRules.CatchFlipBearing(1, 0, 1, 0, 20, 15, 10, 0.5);

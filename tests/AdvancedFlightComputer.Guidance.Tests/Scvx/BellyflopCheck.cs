@@ -42,7 +42,7 @@ internal static class BellyflopCheck
 
     public static int Run(bool verbose)
     {
-        int bad = 0;
+        int bad = AttitudeRoundTripCheck();
         // The first flight handed over at Mach 3, 30 km; the default is now Mach 4, 32 km, for the time and reach a late hand-over lacked.
         foreach (var (mach, altitude) in new[] { (3.0, 30_000.0), (4.0, 32_000.0) })
         {
@@ -59,6 +59,95 @@ internal static class BellyflopCheck
         bad += YawRefCheck();
         Console.WriteLine(bad == 0 ? "PASS bellyflop" : $"FAIL bellyflop ({bad})");
         return bad == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// --bellyflop-axes (and the start of --bellyflop): THE ATTITUDE READ BACK IS THE ATTITUDE FLOWN. BellyflopModel.AttitudeOf inverts Axes exactly: (alpha, beta, psi)
+    /// built into a nose, span and belly and read back must come back to 1e-9 rad, with pitch and bank together, where reading the yaw from the reference nose at zero
+    /// angles (the measure KsaBellyflopSetup.AnglesNow used before 2026-12-06) read it 4.6 deg off at 50 deg of pitch and 10 of bank. And a yaw re-based into another
+    /// bearing's reference (PsiIn, BellyflopPlan.YawIn: a catch's flip bearing, a moved site) must build the same nose and belly there, to 1e-9.
+    /// </summary>
+    public static int AttitudeRoundTripCheck()
+    {
+        int bad = 0;
+        double worst = 0, worstRebase = 0, oldAt5010 = double.NaN;
+        var a = Model();
+        // Falling vertically, steeply, shallow and climbing a little; across, along and against the bearing.
+        double[][] states =
+        [
+            [0, 0, 5_000, 0, 0, -80],
+            [1_000, -500, 12_000, 150, 40, -300],
+            [-3_000, 2_000, 30_000, 900, -200, -250],
+            [0, 0, 20_000, -400, 300, 30],
+        ];
+        (double A, double B, double P)[] controls =
+        [
+            (50, 10, 0), (50, 20, 0), (30, 20, 15), (55, 45, 0), (49.8, 9.7, 17.2), (-20, -30, -80), (0, 40, 120), (35, 0, -170), (0, 0, 0),
+        ];
+        foreach (double bearingDeg in new[] { 0.0, 37.0, -120.0 })
+        {
+            var m = Model(bearingX: Math.Cos(bearingDeg * Deg), bearingY: Math.Sin(bearingDeg * Deg));
+            foreach (double turnDeg in new[] { 5.0, 60.0 })
+            {
+                var other = Model(bearingX: Math.Cos((bearingDeg + turnDeg) * Deg), bearingY: Math.Sin((bearingDeg + turnDeg) * Deg));
+                foreach (double[] x in states)
+                    foreach (var (ad, bd, pd) in controls)
+                    {
+                        double al = ad * Deg, be = bd * Deg, ps = pd * Deg;
+                        if (!m.Axes(x, al, be, ps, out V3 n, out V3 s, out V3 b, out _) || !m.AttitudeOf(x, n, s, b, out double ra, out double rb, out double rp))
+                        {
+                            bad++;
+                            continue;
+                        }
+                        double err = Math.Max(Math.Abs(ra - al), Math.Max(Math.Abs(rb - be), Math.Abs(Math.IEEERemainder(rp - ps, 2 * Math.PI))));
+                        worst = Math.Max(worst, err);
+                        double psiOther = m.PsiIn(other, x, al, be, ps);
+                        if (!other.Axes(x, al, be, psiOther, out V3 n2, out _, out V3 b2, out _))
+                        {
+                            bad++;
+                            continue;
+                        }
+                        worstRebase = Math.Max(worstRebase, Math.Max((n2 - n).Length, (b2 - b).Length));
+                    }
+            }
+        }
+        // The old measure at (50, 10, 0) falling vertically: the reference nose at zero angles against the nose projected across the airflow.
+        {
+            double[] x = states[0];
+            if (a.Axes(x, 50 * Deg, 10 * Deg, 0, out V3 n, out _, out _, out double speed) && a.Axes(x, 0, 0, 0, out V3 n0, out _, out _, out _))
+            {
+                V3 f = new V3(x[3], x[4], x[5]) / speed;
+                V3 np = n - f * V3.Dot(n, f);
+                oldAt5010 = Math.Atan2(V3.Dot(V3.Cross(n0, np), f), V3.Dot(n0, np)) / Deg;
+            }
+        }
+        // A plan's yaw re-based node by node flies the same attitudes under the turned bearing.
+        var plan = new BellyflopPlan
+        {
+            StartTime = 0, Sigma = 30, Converged = true, Iterations = 1, MaxDefect = 0, MissM = 0, SolveMs = 0, Cold = true,
+            X = new double[,] { { 0, 0, 9_000, 120, 30, -200 }, { 3_000, 700, 4_000, 60, 10, -120 }, { 4_000, 900, 500, 5, 2, -80 } },
+            U = new double[,] { { 50 * Deg, 10 * Deg, 20 * Deg }, { 30 * Deg, -15 * Deg, 40 * Deg }, { 0, 5 * Deg, 44 * Deg } },
+        };
+        var turned = Model(bearingX: Math.Cos(8 * Deg), bearingY: Math.Sin(8 * Deg));
+        BellyflopPlan rebased = plan.YawIn(a, turned);
+        double worstPlan = 0;
+        var xk = new double[6];
+        for (int k = 0; k < plan.Nodes; k++)
+        {
+            for (int j = 0; j < 6; j++) xk[j] = plan.X[k, j];
+            if (!a.Axes(xk, plan.U[k, 0], plan.U[k, 1], plan.U[k, 2], out V3 n, out _, out V3 b, out _)
+                || !turned.Axes(xk, rebased.U[k, 0], rebased.U[k, 1], rebased.U[k, 2], out V3 n2, out _, out V3 b2, out _))
+            {
+                bad++;
+                continue;
+            }
+            worstPlan = Math.Max(worstPlan, Math.Max((n2 - n).Length, (b2 - b).Length));
+        }
+        bool same = ReferenceEquals(plan.YawIn(a, Model()), plan);
+        bool ok = bad == 0 && worst <= 1e-9 && worstRebase <= 1e-9 && worstPlan <= 1e-9 && same && Math.Abs(oldAt5010) > 1.0;
+        Console.WriteLine(FormattableString.Invariant(
+            $"  {(ok ? "ok  " : "FAIL")} attitude round trip (Axes then AttitudeOf): worst {worst:E1} rad (the old measure read {oldAt5010:F2} deg of yaw at 50 deg pitch, 10 bank, 0 yaw); re-based into a turned bearing, same nose and belly to {worstRebase:E1}, a plan's nodes to {worstPlan:E1}; same bearing kept as is {same}"));
+        return ok ? 0 : 1;
     }
 
     /// <summary>

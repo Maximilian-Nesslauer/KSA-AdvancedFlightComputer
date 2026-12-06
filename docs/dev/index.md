@@ -66,7 +66,7 @@ flowchart TD
 
 All seven guidance subsystems (`AscentScvx`, `UPFG`, `Boostback`, `3-DOF Entry`, `G-FOLD`, `6-DOF Touchdown`, `Attitude & Allocators`) operate across three coordinate conventions - body-centred inertial (CCI) for ascent/UPFG/boostback, rotating Z-up `SiteFrame` for 3-DOF/6-DOF landings, and flat X-up `KsaGfold.Frame` for G-FOLD - while sharing one consistent physics snapshot (`GuidanceModelSnapshot`):
 
-- **Altitude-varying atmosphere (`SampledAtmosphere`):** Speed of sound $a(h)$, dynamic viscosity $\mu(h)$ and Reynolds number $\operatorname{Re}(h)$ across all atmospheric planners.
+- **Altitude-varying atmosphere (`SampledAtmosphere`):** Speed of sound $a(h)$ across the atmospheric planners. Dynamic viscosity $\mu(h)$ is sampled and `Atmosphere.ReynoldsNumber` can form $\operatorname{Re}(h)$, but no planner uses them: the aero tables are swept at sea level ([What the models leave out](../guidance/model-gaps.md#reynolds-number-and-skin-friction)).
 - **Aero fidelity:** Exact closed-form mass-varying 2-term `MomentLimiter` and rotational aerodynamic damping $(C_{lp}, C_{mq}, C_{nr})$ shared across 6-DOF touchdown and attitude/fin control.
 - **Engine back-pressure parity:** Differentiable 2D cubic B-spline `EngineThrustTable(u, P)` shared across 3-DOF entry and 6-DOF touchdown.
 - **Conic solver & control arbiter:** Persistent `ClarabelWorkspace` + frozen-sparsity `CcsAssembler` across all SCvx solvers (SCS behind a switch), and single-owner actuator writes through `Core/VehicleCommandSink.cs`.

@@ -133,19 +133,24 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>
     /// Set by the mode once the engine is lit: the coast is over and pinned at zero from then on. For a catch it also lifts the plan's thrust ceiling from 1 - r to
     /// CatchThrustReserve.LitShare (0.90), so the re-solves after ignition may catch up: the reserve shapes the ignition only. A node rebuild carries it across.
+    ///  THE CEILING MOVES AT THE NEXT SOLVE'S ENTRY (ApplyLitShare, from CommitInputs), not here (2026-12-06 review, F23): the mode sets this on the flight thread,
+    ///  often in the step right after dispatching a re-solve, and the subproblem re-reads PlanThrustShare on every SCvx iteration, so the solve in flight changed its
+    ///  ceiling partway through, against the worker's contract (collect before changing the solver). Setting it only latches the flag.
     /// </summary>
     public bool EngineLit
     {
         get => _engineLit;
-        set
-        {
-            _engineLit = value;
-            if (value && _cfg is { HasCatch: true })
-                _cfg.PlanThrustShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(1.0 - _cfg.PlanThrustShare, engineLit: true);
-        }
+        set => _engineLit = value;
     }
 
-    private bool _engineLit;
+    private volatile bool _engineLit;
+
+    /// <summary>A lit catch's ceiling (EngineLit): LitShare. Only where nothing solves on this config: a solve's entry (CommitInputs), or a guidance not yet handed out (SeedFrom).</summary>
+    private void ApplyLitShare()
+    {
+        if (_engineLit && _cfg is { HasCatch: true })
+            _cfg.PlanThrustShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(1.0 - _cfg.PlanThrustShare, engineLit: true);
+    }
 
     /// <summary>Time to ignition, s, under which the ignition time is locked.</summary>
     public double IgnitionLockS { get; set; } = 1.0;
@@ -370,6 +375,8 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// </summary>
     private void CommitInputs()
     {
+        // The lit ceiling the mode asked for since the last solve (EngineLit), applied here where nothing reads it, whatever the inputs.
+        ApplyLitShare();
         Ksa6DofInputs inputs = Inputs;      // one read: it may be replaced at any time
         if (inputs == null || !inputs.IsUsable)
             return;
@@ -401,13 +408,15 @@ public sealed class Ksa6DofGuidance : IDisposable
             _cfg.TipGravity = Math.Sqrt(_baseGravity.X * _baseGravity.X + _baseGravity.Y * _baseGravity.Y + _baseGravity.Z * _baseGravity.Z);
         }
         if (inputs.Izz > 0.0) _dyn.Izz = inputs.Izz;
-        // The catch corridor's numbers for this solve (null leaves the rows inactive); the reference's merit is re-priced under them.
-        _solver.SetCatchValues(inputs.Catch);
 
         double3 accelBias = inputs.AccelBias;
         _dyn.Gx = _baseGravity.X + accelBias.X;
         _dyn.Gy = _baseGravity.Y + accelBias.Y;
         _dyn.Gz = _baseGravity.Z + accelBias.Z;
+        // The catch corridor's numbers for this solve (null leaves the rows inactive); the reference's merit is re-priced under them.
+        //  AFTER THE GRAVITY (2026-12-06 review, F33): the envelope is raised to what the floor brakes against gravity and this bias (CatchCorridorBuilder.ForBraking,
+        //  from _dyn.G); before it, it read the previous dispatch's bias, the bare gravity on the first.
+        _solver.SetCatchValues(inputs.Catch);
         _snapshot = SnapshotOf(_dyn, accelBias);
     }
 
@@ -1449,7 +1458,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                 EndMissM = Math.Sqrt(dx * dx + dy * dy + dz * dz), EndSpeedMissMs = Math.Sqrt(dvx * dvx + dvy * dvy + dvz * dvz),
                 IgnitionHeightM = px[ign + 2],
                 ReserveOver = _cfg.HasCatch ? ReserveOver(px, p.U) : double.NaN,
-                ReserveShare = _cfg.HasCatch ? 1.0 - _cfg.PlanThrustShare : double.NaN,
+                ReserveShare = _cfg.HasCatch ? 1.0 - _cfg.PlanThrustCeilingShare : double.NaN,
             };
             c = c with { Why = IgnitionSearch.Judge(c, limits), Ms = testClock.Elapsed.TotalMilliseconds };
             if (c.Physical && (best == null || coast > best.Coast))
@@ -1485,7 +1494,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         double g = Math.Abs(_dyn.Gz);
         double vx = x0[3] - _xf[3], vy = x0[4] - _xf[4], vz = x0[5] - g * Math.Max(coast, 0.0) - _xf[5];
         double m = x0[Dynamics6Dof.IM];
-        double a = m > 0.0 ? _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, 0.0, 1.0) / m : 0.0;
+        double a = m > 0.0 ? _cfg.PlanThrustCeiling / m : 0.0;
         double net = Math.Max(a - g, 0.5);
         return Math.Clamp(Math.Sqrt(vx * vx + vy * vy + vz * vz) / net, _cfg.SigmaMin, _cfg.SigmaMax);
     }
@@ -1497,7 +1506,10 @@ public sealed class Ksa6DofGuidance : IDisposable
     private double ReserveOver(double[] x, double[] u)
     {
         double worst = double.NegativeInfinity;
-        double ceiling = _cfg.Tmax * Math.Clamp(_cfg.PlanThrustShare, 0.0, 1.0);
+        // THE SUBPROBLEM'S OWN CEILING (Scvx6DofConfig.PlanThrustCeiling, 2026-12-06 review, F31): the ceiling row lifts the share to 1.05 times the throttle floor
+        //  where the floor is high; measured against the bare share here, a plan using the room the row gave it read as over the reserve, and the ignition search
+        //  failed every candidate on it.
+        double ceiling = _cfg.PlanThrustCeiling;
         int firstLimited = _cfg.AccelFirstNode(_n);
         for (int k = _cfg.CoastIntervals; k < _n; k++)
         {
@@ -1777,6 +1789,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         double elapsed = Math.Max(0.0, simNow - prev._solveTime);
         // The coast and its lock carry across; a plan rebuilt without a coast (once lit) takes the burn alone.
         EngineLit = prev.EngineLit;
+        // This guidance is not handed out yet, so its lit ceiling goes in now, before the solve below (CommitInputs ran before the flag came across).
+        ApplyLitShare();
         _lockedIgnition = prev._lockedIgnition;
         _searchedIgnitionAt = prev._searchedIgnitionAt;
         _ignitionCapArmed = prev._ignitionCapArmed;
@@ -2577,6 +2591,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         thrustN = Math.Sqrt(thrust * thrust + tdx * tdx + tdy * tdy);
         thrustN = Math.Max(thrustN, 0.0);
         TrackingError = default;
+        // The lateral force the magnitude is taken with: the plan's, and the attitude feedback's added below.
+        double lateralX = tdx, lateralY = tdy;
 
         // THE ATTITUDE FEEDBACK, when there is one: a torque on top of the plan's from what the plan left of each actuator (AttitudeFeedback6Dof). The hardware's limits are the plan's over the share it was given (Scvx6DofConfig.PlanTorqueShare); the gimbals' scale with the thrust now, and give nothing in the coast.
         if (attitude != null && x != null && x.Length >= NX && plan.X.Length >= plan.Nodes * NX)
@@ -2606,7 +2622,25 @@ public sealed class Ksa6DofGuidance : IDisposable
             AttitudeFeedback6Dof.Result fb = attitude.Correct(plan, k, f, x, inertia.X, inertia.Y, inertia.Z,
                                                               torqueModel, RcsTorqueModel, lateralNm, rollNm, rcsPos, rcsNeg, simNow, gimbalCentre);
             if (!noThrust)
+            {
                 torqueModel += fb.Gimbal;
+                // THE FEEDBACK'S DEFLECTION COSTS AXIAL THRUST TOO (2026-12-06 review, F59): the magnitude above counted only the plan's lateral force, so a feedback
+                //  pushing the nozzle out to the hardware cone (about 15 deg against a catch's 9 deg plan cone) left the axial part up to 2 % short, and nothing learns
+                //  it (the bias models the thrust along the measured nozzle). Its lateral force at the plan's thrust, from tau = (L tdy, -L tdx) over the share of
+                //  that thrust flown, is added to the plan's current-node deflection - not the led torque, whose lead is the gimbal's own lag - and bounded by the
+                //  hardware cone, so the sqrt below divides the axial part by the cosine of the deflection actually commanded.
+                double perN = _dyn.LArm > 0.0 && thrustShare > 1e-3 ? 1.0 / (_dyn.LArm * thrustShare) : 0.0;
+                double fbX = -fb.Gimbal.Y * perN, fbY = fb.Gimbal.X * perN;
+                double fbMost = Math.Max(thrust, 0.0) * _cfg.TanGimbal / share;
+                double fbLat = Math.Sqrt(fbX * fbX + fbY * fbY);
+                if (double.IsFinite(fbLat) && fbLat > 0.0)
+                {
+                    double keep = fbLat > fbMost ? Math.Max(fbMost, 0.0) / fbLat : 1.0;
+                    lateralX = tdx + fbX * keep;
+                    lateralY = tdy + fbY * keep;
+                    thrustN = Math.Max(Math.Sqrt(thrust * thrust + lateralX * lateralX + lateralY * lateralY), 0.0);
+                }
+            }
             if (_dyn.Rcs != null)
                 RcsTorqueModel += fb.Rcs;
             AttitudeCorrection = fb;
@@ -2624,7 +2658,7 @@ public sealed class Ksa6DofGuidance : IDisposable
             double axial = tracker.Correct(plan, k, f, x, thrust, out Tracker6Dof.Error error);
             if (double.IsFinite(axial))
             {
-                thrustN = Math.Sqrt(axial * axial + tdx * tdx + tdy * tdy);
+                thrustN = Math.Sqrt(axial * axial + lateralX * lateralX + lateralY * lateralY);
                 TrackingError = error;
             }
         }

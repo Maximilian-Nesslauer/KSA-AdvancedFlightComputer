@@ -102,13 +102,58 @@ internal static class SixDofTableBlendCheck
                 int k = (int)Math.Round(th);
                 if (Math.Abs(th - k) < 1e-9 && k % 15 == 0) at[k] = c;
             }
-            // Engine first 1, the band mid-flip 2, the belly-first tables 30 deg towards the nose 3, near nose first the sphere 4.
-            bool values = Math.Abs(at[0] - 1) < 1e-6 && Math.Abs(at[45] - 2) < 1e-6 && Math.Abs(at[120] - 3) < 1e-6 && Math.Abs(at[180] - 4) < 1e-6;
+            // Engine first 1, the band mid-flip 2, the belly-first tables 30 deg towards the nose 3, near nose first the sphere 4. 20 deg out of the plane is the engine-first
+            //  grid's edge, where its fade has ended (BodyAero6Dof.FadeTiltEndRad, 2026-12-06): the band has it.
+            double engineFirst = outDeg < 12.0 ? 1.0 : 2.0;
+            bool values = Math.Abs(at[0] - engineFirst) < 1e-6 && Math.Abs(at[45] - 2) < 1e-6 && Math.Abs(at[120] - 3) < 1e-6 && Math.Abs(at[180] - 4) < 1e-6;
             bool smooth = jump < 0.1;
             if (!values || !smooth) bad++;
             Console.WriteLine(FormattableString.Invariant(
                 $"  {(values && smooth ? "ok  " : "FAIL")} along the flip, {outDeg:F0} deg out of its plane: {string.Join(" ", at.Select(p => $"{p.Key}:{p.Value:F2}"))}; largest step {jump:F3} a quarter degree"));
         }
+
+        // 3. The engine-first tables are never read past their grid (2026-12-06 review, B7): they are sampled to 20 deg of alpha and beta, so their share is 0 wherever
+        //  either is past 20, and all of it inside 12 deg of tilt. Only they carry anything here.
+        var engineOnly = Model(1, 0, 0, 0);
+        double pastGrid = 0.0, inside = 0.0;
+        for (double tilt = 0.0; tilt <= 40.0 + 1e-9; tilt += 0.25)
+            for (double roll = 0.0; roll < 360.0; roll += 7.5)
+            {
+                double ux = -Math.Cos(tilt * Deg), uy = Math.Sin(tilt * Deg) * Math.Sin(roll * Deg), uz = Math.Sin(tilt * Deg) * Math.Cos(roll * Deg);
+                double share = Cx(engineOnly, ux, uy, uz, ones);
+                double alpha = Math.Atan2(uz, -ux) / Deg, beta = Math.Atan2(uy, -ux) / Deg;
+                if (Math.Abs(alpha) > 20.0 + 1e-9 || Math.Abs(beta) > 20.0 + 1e-9)
+                    pastGrid = Math.Max(pastGrid, Math.Abs(share));
+                if (tilt <= 12.0)
+                    inside = Math.Max(inside, Math.Abs(share - 1.0));
+            }
+        bool onGrid = pastGrid < 1e-12 && inside < 1e-9;
+        if (!onGrid) bad++;
+        Console.WriteLine(FormattableString.Invariant(
+            $"  {(onGrid ? "ok  " : "FAIL")} the engine-first tables only on their grid: share {pastGrid:E1} at most past 20 deg of alpha or beta, all of it to 12 deg of tilt (off by {inside:E1})"));
+
+        // 4. A craft with neither band nor sphere (not a belly-flopper) keeps its 20 to 28 deg fade (BodyAero6Dof.FadeTiltStartAloneRad, 2026-12-06): all of the
+        //  engine-first share to 20 deg of tilt, some of it at 24, none from 28. Its extrapolation is better than the roll-averaged force, which has no moment.
+        var alone = new BodyAero6Dof
+        {
+            Atmosphere = ThreeDofScenario.Model().Atmosphere!,
+            Force = Constant(1, [-20, -16, -12, -8, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 8, 12, 16, 20], [-20, -16, -12, -8, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 8, 12, 16, 20], BodyAeroFrame.TailFirst, false),
+            ReferenceArea = 1.0,
+        };
+        double aloneInside = 0.0, aloneMid = double.PositiveInfinity, alonePast = 0.0;
+        for (double tilt = 0.0; tilt <= 40.0 + 1e-9; tilt += 0.25)
+            for (double roll = 0.0; roll < 360.0; roll += 7.5)
+            {
+                double ux = -Math.Cos(tilt * Deg), uy = Math.Sin(tilt * Deg) * Math.Sin(roll * Deg), uz = Math.Sin(tilt * Deg) * Math.Cos(roll * Deg);
+                double share = Cx(alone, ux, uy, uz, ones);
+                if (tilt <= 20.0) aloneInside = Math.Max(aloneInside, Math.Abs(share - 1.0));
+                else if (Math.Abs(tilt - 24.0) < 1e-9) aloneMid = Math.Min(aloneMid, share);
+                else if (tilt >= 28.0) alonePast = Math.Max(alonePast, Math.Abs(share));
+            }
+        bool kept = aloneInside < 1e-9 && aloneMid > 0.3 && aloneMid < 0.8 && alonePast < 1e-12;
+        if (!kept) bad++;
+        Console.WriteLine(FormattableString.Invariant(
+            $"  {(kept ? "ok  " : "FAIL")} no band or sphere, the old fade: all of the engine-first share to 20 deg of tilt (off by {aloneInside:E1}), {aloneMid:F2} at 24, {alonePast:E1} from 28"));
 
         Console.WriteLine();
         Console.WriteLine(bad == 0 ? "PASS - touchdown's air tables blend" : "FAIL - see above");

@@ -42,6 +42,14 @@ internal sealed class CatchWaveOff
     public CatchHull Hull;
     /// <summary>The site this record last wrote to LAND AT, to tell a site the player moved.</summary>
     public double SetLatDeg, SetLonDeg;
+    /// <summary>
+    /// The craft's own heights, as the aim kept them (CatchAim.KeptVehicleHeightM, KeptEarlyContactM): given back for the divert and when the record ends, and kept
+    /// by a catch SET while it stands (SetCatchFromTargets). NaN for none.
+    ///  WHY (2026-12-06 review, B3). The climb sets VehicleHeightM to HoverUpM and nothing gave the craft's back: with VEHICLE HEIGHT on manual the refresh never writes
+    ///  it, so the divert planned its centre of mass HoverUpM (40 m) over the apron and the drop rule cut there; with auto, the divert engaged on it (or, early, on
+    ///  the catch's own negative height) before the next measurement. A SET during the climb also kept HoverUpM as the craft's height.
+    /// </summary>
+    public double KeptVehicleHeightM = double.NaN, KeptEarlyContactM = double.NaN;
 }
 
 public static partial class GuidanceWindow
@@ -413,6 +421,7 @@ public static partial class GuidanceWindow
             CatchAltitudeM = aim.AltitudeM,
             ApronLatDeg = latLon[pick].Lat, ApronLonDeg = latLon[pick].Lon, ApronName = names[pick],
             Boxes = target.KeepOuts, Hull = hull,
+            KeptVehicleHeightM = aim.KeptVehicleHeightM, KeptEarlyContactM = aim.KeptEarlyContactM,
         };
         string climbNote = "";
         if (late)
@@ -537,7 +546,11 @@ public static partial class GuidanceWindow
             _s.VehicleHeightStatus = FormattableString.Invariant($"CATCH WAVE-OFF: CLIMBING TO {record.HoverUpM:F0} m");
         }
         else
+        {
+            // The divert lands on the craft's own heights: the kept ones now, auto or not, for the engage below; measured again on the next refresh when auto is on.
+            RestoreWaveOffHeights(record);
             _s.VehicleHeightNextMs = 0;
+        }
         _s.SixDofSeenDescending = false;
         // A standby built for the catch (its layout, its end under the catch point) starts again for the new end, as after a refused hand-over.
         if (!_s.Active && _s.SixDofStandby)
@@ -568,6 +581,17 @@ public static partial class GuidanceWindow
         }
     }
 
+    /// <summary>The craft's own heights the wave-off kept (CatchWaveOff.KeptVehicleHeightM), put back in place of the climb's or the catch's; nothing when none was kept.</summary>
+    private static void RestoreWaveOffHeights(CatchWaveOff record)
+    {
+        if (record == null || !double.IsFinite(record.KeptVehicleHeightM))
+            return;
+        _s.VehicleHeightM = record.KeptVehicleHeightM;
+        _s.SiteEarlyContactM = double.IsFinite(record.KeptEarlyContactM) ? record.KeptEarlyContactM : 0.0;
+        if (!_s.VehicleHeightAuto)
+            _s.VehicleHeightStatus = "MANUAL";
+    }
+
     /// <summary>
     /// Every guidance step while a wave-off record stands: the boxes re-located while the catcher stands, the climb ended when it has arrived (or risen past its plan, or
     /// run too long) and the divert begun, and the record ended at touchdown, when the player moves LAND AT, or CatchWaveOffMaxS on.
@@ -583,7 +607,10 @@ public static partial class GuidanceWindow
         {
             _s.CatchWaveOff = null;
             if (w.Phase == CatchWaveOffPhase.Climb)
+            {
+                RestoreWaveOffHeights(w);
                 _s.VehicleHeightNextMs = 0;
+            }
             return;
         }
         if (w.Catcher != null && CatchPointRegistry.TryLocate(w.Catcher, w.PartId, w.Spec, out CatchTarget target))

@@ -23,6 +23,18 @@ public sealed class Scvx6DofConfig
     ///  WHY (2026-11-27 campaign). A propellant-best plan ends its burn on full thrust; the lunar lander came down its last 4.5 s at 100 % throttle from 18 m/s at 49 m, so nothing was left for the craft falling behind its plan, and the re-solves slid the braking later still.
     /// </summary>
     public double PlanThrustShare { get; set; } = 1.0;
+
+    /// <summary>
+    /// The share of full thrust the plan may really ask for: PlanThrustShare, but never under 1.05 x ThrottleFloor (nor over 1), so a lit node always has room between
+    /// the floor and the ceiling and the subproblem stays feasible. THE ONE CLAMP (2026-12-06 review, #31): the subproblem's ceiling row and every check of a plan against
+    /// its ceiling (the catch's thrust reserve, the cold burn estimate, the reserve the log shows) read this. The reserve test clamped to [0, 1] instead, so with a floor
+    /// over (1 - r) / 1.05 a plan using the room the row gave it read as missing the reserve, and the ignition search failed every candidate on it.
+    /// </summary>
+    public double PlanThrustCeilingShare => Math.Clamp(PlanThrustShare, Math.Min(1.0, 1.05 * ThrottleFloor), 1.0);
+
+    /// <summary>The plan's thrust ceiling, N: Tmax times PlanThrustCeilingShare.</summary>
+    public double PlanThrustCeiling => Tmax * PlanThrustCeilingShare;
+
     public double GimbalMaxDeg { get; init; } = 10.0;
 
     /// <summary>

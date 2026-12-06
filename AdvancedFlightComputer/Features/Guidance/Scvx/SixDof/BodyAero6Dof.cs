@@ -10,7 +10,7 @@ namespace AdvancedFlightComputer.Guidance.Scvx.SixDof;
 ///
 /// NO HELD ROLL NEEDED. Unlike the 3-DOF point mass, the 6-DOF knows its roll: the air velocity is turned into the model's body axes by the plan's own quaternion, and into the tables' axes - the game's body axes - by the fixed rotation <see cref="ModelToTable"/>. Alpha and beta follow (BodyAeroTable's convention), and the force and moment come back the same way.
 ///
-/// FADED OUT where the tables mean nothing: below <see cref="FadeSpeedLowMs"/> - near the ground the airflow's direction is set by a few metres a second of drift - and past <see cref="FadeTiltEndRad"/> off engine first, where the tables, sampled to 20 deg each way, end. A hard switch there would put a jump in the dynamics that the solver cannot converge across; the fade is a smoothstep in both, so the force and its slopes stay continuous.
+/// FADED OUT where the tables mean nothing: below <see cref="FadeSpeedLowMs"/> - near the ground the airflow's direction is set by a few metres a second of drift - and from <see cref="FadeTiltStartRad"/> to <see cref="FadeTiltEndRad"/> off engine first, ending where the tables, sampled to 20 deg each way, end (for a craft with neither a flip band nor a sphere to hand over to, from <see cref="FadeTiltStartAloneRad"/> to <see cref="FadeTiltEndAloneRad"/>, on the fit's extrapolation). A hard switch there would put a jump in the dynamics that the solver cannot converge across; the fade is a smoothstep in both, so the force and its slopes stay continuous.
 ///
 /// PAST THE FADE, THE WHOLE SPHERE (<see cref="SphereForce"/>, KsaAeroSweep.Result.SphereBodyAero), where the sweep has one: force, moment and fins over every air direction, so a belly-flop's flip from belly first is flown on the air it meets, with the moment its gimbals turn it against. The fine table keeps the tilts it covers and the sphere takes the share it fades out of. Without a sphere the caller makes up that share from the roll-averaged tables (Dynamics6Dof.Params.Aero), and the moment fades to none.
 /// </summary>
@@ -185,9 +185,23 @@ public sealed class BodyAero6Dof
     public double FadeSpeedLowMs { get; init; } = 5.0;
     public double FadeSpeedHighMs { get; init; } = 15.0;
 
-    /// <summary>The tilt off engine first the tables fade out over, radians: all of them to the start, none past the end. The tables are sampled to 20 deg each way.</summary>
-    public double FadeTiltStartRad { get; init; } = 20.0 * Math.PI / 180.0;
-    public double FadeTiltEndRad { get; init; } = 28.0 * Math.PI / 180.0;
+    /// <summary>
+    /// The tilt off engine first the tables fade out over, radians, WHERE A FINER TABLE TAKES OVER (the flip band or the whole sphere, <see cref="BandForce"/>, <see cref="SphereForce"/>): all of them to the start, none past the end. The tables are sampled to 20 deg each way
+    /// (KsaAeroSweep.BodyAngleBreakpointsDeg), and the fade ENDS THERE: inside 20 deg of tilt alpha and beta are both inside 20, so the tables are never read past their grid.
+    ///  WHY (2026-12-06 review, B7). The fade ran from 20 to 28 deg, wholly past the grid, so through a flip's 20-28 deg the force, moment and fin coefficients came from
+    ///  the spline's linear extrapolation at up to 88 % of the weight, and the flip band's sampled data, which covers that stretch every 5 deg, got only what was left.
+    ///  The same 8 deg width, so the blend's slopes are no steeper.
+    /// </summary>
+    public double FadeTiltStartRad { get; init; } = 12.0 * Math.PI / 180.0;
+    public double FadeTiltEndRad { get; init; } = 20.0 * Math.PI / 180.0;
+
+    /// <summary>
+    /// The same fade for a craft with NEITHER A BAND NOR A SPHERE (any craft that is not a belly-flopper, KsaAeroSweep builds both only for one): past 20 deg its tables' linear extrapolation
+    /// is the best it has, since the share they fade out of goes to the roll-averaged force, which carries no moment. So it keeps the 20 to 28 deg fade it always had.
+    ///  WHY (2026-12-06 review of B7's fix): moving every craft's fade to 12-20 deg took the sampled moment away from ordinary landers between 12 and 20 deg, where their tables do have data.
+    /// </summary>
+    public double FadeTiltStartAloneRad { get; init; } = 20.0 * Math.PI / 180.0;
+    public double FadeTiltEndAloneRad { get; init; } = 28.0 * Math.PI / 180.0;
 
     /// <summary>
     /// The aerodynamic force, site frame, N, and moment, model body axes, N m, for an altitude, the air velocity in the site frame and the body-to-site rotation R(q) by its nine entries; both already scaled by <paramref name="weight"/>, the share the tables carry (0 to 1).
@@ -215,8 +229,9 @@ public sealed class BodyAero6Dof
 
         // Engine first is u along -x; the tilt off it fades the fine tables out. What they leave goes to the flip band, then the belly-first tables, each by how far inside its own edges the air is, and the whole sphere, where there is one, takes the rest.
         Dual cosTilt = -ux;
-        double cosEnd = Math.Cos(FadeTiltEndRad), cosStart = Math.Cos(FadeTiltStartRad);
         bool sphere = SphereForce != null;
+        bool finer = sphere || BandForce != null;
+        double cosEnd = Math.Cos(finer ? FadeTiltEndRad : FadeTiltEndAloneRad), cosStart = Math.Cos(finer ? FadeTiltStartRad : FadeTiltStartAloneRad);
         Dual wTilt = cosTilt.V > cosEnd ? SmoothStep((cosTilt - cosEnd) / (cosStart - cosEnd)) : new Dual(0.0);
         Dual rest = 1.0 - wTilt;
         Dual wBand = default, wBelly = default, lamB = default, muB = default, alB = default, beB = default;

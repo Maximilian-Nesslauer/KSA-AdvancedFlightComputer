@@ -134,8 +134,9 @@ public static partial class GuidanceWindow
                 LatDeg = target.LatDeg,
                 LonDeg = target.LonDeg,
                 AltitudeM = target.AltitudeM,
-                KeptVehicleHeightM = kept?.KeptVehicleHeightM ?? _s.VehicleHeightM,
-                KeptEarlyContactM = kept?.KeptEarlyContactM ?? _s.SiteEarlyContactM,
+                // During a wave-off the heights flown are its climb's (HoverUpM), not the craft's: the record's kept ones are (CatchWaveOff.KeptVehicleHeightM, B3).
+                KeptVehicleHeightM = kept?.KeptVehicleHeightM ?? (_s.CatchWaveOff is { KeptVehicleHeightM: var wh } && double.IsFinite(wh) ? wh : _s.VehicleHeightM),
+                KeptEarlyContactM = kept?.KeptEarlyContactM ?? (_s.CatchWaveOff is { KeptEarlyContactM: var we } && double.IsFinite(we) ? we : _s.SiteEarlyContactM),
             };
             aim.Target = target;
             _s.Catch = aim;

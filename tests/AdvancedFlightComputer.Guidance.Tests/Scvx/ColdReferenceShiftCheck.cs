@@ -39,6 +39,7 @@ internal static class ColdReferenceShiftCheck
         }
 
         double original = WorstDefect(states, controls, dynamics, nodes, step);
+        double[] unshifted = (double[])states.Clone();
         double[] observed = states[..Dynamics6Dof.NX].ToArray();
         observed[0] -= 20;
         observed[1] += 10;
@@ -61,10 +62,74 @@ internal static class ColdReferenceShiftCheck
             && shiftedMass > 1e-4 && shiftedMass < 1 && anchored;
         Console.WriteLine($"Cold reference shift: original defect {original:G3}, first-node defect {falseDefect:G3}, shifted defect {shifted:G3}, fuel-use defect {shiftedMass:G3}, anchored {anchored}.");
 
+        bool keepEndPassed = CheckKeepEnd(unshifted, controls, dynamics, nodes, sigma, step, observed);
+        passed &= keepEndPassed;
+
         bool blendPassed = CheckAttitudeAndRateBlend();
         passed &= blendPassed;
         Console.WriteLine(passed ? "PASS - cold reference shift" : "FAIL - cold reference shift");
         return passed ? 0 : 1;
+    }
+
+    /// <summary>
+    /// keepEnd (a catch's reseed): the end stays where it was, node 0 is the observed state, and the shift comes out along a trajectory (2026-12-06 review, #30). The linear
+    /// blend it replaced took w (dx + dv t) out of position but only w dv out of velocity: a position defect of about (dx + dv t) / N on every interval. What is left is the
+    /// velocity defect a thrust change would need; the position defect is the trapezoid's error on a cubic, millimetres.
+    /// </summary>
+    private static bool CheckKeepEnd(double[] reference, double[] controls, Dynamics6Dof.Params dynamics, int nodes, double sigma, double step, double[] observed)
+    {
+        const int nx = Dynamics6Dof.NX;
+        double[] kept = (double[])reference.Clone();
+        ColdReferenceShift.Apply(kept, nodes, sigma, observed, 0, 0.0, keepEnd: true);
+
+        // The linear blend, as it was, for the comparison.
+        double[] linear = (double[])reference.Clone();
+        var d = new double[6];
+        for (int i = 0; i < 6; i++) d[i] = observed[i] - reference[i];
+        for (int k = 1; k < nodes; k++)
+        {
+            double t = k * step, w = (double)k / (nodes - 1);
+            for (int a = 0; a < 3; a++)
+            {
+                linear[k * nx + a] += (1.0 - w) * (d[a] + d[3 + a] * t);
+                linear[k * nx + 3 + a] += (1.0 - w) * d[3 + a];
+            }
+            linear[k * nx + Dynamics6Dof.IM] += observed[Dynamics6Dof.IM] - reference[Dynamics6Dof.IM];
+        }
+        observed.AsSpan(0, nx).CopyTo(linear);
+
+        (double keptPos, double keptVel, double keptSq) = Defects(kept, controls, dynamics, nodes, step);
+        (double linPos, double linVel, double linSq) = Defects(linear, controls, dynamics, nodes, step);
+        int last = (nodes - 1) * nx;
+        double endMove = 0.0;
+        for (int i = 0; i < 6; i++) endMove = Math.Max(endMove, Math.Abs(kept[last + i] - reference[last + i]));
+        bool anchored = kept.AsSpan(0, nx).SequenceEqual(observed.AsSpan(0, nx));
+        bool ok = anchored && endMove < 1e-9 && keptPos < 0.05 && linPos > 5.0 && keptSq < 0.2 * linSq;
+        Console.WriteLine(FormattableString.Invariant(
+            $"keepEnd: end moved {endMove:E1}, anchored {anchored}; worst defect {keptPos:F3} m / {keptVel:F2} m/s (the linear blend {linPos:F2} m / {linVel:F2} m/s), sum of squares {keptSq:F0} against {linSq:F0}: {(ok ? "ok" : "FAIL")}."));
+        return ok;
+    }
+
+    /// <summary>The worst position and velocity defects over the intervals, and their sum of squares (metres and m/s alike, as the refined virtual control prices them; not the loose pricing on XScale, ColdReferenceShift: why).</summary>
+    private static (double Pos, double Vel, double SumSq) Defects(double[] states, double[] controls, Dynamics6Dof.Params dynamics, int nodes, double step)
+    {
+        const int nx = Dynamics6Dof.NX, nu = Dynamics6Dof.NUBase;
+        var first = new double[nx];
+        var second = new double[nx];
+        double pos = 0.0, vel = 0.0, sq = 0.0;
+        for (int k = 0; k < nodes - 1; k++)
+        {
+            Dynamics6Dof.Eval(states.AsSpan(k * nx, nx), controls.AsSpan(k * nu, nu), dynamics, first);
+            Dynamics6Dof.Eval(states.AsSpan((k + 1) * nx, nx), controls.AsSpan((k + 1) * nu, nu), dynamics, second);
+            for (int i = 0; i < 6; i++)
+            {
+                double defect = states[(k + 1) * nx + i] - states[k * nx + i] - 0.5 * step * (first[i] + second[i]);
+                if (i < 3) pos = Math.Max(pos, Math.Abs(defect));
+                else vel = Math.Max(vel, Math.Abs(defect));
+                sq += defect * defect;
+            }
+        }
+        return (pos, vel, sq);
     }
 
     private static bool CheckAttitudeAndRateBlend()

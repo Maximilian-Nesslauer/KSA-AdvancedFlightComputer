@@ -96,7 +96,7 @@ $$
 - $\Delta\mathbf c$ moves the moment from the centre of mass the sweep saw to the one the craft has now. $\mathbf F_{\text{body}}$ is the table force in body axes.
 - $\boldsymbol\omega_{\text{table}} = \mathbf M_{\text{m}\to\text{t}}\boldsymbol\omega$ rotates body rates into table axes for rotational aerodynamic damping $(C_{lp}, C_{mq}, C_{nr})$.
 - $k_{\text{stiff}} = \tfrac12\lVert I_{\text{asmb}}^{-1}\rVert_\infty \Delta t^2 K_{\text{sub}}$ and $k_{\text{damp}} = \lVert I_{\text{asmb}}^{-1}\rVert_\infty \Delta t\,C_{\text{sub}}$ are computed live every step with zero filter lag via `KsaAeroSweep.TryComputeMomentLimiterClosedForm` and passed via `WithMomentLimiterExact`.
-- $w = w_{\text{tilt}}\,w_{\text{speed}}$ fades the tables out where they mean nothing. Both factors are smoothsteps: $w_{\text{speed}}$ from 0 at 5 m/s to 1 at 15 m/s, and $w_{\text{tilt}}$ from 1 at 20 deg off engine-first to 0 at 28 deg, where the tables end.
+- $w = w_{\text{tilt}}\,w_{\text{speed}}$ fades the tables out where they mean nothing. Both factors are smoothsteps: $w_{\text{speed}}$ from 0 at 5 m/s to 1 at 15 m/s, and $w_{\text{tilt}}$ from 1 at 12 deg off engine-first to 0 at 20 deg, where the tables end, so they are never read past their grid and the flip band takes over on its own data (the fade ran from 20 to 28 deg, on the spline's extrapolation, until 2026-12-06). A craft with no flip band or sphere tables (anything that is not a belly-flopper) keeps the 20 to 28 deg fade: its tables' extrapolation is better than the roll-averaged force, which has no moment.
 - $\mathbf F_{\text{pm}}$ is the point-mass drag and lift on the thrust axis $\mathbf b$ from the 3-DOF tables. It carries the share $(1-w)$ the body tables fade out of. It has no moment.
 
 The fade keeps the force and its slopes continuous, so the solver never meets a jump.
@@ -621,6 +621,8 @@ Two forces the plan does fly are taken out as well, so the bias does not learn t
 The standby uses the gimbal direction but no RCS term. At the promotion from standby, the sideways bias is zeroed (the vertical kept) when the gimbal direction is measured: the standby's sideways estimate was learnt under another mode's control.
 
 **The coast takes the bias too** (since 2026-11-29, `Scvx6DofSolver.CoastFollowsDyn`). The coast's engine-off model was a copy made when the solver was built, so it never had the bias written into the burn's model at each re-solve (`Ksa6DofGuidance.CommitInputs`). Over 40 catch flights the coasts planned the ship falling about 0.61 m/s² harder than it did, and each re-solve found the ship higher and slower than its plan and lit 0.2 to 1 s a second later. Now the coast takes the burn's gravity, bias, inertia and engine arm at every interval, on every 6-DOF landing with a coast. `AFC_X_COAST_BIAS=0` gives the old copy, for an A/B. Checked offline (`--coast-bias`).
+
+What the bias carries, and every other force and moment this model, bellyflop's and the feedback leave out, is on [What the models leave out](../model-gaps.md).
 
 ### Soft path constraints from node 1
 

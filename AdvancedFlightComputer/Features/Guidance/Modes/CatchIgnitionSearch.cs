@@ -33,6 +33,8 @@ public static partial class GuidanceWindow
     internal sealed class IgnitionSearchJob
     {
         public double DispatchedAt;
+        /// <summary>The plan generation it was dispatched in (VehicleAutopilotState.SixDofRestartGeneration).</summary>
+        public int Generation;
         public double HeightM;
         public bool Standby;
         public double CoastLeftS, PlanBurnS, WallBudgetS, MinCoastS;
@@ -142,13 +144,20 @@ public static partial class GuidanceWindow
                 SixDofLog.Event(_s, now, $"IGNITION SEARCH ANSWER NOT PUT IN: {why}; {lockText}");
             return;
         }
-        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && g.AdoptPlan(job.Plan);
+        // A SEARCH FROM BEFORE A RESTART (2026-12-06 review, F20): its plan is not put in over the restart's. Due holds no search back while one is out, so a search
+        //  out when a drift or refusal restart fired (or a standby's) landed meanwhile, and was adopted the moment the new cold solve converged: AdoptPlan checks the
+        //  plan's shape only, so a plan anchored seconds earlier replaced the fresher converged one. Its ignition, found from the craft's measured state, is an
+        //  absolute time, and the lock carries across a restart by design (StepIgnitionSearch), so the lock still goes in.
+        bool stale = job.Generation != _s.SixDofRestartGeneration;
+        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && !stale && g.AdoptPlan(job.Plan);
         _s.IgnitionSearchLockedAt = found;
         g.SetSearchedIgnition(found);
         string moved = double.IsFinite(before) ? FormattableString.Invariant($"moved {found - before:+0.00;-0.00} s") : "the first found";
         string text = FormattableString.Invariant(
             $"IGNITION LOCKED {found - now:F2} s from now at {job.HeightM:F0} m's search (lit at {best.IgnitionHeightM:F0} m on a {best.Burn:F1} s burn, phantom {best.Phantom.VelMs:F2} m/s, whole {best.Whole:F2}x), {moved}; ")
-            + (adopted ? "the search's plan put in (" + why + ")" : "its plan does not fit the guidance flying, so the lock alone (" + why + ")");
+            + (adopted ? "the search's plan put in (" + why + ")"
+               : stale && action == IgnitionSearchRules.Action.LockAndAdopt ? "its plan was solved before a restart, so the lock alone (" + why + ")"
+               : "its plan does not fit the guidance flying, so the lock alone (" + why + ")");
         SixDofLog.Event(_s, now, text);
         if (adopted)
             SixDofLog.PlanSnapshot(_s, now, job.Plan, "ignition search");
@@ -197,7 +206,7 @@ public static partial class GuidanceWindow
         }
         var job = new IgnitionSearchJob
         {
-            DispatchedAt = now, HeightM = x[2], Standby = !_s.Active, CoastLeftS = coastLeft, PlanBurnS = plan.Sigma, WallBudgetS = budget, MinCoastS = minCoast,
+            DispatchedAt = now, Generation = _s.SixDofRestartGeneration, HeightM = x[2], Standby = !_s.Active, CoastLeftS = coastLeft, PlanBurnS = plan.Sigma, WallBudgetS = budget, MinCoastS = minCoast,
         };
         var options = new IgnitionSearch.Options { ToleranceS = IgnitionSearchRules.ToleranceS, MinCoastS = minCoast };
         Ksa6DofInputs inputs = g.Inputs;

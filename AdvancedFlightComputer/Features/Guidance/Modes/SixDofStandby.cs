@@ -91,6 +91,8 @@ public static partial class GuidanceWindow
                                            double sigmaSeed, int nodes = 0)
     {
         StopSixDofStandby();
+        // A new plan from here: an ignition search out from before is not put in as its plan (ApplyIgnitionSearch).
+        _s.SixDofRestartGeneration++;
         _s.SixDofStandbyRetryAt = now + SixDofStandbyRetryS;
         if (nodes <= 0)
             nodes = ScvxUsesClarabel
@@ -426,7 +428,7 @@ public static partial class GuidanceWindow
         UpdateMomentLimiter(vehicle, now);
         _s.Guidance.Inputs = _s.Guidance.Inputs.WithInertia(ixx, iyy, izz)
             .WithArm(Ksa6DofSetup.EngineArm(vehicle))
-            .WithTipGeometry(TipRadiusM(_s), _s.VehicleHeightM)
+            .WithTipGeometry(TipRadiusM(_s), TipHeightNowM)
             .WithMomentLimiterExact(_s.MomentLimiterPerPa, _s.MomentLimiterStiffnessPerPa, _s.MomentLimiterDampingPerPaMs)
             .WithMomentBias(_s.SixDofStandbyPredicted ? _s.MomentBiasPerPa : UpdateMomentBias(vehicle, x, now))
             // The catch corridor TIGHTENED (CatchCorridorBuilder.Tighten*): the standby plans inside a margin, so a hand-over that comes as the margin runs low still has the flown corridor to meet.
