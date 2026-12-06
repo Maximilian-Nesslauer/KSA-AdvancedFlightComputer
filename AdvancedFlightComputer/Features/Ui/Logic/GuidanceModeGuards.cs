@@ -431,6 +431,10 @@ public static class GuidanceModeGuards
     /// <summary>
     /// Returns true when an unpowered entry glide without a live plan has descended to the emergency braking altitude.
     /// </summary>
+    /// <summary>Seconds to the ground at this sink, ignoring gravity and drag; infinity when not descending.</summary>
+    public static double SecondsToGround(double legsAltM, double verticalSpeedMs)
+        => verticalSpeedMs < 0.0 && double.IsFinite(legsAltM) ? Math.Max(legsAltM, 0.0) / -verticalSpeedMs : double.PositiveInfinity;
+
     public static bool ShouldTriggerEmergencyBrake(double legsAltM, double verticalSpeedMs,
                                                    double maxThrustN, double massKg, double gravityMs2)
     {

@@ -9,6 +9,8 @@
     <Compile Include="../../AdvancedFlightComputer/Features/Ui/Logic/*.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/MultiPass/MultiPassLoss.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/IdleEngineParking.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/BoosterKeepClear.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/BoostbackEngineCount.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/AscentEscapeGuard.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/AscentTerminalCutoff.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/CseRoutine.cs" LinkBase="Logic" />

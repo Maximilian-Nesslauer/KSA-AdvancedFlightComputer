@@ -298,7 +298,10 @@ public static partial class GuidanceWindow
 
             // A manual start has no departing stage to clear.
             if (!(_s.HandoverPendingUntil > SimNow()))
+            {
                 _s.BoostbackClearOf = null;
+                _s.BoostbackKeepClearOf = null;
+            }
         }
         finally
         {
@@ -336,6 +339,8 @@ public static partial class GuidanceWindow
         _s.BoostbackThrottle = 0.0;
         _s.BoostbackEngineOn = false;
         ResetGlide();
+        _s.BoostbackEngineOnLast = false;
+        ResetBoostbackEngineCount();
 
         // The attitude separation left us in, latched so the hold is a fixed inertial direction rather than a fresh reading of a vehicle that is drifting.
         // It is also what the rotation slews FROM, so the two phases join continuously.
@@ -365,6 +370,8 @@ public static partial class GuidanceWindow
         _s.LandingCutPending = true;   // the one-shot engine cut in ApplyAutopilot
         _s.HasCommand = false;
         _s.BoostbackClearOf = null;
+        _s.BoostbackKeepClearOf = null;
+        RestoreBoostbackEngines();
         _s.BoostbackStatus = "BOOSTBACK STOPPED";
     }
 
@@ -699,6 +706,12 @@ public static partial class GuidanceWindow
                     GuidanceLog.Debug(vehicle, FormattableString.Invariant($"apex at {altAsl / 1000.0:F1} km: turning from nose first to the glide."));
                 }
                 want = GlideDirection(vehicle, orbit, parent, now, dt);
+                // THE ENTRY BURN (BoostbackEntryBurn.cs): over its limits, the booster turns to the burn and lights before the air builds, and the landing waits for it.
+                if (StepEntryBurn(vehicle, orbit, parent, now, vUp, out double3 entryDir))
+                {
+                    want = entryDir;
+                    break;
+                }
                 // Close enough to impact for the air to be worth planning in: the 3-DOF glide-and-burn landing takes the craft from here (Modes/ThreeDof.cs). It flies the PID glide itself until its first plan, from the same glide state, so the hand-over does not move the command.
                 // ON DYNAMIC PRESSURE, falling past the apex. Entry guidance engages on standby at ThreeDofStandbyQkPa: it solves and re-solves its plan while the craft goes on holding the planned glide, and takes the glide at ThreeDofEngageQkPa with a plan already in hand (ThreeDofStandby). The boostback's glide only holds its planned angle above that. Its time to impact, ThreeDofEngageTgoS, is kept as a backstop for an atmosphere too thin to reach the pressure.
                 double standbyQ = Math.Min(_s.ThreeDofStandbyQkPa > 0.0 ? _s.ThreeDofStandbyQkPa : _s.ThreeDofEngageQkPa, _s.ThreeDofEngageQkPa) * 1000.0;
@@ -1057,11 +1070,301 @@ public static partial class GuidanceWindow
                 _s.BoostbackEngineOn = true;
                 break;
 
+            case BoostbackPhase.Glide when EntryBurnLit:
+                // The entry burn, at full throttle on the engines the count leaves lit, held to the structural limit below.
+                _s.BoostbackThrottle = 1.0;
+                _s.BoostbackEngineOn = true;
+                break;
+
             default:
                 _s.BoostbackThrottle = 0.0;
                 _s.BoostbackEngineOn = false;
                 break;
         }
+
+        // AUTO ENGINE COUNT: lit, it runs only the engines that keep it under its structural limit (BoostbackEngineCount); out of the lit phases, they are all on again.
+        UpdateBoostbackEngines(vehicle, now);
+
+        // KEEP CLEAR OF THE STAGE IT LEFT: whatever the phase wants, it lights only when, lit, it cannot reach that stage (BoosterKeepClear).
+        if (!BoosterKeepClearAllows(vehicle, now, _s.BoostbackEngineOn ? _s.BoostbackThrottle : 0.0))
+        {
+            _s.BoostbackThrottle = 0.0;
+            _s.BoostbackEngineOn = false;
+        }
+        _s.BoostbackEngineOnLast = _s.BoostbackEngineOn;
+    }
+
+    /// <summary>How long an unlit booster waits for the engines it sent off to go before it lights anyway, s.</summary>
+    private const double BoostbackEngineOffWaitS = 1.0;
+
+    /// <summary>
+    /// THE ENGINE COUNT (BoostbackEngineCount, 2026-12-06). While a lit phase wants the engine on, shut down balanced sets of engines to keep the ones left at about 80 % at the structural
+    /// limit, and never let their minimum pass it: Super Heavy's 33 Raptors at their 40 % floor were the load that destroyed it. Progressive, as the propellant burns, and never the innermost
+    /// gimballed ring. In the burn, the throttle is held to the limit on the engines left, so the cap is the boostback's own and not only stock's. Out of the lit phases every engine it shut
+    /// down is switched back on, so the glide and the landing see the craft as it was.
+    /// </summary>
+    private static void UpdateBoostbackEngines(Vehicle vehicle, double now)
+    {
+        if (_s.BoostbackPhase is not (BoostbackPhase.Separation or BoostbackPhase.Rotation or BoostbackPhase.Boostback) && !EntryBurnLit)
+        {
+            RestoreBoostbackEngines();
+            return;
+        }
+        if (!_s.BoostbackEngineOn || vehicle.Orbit?.Parent is not { } parent)
+            return;
+        double altAsl = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius;
+        double pa = KsaEnginePerf.AmbientPressureAt(parent, altAsl);
+        if (_s.BoostbackEngineUnits == null)
+            MeasureBoostbackEngines(vehicle, pa, now);
+        int[][] units = _s.BoostbackEngineUnits;
+        BoostbackEngineCount.Spot[] spots = _s.BoostbackEngineSpots;
+        if (units == null || spots == null || units.Length == 0)
+        {
+            // Nothing may go on this craft: any an earlier run left off are on again.
+            if (_s.BoostbackEnginesOff.Count > 0)
+                RestoreBoostbackEngines(keepCount: true);
+            return;
+        }
+        if (now - _s.BoostbackEngineSpotsTime >= 1.0)
+            RefreshBoostbackEngineThrust(pa, now);
+
+        double limit = KsaEnginePerf.StructuralAccelerationLimit(vehicle);
+        double mass = vehicle.TotalMass;
+        double force = limit * mass;
+        bool burn = _s.BoostbackPhase == BoostbackPhase.Boostback || EntryBurnLit;
+        int dropped = BoostbackEngineCount.Dropped(spots, units, _s.BoostbackEnginesDropped, force, burn);
+        (double thrust, double floor) = BoostbackEngineCount.Remaining(spots, units, dropped);
+        if (dropped > _s.BoostbackEnginesDropped || !_s.BoostbackEnginesSynced)
+        {
+            var off = new HashSet<EngineController>();
+            for (int u = 0; u < dropped; u++)
+                foreach (int i in units[u])
+                    off.Add(_s.BoostbackEngines[i]);
+            int sent = 0;
+            foreach (EngineController engine in off)
+            {
+                if (engine.IsActive)
+                {
+                    engine.SetIsActive(vehicle, false);
+                    sent++;
+                }
+                if (!_s.BoostbackEnginesOff.Contains(engine))
+                    _s.BoostbackEnginesOff.Add(engine);
+            }
+            // Left off by an earlier run and not in this one's set: on again.
+            for (int i = _s.BoostbackEnginesOff.Count - 1; i >= 0; i--)
+                if (!off.Contains(_s.BoostbackEnginesOff[i]))
+                {
+                    if (!_s.BoostbackEnginesOff[i].IsActive)
+                        _s.BoostbackEnginesOff[i].SetIsActive(vehicle, true);
+                    _s.BoostbackEnginesOff.RemoveAt(i);
+                }
+            _s.BoostbackEnginesVehicle = vehicle;
+            if (dropped > _s.BoostbackEnginesDropped)
+            {
+                if (sent > 0)
+                    _s.BoostbackEnginesOffSent = now;
+                int left = spots.Length - off.Count;
+                GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                    $"Boostback engines: {left} of {spots.Length} lit in {BoostbackPhaseName(_s.BoostbackPhase)} at {mass / 1000.0:F0} t ({sent} shut down now): the structural limit {limit:F1} m/s2 takes {BoostbackEngineCount.BurnThrottle(thrust, force):P0} of them, their minimum {floor / mass:F1} m/s2{(floor > force ? ", PAST THE LIMIT with every engine that may go already off" : "")}."));
+            }
+            _s.BoostbackEnginesDropped = dropped;
+            _s.BoostbackEnginesSynced = true;
+        }
+
+        // SetIsActive reaches the sim a frame or more later, through the input events. Not yet lit, the booster waits for the engines to go rather than light on them all at the floor that breaks
+        // it; lit, stock's g-load cap holds the thrust meanwhile.
+        if (!_s.BoostbackEngineOnLast && now - _s.BoostbackEnginesOffSent < BoostbackEngineOffWaitS
+            && _s.BoostbackEnginesOff.Exists(engine => engine.IsActive))
+        {
+            _s.BoostbackThrottle = 0.0;
+            _s.BoostbackEngineOn = false;
+            return;
+        }
+
+        if (burn)
+            _s.BoostbackThrottle = Math.Min(_s.BoostbackThrottle, BoostbackEngineCount.BurnThrottle(thrust, force));
+    }
+
+    /// <summary>
+    /// The engines the count judges: the active ones, and any an earlier run left off. Laid out across the thrust axis as the landing engine picker lays them out (LandingEngineLayout). An engine
+    /// that shares a gimbal with another engine, or sits off the aft plane, is never shut down (a gimbal half lit is the landing group's refusal too, LandingEngineSelection.SplitsLandingGimbal).
+    /// </summary>
+    private static void MeasureBoostbackEngines(Vehicle vehicle, double pa, double now)
+    {
+        _s.BoostbackEngineUnits = [];
+        _s.BoostbackEngineSpots = [];
+        _s.BoostbackEngines = [];
+        _s.BoostbackEngineSpotsTime = now;
+        if (vehicle.Parts?.Root is not { } root)
+            return;
+        var candidates = new Dictionary<string, EngineController?>(StringComparer.Ordinal);
+        foreach ((string key, EngineController? engine) in LandingEngineGroups.Controllers(vehicle, root))
+            if (engine != null && engine.Rockets.Length > 0 && (engine.IsActive || _s.BoostbackEnginesOff.Contains(engine)))
+                candidates[key] = engine;
+
+        var shared = new HashSet<EngineController>();
+        foreach (GimbalController gimbal in vehicle.Parts.Modules.Get<GimbalController>())
+        {
+            EngineController? first = null;
+            bool many = false;
+            foreach (RocketNozzle nozzle in gimbal.Data.Nozzles)
+                if (nozzle.Rocket?.Controller is EngineController owner)
+                {
+                    first ??= owner;
+                    many |= !ReferenceEquals(first, owner);
+                }
+            if (many)
+                foreach (RocketNozzle nozzle in gimbal.Data.Nozzles)
+                    if (nozzle.Rocket?.Controller is EngineController owner)
+                        shared.Add(owner);
+        }
+
+        LandingEngineLayout layout = LandingEngineLayout.Build(vehicle, candidates, pa, 0.0, 0.0, double.NaN);
+        _s.BoostbackEngines = layout.Dots.Select(dot => dot.Engine).ToArray();
+        _s.BoostbackEngineSpots = layout.Dots.Select(dot => new BoostbackEngineCount.Spot(
+            dot.X, dot.Y, dot.ThrustMaxN, dot.ThrustMinN, dot.Gimballed, dot.AftPlane && !shared.Contains(dot.Engine))).ToArray();
+        _s.BoostbackEngineUnits = BoostbackEngineCount.Units(_s.BoostbackEngineSpots);
+        int may = _s.BoostbackEngineUnits.Sum(unit => unit.Length);
+        GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+            $"Boostback engines: {_s.BoostbackEngines.Length} judged, {may} may shut down in {_s.BoostbackEngineUnits.Length} balanced sets, limit {KsaEnginePerf.StructuralAccelerationLimit(vehicle):F1} m/s2."));
+    }
+
+    /// <summary>The engines' full and least thrust at this air pressure.</summary>
+    private static void RefreshBoostbackEngineThrust(double pa, double now)
+    {
+        _s.BoostbackEngineSpotsTime = now;
+        float pressure = (float)Math.Max(pa, 0.0);
+        for (int i = 0; i < _s.BoostbackEngineSpots.Length; i++)
+        {
+            EngineController engine = _s.BoostbackEngines[i];
+            RocketControllerData full = RocketControllerData.ComputeFromRockets(engine.Rockets, pressure, 1f);
+            RocketControllerData least = RocketControllerData.ComputeFromRockets(engine.Rockets, pressure, 0f);
+            double thrust = full.ThrustMax.Length(), floor = least.ThrustMax.Length();
+            if (double.IsFinite(thrust) && double.IsFinite(floor))
+                _s.BoostbackEngineSpots[i] = _s.BoostbackEngineSpots[i] with { ThrustN = thrust, FloorN = floor };
+        }
+    }
+
+    /// <summary>Every engine the boostback shut down, on again; the count starts over at the next lit phase unless <paramref name="keepCount"/>.</summary>
+    private static void RestoreBoostbackEngines(bool keepCount = false)
+    {
+        Vehicle vehicle = _s.BoostbackEnginesVehicle;
+        if (_s.BoostbackEnginesOff.Count > 0 && vehicle != null && !vehicle.IsDisposed && vehicle.Parts != null)
+        {
+            int lit = 0;
+            foreach (EngineController engine in vehicle.Parts.Modules.Get<EngineController>())
+                if (_s.BoostbackEnginesOff.Contains(engine) && !engine.IsActive)
+                {
+                    engine.SetIsActive(vehicle, true);
+                    lit++;
+                }
+            GuidanceLog.Info(vehicle, $"Boostback engines: the {lit} shut down for the boostback switched back on.");
+        }
+        _s.BoostbackEnginesOff.Clear();
+        _s.BoostbackEnginesVehicle = null;
+        if (!keepCount)
+            ResetBoostbackEngineCount();
+    }
+
+    private static void ResetBoostbackEngineCount()
+    {
+        _s.BoostbackEngines = null;
+        _s.BoostbackEngineSpots = null;
+        _s.BoostbackEngineUnits = null;
+        _s.BoostbackEnginesDropped = 0;
+        _s.BoostbackEnginesSynced = false;
+        _s.BoostbackEngineSpotsTime = double.NegativeInfinity;
+        _s.BoostbackEnginesOffSent = double.NegativeInfinity;
+    }
+
+    /// <summary>
+    /// Whether a booster handed over at separation may light at this throttle with the stage it left still near (BoosterKeepClear), measuring the opening as it goes: its speed along the line between them, and while the booster coasts, the
+    /// stage's own opening acceleration. A phase passed once stays lit through it, so the engine never blinks; the next lit phase is judged again at its own throttle. Past BoosterKeepClear.ReleaseGapM, or with the stage gone, the stage is
+    /// let go for good. True with no stage kept.
+    /// </summary>
+    private static bool BoosterKeepClearAllows(Vehicle vehicle, double now, double throttle)
+    {
+        Vehicle stage = _s.BoostbackKeepClearOf;
+        if (stage == null)
+            return true;
+        if (stage.IsDisposed)
+        {
+            ReleaseKeepClear(vehicle, "the stage it separated from is gone");
+            return true;
+        }
+
+        double3 line = stage.Orbit.StateVectors.PositionCci - vehicle.Orbit.StateVectors.PositionCci;
+        double dist = line.Length();
+        double gap = dist - _s.BoostbackClearFromM;
+        double3 unit = dist > 1e-6 ? line / dist : default;
+        double opening = double3.Dot(stage.Orbit.StateVectors.VelocityCci - vehicle.Orbit.StateVectors.VelocityCci, unit);
+        double dt = now - _s.BoostbackKeepClearPrevT;
+        // The stage's opening acceleration, measured only while the booster coasts (lit, the booster's own thrust is in it), low-passed over about a second.
+        if (!_s.BoostbackKeepClearLitLast && double.IsFinite(_s.BoostbackKeepClearPrevV) && dt > 1e-3 && dt < 1.0)
+        {
+            double a = (opening - _s.BoostbackKeepClearPrevV) / dt;
+            _s.BoostbackKeepClearCoastAccel = double.IsFinite(_s.BoostbackKeepClearCoastAccel)
+                ? _s.BoostbackKeepClearCoastAccel + dt * (a - _s.BoostbackKeepClearCoastAccel)
+                : a;
+        }
+        _s.BoostbackKeepClearPrevV = opening;
+        _s.BoostbackKeepClearPrevT = now;
+
+        if (gap >= BoosterKeepClear.ReleaseGapM)
+        {
+            ReleaseKeepClear(vehicle, FormattableString.Invariant($"{gap:F0} m clear of '{stage.Id}'"));
+            return true;
+        }
+        if (!(throttle > 0.0))
+        {
+            _s.BoostbackKeepClearLitLast = false;
+            return true;
+        }
+        if (_s.BoostbackKeepClearPassed == _s.BoostbackPhase)
+        {
+            _s.BoostbackKeepClearLitLast = true;
+            return true;
+        }
+
+        IParentBody parent = vehicle.Orbit.Parent;
+        double altAsl = vehicle.Orbit.StateVectors.PositionCci.Length() - parent.MeanRadius;
+        double mass = vehicle.TotalMass;
+        // The thrust stock delivers at this throttle: held to the engines' minimum, and to stock's g-load cap (itself never below the minimum). Not throttle times ActiveThrustCapability, which is already capped: at a 40 % floor that
+        // read a Super Heavy's 61 m/s2 as 24.5 (2026-12-06).
+        double pa = KsaEnginePerf.AmbientPressureAt(parent, altAsl);
+        double litAccel = mass > 0.0
+            ? KsaEnginePerf.UncappedAtThrottle(vehicle, Math.Min(throttle, KsaEnginePerf.StructuralThrottleCap(vehicle, pa)), pa).thrust / mass
+            : double.NaN;
+        double angle = dist > 1e-6 ? AngleBetween(KsaFrameBridge.ThrustAxisCci(vehicle), unit) : 0.0;
+        double stageAccel = double.IsFinite(_s.BoostbackKeepClearCoastAccel) ? _s.BoostbackKeepClearCoastAccel : 0.0;
+        double margin = Math.Max(_s.BoostbackClearanceM, 0.0);
+        if (BoosterKeepClear.MayLight(gap, opening, litAccel, stageAccel, angle, margin))
+        {
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+                $"keep-clear: lights in {BoostbackPhaseName(_s.BoostbackPhase)} {gap:F0} m from '{stage.Id}', opening {opening:F1} m/s (the stage {stageAccel:F1} m/s2), thrust {angle * 180.0 / Math.PI:F0} deg off it at {litAccel:F1} m/s2."));
+            _s.BoostbackKeepClearPassed = _s.BoostbackPhase;
+            _s.BoostbackKeepClearHeldLogged = false;
+            _s.BoostbackKeepClearLitLast = true;
+            return true;
+        }
+        if (!_s.BoostbackKeepClearHeldLogged)
+        {
+            _s.BoostbackKeepClearHeldLogged = true;
+            double least = BoosterKeepClear.LeastGapLit(gap, opening, litAccel, stageAccel, angle, BoosterKeepClear.AssumedTurnDegS * Math.PI / 180.0);
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant(
+                $"keep-clear: engine held off in {BoostbackPhaseName(_s.BoostbackPhase)}, {gap:F0} m from '{stage.Id}', opening {opening:F1} m/s (the stage {stageAccel:F1} m/s2), thrust {angle * 180.0 / Math.PI:F0} deg off it: lit at {litAccel:F1} m/s2 it would come within {least:F0} m (keeps {margin:F0})."));
+        }
+        _s.BoostbackStatus = FormattableString.Invariant($"KEEPING CLEAR OF THE STAGE: {gap:F0} M. ENGINE OFF UNTIL IT CANNOT REACH IT.");
+        _s.BoostbackKeepClearLitLast = false;
+        return false;
+    }
+
+    private static void ReleaseKeepClear(Vehicle vehicle, string why)
+    {
+        GuidanceLog.Debug(vehicle, $"keep-clear released: {why}.");
+        _s.BoostbackKeepClearOf = null;
+        _s.BoostbackKeepClearLitLast = false;
     }
 
     private static void EnterBoostbackPhase(BoostbackPhase phase, double now)
@@ -1086,6 +1389,10 @@ public static partial class GuidanceWindow
         // The glide starts from alpha 0 with nothing integrated.
         if (phase == BoostbackPhase.Glide)
             ResetGlide();
+
+        // The engines the count shut down are on again once the lit phases are over.
+        if (phase is not (BoostbackPhase.Separation or BoostbackPhase.Rotation or BoostbackPhase.Boostback))
+            RestoreBoostbackEngines();
     }
 
     // ------------------------------------------------------------------ helpers

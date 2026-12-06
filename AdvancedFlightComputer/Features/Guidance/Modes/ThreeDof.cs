@@ -52,6 +52,9 @@ public static partial class GuidanceWindow
     /// <summary>Wait between cold-solve attempts after one fails, s.</summary>
     private const double ThreeDofColdRetryS = 2.0;
 
+    /// <summary>How long after a cold solve starts the emergency braking backstop waits for its first plan, s, when the ground is more than twice this away (Step3Dof).</summary>
+    private const double ThreeDofBackstopGraceS = 5.0;
+
     internal static bool CanRestartEntryGlide(double ignitionInS, double lockLeadS)
         => ignitionInS > lockLeadS + 2.0 * ThreeDofColdRetryS;
 
@@ -344,7 +347,12 @@ public static partial class GuidanceWindow
             double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
             double maxThrustN = KsaEnginePerf.ActiveThrustCapability(vehicle, pressure);
             double gravityMs2 = parent.Mu / orbit.StateVectors.PositionCci.LengthSquared();
-            if (vehicle.IsAnyEnginePropellantAvailable()
+            // NOT BEFORE THE COLD SOLVE HAS HAD ITS CHANCE. The trigger is the stopping distance in vacuum, so a booster handed over high and fast is past it the moment entry guidance engages: on 2026-12-06 a Super Heavy at
+            // 57 km and 1498 m/s sink lit INNER 3 in the engage step, a tenth of a second before the first plan (ignition 45 s later) published, and the backstop left the phase on Burn. While the cold solve is
+            // inside its grace and the ground is well beyond it, the backstop waits.
+            bool coldGrace = _s.ThreeDofPlan == null && now - _s.ThreeDofColdTime < ThreeDofBackstopGraceS
+                && Ui.Logic.GuidanceModeGuards.SecondsToGround(legsAltM, x[5]) > 2.0 * ThreeDofBackstopGraceS;
+            if (!coldGrace && vehicle.IsAnyEnginePropellantAvailable()
                 && Ui.Logic.GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM, x[5], maxThrustN, vehicle.TotalMass, gravityMs2))
             {
                 _s.ThreeDofStandby = false;
@@ -814,6 +822,19 @@ public static partial class GuidanceWindow
             _s.ThreeDofPlan = plan;
             _s.ThreeDofKeptPlanUntil = double.NaN;
             _s.ThreeDofBurnSolveFault = false;
+            // A plan ends the backstop. If its ignition is still ahead, the craft goes back to the glide: left on Burn, it flew the plan's zero throttle through the burn tracker as "LANDING BURN", with every re-solve
+            // refused and nothing to drop them (2026-12-06). The estimator starts afresh, since what it learned came through the backstop's lit pulse.
+            if (_s.ThreeDofEmergencyBrake && burning && now < plan.IgnitionTime)
+            {
+                _s.ThreeDofPhase = ThreeDofPhase.Glide;
+                burning = false;
+                _s.ThreeDofEngineOn = false;
+                _s.ThreeDofThrottle = _s.ThreeDofPlanThrottle = 0.0;
+                _s.ThreeDofEstimator = new AeroScaleEstimator();
+                _s.ThreeDofAccelTime = double.NaN;
+                GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                    $"Entry guidance: a plan ends the emergency braking backstop at {x[2] / 1000:F1} km, ignition in {plan.IgnitionTime - now:F1} s: engine off, back to the glide."));
+            }
             _s.ThreeDofEmergencyBrake = false;
             if (_s.ThreeDofTouchdownHandoff.Warning)
                 _s.ThreeDofTouchdownHandoff = default;

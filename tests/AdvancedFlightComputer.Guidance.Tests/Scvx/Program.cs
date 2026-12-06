@@ -173,6 +173,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
           --ascent-aoa    drag that grows with the angle of attack, as KSA's does, on 2stage_new
           --ascent-lift   the full aero force (lift, side force) from a nose-first body-axis table, on 2stage_new
           --ascent-recovery the booster reserve chosen by the solve, held to what the booster needs to come home
+          --entry-burn    the entry's loads and the impact-holding entry burn the booster reserve keeps (#170)
           --ascent-booster-return each booster's way down from the plan, and the optimal return (a drone ship)
           --ascent-side-boosters a reserve kept in side boosters beside a core on one throttle, the core's share carried on
           --ascent-qceiling the relaxed max q a planner retries at stays under the break-up dynamic pressure
@@ -306,6 +307,11 @@ if (args.Contains("--ascent-replay"))
 if (args.Contains("--ascent-recovery"))
 {
     return AscentRecoveryCheck.Run(verbose);
+}
+
+if (args.Contains("--entry-burn"))
+{
+    return EntryBurnCheck.Run(verbose);
 }
 
 if (args.Contains("--ascent-booster-return"))

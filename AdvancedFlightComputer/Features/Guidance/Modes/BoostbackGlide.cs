@@ -149,6 +149,9 @@ public static partial class GuidanceWindow
         _s.GlideLogTime = double.NaN;
         _s.GlideTick = 0;
         _s.GlideStatus = "";
+        _s.GlideCoastValid = false;
+        _s.GlideCoastTime = double.NaN;
+        ResetEntryBurn();
     }
 
     /// <summary>
@@ -316,6 +319,9 @@ public static partial class GuidanceWindow
         opt.MaxTime = ImpactHorizonMinutes * 60.0;
         opt.PathStride = 0;
         opt.TargetRadius = siteRadius;
+        // The entry's loads ride on the same prediction (#170): what the entry burn is judged on, its interface where the 3-DOF starts to plan.
+        opt.TrackLoads = true;
+        opt.InterfaceQPa = EntryInterfaceQPa();
 
         double3 r0 = orbit.StateVectors.PositionCci;
         double3 v0 = orbit.StateVectors.VelocityCci;
@@ -323,11 +329,18 @@ public static partial class GuidanceWindow
         _s.ImpactScratch ??= new Dual[ImpactPredictor.ScratchLength];
         Span<double> dG = stackalloc double[9];
         ImpactPrediction nom = ImpactPredictor.VelocityJacobian(sys, x0, opt, _s.ImpactScratch, dG, default, default);
+        _s.GlideCoastValid = nom.Hit;
         if (!nom.Hit)
         {
             HoldGlide("NO IMPACT WITHIN HORIZON. HOLDING AoA 0.");
             return;
         }
+        _s.GlideCoastSys = sys;
+        _s.GlideCoastOpt = opt;
+        _s.GlideCoastLoads = nom.Loads;
+        _s.GlideCoastTime = now;
+        dG.CopyTo(_s.GlideCoastDG);
+        x0.CopyTo(_s.GlideCoastX0);
 
         // Everything in the body-fixed frame, on the ground plane at the site. The Jacobian's rows are in the co-rotating frame - the current body-fixed frame turned back into CCI axes - so the current CCI-to-CCF rotation carries them, and the predicted hit, into it.
         doubleQuat toCcf = parent.GetCci2Ccf();

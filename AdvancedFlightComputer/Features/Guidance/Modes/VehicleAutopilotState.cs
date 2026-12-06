@@ -1647,6 +1647,35 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public Vehicle BoostbackClearOf;
 
+    /// <summary>
+    /// The same stage, kept while the booster's thrust could still reach it (BoosterKeepClear, GuidanceWindow.BoosterKeepClearAllows): the settle, the lit flip and the burn each light only once, lit, the booster cannot come within
+    /// BoostbackClearanceM of it. Set with BoostbackClearOf, let go past BoosterKeepClear.ReleaseGapM or once the stage is gone.
+    /// </summary>
+    public Vehicle BoostbackKeepClearOf;
+    /// <summary>BoostbackKeepClearOf's last opening speed, m/s, and when, sim time; the stage's opening acceleration measured while the booster coasts, m/s2, low-passed.</summary>
+    public double BoostbackKeepClearPrevV = double.NaN, BoostbackKeepClearPrevT = double.NaN, BoostbackKeepClearCoastAccel = double.NaN;
+    /// <summary>The phase the keep-clear rule has let light, held lit through it; the booster was lit on the last check; the hold has been logged.</summary>
+    public GuidanceWindow.BoostbackPhase BoostbackKeepClearPassed = GuidanceWindow.BoostbackPhase.Idle;
+    public bool BoostbackKeepClearLitLast, BoostbackKeepClearHeldLogged;
+
+    /// <summary>
+    /// The boostback's automatic engine count (BoostbackEngineCount, GuidanceWindow.UpdateBoostbackEngines): the engines it judges, as the rule's spots and their controllers, the removal units, how many
+    /// it has shut down, and when the thrusts were last read. Null units until the run first lights; an empty array when nothing may be shut down.
+    /// </summary>
+    internal EngineController[] BoostbackEngines;
+    internal BoostbackEngineCount.Spot[] BoostbackEngineSpots;
+    public int[][] BoostbackEngineUnits;
+    public int BoostbackEnginesDropped;
+    /// <summary>The engines on the craft match the count since the run began (any an earlier run left off and this one keeps are on again).</summary>
+    public bool BoostbackEnginesSynced;
+    public double BoostbackEngineSpotsTime = double.NegativeInfinity;
+    /// <summary>The engines the boostback has shut down, and the craft, so that they are lit again when its burn ends (the glide, an abort, a release). When the last were sent off, sim time.</summary>
+    public readonly List<EngineController> BoostbackEnginesOff = [];
+    public Vehicle BoostbackEnginesVehicle;
+    public double BoostbackEnginesOffSent = double.NegativeInfinity;
+    /// <summary>The boostback commanded its engine on at the last step.</summary>
+    public bool BoostbackEngineOnLast;
+
     /// <summary>When the settling burn lit, sim time; NaN until it has. It lights only once the booster is clear AND a burn is coming (Boostback's Separation phase): one whose predicted miss is within BoostbackGlideMissKm goes straight to the glide with its engine off, keeping its propellant for the landing.</summary>
     public double BoostbackSettleFrom = double.NaN;
 
@@ -1784,6 +1813,28 @@ public sealed class VehicleAutopilotState
 
     /// <summary>Dynamic pressure, Pa, the lateral acceleration asked for, m/s^2, and the time to impact it was sized on, s, at the last update.</summary>
     public double GlideQ, GlideAccelCmd, GlideTgo = double.NaN;
+
+    /// <summary>
+    /// The glide's coast prediction as last made (UpdateGlidePid), for the entry burn (#170): the system and options it ran on, its loads (EntryLoads: peaks and the entry interface, times from <see cref="GlideCoastTime"/>), and its
+    /// velocity Jacobian, whose null direction the burn thrusts along. Valid only with <see cref="GlideCoastValid"/>.
+    /// </summary>
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.DragCoastSystem GlideCoastSys;
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.ImpactOptions GlideCoastOpt;
+    public AdvancedFlightComputer.Guidance.Numerics.Flight.EntryLoads GlideCoastLoads;
+    public readonly double[] GlideCoastDG = new double[9];
+    public readonly double[] GlideCoastX0 = new double[6];
+    public double GlideCoastTime = double.NaN;
+    public bool GlideCoastValid;
+
+    /// <summary>Where the entry burn is (BoostbackEntryBurn.cs): none needed or not yet judged, waiting for its time, turning to its direction, lit, or over for this glide.</summary>
+    public enum EntryBurnStage { None, Waiting, Pointing, Burning, Done }
+    public EntryBurnStage EntryBurn;
+    /// <summary>The last sizing: its dv, m/s, and when, s; the thrust direction, CCI; the burn's time and when it lit; the propellant the landing keeps, kg.</summary>
+    public double EntryBurnDv = double.NaN, EntryBurnSizedAt = double.NegativeInfinity, EntryBurnTime = double.NaN, EntryBurnLitAt = double.NaN, EntryBurnReserveKg = double.NaN;
+    public double3 EntryBurnDir;
+    /// <summary>The loads' share of their limits on the last prediction (EntryLimits.Ratio), and what bound.</summary>
+    public double EntryBurnRatio = double.NaN;
+    public string EntryBurnBinding = "";
 
     /// <summary>The ground track in CCI, carried through a near-vertical fall from the last step that had one.</summary>
     public double3 GlideHeadingCci;

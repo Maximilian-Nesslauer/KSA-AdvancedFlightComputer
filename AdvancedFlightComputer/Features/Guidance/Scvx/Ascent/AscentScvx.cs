@@ -96,6 +96,8 @@ public sealed class AscentSolution
     public double BoostbackDv { get; init; } = double.NaN;
     public double LandingDv { get; init; } = double.NaN;
     public double SeparationTime { get; init; } = double.NaN;
+    /// <summary>The first booster's entry burn, m/s (AscentRecoveryResult.EntryDv): zero when its entry stays under its limits, NaN without one.</summary>
+    public double EntryDv { get; init; } = double.NaN;
 
     /// <summary>How far the plan turned the target plane about the spin axis, radians, east positive (AscentProblem.PlaneTurnMin): a launch delay of -PlaneTurn / Omega for a plane fixed in space, or a LAN change for one that is not. The insertion residuals are taken in the turned plane.</summary>
     public double PlaneTurn { get; init; }
@@ -130,7 +132,7 @@ public sealed class AscentSolution
             Iterations = Iterations, Accepted = Accepted, SolveSeconds = SolveSeconds, SeedSeconds = SeedSeconds, Trace = Trace,
             GatesMet = GatesMet, RemainingGainKg = RemainingGainKg, StallUsable = StallUsable, PlaneTurn = PlaneTurn + angle,
             RecoveryReserveKg = RecoveryReserveKg, RecoveryRequiredKg = RecoveryRequiredKg, BoostbackDv = BoostbackDv,
-            LandingDv = LandingDv, SeparationTime = SeparationTime, Recoveries = Recoveries,
+            LandingDv = LandingDv, SeparationTime = SeparationTime, EntryDv = EntryDv, Recoveries = Recoveries,
         };
     }
     public double FinalMass => Mass[Nodes - 1];
@@ -691,7 +693,8 @@ public static class AscentScvx
             BoostbackOracle.Need need = needs != null && j < needs.Length ? needs[j] : default;
             recoveries[j] = new AscentRecoveryResult(rsv.Stage, (rsv.R0C + dr[v]) * d.MU,
                 need.Ok ? need.RequiredKg : double.NaN, need.Ok ? need.BoostbackDv : double.NaN,
-                c.Needs[j].Oracle.LandingDv, SepTime(c, rsv.Stage, sig));
+                c.Needs[j].Oracle.LandingDv, SepTime(c, rsv.Stage, sig), need.Ok ? need.EntryDv : double.NaN,
+                need.EntryBefore, need.EntryAfter);
         }
         var time = new double[n];
         for (int k = 0; k < n - 1; k++)
@@ -794,6 +797,7 @@ public static class AscentScvx
             RecoveryRequiredKg = recoveries.Length > 0 ? recoveries[0].RequiredKg : double.NaN,
             BoostbackDv = recoveries.Length > 0 ? recoveries[0].BoostbackDv : double.NaN,
             LandingDv = recoveries.Length > 0 ? recoveries[0].LandingDv : double.NaN,
+            EntryDv = recoveries.Length > 0 ? recoveries[0].EntryDv : double.NaN,
             SeparationTime = recoveries.Length > 0 ? recoveries[0].SeparationTime : double.NaN,
             GatesMet = gatesMet,
             StallUsable = stallUsable,

@@ -384,6 +384,13 @@ public static partial class GuidanceWindow
             _s.BoostbackClearOf = stage;
             _s.BoostbackClearFromM = SeparationDistance(vehicle, stage);
             _s.BoostbackClearGapM = 0.0;
+            _s.BoostbackKeepClearOf = stage;
+            _s.BoostbackKeepClearPrevV = double.NaN;
+            _s.BoostbackKeepClearPrevT = double.NaN;
+            _s.BoostbackKeepClearCoastAccel = double.NaN;
+            _s.BoostbackKeepClearPassed = BoostbackPhase.Idle;
+            _s.BoostbackKeepClearLitLast = false;
+            _s.BoostbackKeepClearHeldLogged = false;
         }
 
         // NOT engaged here, deliberately. This runs on the frame the split happened, which is the frame the part tree is least settled - and ExecuteBoostback needs an aero surrogate fitted to a bounding box that may not exist yet. It refuses rather than throwing, and refusing here would leave a booster that had been adopted and would never be flown, with the hand-over record already consumed. So the engage is retried from the sweep until it takes.
@@ -1068,6 +1075,7 @@ public static partial class GuidanceWindow
         {
             _s.BoostbackEngagePending = false;
             _s.BoostbackPhase = BoostbackPhase.Idle;
+            RestoreBoostbackEngines();
         }
 
         // The 6-DOF standby the 3-DOF's burn keeps is for 6-DOF only; anything else taking the craft ends it.
@@ -1873,6 +1881,7 @@ public static partial class GuidanceWindow
             ClearDeorbitPlanState();
         }
         _s.BoostbackPhase = BoostbackPhase.Idle;
+        RestoreBoostbackEngines();
         if (_s.ThreeDofPhase != ThreeDofPhase.Idle)
         {
             Reset3Dof();

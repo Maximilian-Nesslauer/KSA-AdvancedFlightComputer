@@ -249,6 +249,15 @@ public struct ImpactOptions
     /// <summary>Record one path point every this many steps. 0 records none.</summary>
     public int PathStride;
 
+    /// <summary>
+    /// Track the entry's loads (EntryLoads): the peak dynamic pressure, aerodynamic acceleration and Sutton-Graves heat flux, and where the dynamic pressure first reaches <see cref="InterfaceQPa"/>. Off by default: it costs one more
+    /// evaluation of the dynamics a step.
+    /// </summary>
+    public bool TrackLoads;
+
+    /// <summary>With <see cref="TrackLoads"/>, the dynamic pressure, Pa, whose first crossing is reported as the entry interface (ImpactPrediction.Loads). Zero for none.</summary>
+    public double InterfaceQPa;
+
     /// <summary>Sensible defaults for a booster coasting to the ground.</summary>
     public static ImpactOptions Default(double targetRadius) => new()
     {
@@ -302,6 +311,9 @@ public struct ImpactPrediction
     /// <summary>Lowest altitude above <see cref="ImpactOptions.TargetRadius"/> reached.
     /// Meaningful when the status is not Impact: it says how close it came.</summary>
     public double MinAltitude;
+
+    /// <summary>The entry's loads, with ImpactOptions.TrackLoads; default otherwise.</summary>
+    public EntryLoads Loads;
 
     public readonly bool Hit => Status == ImpactStatus.Impact;
 }
@@ -409,6 +421,9 @@ public static class ImpactPredictor
 
         Dual t = new Dual(0.0);
         int step = 0;
+        var loads = new EntryLoads.Tracker(opt.InterfaceQPa);
+        if (opt.TrackLoads)
+            loads.Sample(in sys, x, 0.0);
 
         while (true)
         {
@@ -502,11 +517,15 @@ public static class ImpactPredictor
                 result.Fz = result.Rz;
                 if (pathCount < pathCapacity)
                     WritePath(path, pathCount++, xTrial, result.TimeOfFlight.V);
+                if (opt.TrackLoads)
+                    loads.Sample(in sys, xTrial, result.TimeOfFlight.V);
                 break;
             }
 
             xNext.CopyTo(x);
             t += h;
+            if (opt.TrackLoads)
+                loads.Sample(in sys, x, t.V);
 
             if (opt.PathStride > 0 && step % opt.PathStride == 0 && pathCount < pathCapacity)
                 WritePath(path, pathCount++, x, t.V);
@@ -515,6 +534,8 @@ public static class ImpactPredictor
         result.Steps = step;
         result.PathPoints = pathCount;
         result.MinAltitude = minAlt;
+        if (opt.TrackLoads)
+            result.Loads = loads.Result();
         return result;
     }
 
@@ -567,7 +588,10 @@ public static class ImpactPredictor
             for (int i = 0; i < N; i++)
                 x[i] = i == 3 + j ? Dual.Seed(x0[i]) : new Dual(x0[i]);
 
-            ImpactPrediction p = Predict(in sys, x, in opt, scratch, default);
+            // The loads come from the first sweep: the other two would only repeat them.
+            ImpactOptions sweep = opt;
+            sweep.TrackLoads = opt.TrackLoads && j == 0;
+            ImpactPrediction p = Predict(in sys, x, in sweep, scratch, default);
             if (j == 0)
                 nominal = p;
             if (!p.Hit)
