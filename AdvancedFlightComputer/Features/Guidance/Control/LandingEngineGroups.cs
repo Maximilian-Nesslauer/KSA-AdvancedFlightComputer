@@ -145,7 +145,8 @@ internal sealed record LandingEngineGroups(LandingEngineGroup[] Groups, string S
         var reserveTanks = new HashSet<Tank>();
         foreach (Part part in parts)
             foreach (Tank tank in part.SubtreeModules.Get<Tank>())
-                if (tank.RoleAffinity == ConsumerRole.Engine && tank.PropellantUseEnabled && tank.ComputeSubstanceMass(moles) > 0)
+                // Engine AMONG its roles: a tank that also feeds thrusters (Engine Thruster, Super Heavy's tank since its RCS, 2026-12-06) feeds the engines all the same.
+                if (tank.RoleAffinity.IsSet(ConsumerRole.Engine) && tank.PropellantUseEnabled && tank.ComputeSubstanceMass(moles) > 0)
                     reserveTanks.Add(tank);
         if (reserveTanks.Count == 0)
             return false;
