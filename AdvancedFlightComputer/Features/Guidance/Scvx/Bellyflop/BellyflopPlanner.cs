@@ -27,6 +27,15 @@ public sealed class BellyflopPlanner
     {
         public BellyflopPlan? Plan { get; init; }
         public string Why { get; init; } = "";
+        /// <summary>
+        /// ONE RESULT, PUBLISHED WHOLE: what the caller publishes with the plan, in the same object it exchanges, so a plan cannot be read with another solve's
+        /// model or flown-plan miss (review, 2026-12-06: published as three fields, a plan could be taken with the next solve's model). Solve leaves them unset;
+        /// GuidanceWindow's worker sets them. The model the plan was solved with; where the plan flown then would land from the same state (ShotMiss), m, infinite
+        /// with none; and who dispatched it, so a result from a worker since reset is told apart and dropped.
+        /// </summary>
+        public BellyflopModel? Model { get; init; }
+        public double FlownMissM { get; init; } = double.PositiveInfinity;
+        public object? Source { get; init; }
     }
 
     /// <summary>

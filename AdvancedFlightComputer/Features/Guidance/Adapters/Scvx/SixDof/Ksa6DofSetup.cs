@@ -575,7 +575,8 @@ public static class Ksa6DofSetup
                                 double[] glideFunnelDeg = null, double sideSpeedPerM = 0.0, double lastSecondsSmooth = 0.0,
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
                                 bool descentFloor = true, double[] xScale = null,
-                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN)
+                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN,
+                                bool ignitionSearched = false, bool engineLit = false)
     {
         cfg = null!;
         dyn = null!;
@@ -926,7 +927,10 @@ public static class Ksa6DofSetup
             //  Not for a catch with the feasibility-first ignition on (IgnitionSearchRules.On, the default): a search over the coast finds the latest physical ignition
             //  about once a second and locks it in both directions between searches (Ksa6DofGuidance.SetSearchedIgnition), so this cap is not needed there; held to
             //  the earliest ignition ever promised, it pinned the catch's plans to an ignition its re-solves could only meet on phantom force (Q2, Q3 2026-11-30).
-            CoastGrowthCapS = catchLayout is { Any: true } && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.On ? -1.0 : 0.2,
+            //  ONLY WHERE THE SEARCH RUNS (ignitionSearched, GuidanceWindow.IgnitionSearchApplies: a catch aim set, in its coast), not on any corridor layout: a wave-off's
+            //  legs keep the structure's boxes but have no aim, so no search, and a Starship's divert (coast, then relight) slid its ignition freely (2026-12-06 review, B2).
+            CoastGrowthCapS = AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.CoastGrowthCapS(
+                AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.On, catchLayout is { Any: true }, ignitionSearched),
             // THE DESCENT FLOOR (Scvx6DofConfig.DescentFloorMs), 0.5 m/s tapering to the plan's end sink: the last metres flown descending, never hovering. Headless 2026-11-27: the lunar lander 13 of 13 with every leg (it hovered at 1-5 m to take out a 0.4 m miss and the stall cut dropped it, 6 of 8 without), the booster 8 of 8 and the Starship 4 of 4 unchanged.
             //  Off (descentFloor false) for a plan meant to climb, a catch wave-off's climb to its hover (SixDof, CatchWaveOffClimbing): a floor on the sink would price every metre of it, as the climb-rate limit it also drops.
             DescentFloorMs = descentFloor ? 0.5 : 0.0,
@@ -955,8 +959,10 @@ public static class Ksa6DofSetup
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
         // Before ignition; the guidance raises it to LitShare when the engine lights (Ksa6DofGuidance.EngineLit).
+        //  BUILT LIT, LIT CEILING (2026-12-06 review, B5): a plan with no coast built while the engine burns (engineLit: a wave-off's climb, a divert that can hover, a
+        //  catch taken over in its burn) has no ignition left to shape, so it gets LitShare at once; it had kept 1 - r for its whole burn, nothing ever lifting it.
         if (catchReserve)
-            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(reserve, engineLit: false));
+            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(reserve, engineLit: engineLit && cfg.CoastIntervals == 0));
         // Validate every derived value before handing the problem to the native solver because one non-finite value can make the complete matrix invalid.
         //  The realistic path is not exotic: `gScale = Mu / |siteCci|^2` is Infinity if the site has not resolved yet, and `Math.Max(NaN, x)` RETURNS NaN, so a single bad intermediate propagates silently through the scale chain.
         (string Name, double Value)[] mustBeFinitePositive =

@@ -1228,6 +1228,12 @@ public sealed class VehicleAutopilotState
     /// <summary>The ignition the searches have locked, sim s, NaN while none has found one: pushed into the guidance flying (Ksa6DofGuidance.SetSearchedIgnition).</summary>
     internal double IgnitionSearchLockedAt = double.NaN;
 
+    /// <summary>
+    /// Counts the touchdown plans given up for a fresh solve: a standby started or restarted, a flying warm or cold restart, a cold solve after no plan, an engage.
+    /// A search dispatched before one is not put in as the plan after it (GuidanceWindow.ApplyIgnitionSearch); its lock still is.
+    /// </summary>
+    internal int SixDofRestartGeneration;
+
     /// <summary>When the last search was dispatched, sim s; a search due at once (the hand-over).</summary>
     internal double IgnitionSearchDispatchedAt = double.NaN;
     internal bool IgnitionSearchDueNow;

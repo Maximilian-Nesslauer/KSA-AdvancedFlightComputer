@@ -20,6 +20,17 @@ internal static class IgnitionSearchRules
     /// <summary>AFC_X_FFI=0: the catch's old ignition rules (the probe, NO LATER IGNITION and TOUCHDOWN, the hold, the commitment shortcut). On otherwise.</summary>
     public static readonly bool On = Environment.GetEnvironmentVariable("AFC_X_FFI") != "0";
 
+    /// <summary>NO LATER IGNITION's cap, s (Scvx6DofConfig.CoastGrowthCapS, Ksa6DofSetup): how much later than the earliest ignition promised a re-solve may light.</summary>
+    public const double NoLaterIgnitionS = 0.2;
+
+    /// <summary>
+    /// NO LATER IGNITION for a plan built now (Ksa6DofSetup.TryBuild), s, or -1 for none: none only where the search replaces it - FFI <paramref name="on"/>, a catch's
+    /// corridor (<paramref name="catchLayout"/>) and the search running for this plan (<paramref name="searchRuns"/>: a catch aim set, in its coast). A wave-off's
+    /// legs keep the structure's boxes, so a corridor, but no aim and no search: they keep the cap (2026-12-06 review, B2: a Starship's divert, coast then relight,
+    /// had neither and its ignition slid later on every re-solve).
+    /// </summary>
+    public static double CoastGrowthCapS(bool on, bool catchLayout, bool searchRuns) => on && catchLayout && searchRuns ? -1.0 : NoLaterIgnitionS;
+
     /// <summary>
     /// The least sim time between two searches' dispatches, s: about once a second, as designed. AFC_X_FFI_PERIOD overrides it for an A/B. Offline a 2.5 s period caught
     /// 3 of 3 at no truth error but 1 of 3 at +0.3 m/s^2, so a search too slow for its period is made smaller (fewer tests, IgnitionSearch.Options), not rarer.

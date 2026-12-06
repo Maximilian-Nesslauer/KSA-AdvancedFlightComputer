@@ -62,6 +62,7 @@ internal static partial class CatchCorridorCheck
         Console.WriteLine("CATCH CORRIDOR: funnel, upright window, keep-out boxes, speed envelope and mass floor on the 2026-11-28 Starship hand-overs");
         bool ok = Geometry();
         ok &= EnvelopeRows();
+        ok &= KeepOutAttitudeAndRepeats();
 
         Dynamics6Dof.Params dyn = Params();
         double[] A = [-174.404, -161.603, 517.758, 3.1471, 2.8006, -42.5755, 0.627334, -0.656440, 0.274824, -0.316243, 0.007245, -0.000820, 0.001120, 95057.7];
@@ -180,6 +181,73 @@ internal static partial class CatchCorridorCheck
             Boxes = f.Contains('k') ? v.Boxes : [], KeepOutDeltaM = v.KeepOutDeltaM,
             MassFloorKg = f.Contains('m') ? v.MassFloorKg : 0.0, Tighten = v.Tighten,
         };
+    }
+
+    /// <summary>
+    /// A hull point's slope in attitude (KeepOutBox.PointJacobianQ, 2026-12-06 review B6; not on the rows yet) against central differences of the hull point the merit reads (PointOf, normalised),
+    /// unit and not, and its q . J = 0; and a box that falls back to the CoM-only growth held once (KeepOutBox.Repeats, #32): one slot per raw box that is not a repeat.
+    /// </summary>
+    private static bool KeepOutAttitudeAndRepeats()
+    {
+        Console.WriteLine();
+        Console.WriteLine("  keep-outs: a hull point's slope in attitude, and the fallback box held once");
+        var box = new KeepOutBox("t", [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1, 1, 1, 1], 1, 1, 1, 0) { AxisOffsetM = 28.0 };
+        var rng = new Random(7);
+        double worst = 0.0, homog = 0.0;
+        Span<double> jac = stackalloc double[12];
+        for (int trial = 0; trial < 50; trial++)
+        {
+            var x = new double[NX];
+            double scale = trial % 2 == 0 ? 1.0 : 0.7 + 0.6 * rng.NextDouble();
+            double qn = 0.0;
+            for (int c = 0; c < 4; c++) { x[Dynamics6Dof.IQ + c] = rng.NextDouble() * 2.0 - 1.0; qn += x[Dynamics6Dof.IQ + c] * x[Dynamics6Dof.IQ + c]; }
+            for (int c = 0; c < 4; c++) x[Dynamics6Dof.IQ + c] *= scale / Math.Sqrt(qn);
+            box.PointJacobianQ(x, 0, jac);
+            for (int c = 0; c < 4; c++)
+            {
+                const double h = 1e-6;
+                double[] xp = (double[])x.Clone(), xm = (double[])x.Clone();
+                xp[Dynamics6Dof.IQ + c] += h;
+                xm[Dynamics6Dof.IQ + c] -= h;
+                box.PointOf(xp, 0, out double px, out double py, out double pz);
+                box.PointOf(xm, 0, out double mx, out double my, out double mz);
+                worst = Math.Max(worst, Math.Abs((px - mx) / (2 * h) - jac[c]));
+                worst = Math.Max(worst, Math.Abs((py - my) / (2 * h) - jac[4 + c]));
+                worst = Math.Max(worst, Math.Abs((pz - mz) / (2 * h) - jac[8 + c]));
+            }
+            for (int a = 0; a < 3; a++)
+            {
+                double dot = 0.0;
+                for (int c = 0; c < 4; c++) dot += jac[4 * a + c] * x[Dynamics6Dof.IQ + c];
+                homog = Math.Max(homog, Math.Abs(dot));
+            }
+        }
+        var com = new KeepOutBox("c", [0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 1, 1, 1, 1, 1], 1, 1, 1, 0);
+        var unit = new double[NX];
+        unit[Dynamics6Dof.IQ] = 1.0;
+        com.PointJacobianQ(unit, 0, jac);
+        bool comZero = true;
+        foreach (double j in jac) comZero &= j == 0.0;
+        bool slope = worst < 1e-5 && homog < 1e-9 && comZero;
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     d(hull point)/dq 28 m off the CoM against central differences: worst {worst:E1} m per unit q, q . J {homog:E1}, the CoM's slope zero {comZero}: {(slope ? "PASS" : "FAIL")}"));
+
+        // Arms 9 m off the axis close the corridor for a 7.5 m hull at its points: they fall back to the CoM-only growth, which must be held once per raw box.
+        var tight = Spec() with { Boxes = [Box("arm +", -8.0, 9.0, 0.0, 13.0, 1.5, 1.5, 1.0), Box("arm -", -8.0, -9.0, 0.0, 13.0, 1.5, 1.5, 1.0)] };
+        var notes = new List<string>();
+        CatchCorridorValues v = CatchCorridorBuilder.Build(tight, Hull, Zf, 120.0, 0.0, 0.0, notes);
+        int perBox = CatchCorridorBuilder.HullAxisPoints(Hull).Length;
+        bool fellBack = notes.Exists(n => n.Contains("KEPT THE COM-ONLY GROWTH", StringComparison.Ordinal));
+        bool once = v.Boxes.Length == 2 * perBox;
+        for (int b = 0; b < 2 && once; b++)
+            for (int p = 0; p < perBox; p++)
+            {
+                KeepOutBox s = v.Boxes[b * perBox + p];
+                once &= s.Repeats == (p > 0) && s.AxisOffsetM == 0.0 && s.FaceHalf.SequenceEqual(v.Boxes[b * perBox].FaceHalf);
+            }
+        bool repeats = fellBack && once;
+        Console.WriteLine($"     arms too close for the hull points: fell back {fellBack}, held once per raw box (the rest repeats, same faces) {once}: {(repeats ? "PASS" : "FAIL")}");
+        return slope && repeats;
     }
 
     private static bool Geometry()

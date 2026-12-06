@@ -11,6 +11,10 @@ namespace AdvancedFlightComputer.Guidance.Scvx.SixDof;
 //   - a FINAL-MASS FLOOR, so a corridor the propellant cannot pay for shows as slack rather than as a plan that flies dry.
 //  Every family is linearised (where it needs it) so that its row is CONSERVATIVE wherever the step goes and EXACT at its own reference, and so
 //  it is priced like the exact rows: its slack in both merits, its at-reference value in Scvx6DofSolver.SoftLimitCost. See Scvx6DofSolver.Iterate.
+//  ONE EXCEPTION, THE KEEP-OUTS IN ATTITUDE (2026-12-06 review, B6): a hull point off the CoM moves with q, and n.R(q)p is neither convex nor concave in q,
+//  so its row freezes the point's offset at the reference's attitude (Scvx6DofSubproblemScs.AssembleCatchOrthants: why not its slope, KeepOutBox.PointJacobianQ)
+//  and is exact at the reference only. What a step's attitude puts inside a box past its row is charged in the ratio test's actual merit
+//  (Scvx6DofSolver.KeepOutModelGap), not hidden behind the slack.
 //  The PATTERN (which families, how many boxes) is fixed for a solver's life (Scvx6DofConfig.CatchLayout); the NUMBERS come with each dispatch
 //  (CatchCorridorValues, through Ksa6DofInputs), so a carriage that moves changes only values and never rebuilds the solver.
 //  Frame: the touchdown's site frame, +z up, its origin the catch point. Heights of the funnel are of the craft's FITTING above the catch point
@@ -148,6 +152,18 @@ public sealed class KeepOutBox
     /// </summary>
     public double AxisOffsetM { get; init; }
 
+    /// <summary>
+    /// A SLOT THAT REPEATS THE BOX BEFORE IT (CatchCorridorBuilder.Build's CoM-only fallback): it keeps the problem's pattern (HullAxisPoints' count of slots for
+    /// every raw box) but is held and priced once, in its first slot. Its rows are written inactive and the merit skips it.
+    ///  WHY (2026-12-06 review, B6/#32). The fallback wrote the same box into all four slots, so a metre inside it cost 4 x 120 = 480, above the funnel's 400 and
+    ///  back near the 1e5 keep-out weight that SCS called unbounded on a seed through the tower (CatchCorridorLayout.KeepOutWeight).
+    /// </summary>
+    public bool Repeats { get; init; }
+
+    /// <summary>This box as a repeat of itself, for the slots after its first (<see cref="Repeats"/>).</summary>
+    public KeepOutBox AsRepeat()
+        => new(Name, Center, Along, Across, Up, FaceHalf, HalfAlong, HalfAcross, HalfUp, MarginM) { AxisOffsetM = AxisOffsetM, Repeats = true };
+
     /// <summary>The position and quaternion's offsets in a state (Dynamics6Dof.IR, IQ), here so the pure checks build without the dynamics.</summary>
     private const int StateR = 0, StateQ = 6;
 
@@ -169,6 +185,38 @@ public sealed class KeepOutBox
         px += AxisOffsetM * 2.0 * (qx * qz + qw * qy) / n;
         py += AxisOffsetM * 2.0 * (qy * qz - qw * qx) / n;
         pz += AxisOffsetM * (1.0 - 2.0 * (qx * qx + qy * qy) / n);
+    }
+
+    /// <summary>
+    /// d(PointOf)/dq for state <paramref name="x"/> at offset <paramref name="o"/>: <paramref name="jac"/>[4 * a + c] is the hull point's component a (x, y, z)
+    /// by quaternion component c (w, x, y, z), the normalisation PointOf divides by included, so the slope is of the point the merit reads. Homogeneous of degree
+    /// zero in q, so jac q = 0. All zero for the CoM (AxisOffsetM 0) or a degenerate q.
+    /// NOT ON THE KEEP-OUT ROWS (2026-12-06): with it there the subproblem traded the upright window for keep-out room (Scvx6DofSubproblemScs.AssembleCatchOrthants: why).
+    /// Kept, with its check (--catch), for when the upright window's price against it is decided.
+    /// </summary>
+    public void PointJacobianQ(ReadOnlySpan<double> x, int o, Span<double> jac)
+    {
+        jac[..12].Clear();
+        if (AxisOffsetM == 0.0)
+            return;
+        double qw = x[o + StateQ], qx = x[o + StateQ + 1], qy = x[o + StateQ + 2], qz = x[o + StateQ + 3];
+        double n = qw * qw + qx * qx + qy * qy + qz * qz;
+        if (!(n > 1e-12))
+            return;
+        double a = AxisOffsetM;
+        // f / n with f the unnormalised point: d(f/n)/dq_c = (df/dq_c) / n - f 2 q_c / n^2.
+        double fx = 2.0 * (qx * qz + qw * qy), fy = 2.0 * (qy * qz - qw * qx), fz = 2.0 * (qx * qx + qy * qy);
+        ReadOnlySpan<double> q = [qw, qx, qy, qz];
+        ReadOnlySpan<double> dfx = [2.0 * qy, 2.0 * qz, 2.0 * qw, 2.0 * qx];
+        ReadOnlySpan<double> dfy = [-2.0 * qx, -2.0 * qw, 2.0 * qz, 2.0 * qy];
+        ReadOnlySpan<double> dfz = [0.0, 4.0 * qx, 4.0 * qy, 0.0];
+        for (int c = 0; c < 4; c++)
+        {
+            double dn = 2.0 * q[c] / (n * n);
+            jac[c] = a * (dfx[c] / n - fx * dn);
+            jac[4 + c] = a * (dfy[c] / n - fy * dn);
+            jac[8 + c] = -a * (dfz[c] / n - fz * dn);
+        }
     }
 
     /// <summary>The clearance of this box's hull point for state <paramref name="x"/> at offset <paramref name="o"/>, m (PointClearance at PointOf).</summary>
@@ -591,6 +639,7 @@ public static class CatchCorridorBuilder
         //  kept the CoM out alone, and a 9 m hull 50 m tall could pass through the tower. A box whose hull points would close the corridor (the CoM on the catch's
         //  vertical puts a point inside it) keeps the old treatment, grown and capped for the CoM, so a catch is never made impossible; the log says which.
         //  Every raw box gives HullAxisPoints' count of boxes either way (the old treatment repeats its one box), so the pattern does not change with the plan's end.
+        //  THE REPEATS ARE HELD ONCE (2026-12-06 review, #32): the slots after the first carry KeepOutBox.Repeats, so their rows go inactive and the box is priced at 1x, not 4x.
         int perBox = HullAxisPoints(hull).Length;
         var boxes = new KeepOutBox[spec.Boxes.Length * perBox];
         for (int b = 0; b < spec.Boxes.Length; b++)
@@ -632,8 +681,9 @@ public static class CatchCorridorBuilder
             }
             notes?.Add(FormattableString.Invariant($"{raw.Name.ToUpperInvariant()}: NOT KEPT OUT AT THE HULL POINTS, {closedBy}: KEPT THE COM-ONLY GROWTH"));
             notes?.AddRange(capNotes);
-            for (int p = 0; p < perBox; p++)
-                boxes[b * perBox + p] = box;
+            boxes[b * perBox] = box;
+            for (int p = 1; p < perBox; p++)
+                boxes[b * perBox + p] = box.AsRepeat();
         }
 
         UprightWindow? upLoose = null, upTight = null;

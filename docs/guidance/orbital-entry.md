@@ -107,7 +107,7 @@ A limit of zero is off. The floors are priced at a tenth of the dynamics so that
 * the short edge: the fall held at $-0.75 \times 20$ deg (nose down, `LimitMargin` of BELLYFLOP PITCH DOWN);
 * the long edge: the fall held at $+0.75 \times 55$ deg (nose up, `LimitMargin` of BELLYFLOP PITCH UP).
 
-Each has BELLYFLOP AIM SHORT (200 m) added. The planner prices the terminal range only outside $[s_{\text{lo}}, s_{\text{hi}}]$, with a light pull towards the aim inside. A point target closed the corridor on a spot that moved 9 km as bellyflop's prediction changed, and every later plan was refused.
+Each has BELLYFLOP AIM SHORT (50 m by default, `OrbitalEntryBellyflopAimUprangeM`) added. The planner prices the terminal range only outside $[s_{\text{lo}}, s_{\text{hi}}]$, with a light pull towards the aim inside. A point target closed the corridor on a spot that moved 9 km as bellyflop's prediction changed, and every later plan was refused.
 
 **The corridor.** `EntryPlanner.ReachBand` gives the range the craft can still fly from each node to the hand-over, flown with the planner's own dynamics from that node's state:
 
@@ -222,7 +222,7 @@ Ranges are measured over the ground in the body's turning frame, from where the 
 
 | | |
 |---|---|
-| Frame | Landing-site frame: origin at the site's ground, $+z$ up, turning with the body. The plan's positions are about the aim point, BELLYFLOP AIM SHORT (200 m) short of the site along the bearing |
+| Frame | Landing-site frame: origin at the site's ground, $+z$ up, turning with the body. The plan's positions are about the aim point, BELLYFLOP AIM SHORT (50 m) short of the site along the bearing, or along the open side for a catch that declares one and no overfly |
 | State | $\mathbf x = (\mathbf r, \mathbf v) \in \mathbb R^6$. No mass: nothing burns |
 | Controls | $\mathbf u = (\alpha, \beta, \psi) \in \mathbb R^3$: pitch and bank (the airflow's angles on the belly) and yaw about the airflow |
 | Parameters | Flight time $\sigma \in [5, 900]$ s, free |

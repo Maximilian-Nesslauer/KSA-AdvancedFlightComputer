@@ -583,12 +583,15 @@ public sealed class Scvx6DofSolver : IDisposable
         //  offline the ratio test then accepted steps that raised the whole merit (444 of 1134 on the roll-free landing) on a predicted reduction that was often negative.
         //  NOT THE TRUE VIOLATIONS. SCS meets those rows only to its tolerance: a terminal slack priced 0.11 sat beside a true miss of 0.7 m priced 293, and with that in the actual merit the ratio test refused most steps and the trust region shrank on nearly every one.
         //  THE CATCH CORRIDOR IS PRICED THE SAME WAY (CatchCorridor.cs): every one of its rows is conservative and exact at its own reference, so its slack goes in both merits and its at-reference value in SoftLimitCost, and no true geometric excess (met only to the solver's tolerance) reaches the ratio test.
+        //  BUT THE KEEP-OUTS' MODEL ERROR DOES (2026-12-06 review, B6): a hull point off the CoM turns with q, and its row freezes the point's offset at the reference's attitude (Scvx6DofSubproblemScs: why), so a step that turns the craft can put the point
+        //  inside a box past what the row saw. Swapping the true excess for the slack hid that from rho, and the merit rose after the step was accepted. KeepOutModelGap charges the true need over the row's own need
+        //  at the candidate, both computed exactly from x (the row's not from SCS's slack), so it is the linearisation's error alone, never the solver's tolerance, and 0 at the reference.
         double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
         double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x)
                       + CatchTwistModelCost(x, sigma, coastSigma);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
-        jTrue += convexSlack - SoftLimitCost(x, u);
+        jTrue += convexSlack - SoftLimitCost(x, u) + KeepOutModelGap(x);
 
         double predicted = _jRef - jLin;
         double actual = _jRef - jTrue;
@@ -900,22 +903,53 @@ public sealed class Scvx6DofSolver : IDisposable
                                           - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n));
         }
         for (int i = 0; i < _n - 1; i++)
-        {
-            int first = Math.Max(i, 1) * NX, second = (i + 1) * NX;
             for (int b = 0; b < cl.Boxes; b++)
-            {
-                double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), i + 1, _n);
-                KeepOutBox box = v.Boxes[b];
-                box.PointOf(x, first, out double ax, out double ay, out double az);
-                box.PointOf(x, second, out double bx, out double by, out double bz);
-                double clearance = box.IntervalClearance(ax, ay, az, bx, by, bz);
-                keepOut += Math.Max(0.0, v.KeepOutDeltaM - lambda - clearance);
-            }
-        }
+                keepOut += KeepOutNeedM(x, v, i, b);
         if (cl.MassFloor)
             mass = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
         return cl.FunnelWeight * funnel / cl.PriceM + cl.KeepOutWeight * keepOut / cl.PriceM + cl.UprightWeight * upright
                + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg;
+    }
+
+    /// <summary>
+    /// How far interval <paramref name="i"/>'s hull point is inside box <paramref name="b"/> (and its clearance), m, at the true attitude: the keep-out slack x needs, 0 when it keeps
+    /// out. 0 for a slot that repeats the box before it (KeepOutBox.Repeats): the box is priced once, as its rows are held once.
+    /// </summary>
+    private double KeepOutNeedM(double[] x, CatchCorridorValues v, int i, int b)
+    {
+        KeepOutBox box = v.Boxes[b];
+        if (box.Repeats)
+            return 0.0;
+        double lambda = Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(Scvx6DofSubproblemScs.KeepOutEntry(v, b, _x0), i + 1, _n);
+        box.PointOf(x, Math.Max(i, 1) * NX, out double ax, out double ay, out double az);
+        box.PointOf(x, (i + 1) * NX, out double bx, out double by, out double bz);
+        double clearance = box.IntervalClearance(ax, ay, az, bx, by, bz);
+        return Math.Max(0.0, v.KeepOutDeltaM - lambda - clearance);
+    }
+
+    private double[]? _keepOutRowNeeds;
+
+    /// <summary>
+    /// The keep-out rows' model error at a candidate <paramref name="x"/> from the subproblem as last assembled, merit units: each interval and box's true need (KeepOutNeedM) over
+    /// what its linearised rows need at x (Scvx6DofSubproblemScs.KeepOutRowNeedsM), at the keep-out price. A row is a half-space of one face and the true distance takes the best,
+    /// so in position the row only ever asks for more; what is left is a step's turn, which the row (its offset frozen at the reference's attitude) does not see, and a hull
+    /// point a step carried past an inactive row. 0 at the reference (the rows are exact there) and without keep-outs. Charged in the ratio test's actual merit (Iterate, 2026-12-06 review, B6).
+    /// </summary>
+    private double KeepOutModelGap(double[] x)
+    {
+        CatchCorridorLayout? cl = _cfg.CatchLayout;
+        CatchCorridorValues? v = CatchValues;
+        if (cl == null || !_cfg.HasCatch || v == null || !cl.Fits(v) || !v.IsUsable || cl.Boxes <= 0)
+            return 0.0;
+        int count = cl.Boxes * (_n - 1);
+        if (_keepOutRowNeeds == null || _keepOutRowNeeds.Length != count)
+            _keepOutRowNeeds = new double[count];
+        _sub.KeepOutRowNeedsM(x, _keepOutRowNeeds);
+        double gap = 0.0;
+        for (int i = 0; i < _n - 1; i++)
+            for (int b = 0; b < cl.Boxes; b++)
+                gap += Math.Max(0.0, KeepOutNeedM(x, v, i, b) - _keepOutRowNeeds[i * cl.Boxes + b]);
+        return cl.KeepOutWeight * gap / cl.PriceM;
     }
 
     /// <summary>

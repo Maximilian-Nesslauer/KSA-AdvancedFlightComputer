@@ -116,6 +116,9 @@ if (args.Contains("--6dof-thrust-moment"))
 if (args.Contains("--6dof-aero"))
     return SixDofAeroCheck.Run(verbose);
 
+if (args.Contains("--bellyflop-axes"))
+    return BellyflopCheck.AttitudeRoundTripCheck();
+
 if (args.Contains("--bellyflop"))
     return BellyflopCheck.Run(verbose);
 

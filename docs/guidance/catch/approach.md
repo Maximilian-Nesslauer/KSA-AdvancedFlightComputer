@@ -5,11 +5,14 @@ Everything on it is **plan-flown**: by bellyflop's planner, then by the SCvx tou
 What happens after the plan's end is on [The last metres](contact.md).
 The general touchdown problem is on [Touchdown guidance (6-DOF)](../scvx/touchdown.md). This page covers what a catch adds to it.
 
-!!! warning "Branch code, 2026-11-29"
-    AFC `feature/tower-catch`, uncommitted on e8a10520. Code citations are relative to `AdvancedFlightComputer/Features/` in that working tree. The bellyflop catch yaw reference, the twist price and the hand-over guard are all uncommitted.
-    **Baseline: the working tree before round two**, as flown on 2026-11-29 (the hand-over guard was written after the last flights and is unflown). Round two is being built into the working tree now. Sections marked **Round two** say what is already in the tree (unflown, values may change) and what is only planned.
+!!! info "On `main`; flight records from 2026-11-29"
+    The AFC side of the catch is on `main`: PR #346 (merged 2026-11-30) and PR #348 (merged 2026-12-01).
+    The flight records and figures on this page are from the 2026-11-29 flights and are kept as **as flown** history.
+    Code is cited as `File.cs:line`, relative to `AdvancedFlightComputer/Features/`, in the 2026-11-29 tree. Those line numbers drift; material added since cites names only.
+    Sections marked **Since 2026-11-29** describe code merged after those flights. Most of it was checked offline and in the harness. Few of these changes have been flown in the game, and this page does not say they have unless it gives the flight.
 
-The catch file used throughout is the one KSAStarship's Bundle wrote for its tower for the day's flights (`mod/AfcCatchPoints.toml`): **funnel radius 2 m, a capture box 3 m along and 5 m across, arm keep-out boxes posed at the arms' 8.6 m standoff, no upright window, no speed envelope, overfly 0**. Round two's file, now in KSAStarship's working tree, has a 3 m funnel, no capture box, and the arm boxes posed at 16.63° (display), the pad face 12 m from the axis.
+The catch file used for the 2026-11-29 flights is the one KSAStarship's Bundle wrote for its tower that day (`mod/AfcCatchPoints.toml`): **funnel radius 2 m, a capture box 3 m along and 5 m across, arm keep-out boxes posed at the arms' 8.6 m standoff, no upright window, no speed envelope, overfly 0**.
+**Since 2026-11-29:** the KSAStarship catch file in AFC's test fixture (`tests/fixtures/ksastarship/AfcCatchPoints.toml`) has a **0.8 m funnel**, no capture box, no speed envelope, overfly 0, and the arm boxes posed at **20.2°** (display) after KSAStarship's parallel arms, the pad face 12 m from the axis.
 
 ## Where the plan ends
 
@@ -34,7 +37,7 @@ What is hard and what is soft at the end (`Scvx6DofSubproblemScs.cs:743-775`, `G
 | pitch and yaw rate | soft | 2000 per deg/s |
 | heading ($q_w$, $q_z$) and roll rate | **hard** | — |
 
-The hard heading matters. With little roll authority the plan stretches its burn to roll the pins onto the line, because time costs it almost nothing: a tonne of propellant is priced about like 2.5 cm of miss. Offline, ending at the present heading instead (a diagnostic only) cut a 6.3 s hold-and-creep to 0.4 s. Round two does not change this.
+The hard heading matters. With little roll authority the plan stretches its burn to roll the pins onto the line, because time costs it almost nothing: a tonne of propellant is priced about like 2.5 cm of miss. Offline, ending at the present heading instead (a diagnostic only) cut a 6.3 s hold-and-creep to 0.4 s. Nothing since 2026-11-29 has changed this.
 
 ## Bellyflop and its catch yaw reference
 
@@ -60,7 +63,9 @@ The yaw prices (`BellyflopConfig.cs:48-61`):
 
 For a landing $\psi_\text{ref} = 0$: the nose along the bearing to the site.
 
-For a catch, bellyflop aims straight down the catch point's vertical. The tower's file has overfly 0 and BELLYFLOP AIM SHORT defaults to 0 m (`CatchApproachRules.cs:59-62`, `Guidance/Modes/VehicleAutopilotState.cs:1916`). The plan ends at the site's height, the catch point. The overfly's flip-bearing turn only runs with an overfly above 0, so it is idle (`CatchApproach.cs:228-235`).
+**As flown**, bellyflop aimed a catch straight down the catch point's vertical. The tower's file had overfly 0 and BELLYFLOP AIM SHORT defaulted to 0 m (`CatchApproachRules.cs:59-62`, `Guidance/Modes/VehicleAutopilotState.cs:1916`). The plan ends at the site's height, the catch point. The overfly's flip-bearing turn only runs with an overfly above 0, so it is idle (`CatchApproach.cs:228-235`).
+
+**Since 2026-11-29:** BELLYFLOP AIM SHORT defaults to **50 m** (`OrbitalEntryBellyflopAimUprangeM`), so touchdown guidance takes over a ship drifting back toward its target rather than one still moving past it. A catch whose file declares an open side and no overfly takes the 50 m **along the open side**, out from the catch point away from the tower, not along the bearing (`CatchApproachRules.BellyflopAimOffset`). Along the bearing the short point sat off the arms' centreline by the aim short times the sine of the approach's angle to the arms. On the open side every approach ends on the arms' centreline, short of the arms. A catch with an overfly still aims past the catch point on the open side, and a ground landing keeps the bearing.
 
 ### The catch yaw reference (new)
 
@@ -117,17 +122,37 @@ A standby plan is usable for the hand-over while it is at most 2.5 s old (`Belly
 
 | Rule | When | Source |
 | --- | --- | --- |
-| Ignition | the plan's ignition − 5 s (THREE-DOF TAKEOVER BEFORE IGNITION) | `VehicleAutopilotState.cs:1162` |
+| Ignition | the plan's ignition − 5 s (THREE-DOF TAKEOVER BEFORE IGNITION). Since 2026-11-29, for a catch only on a [committed ignition](#committed-ignition) | `VehicleAutopilotState.cs:1162` |
 | Impact backstop | bellyflop's ground − 12 s (THREE-DOF TAKEOVER BEFORE IMPACT) | `VehicleAutopilotState.cs:1165` |
-| Turn-away | 1 s before the standby plan is 15° off the attitude flown now | `SixDofStandby.cs:54-61` |
+| Turn-away | 1 s before the standby plan is 15° off the attitude flown now. Since 2026-11-29, for a catch only on a committed ignition | `SixDofStandby.cs:54-61` |
 | Corridor margin (catch) | the corridor's normalised excess ≥ 0.5 on two plans in a row, and 0.25 above the least seen; no earlier than ignition − 10 s | `CatchApproachRules.cs:79`, `:468` |
 
 - **The turn-away** exists because the standby's plans start turning the craft for the flip early, on the air and the flaps, with the Starship's whole-sphere aero. Handed over too late, the flying plan would ask for an attitude bellyflop never flew.
 - **The margin rule reads geometry only,** never the mass floor (`CatchApproachRules.MarginReading`). It fires no earlier than 10 s before ignition. Handed over 23 to 27 s before ignition on swinging plans, ships planned 32 to 34 s burns and ran dry (2026-11-29 night).
 
-### The hand-over guard (new, catch only)
+### Committed ignition
 
-On 15:01, 15:09 and 15:11 bellyflop handed the Starship over at 1.56 to 1.79 km, 33 to 37 s before its ground, on standby plans whose burns had grown to 43 to 63 s. The probe then found plans lit 25 to 29 s later, which left touchdown guidance a 26 to 30 s coast from 1.5 to 1.7 km (15:01, see [the probe](#the-catch-probe)). Every good catch that day had been handed over **12 to 21 s** before bellyflop's ground, at 517 to 981 m, on 12 to 18 s burns.
+**Since 2026-11-29.** This replaces the [hand-over guard](#the-hand-over-guard-replaced) below: its 25 s floor and its swing test are gone.
+
+For a catch, the two hand-over rules that follow the standby plan, the ignition rule and the turn-away, wait until the plan's ignition is **committed** (`CatchApproachRules.HandoverDue`, `planCommitted`; `Guidance/Modes/Bellyflop.cs`). The corridor margin and bellyflop's ground − 12 s are backstops and are never held. A ground landing is not affected.
+
+What "committed" means depends on the ignition search:
+
+- **With the [ignition search](#the-ignition-search) on (the default):** a search has found the ignition and locked it there (`IgnitionSearchRules.Committed`). Until then the log says "CATCH HAND-OVER HELD AT … m: … held by ITS IGNITION NOT FOUND BY THE SEARCH YET (n SEARCHES, THE LAST: …); bellyflop flies on", at most once a second.
+- **With `AFC_X_FFI=0`:** the standby plans' own history decides (`CatchIgnitionCommit`). Each published plan's ignition time is noted against its plan time over a window of **twice the hand-over lead** (`CommitWindowLeads` = 2, so 10 s at the 5 s lead). The ignition's drift is fitted by least squares. The ignition is committed when:
+    - the window is filled;
+    - the drift is within **0.5 s/s** of zero by **two uncertainties** (`CommitRateTolerance`, `CommitSigmas`): $\lvert\text{drift}\rvert + 2\sigma \le 0.5$. The uncertainty $\sigma$ is the larger of the fit's standard error and one re-solve spacing over the window;
+    - the window is **steady**: the drifts fitted over its older and newer halves differ by no more than 0.5 s/s plus two of their combined uncertainty.
+
+    A committed ignition stays put, so the time to it falls about a second a second. A sliding one moves with the clock. The steady test refuses a window whose average looks committed but is a jump followed by a slide. A plan that the standby catch probe put in also commits the ignition rule, though not the turn-away (`IgnitionCapArmed`). The hold is logged as "… ITS IGNITION NOT COMMITTED: THE TIME TO IT FELL … s A SECOND (+-…) OVER … s OF … PLANS …".
+
+**Why.** At 17:29 to 18:44 on 2026-11-29 the hand-over guard's 25 s floor held six of nine catches to 23 to 25 s before bellyflop's ground on plans that lit about 5 s ahead with 35 to 56 s burns, their ignition sliding along with the clock. Three of the nine crashed (`CatchApproachRules.CommitWindowLeads`).
+
+### The hand-over guard (replaced)
+
+**Replaced since 2026-11-29 by the [committed ignition](#committed-ignition).** This is the guard as written after the 15:01 to 15:11 flights.
+
+On 15:01, 15:09 and 15:11 bellyflop handed the Starship over at 1.56 to 1.79 km, 33 to 37 s before its ground, on standby plans whose burns had grown to 43 to 63 s. The probe then found plans lit 25 to 29 s later, which left touchdown guidance a 26 to 30 s coast from 1.5 to 1.7 km (15:01, see [the probe](#the-catch-probe-off-by-default)). Every good catch that day had been handed over **12 to 21 s** before bellyflop's ground, at 517 to 981 m, on 12 to 18 s burns.
 
 The guard (`CatchApproachRules.cs:81-130`, `Bellyflop.cs:481-506`):
 
@@ -147,7 +172,75 @@ If the standby has had no usable plan for 3 s, a backstop acts (`CatchApproachRu
 
 Before this, standbys that never published flew the ship belly first into the tower at 41 m/s. The wave-off path after a long hold has not been flown.
 
-## The catch probe
+## The ignition search
+
+**Since 2026-11-29.** The **feasibility-first ignition search** finds, for a catch in its coast, the **latest ignition whose plan is physical**. It runs on the standby and after the hand-over, and it is on by default (`AFC_X_FFI=0` turns it off). Code: `Guidance/Modes/CatchIgnitionSearch.cs`, `Guidance/Scvx/SixDof/IgnitionSearch.cs`, `LandingSites/IgnitionSearchRules.cs`.
+
+**Why.** A catch's fuel-optimal plans light as late as they can. The rules that held them (NO LATER IGNITION, NO LATER TOUCHDOWN, the probe and the ignition hold) let plans through that braked on phantom force. Offline, closed loop on the three 2026-11-29 catch tracks against a truth with the learnt bias, the old rules arrived 0 of 9; the coast fix below with this search arrived 9 of 9 (changelog). This was offline only.
+
+### What counts as physical
+
+Each candidate coast is pinned, solved from the last candidate's plan at the refined price over the whole plan, and judged on physics alone. `IgnitionSearch.Judge` refuses it at the first of these it fails:
+
+1. **Through the warm gate**, and every interval within the gate's tolerances with **no far-end slack** (the whole-plan defect at most 1).
+2. **Integrated phantom velocity** within the speed the catcher takes at the end: every interval's velocity defect summed over the plan. The limit is the catch file's speed envelope end speed (`ApproachEnvelope.EndSpeedMs`). A file with no envelope, as KSAStarship's has none, gets twice the gate's 0.5 m/s, that is 1 m/s.
+3. **The hull outside every keep-out box**, at most **5 cm** inside (`KeepOutInsideToleranceM`), at the four [hull points](#keep-out-boxes).
+4. **Inside the corridor.**
+5. **Over the mass floor.**
+6. **Ending at the catch:** within the funnel's radius at the catch point and within the end speed above.
+7. **Meeting the [thrust reserve](#thrust-reserve-and-turning-authority)**, its thrust and acceleration within their bounds to **1 %** (`ReserveTolerance`). This test is last. When no candidate meets the reserve, the search keeps the **earliest** candidate that passes every other test, not the latest: lighting earlier is the safe side. The log then says "NONE MEETS THE THRUST RESERVE".
+
+### The search
+
+`IgnitionSearch.Run` starts at the plan flown's coast:
+
+- **Physical there:** steps up by **1, 2, 4, 8 s** while the candidates stay physical.
+- **Not physical:** steps down by **1, 2, 4, 8, 16 s** until one is.
+- **Nothing physical at or below the start:** the steps up are tried too, each **seeded cold** (a ballistic coast, then a burn at the plan's thrust ceiling), and the search goes on up from the first physical one. Before this, every search after the first started at the long burn's coast and stepped only down, and every warm candidate came back infeasible, so the first find (about 500 m up) stood all the way down.
+- Then it **halves** between the latest physical coast and the earliest refused one to **0.25 s** (`ToleranceS`).
+
+Each test is **8 SCvx iterations** (`IterationsPerTest`). Each coast is tested once.
+
+### Cadence and time
+
+- A search is dispatched **about once a second** of game time (`PeriodS`; `AFC_X_FFI_PERIOD` sets it), on a **worker of its own** at the lowest thread priority. It never takes the place of a re-solve of the plan flown.
+- **Its time is measured.** It expects its tests (5 before any is measured, then a running average) at the measured wall time of an SCvx iteration. Its **wall budget** is twice that (`WallBudgetS`). Past the budget no further candidate is started.
+- **The earliest allowed candidate** lights no sooner than the wall budget at the game's speed plus the 1 s ignition lock (`MinCandidateCoastS`), so whatever the search finds can still be locked when it lands. Once the plan flown lights sooner than that, the searches end.
+
+### The lock
+
+A landed answer is put in while the plan flown's worker is idle (`IgnitionSearchRules.Answer`):
+
+- The ignition is **locked in both directions** until the next search moves it (`Ksa6DofGuidance.SetSearchedIgnition`): the re-solves between searches can move it neither earlier nor later.
+- The search's plan is **put in as the plan flown every time** (`AdoptPlan`), wherever the plan flown lights. Putting it in only when its ignition had moved more than 0.25 s left the plans in between carrying up to 2.2 m/s of phantom offline. If the search's plan does not fit the guidance flying, the lock alone goes in.
+- An answer that lights within the 1 s lock by the time it lands, or after the plan flown's own ignition lock has engaged, is not put in. The lock in force stands.
+
+### What it replaces
+
+For a catch, with the search on:
+
+- the [catch probe](#the-catch-probe-off-by-default);
+- NO LATER IGNITION (`CoastGrowthCapS` is off for a catch);
+- NO LATER TOUCHDOWN (the probe's);
+- NO LIGHT ON A POOR PLAN (the ignition hold, `StepCatchIgnitionHold`);
+- the probe's commitment shortcut for the hand-over (`IgnitionCapArmed`).
+
+**It is catch-only.** A ground landing with a coast keeps NO LATER IGNITION.
+
+### In the logs
+
+The 6-DOF events log has:
+
+- **"IGNITION SEARCH ON THE STANDBY"** or **"IGNITION SEARCH FLYING"** once per search: the height, the wall time, the SCvx iterations, the budget, the earliest candidate, the plan flown's coast and burn, then every candidate's coast, the height it lights at, its burn, gate, whole-plan defect, phantom, corridor, hull inside a box, reserve, mass over the floor, end miss, and why it failed;
+- **"IGNITION LOCKED … s from now"** when an answer goes in, with how far it moved and whether the search's plan was put in;
+- **"IGNITION SEARCH ANSWER NOT PUT IN"** when an answer is kept out;
+- **"IGNITION SEARCHES END"** when the coast is too short for another.
+
+The game log has the lock when it is first found or moves by more than 0.25 s. `AFC_X_DEFECT_LOG=1` adds every interval's defect to plan.csv.
+
+## The catch probe (off by default)
+
+**Since 2026-11-29 the probe is off by default.** It runs only with `AFC_X_FFI=0`, and then [the ignition search](#the-ignition-search) does not run. On `main` it also runs only on the standby, one seed per dispatch on the standby's worker while bellyflop flies, and never after the hand-over (`TryDispatchStandbyCatchProbe`). The rest of this section is the probe as flown on 2026-11-29, after the hand-over.
 
 **Why.** A catch's corridor admits two physical plan families:
 
@@ -164,7 +257,7 @@ A probe plan is kept only if all three hold (`CatchProbe.cs:113-155`):
 - it is inside the flown corridor;
 - it ends heavier than the plan flown, or the plan flown is itself not physical.
 
-The kept plan is then anchored with **NO LATER TOUCHDOWN 0.5 s** until the engine lights (`CatchProbe.cs:45-50`), so the warm re-solves cannot slide back. NO LATER IGNITION (0.2 s) is on every coast plan anyway (`Ksa6DofSetup.cs:895-896`).
+The kept plan is then anchored with **NO LATER TOUCHDOWN 0.5 s** until the engine lights (`CatchProbe.cs:45-50`), so the warm re-solves cannot slide back. As flown, NO LATER IGNITION (0.2 s) was on every coast plan anyway (`Ksa6DofSetup.cs:895-896`).
 
 **Weakness.** It judges propellant and the corridor, not the coast's sideways path. It was designed for hand-overs near 700 m with about 5 s of coast. At 15:01 it left a 30 s coast from 1686 m. The coast plans swung 224 m west, past the tower side (tilt 74° → 119° → 63°), and the ship lit 63 to 68 m west of the catch. That swing was inside the funnel, whose radius at that height (pins about 840 to 870 m over the catch point) is about 440 to 460 m (an estimate from the funnel formula below).
 
@@ -174,7 +267,11 @@ The coast is planned with the whole-sphere body aero and the flaps (`Ksa6DofSetu
 
 - a coast turn price: turning at 0.05 rad/s for the whole coast costs as much as 1 m/s of burn (`Ksa6DofSetup.cs:460-461`);
 - the turn-rate limit 40°/s, **with roll excluded on coast plans** (`RateLimitIncludesRoll = !coastPlan`, `Ksa6DofSetup.cs:839`);
-- NO LATER IGNITION 0.2 s.
+- as flown, NO LATER IGNITION 0.2 s. **Since 2026-11-29 a catch has no NO LATER IGNITION while the ignition search is on**; the search's lock holds the ignition instead.
+
+**The coast takes the burn's model (since 2026-11-29).** The coast's engine-off model used to be a copy made when the solver was built, so it never had the learnt acceleration bias that the burn's model gets at each re-solve. Every catch coast planned the ship falling about 0.61 m/s² harder than it did (716 one-second steps over 40 flights), and each re-solve found the ship higher and slower than planned and lit later, 0.2 to 1 s a second. Now the coast takes the burn's gravity, bias, inertia and engine arm at every interval (`Scvx6DofSolver.CoastFollowsDyn`). `AFC_X_COAST_BIAS=0` gives the old copy. This applies to every 6-DOF landing with a coast, not only catches. See [Offset-free bias](../scvx/touchdown.md#offset-free-bias).
+
+**The nozzle at ignition (since 2026-11-29).** In a catch's last **3 s** of coast the gimbals go to the plan's ignition-node deflection, trim included (`Ksa6DofGuidance.IgnitionTorquePerNewton`), where before only an off-centre trim was put on them. The plan lets the burn start with the nozzle already deflected. In the 2026-11-30 12:15 and 12:17 catches the nozzle sat 2.7° the other way at ignition and took 0.65 to 0.75 s at 20°/s to reach the 10° the flip was planned with, so the flip started behind its plan. Catches only.
 
 **Flip geometry.** The nose points across the rails, so the flip pitches the nose up **about the span, which is the pin line**. The pins stay on the catch line through a clean flip.
 
@@ -206,6 +303,38 @@ With the nose east, a tilt under 90° glides the ship west and a tilt over 90° 
 - The RCS was 100 to 280 kN·m short of its ask. Touchdown's roll priority on the RCS is 0.3 (`SixDof.cs:2399`), so roll is the first thing given up.
 - Flip complete (tilt under 10°) at centre-of-mass heights of 95, 119, 66 and 100 m. Offline with the flown settings: 114 m (150 kN·m of roll RCS) and 119 m (30 kN·m).
 
+## Thrust reserve and turning authority
+
+**Since 2026-11-29.** Catches only; ground landings, boosters and landers plan as before.
+
+### The thrust reserve
+
+A catch's plan may use only part of the lit engines' thrust, so a ship that falls behind its plan has thrust left to catch up (`Guidance/Scvx/SixDof/CatchThrustReserve.cs`). **Before ignition** every burning node's thrust is held, hard, to a share $1 - r$ of the lit group's thrust (`PlanThrustShare`, no slack). The reserve $r$ is sized so that full thrust still stops the ship when the final braking starts $\tau$ late:
+
+$$
+\frac{1}{a_n} = \frac{1}{a - g} + \frac{2\tau}{v_b},\qquad r = 1 - \frac{a_n + g}{a},
+$$
+
+where $a$ is full-thrust acceleration (thrust over the mass where the final braking starts), $g$ gravity, $a_n$ the net braking at the plan's ceiling, and $v_b$ the speed where the last plan's final braking starts (its last run of burning nodes at 90 % or more of its largest thrust).
+
+- $\tau$ = `LagS` = **1.5 s**.
+- $r$ is clamped to **0.10 to 0.45**, and is **0.30** with no plan to read $v_b$ from.
+- On the 11:27 catch's numbers ($a$ = 23.5 m/s², $v_b$ = 37 m/s) $r$ = **0.31**.
+- **Once the engine is lit**, the share is `LitShare` = **0.90**: the re-solves may plan up to 90 % of the lit group's thrust, and the last 10 % is kept for the feedback. The reserve shapes the ignition only.
+- MAX BURN ACCEL is held to what the lit ceiling gives at the lightest mass the plan reaches, so the user's limit binds when it is lower.
+
+**Why.** The 2026-11-30 11:27 catch had one engine, about 2.4 g, under a soft 3 g limit. Its plan ran the throttle floor through the flip and 100 % for the last 50 m. The ship lagged about 0.5 s and arrived at 25 m at 40 m/s. A first version with $\tau$ = 0.5 s ($r$ = 0.16) still lit low at 12:01; $\tau$ became 1.5 s the same day. Held at $1 - r$ after ignition too, the 12:15 and 12:17 catches never passed about 0.77 throttle and reached the rails at 8 m/s; hence `LitShare`.
+
+### Turning authority
+
+A catch's plan may use at most **0.6** of the craft's turning torque (`CatchTurnAuthority.TorqueShare`): the gimbal cone in torque, the gimbals' roll, the RCS and the fins. A landing's is 0.8. The attitude feedback has the rest.
+
+- **The gimbal's slew limit is always on** for a catch, so the plan slews at the same 0.6 of the hardware's rate.
+- **There is no turn-rate cap of its own.** The rate limit stays `SixDofRateMaxDegS`, as for a landing. A 15°/s cap was tried the same day and removed.
+- A smaller torque means a longer flip, which lights earlier. The ignition search finds that ignition.
+
+**Why.** In the 12:15 and 12:17 catches the plans flipped at 20 to 23°/s on the gimbal's whole floor-thrust authority, and the flown flip lagged its plan by up to 16°.
+
 ## The landing burn: the catch corridor
 
 The touchdown plan carries extra rows for a catch (`Guidance/Scvx/SixDof/CatchCorridor.cs`; rows in `Scvx6DofSubproblemScs.cs:1320-1423`). All are soft, with L1 slacks.
@@ -233,15 +362,26 @@ then straight on at its slope above 300 m (`CatchCorridor.cs:55-94`). $\eta$ is 
 
 Flown, that was about **1.64 m at the catch point and 2.25 m at the band**. The standby's ×0.8 gave about 1.3 and 1.8 m. Above the neck the funnel opens quickly: roughly 8 m at $\eta = 100$ m and 37 m at 200 m (from the formula, not measured).
 
-**Round two, in the working tree:** the shrink is no longer applied; `Build` uses the funnel as the file declares it, and `CaptureChecked` is kept only as a measure (`CatchCorridor.cs:410`). With the new file's 3 m funnel the plan has 3 m at the catch point.
+**Since 2026-11-29 the capture shrink is no longer applied.** `CatchCorridorBuilder.Build` uses the funnel as the file declares it, and `CaptureChecked` is kept only as a measure. The test fixture's file has a **0.8 m** funnel at the catch point (the wave-off gate), with the same slope and flare, about 1.54 m where the hull meets the arms.
 
 ### Keep-out boxes
 
-Boxes from the catch file: the tower lattice and crown (5 m margin), the carriage, QD arm and launch mount (3 m), the arms and their roots (1 m), with the arms posed at their standoff: 8.6 m as flown, 12 m in round two's file.
+Boxes from the catch file: the tower lattice and crown (5 m margin), the carriage, QD arm and launch mount (3 m), the arms and their roots (1 m), with the arms posed at their standoff: 8.6 m as flown, a 12 m pad face (20.2° display) in the test fixture's file.
+
+**Strict boxes at four hull points (since 2026-11-29).** Each box is kept out at four points along the hull's axis: the **engine base**, the **centre of mass**, the **tank top** (taken halfway from the centre of mass to the nose, since the hull measurement has no tank of its own) and the **nose** (`CatchCorridorBuilder.HullAxisPoints`, `HullPointBoxes`).
+
+- Each point's box grows on its sideways faces by **the hull's own reach at that point plus 1 m** (`HullClearanceM`), and on its top and bottom by 1 m plus that reach's rise at the tilt. A point's reach is the farthest reach of the colliders spanning it to within 1 m along the axis (`CatchCorridorBuilder.PointRadii`, `CatchHull.PointRadiiM`). A point that no collider spans takes the craft's overall radius.
+- **There is no cap.** Each point's offset is taken at the reference attitude, so the row is exact at the reference.
+- **Fallback:** a box whose hull points would close the catch's vertical (the centre of mass on the vertical, upright, from the plan's end to 300 m above it, puts a point inside the box) keeps the old centre-of-mass-only, capped growth below, and the log says so ("NOT KEPT OUT AT THE HULL POINTS … KEPT THE COM-ONLY GROWTH").
+- A plan with any hull point inside a box is refused by the warm gate and by the ignition search.
+
+**Why.** As flown the box kept out the centre of mass alone, so a hull 9 m across and 50 m tall could pass through the tower. A first version grew every point by the craft's farthest reach anywhere, its bounds' corner diagonal with the flaps included (7.1 to 7.5 m), which grew the tower 8.1 to 8.5 m at the engine base. The warm re-solves of the 2026-11-30 12:38 to 16:07 catches were refused through the flip with the engine base 0.06 to 3.5 m inside that box.
+
+**As flown (now the fallback):**
 
 - One face per interval, the one the reference clears best, held for both of the interval's nodes (`CatchCorridor.cs:195-218`).
 - Price: $3\times 10^4$ per 250 m, **120 per metre**, under the funnel's. At $10^5$ the solver called the problem unbounded.
-- **Grown by the craft:** sideways faces by $R + L_\text{max}\sin(\min(\theta + \beta, 90^\circ)) + $ margin, with $\theta$ the upright window's tilt, or the 120° tilt limit when there is none: on this tower the full $R + L_\text{max} + $ margin, about 36 m. Round two's late tilt price is a soft window and does not shrink this growth (`CatchCorridor.cs:460`). Top and bottom faces by the hull's vertical reach at any tilt up to 120° (`CatchCorridor.cs:346-384`).
+- **Grown by the craft:** sideways faces by $R + L_\text{max}\sin(\min(\theta + \beta, 90^\circ)) + $ margin, with $\theta$ the upright window's tilt, or the 120° tilt limit when there is none: on this tower the full $R + L_\text{max} + $ margin, about 36 m. The late tilt price is a soft window and does not shrink this growth (`CatchCorridor.cs:460`). Top and bottom faces by the hull's vertical reach at any tilt up to 120° (`CatchCorridor.cs:346-384`).
 - **Capped** where they face the catch vertical: cut back to stay $F(\eta_\text{top}) + 0.25$ m from the axis (`:438-469`). For the arm boxes that is $2.25 + 0.25$, which leaves **a ±2.5 m slot for the centre of mass across the arms** ("THE GAP FOR THE COM IS 2.5 m"), 1.5 m on standby.
 
 Inside the slot the funnel is the tighter wall, so **wider arms change nothing in the plan**: the gap measured 2.51 m for 8.6, 10.5 and 12 m arms. What wider arms buy is room: an 8.6 m pad face leaves a 4.5 m hull 1.85 m beyond the 2.25 m wall, and hull clearance to the arm boxes on the day's hand-overs was 0.12 m.
@@ -252,7 +392,8 @@ The last node's mass must be at least the dry mass plus 1 % of the propellant (`
 
 ### Families that are off
 
-- **Upright window:** not written to the tower's file (`tools/Bundle/StarbaseCatchCorridor.cs:44`). A hard 3° window with a 0.5 m funnel made late plans carry phantom velocity and slide the ship at the tower. Round two adds AFC's own soft late tilt price in its place ([Round two](#round-two)).
+- **Upright window:** not written to the tower's file (`tools/Bundle/StarbaseCatchCorridor.cs:44`). A hard 3° window with a 0.5 m funnel made late plans carry phantom velocity and slide the ship at the tower.
+- **The late tilt price (since 2026-11-29)** takes its place (`CatchAimRules.WithLateTilt`). A catch whose file declares no upright window pays $10^4$ per unit of the half-angle sine per node (about 87 per degree per node) for leaning more than **1°** with its centre of mass under **30 m** above the plan's end, the allowance opening over 20 m above that. It is soft: it does not shrink the boxes' growth, the standby does not tighten it, and the hand-over's margin reading leaves it out (`CatchCorridorSpec.UprightSoft`). A file that declares its own upright window keeps it.
 - **Speed envelope:** `approachDecelMs2 = 0`.
 - **Overfly:** 0. At 150 m it doubled the burn and ran the tank dry.
 
@@ -269,7 +410,7 @@ The plan may never hover. With a floor thrust-to-weight near 1, a plan held off 
 
 ### The final braking cap (catch only, as flown)
 
-As flown, thrust acceleration was at most $g + 5$ m/s² on the last nodes covering **4 s of burn** (at least 2 nodes), and never below 1.05 times the floor's acceleration (`CatchAimRules.cs:29-41`, `Ksa6DofSetup.cs:851`). Its slack was priced $10^4$. **Round two, in the working tree: it is no longer flown.** A catch's touchdown plan has no braking limit of its own, as a ground landing has none; the constants are kept for the offline checks, and the wiring is gone from `CatchAim.cs` and `SixDof.cs`.
+As flown, thrust acceleration was at most $g + 5$ m/s² on the last nodes covering **4 s of burn** (at least 2 nodes), and never below 1.05 times the floor's acceleration (`CatchAimRules.cs:29-41`, `Ksa6DofSetup.cs:851`). Its slack was priced $10^4$. **Since 2026-11-29 it is no longer flown.** A catch's touchdown plan has no braking limit of its own, as a ground landing has none. The constants are kept for the offline checks (`CatchAimRules.FinalDecelMs2`, `FinalWindowS`).
 
 It forbade the fuel-optimal hard final brake: at most about 20 m/s could come off in the last 4 s, so the plan arrived slower and stretched its end. Offline it was **the largest single lever** on the end of the approach:
 
@@ -286,34 +427,54 @@ It forbade the fuel-optimal hard final brake: at most about 20 m/s could come of
 - **The defect gate** accepts up to **0.5 m/s of velocity defect per interval** within the first second (`Guidance/Adapters/Scvx/SixDof/Ksa6DofGuidance.cs:546`). On a 0.1 to 0.2 s interval that is 2.5 to 5 m/s² of acceleration no force makes.
 - **No sideways feedback.** The tracker between re-solves corrects axial thrust only: "Sideways errors are the re-solves' to correct" (`Guidance/Adapters/Scvx/SixDof/Tracker6Dof.cs:9-14`).
 - Each re-solve starts from the measured state, so a plan that leans on a free sideways push never shows a tracking error. At 15:01 every accepted re-solve had 0.09 to 0.22 m/s defects in the same sideways direction at nodes 0 to 2, and the ship drifted from 2.5 to 6.7 m off the axis. Details on [The last metres](contact.md#the-defect-gate-and-the-lost-catch).
+- **Still so on `main`.** The gate still accepts 0.5 m/s per interval (`Ksa6DofGuidance.VelocityDefectMs`), and **no terminal defect gate has been built**. Since 2026-11-29 the ignition search refuses a candidate whose integrated phantom velocity exceeds the catcher's end speed, but only for the plans it searches, before ignition. After the plan, the [arms' gate](contact.md#the-arms-gate-on-every-post-plan-cut) keeps a post-plan rule from cutting the engine with the pins off the axis.
 
-## Round two
+## Since 2026-11-29: status
 
-!!! info "Round two: mostly in the working tree, not flown (design: offline experiment c2)"
-    | Area | As flown on 2026-11-29 | Round two | Status |
-    | --- | --- | --- | --- |
-    | Funnel | 2 m, shrunk to about 1.64 m at the catch point and 2.25 m at the band | **3 m, capture shrink dropped** | in the tree (`CatchCorridor.cs`, KSAStarship `mod/AfcCatchPoints.toml`) |
-    | Arm boxes | posed at 8.6 m; slot 2.5 m; hull clearance 0.12 m | posed at **12 m** (16.63° display); same slot; clearance 2.46 m (1.04 m at 10.5 m) | in the tree (the catch file) |
-    | Late tilt | none | **soft L1 price above 1°**, with the centre of mass under 30 m over the end, opening over 20 m above that, weight $10^4$ (about 87 per degree per node) (`CatchAimRules.cs:51-66`) | in the tree |
-    | Final braking cap | $g + 5$ over 4 s | **off**, as a ground landing (`CatchAimRules.cs:29-35`) | in the tree |
-    | Cradled | — | on the tower's first Cradled report AFC latches its centre of mass's $x, y$ (`CatchAim.cs:345-358`) and moves the plan end there (`Ksa6DofGuidance.TargetHorizontal`); see [The last metres](contact.md#round-two) | in the tree |
-    | Defect gate | 0.5 m/s per interval | a **terminal gate** that refuses sideways defects all in one direction | planned, not in the tree (`VelocityDefectMs` is still 0.5) |
+!!! info "Since 2026-11-29: what changed after the flights"
+    The design of the 2026-11-29 afternoon (offline experiment c2) and the work after it are on `main`. "As flown" is the code of the 2026-11-29 flights.
 
-    Offline on the four 13:20 to 13:36 hand-overs, c2 against the flown settings: flip complete at 125/124 m (114/119), pins 30 m → 1 m in 2.5 s (5.1), 5.24 t of propellant (6.32), pins 0.3 m off at pins 5 m, no hold-and-creep, every plan ended within 0.07 m sinking 0.13 to 0.37 m/s. Arrival is faster: 13.3 m/s at pins 10 m and 8.1 m/s at pins 5 m, which the arms' time-to-go schedule must meet. Re-solves averaged 71 ms (max 339 ms).
+    | Area | As flown on 2026-11-29 | Now on `main` |
+    | --- | --- | --- |
+    | Hand-over | the 25 s floor and the swing test (the guard, written after 15:11) | the [committed ignition](#committed-ignition): a search has found the ignition, or with `AFC_X_FFI=0` a fitted, steady drift |
+    | Ignition | warm re-solves under NO LATER IGNITION, the probe after the hand-over | the [ignition search](#the-ignition-search): the latest physical ignition, locked both ways, its plan put in every time; the probe only with `AFC_X_FFI=0`, on the standby |
+    | Coast model | a copy without the learnt bias | the burn's gravity, bias, inertia and arm (`CoastFollowsDyn`) |
+    | Nozzle at ignition | trim only | the ignition node's deflection in the last 3 s of coast |
+    | Thrust | the plan could use all of it | a [reserve](#the-thrust-reserve): $1 - r$ before ignition ($\tau$ = 1.5 s, $r$ 0.10 to 0.45), 0.90 once lit |
+    | Torque | 0.8 of it | 0.6, the gimbal slew limit always on, no turn-rate cap of its own |
+    | Funnel | 2 m, shrunk to about 1.64 m at the catch point and 2.25 m at the band | as the file declares it, no capture shrink; the test fixture's is 0.8 m |
+    | Keep-outs | grown for the CoM, capped; slot 2.5 m; hull clearance to the arm boxes 0.12 m | [four hull points](#keep-out-boxes), each grown by its own reach + 1 m, no cap; the old growth only as a fallback |
+    | Arm boxes | posed at 8.6 m | posed at 20.2° (display), the pad face 12 m (test fixture) |
+    | Late tilt | none | a soft L1 price over 1° with the CoM under 30 m above the end (`WithLateTilt`) |
+    | Final braking cap | $g + 5$ m/s² over 4 s | not flown |
+    | BELLYFLOP AIM SHORT | 0 m | 50 m, along the open side for a catch with one and no overfly |
+    | Defect gate | 0.5 m/s per interval | unchanged; no terminal defect gate built |
+    | Cradled | — | on the tower's first Cradled report the plan's end latches to where the fitting is (`CatchAimRules.FittingAt`); see [The last metres](contact.md#since-2026-11-29) |
+    | After the plan | no sideways gate on any cut | the arms' gate on every post-plan cut; see [The last metres](contact.md#since-2026-11-29) |
 
-    Still open after round two: the hard end heading's creep, the probe's long-coast swing, bellyflop's late yaw and range manoeuvre, and the flip lighting on the tower side.
+    **Offline, the 2026-11-29 afternoon design (c2) against the flown settings,** on the four 13:20 to 13:36 hand-overs: flip complete at 125/124 m (114/119), pins 30 m → 1 m in 2.5 s (5.1), 5.24 t of propellant (6.32), pins 0.3 m off at pins 5 m, no hold-and-creep, every plan ended within 0.07 m sinking 0.13 to 0.37 m/s. Arrival is faster: 13.3 m/s at pins 10 m and 8.1 m/s at pins 5 m, which the arms' time-to-go schedule must meet. Re-solves averaged 71 ms (max 339 ms).
+
+    **Offline, the ignition search with the coast fix,** closed loop on the three 2026-11-29 catch tracks against a truth with the learnt bias at 0 and ±0.3 m/s²: 9 of 9 arrived at 1.4 to 2.8 m/s, 0.4 to 1.8 m off, lit at 205 to 215 m on 11.3 to 13.3 s burns, against 0 of 3 for the old rules. These numbers predate the thrust reserve and the hull-point keep-outs. The changelog has the harness runs.
+
+    **Still open:** the hard end heading's creep, bellyflop's late yaw and range manoeuvre, the flip lighting on the tower side, and a terminal defect gate.
 
 ## Code map
 
 | File (AFC, `Features/`) | Role here |
 | --- | --- |
 | `Guidance/Scvx/Bellyflop/BellyflopConfig.cs`, `BellyflopPlanner.cs` | bellyflop's prices, limits and the yaw reference |
-| `Guidance/Modes/Bellyflop.cs` | the standby, the hand-over and its guard, the no-plan backstop |
-| `Guidance/Modes/CatchApproach.cs` | bellyflop's aim, the catch yaw reference, the corridor's set-up, the wave-off |
-| `LandingSites/CatchAimRules.cs` | zero/zero end, twist price, braking cap, nose heading and yaw reference maths |
-| `LandingSites/CatchApproachRules.cs` | hand-over rules, the guard, the swing test, the no-plan backstop |
-| `Guidance/Modes/CatchProbe.cs` | the catch probe |
+| `Guidance/Modes/Bellyflop.cs` | the standby, the hand-over and its committed ignition, the no-plan backstop |
+| `Guidance/Modes/CatchApproach.cs` | bellyflop's aim (BELLYFLOP AIM SHORT along the open side), the catch yaw reference, the corridor's set-up, the wave-off and its budget |
+| `LandingSites/CatchAimRules.cs` | zero/zero end, twist price, the late tilt price, the braking cap (not flown), nose heading and yaw reference maths |
+| `LandingSites/CatchApproachRules.cs` | the hand-over rules, the committed ignition (`CatchIgnitionCommit`), the aim offset, the no-plan backstop |
+| `LandingSites/IgnitionSearchRules.cs` | the ignition search's cadence, budget, earliest candidate, answer and commitment |
+| `Guidance/Modes/CatchIgnitionSearch.cs` | the ignition search's dispatch, worker, lock and log |
+| `Guidance/Scvx/SixDof/IgnitionSearch.cs` | the search's steps and its judge of a physical plan |
+| `Guidance/Modes/CatchProbe.cs` | the catch probe and the ignition hold (only with `AFC_X_FFI=0`) |
 | `Guidance/Modes/CatchAim.cs` | the end heading and the aim's life |
-| `Guidance/Scvx/SixDof/CatchCorridor.cs` | funnel, capture shrink, keep-out growth and cap, mass floor |
+| `Guidance/Scvx/SixDof/CatchCorridor.cs` | funnel, capture shrink (a measure only), the hull-point keep-outs and the old growth and cap, mass floor |
+| `Guidance/Scvx/SixDof/CatchThrustReserve.cs`, `CatchTurnAuthority.cs` | the thrust reserve and the torque share |
+| `Guidance/Scvx/SixDof/Scvx6DofSolver.cs` | the coast following the burn's model (`CoastFollowsDyn`) |
 | `Guidance/Scvx/SixDof/Scvx6DofSubproblemScs.cs`, `Scvx6DofConfig.cs` | the rows and prices, twist measure, descent floor, ground floor |
-| `Guidance/Adapters/Scvx/SixDof/Ksa6DofSetup.cs` | builds a catch's problem |
+| `Guidance/Adapters/Scvx/SixDof/Ksa6DofSetup.cs` | builds a catch's problem: the reserve, the torque share, no NO LATER IGNITION with the search |
+| `Guidance/Adapters/Scvx/SixDof/Ksa6DofGuidance.cs` | the searched ignition's lock, the plan put in, the nozzle at ignition |
