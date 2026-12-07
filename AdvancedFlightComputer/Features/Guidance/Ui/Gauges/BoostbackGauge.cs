@@ -458,13 +458,16 @@ public static partial class GuidanceWindow
         foreach (KsaAeroSweep.SweepProgress sweep in _sweepRows)
         {
             int total = sweep.SurfacesTotal, done = sweep.SurfacesDone, swept = done - sweep.SurfacesMissing;
-            string body = double.IsNaN(sweep.BodyS) ? "" : FormattableString.Invariant($", BODY TABLES IN {sweep.BodyS:F0} S");
+            string body = (double.IsNaN(sweep.BodyS) ? "" : FormattableString.Invariant($", COARSE IN {sweep.BodyS:F1} S"))
+                + (double.IsNaN(sweep.RefinedS) ? "" : FormattableString.Invariant($", FINE IN {sweep.RefinedS:F1} S"));
+            double left = sweep.RemainingS;
             (string text, float4 ink) = sweep.Now switch
             {
                 KsaAeroSweep.SweepProgress.Stage.Mesh => (FormattableString.Invariant($"BUILDING ITS MESH, {sweep.ElapsedS:F0} S"), ConsoleUi.WarnInk),
-                KsaAeroSweep.SweepProgress.Stage.Body => (FormattableString.Invariant($"BODY TABLES, {sweep.ElapsedS:F0} S"), ConsoleUi.WarnInk),
+                KsaAeroSweep.SweepProgress.Stage.Body => (FormattableString.Invariant($"COARSE TABLES, {sweep.ElapsedS:F0} S, ~{left:F0} S LEFT"), ConsoleUi.WarnInk),
+                KsaAeroSweep.SweepProgress.Stage.Refine => (FormattableString.Invariant($"FINE TABLES, {sweep.ElapsedS:F0} S{body}, ~{left:F0} S LEFT; COARSE IN USE"), ConsoleUi.WarnInk),
                 KsaAeroSweep.SweepProgress.Stage.Surfaces => (FormattableString.Invariant(
-                    $"SURFACE {Math.Min(done + 1, total)} OF {total}: {sweep.Surface}, {sweep.ElapsedS:F0} S{body}; NOT FLOWN YET"), ConsoleUi.WarnInk),
+                    $"SURFACE {Math.Min(done + 1, total)} OF {total}: {sweep.Surface}, {sweep.ElapsedS:F0} S{body}, ~{left:F0} S LEFT; NOT FLOWN YET"), ConsoleUi.WarnInk),
                 KsaAeroSweep.SweepProgress.Stage.Done => (FormattableString.Invariant(
                     $"DONE IN {sweep.ElapsedS:F0} S{body}, {(total == 0 ? "NO SURFACES" : $"{swept} OF {total} SURFACES")}, {sweep.AgoS:F0} S AGO"),
                     swept < total ? ConsoleUi.WarnInk : ConsoleStyle.TextPrimary),

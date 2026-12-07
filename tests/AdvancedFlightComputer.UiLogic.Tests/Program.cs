@@ -70,6 +70,7 @@ internal static partial class Program
         AttitudeControllerRules();
         GuidanceModeGuardsRules();
         CutSupervisorRules();
+        AeroSweepEtaRules();
         BurnTurnChecks();
         PrintfTexts();
         LandingSiteParseRules();

@@ -43,7 +43,8 @@ internal static class KsaBoosterAeroMesh
             var partNames = new List<string>(parts.Count);
             double3 origin = root.PositionParentAsmb;
             doubleQuat stackToBooster = root.Asmb2ParentAsmb.Inverse();
-            ulong key = Mix(Mix(14695981039346656037UL, root.InstanceId), (uint)parts.Count);
+            // THE KEY IS THE GEOMETRY'S, NOT THE SESSION'S (2026-12-07): part templates by name and collider poses by bits, so the same booster gets the same key in the next game session and its saved sweep is found (KsaAeroSweepStore). It mixed the parts' instance ids and the collider templates' object hashes before, which no two sessions share: a Super Heavy left 13 saved sweeps of itself, none of them ever read again.
+            ulong key = Mix(MixText(14695981039346656037UL, root.Template.Id), (uint)parts.Count);
 
             // TransferPartSubtree visits the root first, then its descendants in this order.
             var descendants = new PartTreeChildrenIterator(root);
@@ -55,9 +56,11 @@ internal static class KsaBoosterAeroMesh
                 int index = partNames.Count;
                 partNames.Add(part.Template.Id);
                 Span<ColliderModule> colliders = part.SubtreeModules.Get<ColliderModule>();
-                key = Mix(Mix(key, part.InstanceId), (uint)colliders.Length);
+                key = Mix(MixText(key, part.Template.Id), (uint)colliders.Length);
+                int colliderIndex = -1;
                 foreach (ColliderModule collider in colliders)
                 {
+                    colliderIndex++;
                     ColliderTemplate template = collider.ShapeTemplate;
                     float scale = (float)collider.Scale;
                     GetColliderPose(collider, origin, stackToBooster, out Quaternion rotation, out Vector3 position);
@@ -70,7 +73,7 @@ internal static class KsaBoosterAeroMesh
 
                     if (shapes.TryAdd(template, scale, rotation, position, index))
                     {
-                        key = Mix(key, unchecked((uint)RuntimeHelpers.GetHashCode(template)));
+                        key = Mix(key, (uint)colliderIndex);
                         key = MixFloat(key, scale);
                         key = MixFloat(key, rotation.X);
                         key = MixFloat(key, rotation.Y);
@@ -166,6 +169,14 @@ internal static class KsaBoosterAeroMesh
     }
 
     private static ulong Mix(ulong hash, uint value) => unchecked((hash ^ value) * 1099511628211UL);
+
+    /// <summary>A name mixed in character by character: the same in every session, unlike string.GetHashCode.</summary>
+    private static ulong MixText(ulong hash, string? text)
+    {
+        foreach (char c in text ?? "")
+            hash = Mix(hash, c);
+        return Mix(hash, (uint)(text?.Length ?? 0));
+    }
 
     private static ulong MixFloat(ulong hash, float value) => Mix(hash, BitConverter.SingleToUInt32Bits(value));
 }

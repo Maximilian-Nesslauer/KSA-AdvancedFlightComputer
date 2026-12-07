@@ -69,7 +69,15 @@ A stage that separates with a command pod can fly back to a landing site after s
 
 Orbital entry, bellyflop, the retro burn and touchdown guidance fly on aero tables that AFC measures from the craft's own mesh: an **aero sweep**. A craft has one sweep, shared by every mode, covering engine first, nose first and belly first.
 
-- While a sweep runs, an amber band under the stock altitude counter says `GENERATING AERO DATA: READY IN ~x (ESTIMATE)`, or `LOADING AERO DATA` while a saved sweep is read back. It shows with the console closed too. A mode that has started on the body's tables flies without its fins or flaps until the sweep is done.
+- A sweep runs in two passes. A coarse pass gives a usable table first, and a fine pass replaces it a little later. The control surfaces are swept last. A mode that starts on the coarse table moves to the fine one on its own. It flies without its fins or flaps until the surfaces are done.
+- While a sweep runs, an amber band under the stock altitude counter shows where it is, with the console closed too:
+  - `GENERATING AERO DATA: READY IN ~x (ESTIMATE)`: the craft has no table yet.
+  - `REFINING AERO DATA ~x (COARSE TABLES IN USE)`: the fine pass is running.
+  - `SWEEPING CONTROL SURFACES ~x (NOT FLOWN YET)`: the surfaces are being swept.
+  - `LOADING AERO DATA`: a saved sweep is being read back.
+  
+  The estimate is the sweep's own work, counted before it starts, at the pace it is measured to run. A sweep of a shape the craft no longer has, such as the stack's after staging, drops out of the band.
+- When the craft is swept, each craft the next two staging rows will drop is swept too, ahead of time, at low priority. A dropped booster finds its body tables waiting. If it has fins or flaps, it sweeps itself again behind them to get its surfaces.
 - A finished sweep is kept in memory for the session and saved to disk in `afc-aero-tables` (in the game's documents folder, beside the saves), one gzipped file per craft. The same craft with the same mesh, control surfaces, body and belly side loads it instead of sweeping again, in this game session or a later one. Burning fuel does not start a new sweep: the moments are moved to the new centre of mass. Cached sweeps are cleared when the star system changes, a damaged file is ignored and the craft swept again, and files saved by builds before the store's version 2 (#332) are swept again once.
 - **TUNE > DIAG > AERO SWEEPS** lists each sweep job, its state and where its tables came from (swept, cached or disk).
 

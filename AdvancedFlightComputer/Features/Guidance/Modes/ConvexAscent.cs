@@ -246,7 +246,8 @@ public static partial class GuidanceWindow
         private readonly Dictionary<uint, (KsaAeroSweep.Result Aero, string Error)> _boosters = new();
 
         /// <summary>The stack's table, or null with the reason in <see cref="StackError"/>, once collected.</summary>
-        public KsaAeroSweep.Result Stack { get; private set; }
+        public KsaAeroSweep.Result Stack { get => KsaAeroSweep.Latest(_stack); private set => _stack = value; }
+        private KsaAeroSweep.Result _stack; // Read through KsaAeroSweep.Latest: the coarse table at first, the fine one once it is fitted.
         public string StackError { get; private set; } = "";
 
         /// <summary>The sweeps started for this craft now, or null with the reason the stack's could not start.</summary>
