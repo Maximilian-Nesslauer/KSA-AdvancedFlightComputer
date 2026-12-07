@@ -940,8 +940,8 @@ public static class Ksa6DofSetup
             // The sideways-speed cone (Scvx6DofConfig.SideSpeedPerM).
             SideSpeedPerM = Math.Max(sideSpeedPerM, 0.0),
             // THE ANGLE-OF-ATTACK LIMIT (AOA LIMIT, VehicleAutopilotState.SixDofAoaLimitDeg; Scvx6DofConfig.AoaMaxDeg): soft, priced in full from 60 m/s, so the plan
-            // brakes on its engines and steers by the air only within it. 15 deg by default since 2026-12-07, after a Super Heavy on three engines flew its hull as an
-            // airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. Only in air (an aero table), and never for a belly-flopper, which
+            // brakes on its engines and steers by the air only within it. Built 2026-12-07 after a Super Heavy on three engines flew its hull as an airbrake at 50-60
+            // deg, overshot the pad by 100 m and spiralled in on its throttle floor; off by default (VehicleAutopilotState.SixDofAoaLimitDeg says why). Only in air (an aero table), and never for a belly-flopper, which
             // lights belly first, 90 deg off its air, and turns upright on the engines (AoaLimitApplies; the caller passes 0 through a flip, SixDof.AoaLimitDegNow).
             AoaMaxDeg = AoaLimitApplies(aero) ? Math.Max(aoaLimitDeg, 0.0) : 0.0,
             VzMax = vzMaxMs,

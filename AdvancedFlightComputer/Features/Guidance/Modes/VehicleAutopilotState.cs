@@ -980,8 +980,8 @@ public sealed class VehicleAutopilotState
     public double SixDofLastSecondsSmooth = 0.3;
     // The sideways-speed cone, 1/s per metre of height (0 = off). OFF BY DEFAULT since 2026-11-27 evening: at the ground it allows only its 0.3 m/s floor, so a plan with a metre still to go hovered at the contact height to creep it (a lunar lander, 17:16, landed 6 deg over leaning in that pretend hover), and the tip-over line (Scvx6DofConfig.TipLimit) now says how much sideways speed a touchdown can carry.
     public double SixDofSideSpeedPerM = 0.0;
-    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies and FlipStart): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. 15 since 2026-12-07: a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. 0 for none.</summary>
-    public double SixDofAoaLimitDeg = 15.0;
+    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies and FlipStart): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. Built 2026-12-07 after a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. Off by default: in the harness (2026-12-07, Super Heavy on three engines, 2.6 km at 164 m/s) it held the plan's angle of attack while fast, but the spiral is planned lower down, under 300 m and 30 m/s, where the craft cannot hover on its floor and the plans curve 50 m sideways to throw thrust away; with it, without it and with the sideways-speed cone the booster circled the pad 190-540 deg. 0 for none.</summary>
+    public double SixDofAoaLimitDeg = 0.0;
     public bool SixDofVzEnabled = true;
     public double SixDofVzMaxMs;
 

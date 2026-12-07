@@ -134,7 +134,7 @@ internal static class BoosterSpiralCheck
         return ok;
     }
 
-    /// <summary>Ksa6DofSetup's limit for a craft that does not flip (Ksa6DofSetup.AoaLimitDeg's default, VehicleAutopilotState.SixDofAoaLimitDeg).</summary>
+    /// <summary>The limit checked: AOA LIMIT's suggested value (VehicleAutopilotState.SixDofAoaLimitDeg, off by default since the harness flights of 2026-12-07 still circled).</summary>
     private const double Ksa6DofLimitDeg = 15.0;
 
     private sealed class Flight
