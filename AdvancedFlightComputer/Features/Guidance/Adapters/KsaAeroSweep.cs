@@ -1081,6 +1081,12 @@ public static partial class KsaAeroSweep
             LookAheadFrom(vehicle, parent, simTime, bellySide);
             return true;
         }
+        // Not while the game rebuilds the mesh, as a fresh sweep is not (TryPrepareCraft): the live hash the adopted tables would be cached under is not the new mesh's yet, and the sweep of the control surfaces behind them could not be prepared, so the craft would fly without them for good.
+        if (vehicle != null && MeshRebuilding(vehicle))
+        {
+            error = RebuildingError;
+            return false;
+        }
         // A craft a staging just made, swept ahead of it (KsaAeroSweepLookAhead): those tables at once, and a sweep of its own behind them where it has control surfaces, which the look-ahead cannot sweep.
         if (vehicle != null && !fresh && hash != 0 && TryAdoptAhead(vehicle, parent, hash, bellySide, com, out Job adopted, out AheadEntry ahead))
         {
