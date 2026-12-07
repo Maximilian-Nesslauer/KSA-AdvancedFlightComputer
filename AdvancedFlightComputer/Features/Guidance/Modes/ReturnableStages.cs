@@ -198,7 +198,7 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>The distinct roots of the subtrees that <paramref name="sequence"/> separates, in the order its decouplers come; empty for a row that separates nothing.</summary>
-    private static void SequenceRoots(Sequence sequence, List<Part> roots)
+    internal static void SequenceRoots(Sequence sequence, List<Part> roots)
     {
         roots.Clear();
         ReadOnlySpan<Part> parts = sequence.Parts;

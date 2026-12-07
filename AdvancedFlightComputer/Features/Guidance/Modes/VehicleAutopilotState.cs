@@ -244,7 +244,8 @@ public sealed class VehicleAutopilotState
     public double AscentRollBandwidthRadS = 1.0;
 
     /// <summary>The craft's nose-first aero sweep the ascent's controller reads its feedforward from (KsaAeroSweep.Result.NoseBodyMoment): the plan's, then one swept again whenever the craft's aero mesh changes (staging), on its own thread (AscentFlightAeroJob). Used only while its mesh hash is the craft's.</summary>
-    internal KsaAeroSweep.Result AscentFlightAero;
+    internal KsaAeroSweep.Result AscentFlightAero { get => KsaAeroSweep.Latest(_ascentFlightAero); set => _ascentFlightAero = value; }
+    private KsaAeroSweep.Result _ascentFlightAero; // Read through KsaAeroSweep.Latest: a sweep hands its coarse table over first and the fine one after (KsaAeroSweepPasses), so what was set from the coarse one reads the fine one as soon as it is fitted.
     internal KsaAeroSweep.Job AscentFlightAeroJob;
     internal double AscentFlightAeroRetryAt = double.NegativeInfinity;
     internal double AscentAttitudeLogAt = double.NegativeInfinity;
@@ -1320,7 +1321,9 @@ public sealed class VehicleAutopilotState
     /// switch - resampling on every draw would re-fit a spline sixty times a second
     /// to answer a question whose inputs only change when the part tree does.
     /// </summary>
-    public KsaAeroSweep.Result Aero;
+    public KsaAeroSweep.Result Aero { get => KsaAeroSweep.Latest(_aero); set => _aero = value; }
+    // Read through KsaAeroSweep.Latest: a sweep hands its coarse table over first and the fine one after (KsaAeroSweepPasses), so what was set from the coarse one reads the fine one as soon as it is fitted.
+    private KsaAeroSweep.Result _aero;
     /// <summary>The craft's belly side for its sweep (KsaAeroSweep.BellyAxes index), or -1 for none yet: kept between modes, so a belly-flopper's table is always swept with its belly-first and whole-sphere tables (BoostbackGauge.ResampleBoostbackAero).</summary>
     public int AeroBellySide = -1;
 
@@ -1707,7 +1710,8 @@ public sealed class VehicleAutopilotState
     // Separating a drone-ship booster on its live impact (DroneShipSeparation).
     /// <summary>The drone-ship booster next to separate, by root InstanceId, and its own aero, swept once when its reserve arms.</summary>
     public uint DroneShipAeroRoot;
-    public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Result DroneShipAero;
+    public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Result DroneShipAero { get => KsaAeroSweep.Latest(_droneShipAero); set => _droneShipAero = value; }
+    private KsaAeroSweep.Result _droneShipAero; // Read through KsaAeroSweep.Latest, as Aero.
     /// <summary>The drone-ship booster's sweep while it runs on its own thread, or null; and whether one was started for DroneShipAeroRoot, so a failed one is not started again every step.</summary>
     public bool DroneShipAeroTried;
     public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Job DroneShipAeroJob;

@@ -33,7 +33,8 @@ public sealed class OrbitalEntryState
     public KsaAeroSweep.BellySweep TrimRows;
     /// <summary>The schedule has been redone with the flaps' reach (RetrimWithFlaps).</summary>
     public bool FlapTrimDone;
-    public KsaAeroSweep.Result Aero;
+    public KsaAeroSweep.Result Aero { get => KsaAeroSweep.Latest(_aero); set => _aero = value; }
+    private KsaAeroSweep.Result _aero; // Read through KsaAeroSweep.Latest: a sweep hands its coarse table over first and the fine one after (KsaAeroSweepPasses), so what was set from the coarse one reads the fine one as soon as it is fitted.
     public EntryTrim Trim;
     public string BellyAxisName = "";
     public int BellyIndex = -1;
@@ -103,7 +104,8 @@ public sealed class OrbitalEntryState
     public enum AimSteps { None, Search, Check, Ready }
     public AimSteps AimStage;
     public KsaAeroSweep.Job AimJob;
-    public KsaAeroSweep.Result AimAero;
+    public KsaAeroSweep.Result AimAero { get => KsaAeroSweep.Latest(_aimAero); set => _aimAero = value; }
+    private KsaAeroSweep.Result _aimAero; // Read through KsaAeroSweep.Latest, as Aero.
     public EntryTrim AimTrim;
     public string AimTrimKey = "";
     public EntryModel AimModel;

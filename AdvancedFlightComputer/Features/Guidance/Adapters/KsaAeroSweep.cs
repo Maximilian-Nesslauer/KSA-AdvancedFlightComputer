@@ -126,8 +126,24 @@ public static partial class KsaAeroSweep
         /// <summary>The roll-averaged normal force's moment arm per metre, per Mach row and alpha, as MomentTable lays them out: when the centre of mass moves s metres towards the nose, MomentTable's coefficient changes by -s times this over ReferenceLength (KsaAeroSweepCache moves it). Null in a sweep without moments.</summary>
         public double[] ArmTable;
 
-        /// <summary>A copy sharing every table, for a view of the same sweep with some of them replaced (KsaAeroSweepCache).</summary>
-        internal Result ShallowCopy() => (Result)MemberwiseClone();
+        /// <summary>A copy sharing every table, for a view of the same sweep with some of them replaced (KsaAeroSweepCache). Not its refinement: a view of a coarse result is followed to a view of the fine one (Job.Follow), never to the fine one itself, which belongs to another craft or centre of mass.</summary>
+        internal Result ShallowCopy()
+        {
+            var copy = (Result)MemberwiseClone();
+            copy.Refined = null;
+            return copy;
+        }
+
+        /// <summary>
+        /// The result that replaces this one, once there is one: the fine pass's for a coarse result (two passes, KsaAeroSweepPasses), a view's next view as the sweep it follows goes on (Job.Follow). Null while this is the latest. Written once, by the sweep's thread; read it through <see cref="KsaAeroSweep.Latest"/>, which follows the chain.
+        /// </summary>
+        public Result Refined;
+
+        /// <summary>Which pass measured this result: the coarse one handed over first, or the fine one. A saved or cached result is the fine one.</summary>
+        public SweepPass Pass = SweepPass.Fine;
+
+        /// <summary>The grids' name (AeroSweepGrids.Name), for the readout.</summary>
+        public string Grids = "";
 
         /// <summary>Signed C_m at a Mach number and retrograde-first alpha (radians), positive away from the airflow. Zero when there is no moment table.</summary>
         public double MomentAt(double mach, double alphaRad) => Moment?.Cd(mach, alphaRad) ?? 0.0;
@@ -300,6 +316,20 @@ public static partial class KsaAeroSweep
         return Run(prepared, Log, out result, out error);
     }
 
+    /// <summary>The craft's body tables as a whole-craft sweep has them (tail, nose, belly trim and <paramref name="bellySide"/>), no control surfaces, on this thread: what a look-ahead sweep is checked against (afc-guidance-aero-sweep-timing). Main thread.</summary>
+    internal static bool TryBuildBody(Vehicle vehicle, IParentBody parent, double simTime, int bellySide, out Result result, out string error)
+    {
+        result = null;
+        if (!TryPrepareCraft(vehicle, parent, simTime, out Prepared prepared, out error))
+            return false;
+        prepared.Surfaces.Clear();
+        prepared.SurfaceKeys.Clear();
+        prepared.NoseFirst = true;
+        prepared.BellyFirst = true;
+        prepared.BellySide = bellySide;
+        return Run(prepared, Log, out result, out error);
+    }
+
     /// <summary>
     /// The sweep of a booster still attached to <paramref name="vehicle"/>: the subtree rooted at <paramref name="root"/>, as the vehicle it becomes when it separates (KsaBoosterGeometry). Its own properties go to the game's force function, so its table is what that vehicle would measure after the split, under whichever aero model is in.
     /// </summary>
@@ -317,6 +347,21 @@ public static partial class KsaAeroSweep
     }
 
     private static void Log(string line) => DefaultCategory.Log.Info(line);
+
+    /// <summary>
+    /// The latest result that replaces <paramref name="result"/> (Result.Refined, followed to its end): a coarse table's fine one once it is fitted, a cached view's next view. What every reader that keeps a result in a field reads through, so a mode that took the coarse table at SOLVE flies the fine one as soon as it is there, without asking again. Null for null. Any thread.
+    /// </summary>
+    public static Result Latest(Result result)
+    {
+        for (int guard = 0; result != null && guard < 64; guard++)
+        {
+            Result next = System.Threading.Volatile.Read(ref result.Refined);
+            if (next == null)
+                break;
+            result = next;
+        }
+        return result;
+    }
 
     /// <summary>The log lines of sweeps on their own threads, written by the main thread (WriteLog): a surface pass ends after its result was taken.</summary>
     private static readonly System.Collections.Concurrent.ConcurrentQueue<string> PendingLog = new();
@@ -590,6 +635,15 @@ public static partial class KsaAeroSweep
 
         /// <summary>What the sweep is doing, for TUNE > DIAG > AERO (KsaAeroSweepStatus); null for one run on the caller's thread.</summary>
         public SweepProgress Progress;
+
+        /// <summary>The live craft's mesh hash when the sweep was asked for: the band counts a sweep only while the craft still has it (KsaAeroSweep.AeroDataStatus), so a stack's sweep still running after staging no longer reads as the upper stage's.</summary>
+        public ulong OwnerHash;
+
+        /// <summary>A sweep of a configuration the craft has not got yet, taken ahead of a staging (KsaAeroSweepLookAhead): at the lowest priority, and not in the band.</summary>
+        public bool LookAhead;
+
+        /// <summary>A craft's own sweep behind tables it already flies (look-ahead tables adopted): the band reads it as sweeping surfaces, not as a craft without tables.</summary>
+        public bool Backed;
     }
 
     private static bool HasAir(IParentBody parent) => parent?.GetPhysicalAtmosphere() is { Height: > 0.0 };
@@ -668,12 +722,12 @@ public static partial class KsaAeroSweep
         return true;
     }
 
-    /// <summary>The booster's sweep, prepared on the main thread: its properties as the vehicle it becomes (KsaBoosterGeometry) and its mesh source (KsaBoosterAeroMesh.TryGather).</summary>
+    /// <summary>The booster's sweep, prepared on the main thread: its properties as the vehicle it becomes (KsaBoosterGeometry) and its mesh source (KsaBoosterAeroMesh.TryGather). <paramref name="keepFrame"/> for the parts that stay with the vehicle, in its own frame (KsaAeroSweepLookAhead's remainder).</summary>
     private static bool TryPrepareBooster(Vehicle vehicle, Part root, System.Collections.Generic.HashSet<Part> parts, IParentBody parent, double simTime,
-                                          out Prepared prepared, out string error)
+                                          out Prepared prepared, out string error, bool keepFrame = false)
     {
         prepared = null;
-        if (!KsaBoosterGeometry.TryProperties(vehicle, root, parts, out VehicleProperties props, out double3 extents, out error))
+        if (!KsaBoosterGeometry.TryProperties(vehicle, root, parts, out VehicleProperties props, out double3 extents, out error, keepFrame))
             return false;
         prepared = new Prepared
         {
@@ -688,8 +742,10 @@ public static partial class KsaAeroSweep
         CopyPhysics(vehicle, prepared);
         if (HasAir(parent))
         {
-            if (!KsaBoosterAeroMesh.TryGather(root, parts, out AeroMeshSource source, out ulong hash, out error))
+            if (!KsaBoosterAeroMesh.TryGather(root, parts, out AeroMeshSource source, out ulong hash, out error, keepFrame))
                 return false;
+            // A piece with fins or flaps is meshed as finely as Gather will mesh it once it separates (see MarkSurfaceMeshing).
+            KsaBoosterAeroMesh.MarkSurfaceMeshing(vehicle, parts, source, ref hash);
             prepared.Source = source;
             prepared.MeshHash = hash;
         }
@@ -699,8 +755,8 @@ public static partial class KsaAeroSweep
     /// <summary>
     /// A prepared sweep run to its result: the private mesh built (KsaBoosterAeroMesh.TryBuildHolder), flown, and disposed. Reads nothing of the game's but what <paramref name="p"/> holds and the body's atmosphere, which the game's own physics workers read too. <paramref name="log"/> takes the log lines, so a worker can hand them to the main thread.
     /// </summary>
-    /// <param name="bodyReady">Called with the result as soon as its body table is fitted, before the surfaces are swept (two passes, see Sweep); null runs both before returning.</param>
-    private static bool Run(Prepared p, Action<string> log, out Result result, out string error, Action<Result> bodyReady = null)
+    /// <param name="published">Called with each result as it is fitted - the coarse one, then the fine one - before the surfaces are swept (KsaAeroSweepPasses); null runs everything before returning.</param>
+    private static bool Run(Prepared p, Action<string> log, out Result result, out string error, Action<Result> published = null)
     {
         result = null;
         var clock = Stopwatch.StartNew();
@@ -709,7 +765,7 @@ public static partial class KsaAeroSweep
         {
             if (p.Source != null && !KsaBoosterAeroMesh.TryBuildHolder(p.Source, out holder, out error))
                 return false;
-            if (!Sweep(p, holder, log, out result, out error, bodyReady))
+            if (!Sweep(p, holder, log, out result, out error, published))
                 return false;
             if (p.BoosterName.Length > 0)
             {
@@ -736,8 +792,10 @@ public static partial class KsaAeroSweep
     public sealed class Job
     {
         private volatile bool _done;
-        private Result _result;
+        private volatile Result _result;
         private string _error = "";
+        private int _version;
+        private System.Threading.Thread _thread;
         // Set once the whole sweep has ended, its surfaces too (Done comes earlier, with the body table).
         private readonly System.Threading.ManualResetEventSlim _finished = new(false);
 
@@ -747,17 +805,13 @@ public static partial class KsaAeroSweep
 
         private Job(Prepared prepared)
         {
-            SweepProgress progress = prepared.Progress = Track(prepared);
+            SweepProgress progress = Progress = prepared.Progress = Track(prepared);
             var thread = new System.Threading.Thread(() =>
             {
                 try
                 {
-                    // Taken as soon as the body table is fitted; the surfaces follow into the same result.
-                    bool ok = Run(prepared, PendingLog.Enqueue, out Result result, out string error, bodyReady: body =>
-                    {
-                        _result = body;
-                        _done = true;
-                    });
+                    // Taken as soon as the coarse table is fitted; the fine one replaces it (Result.Refined), and the surfaces follow into both.
+                    bool ok = Run(prepared, PendingLog.Enqueue, out Result result, out string error, published: Publish);
                     if (!_done)
                     {
                         if (ok)
@@ -790,12 +844,126 @@ public static partial class KsaAeroSweep
             {
                 IsBackground = true,
                 Name = "afc-aero-sweep",
-                Priority = System.Threading.ThreadPriority.BelowNormal,
+                Priority = prepared.LookAhead ? System.Threading.ThreadPriority.Lowest : System.Threading.ThreadPriority.BelowNormal,
             };
+            _thread = thread;
             thread.Start();
         }
 
         internal static Job StartFor(Prepared prepared) => new(prepared);
+
+        /// <summary>The sweep's row in the status (KsaAeroSweepStatus), or a follower's; null for a job with none.</summary>
+        internal SweepProgress Progress { get; private set; }
+
+        /// <summary>A result handed over: the latest from now on, and Done.</summary>
+        private void Publish(Result result)
+        {
+            _result = result;
+            System.Threading.Interlocked.Increment(ref _version);
+            _done = true;
+        }
+
+        /// <summary>How many results this job has handed over: a follower re-derives its view when it moves (Follow).</summary>
+        internal int Version => System.Threading.Volatile.Read(ref _version);
+
+        /// <summary>
+        /// The sweep's thread at a priority: Lowest for a sweep of a geometry the craft no longer has (a stack's sweep still running after staging) or one swept ahead (KsaAeroSweepLookAhead), BelowNormal for one a craft waits on. A job with no thread of its own ignores it.
+        /// </summary>
+        internal void SetPriority(System.Threading.ThreadPriority priority)
+        {
+            try
+            {
+                if (_thread is { IsAlive: true } t && t.Priority != priority)
+                    t.Priority = priority;
+            }
+            catch (System.Threading.ThreadStateException)
+            {
+                // Ended between the check and the write: nothing to reprioritise.
+            }
+        }
+
+        /// <summary>
+        /// A job that follows another as it goes on: each result the source hands over (the coarse table, the fine one, the fine one with its surfaces) re-derived into a view by <paramref name="view"/> and handed over in turn, each view chained to the next (Result.Refined), so a reader holding an early view reads the latest through KsaAeroSweep.Latest. For a cached sweep still running, seen from another craft or another centre of mass: before 2026-12-07 such a view waited for the whole sweep, surfaces and all, so a craft that asked for its tables while its own sweep ran waited minutes for what the sweep had in seconds.
+        /// </summary>
+        internal static Job Follow(Job source, Func<Result, Result> view, SweepProgress progress, Job then = null)
+        {
+            var job = new Job();
+            var thread = new System.Threading.Thread(() =>
+            {
+                Result lastSource = null, lastView = null;
+                SurfaceTable[] lastSurfaces = null;
+                try
+                {
+                    while (true)
+                    {
+                        // Finished is read before the result, so the last look sees everything the source wrote.
+                        bool finished = source.Finished;
+                        Result src = source.Peek;
+                        SurfaceTable[] surfaces = src != null ? System.Threading.Volatile.Read(ref src.Surfaces) : null;
+                        // NEVER BACK FROM FINE TO COARSE. On the job behind (an adopted look-ahead's own sweep, KsaAeroSweepLookAhead.Then) the first result is that sweep's coarse one; where the tables handed over so far are already fine, readers going through Latest would step back to the coarse grids for the whole of its fine pass (15 to 20 s of a boostback or a flip) and see the tables change twice. It is passed over, and the follower waits for the fine one.
+                        bool backwards = src != null && lastView != null && src.Pass == SweepPass.Coarse && lastView.Pass == SweepPass.Fine;
+                        if (src != null && backwards)
+                        {
+                            lastSource = src;
+                            lastSurfaces = surfaces;
+                        }
+                        else if (src != null && (!ReferenceEquals(src, lastSource) || !ReferenceEquals(surfaces, lastSurfaces)))
+                        {
+                            Result next = view(src);
+                            if (next != null)
+                            {
+                                // Never chained to itself: a result handed over again, its surfaces filled in, is already the latest.
+                                if (lastView != null && !ReferenceEquals(lastView, next))
+                                    System.Threading.Volatile.Write(ref lastView.Refined, next);
+                                lastView = next;
+                                job.Publish(next);
+                            }
+                            lastSource = src;
+                            lastSurfaces = surfaces;
+                        }
+                        if (finished && then != null)
+                        {
+                            // On to the job behind: its results as they are, chained after the last view.
+                            source = then;
+                            then = null;
+                            view = r => r;
+                            lastSource = null;
+                            lastSurfaces = null;
+                            continue;
+                        }
+                        if (finished)
+                            break;
+                        System.Threading.Thread.Sleep(25);
+                    }
+                    if (lastView == null)
+                    {
+                        job._error = "the cached sweep failed";
+                        progress?.Fail(job._error);
+                    }
+                    else
+                        progress?.Enter(SweepProgress.Stage.Done);
+                }
+                catch (Exception ex)
+                {
+                    job._error = $"cached aero tables could not be taken ({ex.GetType().Name}: {ex.Message})";
+                    progress?.Fail(job._error);
+                }
+                finally
+                {
+                    job._done = true;
+                    job._finished.Set();
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "afc-aero-follow",
+                Priority = System.Threading.ThreadPriority.BelowNormal,
+            };
+            job._thread = thread;
+            job.Progress = progress;
+            thread.Start();
+            return job;
+        }
 
         /// <summary>A job already done with a result in hand: a cache hit (KsaAeroSweepCache).</summary>
         internal static Job Completed(Result result)
@@ -847,10 +1015,10 @@ public static partial class KsaAeroSweep
         /// <summary>Blocks until the whole sweep has ended. Worker threads only.</summary>
         internal void WaitFinished() => _finished.Wait();
 
-        /// <summary>The result so far (the body table, with surfaces filling in), or null while there is none or the sweep failed. Any thread; writes no log.</summary>
+        /// <summary>The latest result so far (the coarse table, then the fine one, with surfaces filling in), or null while there is none or the sweep failed. Any thread; writes no log.</summary>
         internal Result Peek => _done ? _result : null;
 
-        /// <summary>Whether the sweep has its body table, or has failed: what a caller waits on. The surfaces may still be being swept (Result.Surfaces fills in when they are).</summary>
+        /// <summary>Whether the sweep has a usable table - the coarse one at first - or has failed: what a caller waits on. The fine table follows (Result.Refined, read through KsaAeroSweep.Latest) and the surfaces after it (Result.Surfaces fills in when they are).</summary>
         public bool Done => _done;
 
         /// <summary>
@@ -865,6 +1033,28 @@ public static partial class KsaAeroSweep
             WriteLog();
             result = _result;
             error = _result == null ? (_error.Length > 0 ? _error : "aero sweep gave no table") : "";
+            return true;
+        }
+
+        /// <summary>
+        /// <see cref="TryTake"/>, but not on the coarse table: false until the fine one is fitted (or the sweep has ended without one, when the coarse one is all there is). For a reader that solves once on what it takes and never reads it again - the convex ascent's plan and its booster reserves, priced on the pad for the whole climb: a flight mode takes the coarse table and follows it to the fine one (Latest), a one-shot plan would keep the coarse grids for good (2026-12-07 review). Main thread.
+        /// </summary>
+        public bool TryTakeFine(out Result result, out string error)
+        {
+            if (!TryTake(out result, out error))
+                return false;
+            if (result == null || Finished)
+            {
+                result = Latest(result);
+                return true;
+            }
+            Result latest = Latest(result);
+            if (latest.Pass == SweepPass.Coarse)
+            {
+                result = null;
+                return false;
+            }
+            result = latest;
             return true;
         }
     }
@@ -885,9 +1075,38 @@ public static partial class KsaAeroSweep
             bellySide = VehicleAutopilotState.For(vehicle).BellySideWanted();
         // The same craft swept before, this game session: its tables again, moved to the craft as it is now (KsaAeroSweepCache).
         ulong hash = LiveMeshHash(vehicle);
+        // A sweep of a geometry this craft no longer has (the stack's, still on its fins after staging) yields the cores to the one it needs now.
+        DemoteStale(vehicle, hash);
         double3 com = vehicle?.Props is { } props ? new double3(props.CenterOfMassAsmb.X, props.CenterOfMassAsmb.Y, props.CenterOfMassAsmb.Z) : default;
         if (vehicle != null && !fresh && TryCached(vehicle, parent, hash, "", noseFirst, bellyFirst, bellySide, com, vehicle.TotalMass, out job))
+        {
+            LookAheadFrom(vehicle, parent, simTime, bellySide);
             return true;
+        }
+        // Not while the game rebuilds the mesh, as a fresh sweep is not (TryPrepareCraft): the live hash the adopted tables would be cached under is not the new mesh's yet, and the sweep of the control surfaces behind them could not be prepared, so the craft would fly without them for good.
+        if (vehicle != null && MeshRebuilding(vehicle))
+        {
+            error = RebuildingError;
+            return false;
+        }
+        // A craft a staging just made, swept ahead of it (KsaAeroSweepLookAhead): those tables at once, and a sweep of its own behind them where it has control surfaces, which the look-ahead cannot sweep.
+        if (vehicle != null && !fresh && hash != 0 && TryAdoptAhead(vehicle, parent, hash, bellySide, com, out Job adopted, out AheadEntry ahead))
+        {
+            job = adopted;
+            if (HasSurfaces(vehicle) && TryPrepareCraft(vehicle, parent, simTime, out Prepared own, out _))
+            {
+                own.NoseFirst = true;
+                own.BellyFirst = true;
+                own.BellySide = ahead.Side;
+                own.OwnerHash = hash;
+                own.Backed = true;
+                own.StorePath = StorePathFor(vehicle, parent, own.MeshHash, "", ahead.Side);
+                job = Then(adopted, Job.StartFor(own), null);
+            }
+            CacheAdd(vehicle, parent, hash, "", true, true, ahead.Side, job);
+            LookAheadFrom(vehicle, parent, simTime, bellySide);
+            return true;
+        }
         if (!TryPrepareCraft(vehicle, parent, simTime, out Prepared prepared, out error))
             return false;
         // What was swept before on this geometry is swept again with it, so one result serves every mode.
@@ -896,8 +1115,11 @@ public static partial class KsaAeroSweep
         prepared.BellyFirst = bellyFirst;
         prepared.BellySide = bellySide;
         prepared.StorePath = StorePathFor(vehicle, parent, prepared.MeshHash, "", bellySide);
+        prepared.OwnerHash = hash;
         job = Job.StartFor(prepared);
         CacheAdd(vehicle, parent, prepared.MeshHash, "", noseFirst, bellyFirst, bellySide, job);
+        if (!fresh)
+            LookAheadFrom(vehicle, parent, simTime, bellySide);
         return true;
     }
 
@@ -913,662 +1135,16 @@ public static partial class KsaAeroSweep
         double3 com = new(prepared.Props.CenterOfMassAsmb.X, prepared.Props.CenterOfMassAsmb.Y, prepared.Props.CenterOfMassAsmb.Z);
         if (TryCached(vehicle, parent, prepared.MeshHash, booster, false, false, -1, com, prepared.Mass, out job))
             return true;
+        // Swept ahead of its separation already (KsaAeroSweepLookAhead), on the same parts: that sweep, sooner.
+        if (TryAheadBooster(vehicle, parts, parent, com, prepared.Mass, out job))
+        {
+            CacheAdd(vehicle, parent, prepared.MeshHash, booster, false, false, -1, job);
+            return true;
+        }
         prepared.StorePath = StorePathFor(vehicle, parent, prepared.MeshHash, booster, -1);
+        prepared.OwnerHash = LiveMeshHash(vehicle);
         job = Job.StartFor(prepared);
         CacheAdd(vehicle, parent, prepared.MeshHash, booster, false, false, -1, job);
-        return true;
-    }
-
-    /// <summary>The sweep of one prepared craft or booster, flown through its private mesh <paramref name="parts"/> (null where there is no air): the box its properties were built on is p.Extents, along the assembly axes.</summary>
-    private static bool Sweep(Prepared p, PartTree parts, Action<string> log, out Result result, out string error,
-                              Action<Result> bodyReady = null)
-    {
-        result = null;
-        error = "";
-        p.Progress?.Enter(SweepProgress.Stage.Body);
-        VehicleProperties props = p.Props;
-        double3 extents = p.Extents;
-        double mass = p.Mass;
-        IParentBody parent = p.Parent;
-        double simTime = p.SimTime;
-        string name = p.Name;
-        double dx = extents.X;
-        double dy = extents.Y;
-        double dz = extents.Z;
-        double refArea = Math.PI / 4.0 * dy * dz;
-
-        if (!(refArea > 0.0) || !double.IsFinite(refArea))
-        {
-            error = "vehicle has no bounding box yet";
-            return false;
-        }
-
-        var res = new Result
-        {
-            ReferenceArea = refArea,
-            BoxExtents = new double3(dx, dy, dz),
-            SampledExtents = new double3(dx, dy, dz),
-            Mass = mass,
-            SampledAt = simTime,
-        };
-        BuildAtmosphere(parent, res);
-
-        double[] machGrid = SweepMachBreakpoints();
-        double[] alphaDeg = SweepAlphaBreakpoints();
-        int nm = machGrid.Length;
-        int na = alphaDeg.Length;
-
-        // PhysicsStates.ComputeAerodynamicLoads applies no force without the parent's PhysicalAtmosphere, so on an airless body there is nothing to measure. Zero tables keep every reader that takes the table as given working, and with no atmosphere they never meet any air.
-        PhysicalAtmosphere physical = parent?.GetPhysicalAtmosphere();
-        if (physical == null || !(physical.Height > 0.0))
-        {
-            res.MachGrid = machGrid;
-            res.AlphaGridDeg = alphaDeg;
-            res.CdTable = new double[nm * na];
-            res.LiftTable = new double[nm * na];
-            res.Table = new AeroTable(machGrid, alphaDeg, res.CdTable);
-            res.Lift = new AeroTable(machGrid, alphaDeg, res.LiftTable);
-            res.MeshHash = p.MeshHash;
-            res.Parent = parent;
-            result = res;
-            return true;
-        }
-
-        // The air the probe flies through: sea level of this body's own atmosphere. The game reads the Mach number from the speed of sound it is given and the gas properties from the temperature, so both come from the same sea level temperature. The Mach axis is airspeed over the sea level speed of sound, the same scaling the solvers use.
-        double seaTemperature = physical.ComputeTemperatureAtAltitude(0.0);
-        AtmosphericConditions sea = physical.ComputeConditionsAtAltitude(0.0);
-        double speedOfSound = physical.Mixture.ComputeSpeedOfSound(seaTemperature);
-        if (!ForceProbe.TryCreate(p.Origin, p.Kinematic, p.Environment, props, parts, parent, sea.Density, sea.Pressure, seaTemperature, speedOfSound, out ForceProbe probe, out error))
-            return false;
-        var flow = new SamplingFlow(parts);
-
-        // Every direction the grid uses, in body axes, with the force the game applies at a crawl in that direction. Subtracting it removes everything that does not depend on airspeed - buoyancy - and leaves the aerodynamics.
-        //  RETROGRADE-FIRST: alpha = 0 means the wind comes at the TAIL, so the velocity in body axes points along -x. This is the sign that carries the whole convention - see AeroTable.AngleOfAttack.
-        //  Beside each, the direction the ENGINE END (-x) is tilted off the airflow: -x less its component along u, which works out to -(sin a, cos a cos phi, cos a sin phi). Zero where it is undefined, at alpha 0 and 180, where there is no lift to sign anyway.
-        //  The direction is the outer loop and the Mach rows the inner one, because AeroSurfaceFlow.Update recomputes the shielding of the whole mesh each time the flow direction moves, and a sample at the same direction reuses it.
-        var speeds = new double[nm];
-        for (int i = 0; i < nm; i++)
-            speeds[i] = Math.Max(machGrid[i], MinProbeMach) * speedOfSound;
-        var dragSums = new double[nm * na];
-        var liftSums = new double[nm * na];
-        var signedLiftSums = new double[nm * na];
-        // THE MOMENT, from the same calls: ComputeDerivatives returns the torque about the centre of mass beside the force. Resolved about the axis that turns the engine end further off the airflow, so positive is destabilising, and beside it the moment the force across the axis would make at one metre, which locates the centre of pressure.
-        var momentSums = new double[nm * na];
-        var armSums = new double[nm * na];
-        var lowRowLo = new double[na];
-        var lowRowHi = new double[na];
-        var clock = Stopwatch.StartNew();
-        for (int j = 0; j < na; j++)
-        {
-            double alpha = alphaDeg[j] * Math.PI / 180.0;
-            double sa = Math.Sin(alpha), ca = Math.Cos(alpha);
-            lowRowLo[j] = double.MaxValue;
-            lowRowHi[j] = double.MinValue;
-            for (int k = 0; k < RollSamples; k++)
-            {
-                double phi = 2.0 * Math.PI * k / RollSamples;
-                var u = new double3(-ca, sa * Math.Cos(phi), sa * Math.Sin(phi));
-                double3 tilt = sa > 1e-9
-                    ? new double3(-sa, -ca * Math.Cos(phi), -ca * Math.Sin(phi))
-                    : double3.Zero;
-                // The axis a positive rotation about which moves the engine end (-x) towards its tilt, further off the airflow: (-x) x tilt.
-                double3 offAxis = sa > 1e-9 ? double3.Cross(new double3(-1.0, 0.0, 0.0), tilt).NormalizeOrZero() : double3.Zero;
-                probe.Wrench(BaselineSpeed * u, out double3 baseline, out double3 baselineTorque);
-                flow.Prepare(u);
-                for (int i = 0; i < nm; i++)
-                {
-                    probe.Wrench(speeds[i] * u, out double3 rawForce, out double3 rawTorque);
-                    double3 force = rawForce - baseline;
-                    double3 torque = rawTorque - baselineTorque;
-                    double drag = -double3.Dot(force, u);
-                    double3 across = force + drag * u;
-                    int cell = i * na + j;
-                    dragSums[cell] += drag;
-                    liftSums[cell] += across.Length();
-                    signedLiftSums[cell] += double3.Dot(across, tilt);
-                    momentSums[cell] += double3.Dot(torque, offAxis);
-                    // The same force across the long axis, applied one metre along +x: x x F_normal, about the same axis.
-                    var normal = new double3(0.0, force.Y, force.Z);
-                    armSums[cell] += double3.Dot(double3.Cross(new double3(1.0, 0.0, 0.0), normal), offAxis);
-                    if (i == 0)
-                    {
-                        lowRowLo[j] = Math.Min(lowRowLo[j], drag);
-                        lowRowHi[j] = Math.Max(lowRowHi[j], drag);
-                    }
-                }
-            }
-        }
-        // THE BODY-AXIS TABLE near retrograde (BodyAeroTable): for each alpha and beta, the air direction in body axes, and per Mach row the force the game applies, kept whole - axial, and across the body in y and z - with no averaging over roll. The same calls as above, in the same order: the baseline at a crawl, then the flow prepared for the direction, then the rows.
-        double[] bodyMach = machGrid.Where(m => m <= BodyAeroMaxMach + 1e-9).ToArray();
-        int nbm = bodyMach.Length, nab = BodyAngleBreakpointsDeg.Length, nan = NoseAngleBreakpointsDeg.Length;
-        // THE CONTROL SURFACES' MACH ROWS (SurfaceMachRows): fewer than the body's - a surface's change to the loads varies slowly with Mach, and each row is a call of the game's force (2026-11-25: four flaps on all 27 rows took 40 s of the sweep's 50). Their rest values are the body's own rows there.
-        double[] surfaceMach = SurfaceMachRows(bodyMach);
-        int nsm = surfaceMach.Length;
-        int[] surfaceRow = surfaceMach.Select(m => Array.IndexOf(bodyMach, m)).ToArray();
-        double[] SurfaceRowsOf(double[] full, int perRow)
-        {
-            var rowsOut = new double[nsm * perRow];
-            for (int i = 0; i < nsm; i++)
-                Array.Copy(full, surfaceRow[i] * perRow, rowsOut, i * perRow, perRow);
-            return rowsOut;
-        }
-        double momentLength = dx;
-        // One grid of directions flown: per alpha and beta of the grid (about the nose for a nose-first one), the coefficients of the force and the moment, as BodyAeroTable lays them out.
-        void FlyGrid(double[] anglesDeg, bool nose, double[] coefficients, double[] moments)
-            => FlyFrame(anglesDeg, anglesDeg, nose ? BodyAeroFrame.NoseFirst : BodyAeroFrame.TailFirst, coefficients, moments);
-        // The same about any frame, with its own alpha and beta grids.
-        void FlyFrame(double[] alphaDeg, double[] betaDeg, BodyAeroFrame frame, double[] coefficients, double[] moments, double[] machs = null)
-        {
-            double[] rows = machs ?? bodyMach;
-            int nr = rows.Length;
-            int na2 = alphaDeg.Length, nb2 = betaDeg.Length;
-            for (int ja = 0; ja < na2; ja++)
-            {
-                for (int jb = 0; jb < nb2; jb++)
-                {
-                    (double ux, double uy, double uz) = BodyAeroTable.AirDirection(alphaDeg[ja] * Math.PI / 180.0, betaDeg[jb] * Math.PI / 180.0, frame);
-                    var u = new double3(ux, uy, uz);
-                    probe.Wrench(BaselineSpeed * u, out double3 baseline, out double3 baselineTorque);
-                    flow.Prepare(u);
-                    for (int i = 0; i < nr; i++)
-                    {
-                        double speed = Math.Max(rows[i], MinProbeMach) * speedOfSound;
-                        probe.Wrench(speed * u, out double3 rawForce, out double3 rawTorque);
-                        double3 force = rawForce - baseline;
-                        double3 torque = rawTorque - baselineTorque;
-                        double qa = 0.5 * sea.Density * speed * speed * refArea;
-                        int node = ((i * na2 + ja) * nb2 + jb) * 3;
-                        coefficients[node] = force.X / qa;
-                        coefficients[node + 1] = force.Y / qa;
-                        coefficients[node + 2] = force.Z / qa;
-                        if (momentLength > 0.0)
-                        {
-                            // A torque the game did not report reads as none, as in the roll-averaged table.
-                            moments[node] = double.IsFinite(torque.X) ? torque.X / (qa * momentLength) : 0.0;
-                            moments[node + 1] = double.IsFinite(torque.Y) ? torque.Y / (qa * momentLength) : 0.0;
-                            moments[node + 2] = double.IsFinite(torque.Z) ? torque.Z / (qa * momentLength) : 0.0;
-                        }
-                    }
-                }
-            }
-        }
-        // The same over the whole sphere, on a longitude and latitude grid about a frame: each distinct direction flown once (the wrapped longitudes and the poles repeat), its rows copied to every node that points there.
-        void FlySphere(double[] lambdaDeg, double[] muDeg, BodyAeroFrame frame, double[] coefficients, double[] moments, double[] machs = null)
-        {
-            double[] rows = machs ?? bodyMach;
-            int nr = rows.Length;
-            int nl = lambdaDeg.Length, nmu = muDeg.Length;
-            var seen = new Dictionary<(int, int), (int L, int M)>();
-            for (int jl = 0; jl < nl; jl++)
-            {
-                for (int jm = 0; jm < nmu; jm++)
-                {
-                    bool pole = Math.Abs(Math.Abs(muDeg[jm]) - 90.0) < 1e-9;
-                    int lon = pole ? 0 : (int)Math.Round((((lambdaDeg[jl] % 360.0) + 540.0) % 360.0 - 180.0) * 100.0);
-                    var key = (lon, (int)Math.Round(muDeg[jm] * 100.0));
-                    if (seen.TryGetValue(key, out var from))
-                    {
-                        for (int i = 0; i < nr; i++)
-                        {
-                            int src = ((i * nl + from.L) * nmu + from.M) * 3, dst = ((i * nl + jl) * nmu + jm) * 3;
-                            for (int c = 0; c < 3; c++) { coefficients[dst + c] = coefficients[src + c]; moments[dst + c] = moments[src + c]; }
-                        }
-                        continue;
-                    }
-                    seen[key] = (jl, jm);
-                    (double ux, double uy, double uz) = BodyAeroTable.SphereDirection(lambdaDeg[jl] * Math.PI / 180.0, muDeg[jm] * Math.PI / 180.0, frame);
-                    var u = new double3(ux, uy, uz);
-                    probe.Wrench(BaselineSpeed * u, out double3 baseline, out double3 baselineTorque);
-                    flow.Prepare(u);
-                    for (int i = 0; i < nr; i++)
-                    {
-                        double speed = Math.Max(rows[i], MinProbeMach) * speedOfSound;
-                        probe.Wrench(speed * u, out double3 rawForce, out double3 rawTorque);
-                        double3 force = rawForce - baseline;
-                        double3 torque = rawTorque - baselineTorque;
-                        double qa = 0.5 * sea.Density * speed * speed * refArea;
-                        int node = ((i * nl + jl) * nmu + jm) * 3;
-                        coefficients[node] = force.X / qa;
-                        coefficients[node + 1] = force.Y / qa;
-                        coefficients[node + 2] = force.Z / qa;
-                        if (momentLength > 0.0)
-                        {
-                            moments[node] = double.IsFinite(torque.X) ? torque.X / (qa * momentLength) : 0.0;
-                            moments[node + 1] = double.IsFinite(torque.Y) ? torque.Y / (qa * momentLength) : 0.0;
-                            moments[node + 2] = double.IsFinite(torque.Z) ? torque.Z / (qa * momentLength) : 0.0;
-                        }
-                    }
-                }
-            }
-        }
-        var bodyCoefficients = new double[nbm * nab * nab * 3];
-        var bodyMoments = new double[nbm * nab * nab * 3];
-        FlyGrid(BodyAngleBreakpointsDeg, false, bodyCoefficients, bodyMoments);
-
-        // Measure KSA moment-limiter geometry bounds (K_sub, C_sub) and rotational damping coefficients (C_lp, C_mq, C_nr).
-        AeroSurfaceFlow surfFlow = parts?.AwaitAerodynamics()?.GetSurfaceFlow();
-        if (surfFlow != null && sea.Density > 0.0 && speedOfSound > 0.0)
-        {
-            (double ux5, double uy5, double uz5) = BodyAeroTable.AirDirection(5.0 * Math.PI / 180.0, 0.0, noseFirst: false);
-            var u5 = new double3(ux5, uy5, uz5);
-            flow.Prepare(u5);
-            double gamma = physical.Mixture.ComputeGamma(seaTemperature);
-            var lawSub = new LocalInclinationLaw((float)(150.0 / speedOfSound), (float)gamma);
-            var fricSub = new SkinFrictionLaw(physical.Mixture, seaTemperature, sea.Density, 150.0, null);
-            SurfaceLoads loadsSub = lawSub.ComputeLoads(surfFlow, in fricSub, (-u5).ToBepu(), Vector3.Zero, props.CenterOfMassAsmb.ToBepu());
-            if (double.IsFinite(loadsSub.MomentStiffnessBound) && loadsSub.MomentStiffnessBound >= 0.0)
-                res.MomentStiffnessBoundSub = loadsSub.MomentStiffnessBound;
-            if (double.IsFinite(loadsSub.MomentDampingBound) && loadsSub.MomentDampingBound >= 0.0)
-                res.MomentDampingBoundSub = loadsSub.MomentDampingBound;
-        }
-        if (sea.Density > 0.0)
-        {
-            var uRetro = new double3(-1.0, 0.0, 0.0);
-            const double vDamp = 100.0, wDamp = 0.10;
-            flow.Prepare(uRetro);
-            probe.WrenchWithRates(vDamp * uRetro, double3.Zero, out _, out double3 m0);
-            probe.WrenchWithRates(vDamp * uRetro, new double3(wDamp, 0.0, 0.0), out _, out double3 mx);
-            probe.WrenchWithRates(vDamp * uRetro, new double3(0.0, wDamp, 0.0), out _, out double3 my);
-            probe.WrenchWithRates(vDamp * uRetro, new double3(0.0, 0.0, wDamp), out _, out double3 mz);
-            double denom = 0.5 * sea.Density * vDamp * wDamp;
-            res.RotDampCoeff = new double3(
-                double.IsFinite(mx.X - m0.X) ? Math.Max(0.0, -(mx.X - m0.X) / denom) : 0.0,
-                double.IsFinite(my.Y - m0.Y) ? Math.Max(0.0, -(my.Y - m0.Y) / denom) : 0.0,
-                double.IsFinite(mz.Z - m0.Z) ? Math.Max(0.0, -(mz.Z - m0.Z) / denom) : 0.0);
-        }
-        // NOSE FIRST, for an ascent (#216): the same, about the nose.
-        double[] noseCoefficients = null, noseMoments = null;
-        if (p.NoseFirst)
-        {
-            noseCoefficients = new double[nbm * nan * nan * 3];
-            noseMoments = new double[nbm * nan * nan * 3];
-            FlyGrid(NoseAngleBreakpointsDeg, true, noseCoefficients, noseMoments);
-        }
-        // BELLY FIRST body tables, for an orbital entry on the side its trim chose: the same calls again, about the belly.
-        double[] bellyCoefficients = null, bellyMoments = null;
-        int bellySide = p.BellySide >= 0 && p.BellySide < BellyAxes.Length ? p.BellySide : -1;
-        BodyAeroFrame bellyFrame = bellySide >= 0 ? BellyFrame(bellySide) : default;
-        int nbelly = BellyAlphaTableDeg.Length * BellyBetaTableDeg.Length;
-        if (bellySide >= 0)
-        {
-            bellyCoefficients = new double[nbm * nbelly * 3];
-            bellyMoments = new double[nbm * nbelly * 3];
-            FlyFrame(BellyAlphaTableDeg, BellyBetaTableDeg, bellyFrame, bellyCoefficients, bellyMoments);
-        }
-        // THE WHOLE SPHERE with them, for touchdown's flip (Result.SphereBodyAero); the fins' coarser one is flown with the surfaces.
-        double[] sphereCoefficients = null, sphereMoments = null, finSphereRest = null, finSphereRestMoments = null;
-        BodyAeroFrame sphereFrame = bellySide >= 0 ? SphereFrame(bellySide) : default;
-        if (bellySide >= 0)
-        {
-            sphereCoefficients = new double[nbm * SphereLambdaDeg.Length * SphereMuDeg.Length * 3];
-            sphereMoments = new double[sphereCoefficients.Length];
-            FlySphere(SphereLambdaDeg, SphereMuDeg, sphereFrame, sphereCoefficients, sphereMoments);
-        }
-        // THE FLIP BAND, finer, between the engine-first and belly-first tables (BandLambdaDeg).
-        double[] bandCoefficients = null, bandMoments = null, bandRest = null, bandRestMoments = null;
-        if (bellySide >= 0)
-        {
-            bandCoefficients = new double[nbm * BandLambdaDeg.Length * BandMuDeg.Length * 3];
-            bandMoments = new double[bandCoefficients.Length];
-            FlySphere(BandLambdaDeg, BandMuDeg, sphereFrame, bandCoefficients, bandMoments);
-        }
-        // BELLY FIRST, for an orbital entry: per candidate belly axis b (body axes, square to x), the air at angle of attack a comes from cos(a) x + sin(a) b, so 0 is nose-first and 90 is belly-first. Drag is along that direction, lift along sin(a) x - cos(a) b, and the pitch moment about b x x, positive when it raises a.
-        if (p.BellyFirst)
-        {
-            double[] bellyAlpha = BellyAlphaBreakpointsDeg;
-            int nba = bellyAlpha.Length;
-            double3[] axes = BellyAxes;
-            var sweeps = new BellySweep[axes.Length];
-            for (int ax = 0; ax < axes.Length; ax++)
-            {
-                double3 b = axes[ax];
-                var cd = new double[nm * nba];
-                var cl = new double[nm * nba];
-                var cm = new double[nm * nba];
-                double3 pitchAxis = double3.Cross(b, new double3(1, 0, 0));
-                for (int j = 0; j < nba; j++)
-                {
-                    double a = bellyAlpha[j] * Math.PI / 180.0;
-                    double3 u = new double3(Math.Cos(a), 0, 0) + Math.Sin(a) * b;
-                    double3 lift = new double3(Math.Sin(a), 0, 0) - Math.Cos(a) * b;
-                    probe.Wrench(BaselineSpeed * u, out double3 baseline, out double3 baselineTorque);
-                    flow.Prepare(u);
-                    for (int i = 0; i < nm; i++)
-                    {
-                        probe.Wrench(speeds[i] * u, out double3 rawForce, out double3 rawTorque);
-                        double3 force = rawForce - baseline;
-                        double3 torque = rawTorque - baselineTorque;
-                        double qa = 0.5 * sea.Density * speeds[i] * speeds[i] * refArea;
-                        int cell = i * nba + j;
-                        cd[cell] = -double3.Dot(force, u) / qa;
-                        cl[cell] = double3.Dot(force, lift) / qa;
-                        cm[cell] = momentLength > 0.0 && double.IsFinite(torque.X)
-                            ? double3.Dot(torque, pitchAxis) / (qa * momentLength) : 0.0;
-                    }
-                }
-                sweeps[ax] = new BellySweep
-                {
-                    Axis = b, MachGrid = machGrid, AlphaDeg = bellyAlpha, Cd = cd, Cl = cl, Cm = cm,
-                    ReferenceArea = refArea, ReferenceLength = momentLength,
-                };
-            }
-            res.Belly = sweeps;
-        }
-        res.SweepMillis = clock.Elapsed.TotalMilliseconds;
-        res.MeshHash = p.MeshHash;
-        res.Parent = parent;
-        log(FormattableString.Invariant(
-            $"[AFC] Aero sweep of '{name}' over {(parent as Astronomical)?.Id}: {na * RollSamples} directions, {na * RollSamples * (nm + 1)} samples{(p.NoseFirst ? FormattableString.Invariant($", nose first {nan * nan} directions") : "")}, {res.SweepMillis:F0} ms."));
-
-        var cdTable = new double[nm * na];
-        var clTable = new double[nm * na];
-        double rollSpread = 0.0, liftToDrag = 0.0;
-        for (int i = 0; i < nm; i++)
-        {
-            double qa = 0.5 * sea.Density * speeds[i] * speeds[i] * refArea;
-            for (int j = 0; j < na; j++)
-            {
-                int cell = i * na + j;
-                double dragSum = dragSums[cell];
-                double cd = dragSum / RollSamples / qa;
-                double cl = signedLiftSums[cell] / RollSamples / qa;
-                if (!double.IsFinite(cd) || !double.IsFinite(cl))
-                {
-                    error = $"the game's force function gave a non-finite force at Mach {machGrid[i]:0.##}, alpha {alphaDeg[j]:0}";
-                    return false;
-                }
-                cdTable[cell] = cd;
-                clTable[cell] = cl;
-
-                if (dragSum > 0.0)
-                {
-                    liftToDrag = Math.Max(liftToDrag, liftSums[cell] / dragSum);
-                    if (i == 0)
-                        rollSpread = Math.Max(rollSpread, (lowRowHi[j] - lowRowLo[j]) / (dragSum / RollSamples));
-                }
-            }
-        }
-
-        // The one thing every drag model has: drag. A probe that measured none was not exercising the game's atmosphere branch, and a table of zeros would plan through vacuum without saying so.
-        double[] lowRow = new double[na];
-        Array.Copy(cdTable, 0, lowRow, 0, na);
-        if (!(lowRow[0] > 0.0) || !(lowRow[na - 1] > 0.0))
-        {
-            error = "the game applied no drag to the probe";
-            return false;
-        }
-
-        double machSpread = 0.0;
-        for (int j = 0; j < na; j++)
-        {
-            double mn = double.MaxValue, mx = double.MinValue;
-            for (int i = 0; i < nm; i++)
-            {
-                mn = Math.Min(mn, cdTable[i * na + j]);
-                mx = Math.Max(mx, cdTable[i * na + j]);
-            }
-            if (mn > 0.0)
-                machSpread = Math.Max(machSpread, (mx - mn) / mn);
-        }
-
-        res.MachGrid = machGrid;
-        res.AlphaGridDeg = alphaDeg;
-        res.CdTable = cdTable;
-        res.CdTailFirst = lowRow[0];
-        res.CdNoseFirst = lowRow[na - 1];
-        res.CdBroadside = InterpolateAt(alphaDeg, lowRow, 90.0);
-        res.AttitudeSensitivity = res.CdBroadside / res.CdTailFirst;
-        res.PointingSensitivity = InterpolateAt(alphaDeg, lowRow, PointingAlphaDeg) / res.CdTailFirst - 1.0;
-        res.RollSpread = rollSpread;
-        res.MachSpread = machSpread;
-        res.LiftToDragMax = liftToDrag;
-        res.LiftTable = clTable;
-
-        // The moment coefficient, and the centre of pressure at the balance alpha per Mach row. A torque the game did not report (an aero mod that applies forces without one) leaves the coefficients at zero and every centre of pressure at the centre of mass, which reads as neutral rather than as stable.
-        double refLength = dx;
-        var cmTable = new double[nm * na];
-        var armTable = new double[nm * na];
-        var centreOfPressure = new double[nm];
-        int balanceColumn = Array.IndexOf(alphaDeg, BalanceAlphaDeg);
-        double worstCp = double.NaN, worstMach = double.NaN;
-        for (int i = 0; i < nm; i++)
-        {
-            double qal = 0.5 * sea.Density * speeds[i] * speeds[i] * refArea * refLength;
-            for (int j = 0; j < na; j++)
-            {
-                int cell = i * na + j;
-                double cm = momentSums[cell] / RollSamples / qal;
-                cmTable[cell] = double.IsFinite(cm) ? cm : 0.0;
-                double arm = armSums[cell] / RollSamples / (qal / refLength);
-                armTable[cell] = double.IsFinite(arm) ? arm : 0.0;
-            }
-            centreOfPressure[i] = double.NaN;
-            if (balanceColumn >= 0)
-            {
-                int cell = i * na + balanceColumn;
-                if (Math.Abs(armSums[cell]) > 1e-9 * Math.Max(dragSums[cell], 1e-9))
-                    centreOfPressure[i] = momentSums[cell] / armSums[cell];
-            }
-            // The verdict is taken over the Mach range a returning booster flies: the hypersonic rows are there for entries from high, and a far-forward centre of pressure at Mach 25 says nothing about the glide.
-            if (machGrid[i] <= BalanceMaxMach && double.IsFinite(centreOfPressure[i]) && !(centreOfPressure[i] >= worstCp))
-            {
-                worstCp = centreOfPressure[i];
-                worstMach = machGrid[i];
-            }
-        }
-        res.ReferenceLength = refLength;
-        res.MomentTable = cmTable;
-        res.ArmTable = refLength > 0.0 ? armTable : null;
-        res.CentreOfPressureM = centreOfPressure;
-        res.BalanceWorstM = worstCp;
-        res.BalanceWorstMach = worstMach;
-
-        try
-        {
-            res.Table = new AeroTable(machGrid, alphaDeg, cdTable);
-            res.Lift = new AeroTable(machGrid, alphaDeg, clTable);
-            res.Moment = refLength > 0.0 ? new AeroTable(machGrid, alphaDeg, cmTable) : null;
-            res.BodyAero = new BodyAeroTable(bodyMach, BodyAngleBreakpointsDeg, BodyAngleBreakpointsDeg, bodyCoefficients);
-            res.BodyMoment = momentLength > 0.0 ? new BodyAeroTable(bodyMach, BodyAngleBreakpointsDeg, BodyAngleBreakpointsDeg, bodyMoments) : null;
-            res.BodyMomentComAsmb = new double3(props.CenterOfMassAsmb.X, props.CenterOfMassAsmb.Y, props.CenterOfMassAsmb.Z);
-            if (noseCoefficients != null)
-            {
-                res.NoseBodyAero = new BodyAeroTable(bodyMach, NoseAngleBreakpointsDeg, NoseAngleBreakpointsDeg, noseCoefficients, noseFirst: true);
-                res.NoseBodyMoment = momentLength > 0.0 ? new BodyAeroTable(bodyMach, NoseAngleBreakpointsDeg, NoseAngleBreakpointsDeg, noseMoments, noseFirst: true) : null;
-            }
-            if (bellyCoefficients != null)
-            {
-                res.BellyBodyAero = new BodyAeroTable(bodyMach, BellyAlphaTableDeg, BellyBetaTableDeg, bellyCoefficients, bellyFrame);
-                res.BellyBodyMoment = momentLength > 0.0 ? new BodyAeroTable(bodyMach, BellyAlphaTableDeg, BellyBetaTableDeg, bellyMoments, bellyFrame) : null;
-                res.BellySide = bellySide;
-            }
-            if (sphereCoefficients != null)
-            {
-                res.SphereBodyAero = new BodyAeroTable(bodyMach, SphereLambdaDeg, SphereMuDeg, sphereCoefficients, sphereFrame, sphere: true);
-                res.SphereBodyMoment = momentLength > 0.0 ? new BodyAeroTable(bodyMach, SphereLambdaDeg, SphereMuDeg, sphereMoments, sphereFrame, sphere: true) : null;
-            }
-            if (bandCoefficients != null)
-            {
-                res.BandBodyAero = new BodyAeroTable(bodyMach, BandLambdaDeg, BandMuDeg, bandCoefficients, sphereFrame, sphere: true);
-                res.BandBodyMoment = momentLength > 0.0 ? new BodyAeroTable(bodyMach, BandLambdaDeg, BandMuDeg, bandMoments, sphereFrame, sphere: true) : null;
-            }
-        }
-        catch (Exception ex)
-        {
-            error = "table fit failed: " + ex.Message;
-            return false;
-        }
-
-        // The measured lift near alpha 0, the angles a booster glides at, so the shape of the curve there can be read off the game log.
-        log(FormattableString.Invariant($"[AFC] Lift near alpha 0 of '{name}' (C_L, roll-averaged, + towards the engine end's tilt): {NearZeroLiftText(res)}."));
-        if (res.BodyAero != null)
-            log(FormattableString.Invariant($"[AFC] Body-axis force of '{name}' near retrograde at Mach 0.4 (C_x, C_y, C_z): {BodyAeroText(res.BodyAero, 0.4)}."));
-        if (res.BodyMoment != null)
-            log(FormattableString.Invariant($"[AFC] Body-axis moment of '{name}' near retrograde at Mach 0.4 (C_l, C_m, C_n about the centre of mass, L {res.ReferenceLength:F1} m): {BodyAeroText(res.BodyMoment, 0.4)}."));
-        if (res.NoseBodyAero != null)
-            log(FormattableString.Invariant($"[AFC] Body-axis force of '{name}' nose first at Mach 0.4 (C_x, C_y, C_z): {BodyAeroText(res.NoseBodyAero, 0.4)}."));
-        if (res.NoseBodyMoment != null)
-            log(FormattableString.Invariant($"[AFC] Body-axis moment of '{name}' nose first at Mach 0.4 (C_l, C_m, C_n): {BodyAeroText(res.NoseBodyMoment, 0.4)}."));
-        // Logged once the moment table exists, which BalanceText reads.
-        if (double.IsFinite(worstCp))
-            log(FormattableString.Invariant(
-                $"[AFC] Aero balance of '{name}': {BalanceText(res)}; centre of pressure at {BalanceAlphaDeg:0} deg by Mach: {CentreOfPressureText(res)}."));
-        result = res;
-
-        // TWO PASSES. The body table is ready here and handed over (bodyReady): a sweep on its own thread publishes it now, and whoever waits on the craft's aero - a boostback engaged at separation, a SOLVE - goes on with it. The surfaces are swept after, on the same private mesh, and their tables attached when they are all done (Result.Surfaces, written once). Four fins took 5.2 s against the body's 2 s (2026-11-20).
-        bodyReady?.Invoke(res);
-        if (p.Surfaces.Count == 0)
-            return true;
-        p.Progress?.Enter(SweepProgress.Stage.Surfaces);
-        try
-        {
-            // THE CONTROL SURFACES (SurfaceTable): each turned alone to every deflection of its grid, and the body table's directions and rows flown again, the same calls in the same order. Turned back to rest whatever happens, so the next one is swept against the rest of the craft as built.
-            var surfaceTables = new List<SurfaceTable>();
-            int surfaceIndex = -1;
-            Aerodynamics surfaceMesh = p.Surfaces.Count > 0 && momentLength > 0.0 ? parts?.AwaitAerodynamics() : null;
-            foreach ((ControlSurface surface, Func<Aerodynamics, Action<double>> binder) in p.Surfaces)
-            {
-                surfaceIndex++;
-                if (surfaceMesh == null)
-                    break;
-                var surfaceClock = Stopwatch.StartNew();
-                p.Progress?.SurfaceStarted(surface.Name);
-                Action<double> pose = binder(surfaceMesh);
-                if (pose == null)
-                {
-                    log($"[AFC] Control surface '{surface.Name}' of '{name}' is not in its aero mesh; not swept.");
-                    p.Progress?.SurfaceEnded(missing: true);
-                    continue;
-                }
-                double[] grid = SurfaceDeflections(surface.MinDeg, surface.MaxDeg);
-                var forceTables = new BodyAeroTable[grid.Length];
-                var momentTables = new BodyAeroTable[grid.Length];
-                var noseForceTables = p.NoseFirst ? new BodyAeroTable[grid.Length] : [];
-                var noseMomentTables = p.NoseFirst ? new BodyAeroTable[grid.Length] : [];
-                var bellyForceTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                var bellyMomentTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                var sphereForceTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                var sphereMomentTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                var bandForceTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                var bandMomentTables = bellySide >= 0 ? new BodyAeroTable[grid.Length] : [];
-                // The body at rest on the band's grid, sliced from the body pass's band tables rather than re-flown.
-                if (bellySide >= 0 && bandRest == null)
-                {
-                    int bandPerRow = BandLambdaDeg.Length * BandMuDeg.Length * 3;
-                    bandRest = SurfaceRowsOf(bandCoefficients, bandPerRow);
-                    bandRestMoments = SurfaceRowsOf(bandMoments, bandPerRow);
-                }
-                void DeltaBand(int d)
-                {
-                    int n3 = bandRest.Length;
-                    var df = new double[n3];
-                    var dm = new double[n3];
-                    if (grid[d] != 0.0)
-                    {
-                        FlySphere(BandLambdaDeg, BandMuDeg, sphereFrame, df, dm, surfaceMach);
-                        for (int k = 0; k < n3; k++)
-                        {
-                            df[k] -= bandRest[k];
-                            dm[k] -= bandRestMoments[k];
-                        }
-                    }
-                    bandForceTables[d] = new BodyAeroTable(surfaceMach, BandLambdaDeg, BandMuDeg, df, sphereFrame, sphere: true);
-                    bandMomentTables[d] = new BodyAeroTable(surfaceMach, BandLambdaDeg, BandMuDeg, dm, sphereFrame, sphere: true);
-                }
-                // The body at rest on the fins' coarser sphere, once for all the surfaces, before any is turned.
-                if (bellySide >= 0 && finSphereRest == null)
-                {
-                    finSphereRest = new double[nsm * FinSphereLambdaDeg.Length * FinSphereMuDeg.Length * 3];
-                    finSphereRestMoments = new double[finSphereRest.Length];
-                    FlySphere(FinSphereLambdaDeg, FinSphereMuDeg, sphereFrame, finSphereRest, finSphereRestMoments, surfaceMach);
-                }
-                void DeltaSphere(int d)
-                {
-                    int n3 = finSphereRest.Length;
-                    var df = new double[n3];
-                    var dm = new double[n3];
-                    if (grid[d] != 0.0)
-                    {
-                        FlySphere(FinSphereLambdaDeg, FinSphereMuDeg, sphereFrame, df, dm, surfaceMach);
-                        for (int k = 0; k < n3; k++)
-                        {
-                            df[k] -= finSphereRest[k];
-                            dm[k] -= finSphereRestMoments[k];
-                        }
-                    }
-                    sphereForceTables[d] = new BodyAeroTable(surfaceMach, FinSphereLambdaDeg, FinSphereMuDeg, df, sphereFrame, sphere: true);
-                    sphereMomentTables[d] = new BodyAeroTable(surfaceMach, FinSphereLambdaDeg, FinSphereMuDeg, dm, sphereFrame, sphere: true);
-                }
-                // The change from the body's own: the grid flown with the surface turned, less the body table at rest.
-                void Delta(double[] anglesDeg, bool nose, double[] restForce, double[] restMoment, int d, BodyAeroTable[] forceOut, BodyAeroTable[] momentOut)
-                    => DeltaFrame(anglesDeg, anglesDeg, nose ? BodyAeroFrame.NoseFirst : BodyAeroFrame.TailFirst, restForce, restMoment, d, forceOut, momentOut);
-                void DeltaFrame(double[] alphaDeg, double[] betaDeg, BodyAeroFrame frame, double[] restForce, double[] restMoment, int d, BodyAeroTable[] forceOut, BodyAeroTable[] momentOut)
-                {
-                    int perRow = alphaDeg.Length * betaDeg.Length * 3;
-                    int n3 = nsm * perRow;
-                    var df = new double[n3];
-                    var dm = new double[n3];
-                    if (grid[d] != 0.0)
-                    {
-                        FlyFrame(alphaDeg, betaDeg, frame, df, dm, surfaceMach);
-                        double[] restF = SurfaceRowsOf(restForce, perRow), restM = SurfaceRowsOf(restMoment, perRow);
-                        for (int k = 0; k < n3; k++)
-                        {
-                            df[k] -= restF[k];
-                            dm[k] -= restM[k];
-                        }
-                    }
-                    forceOut[d] = new BodyAeroTable(surfaceMach, alphaDeg, betaDeg, df, frame);
-                    momentOut[d] = new BodyAeroTable(surfaceMach, alphaDeg, betaDeg, dm, frame);
-                }
-                try
-                {
-                    for (int d = 0; d < grid.Length; d++)
-                    {
-                        if (grid[d] != 0.0)
-                        {
-                            pose(grid[d]);
-                            flow.Invalidate();
-                        }
-                        Delta(BodyAngleBreakpointsDeg, false, bodyCoefficients, bodyMoments, d, forceTables, momentTables);
-                        if (p.NoseFirst)
-                            Delta(NoseAngleBreakpointsDeg, true, noseCoefficients, noseMoments, d, noseForceTables, noseMomentTables);
-                        if (bellySide >= 0)
-                        {
-                            DeltaFrame(BellyAlphaTableDeg, BellyBetaTableDeg, bellyFrame, bellyCoefficients, bellyMoments, d, bellyForceTables, bellyMomentTables);
-                            DeltaSphere(d);
-                            DeltaBand(d);
-                        }
-                    }
-                }
-                finally
-                {
-                    pose(0.0);
-                    flow.Invalidate();
-                }
-                var table = new SurfaceTable
-                {
-                    Part = surface.Part, Name = surface.Name, MinDeg = surface.MinDeg, MaxDeg = surface.MaxDeg,
-                    DeflectionDeg = grid, Force = forceTables, Moment = momentTables,
-                    NoseForce = noseForceTables, NoseMoment = noseMomentTables,
-                    BellyForce = bellyForceTables, BellyMoment = bellyMomentTables,
-                    SphereForce = sphereForceTables, SphereMoment = sphereMomentTables,
-                    BandForce = bandForceTables, BandMoment = bandMomentTables,
-                    SweepMillis = surfaceClock.Elapsed.TotalMilliseconds,
-                    PartKey = surfaceIndex < p.SurfaceKeys.Count ? p.SurfaceKeys[surfaceIndex] : "",
-                };
-                surfaceTables.Add(table);
-                p.Progress?.SurfaceEnded(missing: false);
-                log(FormattableString.Invariant($"[AFC] Control surface '{surface.Name}' of '{name}': {grid.Length - 1} deflections from {grid[0]:0} to {grid[^1]:0} deg, {table.SweepMillis:F0} ms; {SurfaceText(table, 0.4)}."));
-            }
-            System.Threading.Volatile.Write(ref res.Surfaces, surfaceTables.ToArray());
-        }
-        catch (Exception ex)
-        {
-            // The body table stands; only the surfaces are missing.
-            log($"[AFC] Control surfaces of '{name}' could not be swept ({ex.GetType().Name}: {ex.Message}); the craft's body table stands.");
-            p.Progress?.Note($"surfaces not swept ({ex.GetType().Name}: {ex.Message})");
-        }
         return true;
     }
 

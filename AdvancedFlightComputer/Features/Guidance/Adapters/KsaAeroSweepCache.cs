@@ -145,7 +145,8 @@ public static partial class KsaAeroSweep
         {
             job = Job.Completed(done);
             int surfaces = done.Surfaces?.Length ?? 0;
-            SweepProgress row = TrackCached(vehicle?.Id ?? "", CacheTablesText(hit) + " (CACHED)", surfaces);
+            SweepProgress row = TrackCached(vehicle?.Id ?? "", CacheTablesText(hit) + " (CACHED)", surfaces, ownerHash: LiveMeshHash(vehicle));
+            row.Booster = booster.Length > 0;
             row.Handed(surfaces, surfaces);
             row.Enter(SweepProgress.Stage.Done);
             return true;
@@ -154,21 +155,39 @@ public static partial class KsaAeroSweep
         // A view: re-linked when the craft is not the one swept, moved when its centre of mass is not where the sweep saw it.
         Dictionary<string, List<(Part Part, string Name)>> parts = sameCraft || booster.Length > 0 ? null : SurfacePartsByKey(vehicle);
         Job source = hit.Job;
-        SweepProgress progress = TrackCached(vehicle?.Id ?? "", CacheTablesText(hit) + (sameCraft ? " (CACHED, NEW CoM)" : " (CACHED, RELOADED CRAFT)"), 0);
-        progress.Enter(SweepProgress.Stage.Body);
-        job = Job.Derived(() =>
+        ulong liveHash = LiveMeshHash(vehicle);
+        string label = CacheTablesText(hit) + (sameCraft ? " (CACHED, NEW CoM)" : " (CACHED, RELOADED CRAFT)");
+        Result ViewNow(Result src, SweepProgress row)
         {
-            source.WaitFinished();
-            Result src = source.Peek;
-            if (src == null)
-                return (null, "the cached sweep failed");
             Result view = ViewOf(src, parts, comNow, parent, massNow);
             int swept = src.Surfaces?.Length ?? 0, kept = view.Surfaces?.Length ?? 0;
-            progress.Handed(swept, kept);
+            row.Handed(swept, kept);
             if (kept < swept)
-                progress.Note($"{swept - kept} of {swept} surface tables found no part on the craft now");
-            return (view, "");
-        }, progress);
+                row.Note($"{swept - kept} of {swept} surface tables found no part on the craft now");
+            return view;
+        }
+        if (!source.Finished)
+        {
+            // Still sweeping: each table it hands over (coarse, fine, surfaces) is viewed as it comes, rather than all of them when it ends (Job.Follow).
+            SweepProgress row = TrackCached(vehicle?.Id ?? "", label, 0, ownerHash: liveHash, source: source.Progress);
+            row.Booster = booster.Length > 0;
+            row.Enter(SweepProgress.Stage.Body);
+            job = Job.Follow(source, src => ViewNow(src, row), row);
+            source.SetPriority(System.Threading.ThreadPriority.BelowNormal);
+        }
+        else
+        {
+            SweepProgress progress = TrackCached(vehicle?.Id ?? "", label, 0, ownerHash: liveHash);
+            progress.Booster = booster.Length > 0;
+            progress.Enter(SweepProgress.Stage.Body);
+            job = Job.Derived(() =>
+            {
+                Result src = source.Peek;
+                if (src == null)
+                    return (null, "the cached sweep failed");
+                return (ViewNow(src, progress), "");
+            }, progress);
+        }
         // The view is this craft's from now on: the next ask, with the centre of mass where it is, takes it as it is.
         Cache.Add(new CacheEntry
         {
@@ -199,7 +218,8 @@ public static partial class KsaAeroSweep
             Nose = booster.Length == 0, Trim = booster.Length == 0, Side = booster.Length > 0 ? -1 : side,
             Owner = new WeakReference<Vehicle>(vehicle), Craft = vehicle?.Id ?? "",
         };
-        SweepProgress progress = TrackCached(vehicle?.Id ?? "", CacheTablesText(entry) + " (SAVED)", 0);
+        SweepProgress progress = TrackCached(vehicle?.Id ?? "", CacheTablesText(entry) + " (SAVED)", 0, ownerHash: LiveMeshHash(vehicle));
+        progress.Booster = booster.Length > 0;
         progress.Enter(SweepProgress.Stage.Body);
         job = Job.Derived(() =>
         {
@@ -243,6 +263,20 @@ public static partial class KsaAeroSweep
     }
 
     /// <summary>A sweep started: kept for the next ask. Main thread.</summary>
+    /// <summary>Every sweep still running for <paramref name="vehicle"/> on a geometry other than <paramref name="liveHash"/> - the stack's after staging, its fins still going - at the lowest priority: kept, since the tables are worth having (a recovery of the same stack, the store), but behind whatever this craft needs now. Main thread.</summary>
+    private static void DemoteStale(Vehicle vehicle, ulong liveHash)
+    {
+        if (vehicle == null || liveHash == 0)
+            return;
+        foreach (CacheEntry e in Cache)
+        {
+            if (e.Job.Finished || e.Booster.Length > 0 || e.Hash == liveHash)
+                continue;
+            if (e.Owner.TryGetTarget(out Vehicle owner) && ReferenceEquals(owner, vehicle))
+                e.Job.SetPriority(System.Threading.ThreadPriority.Lowest);
+        }
+    }
+
     private static void CacheAdd(Vehicle vehicle, IParentBody parent, ulong hash, string booster, bool nose, bool trim, int side, Job job)
     {
         if (hash == 0 || job == null)

@@ -246,7 +246,8 @@ public static partial class GuidanceWindow
         private readonly Dictionary<uint, (KsaAeroSweep.Result Aero, string Error)> _boosters = new();
 
         /// <summary>The stack's table, or null with the reason in <see cref="StackError"/>, once collected.</summary>
-        public KsaAeroSweep.Result Stack { get; private set; }
+        public KsaAeroSweep.Result Stack { get => KsaAeroSweep.Latest(_stack); private set => _stack = value; }
+        private KsaAeroSweep.Result _stack; // Taken fine (TryCollect), and read through KsaAeroSweep.Latest all the same, as every result kept in a field is.
         public string StackError { get; private set; } = "";
 
         /// <summary>The sweeps started for this craft now, or null with the reason the stack's could not start.</summary>
@@ -276,10 +277,10 @@ public static partial class GuidanceWindow
             return sweeps;
         }
 
-        /// <summary>Takes every sweep that has finished; true once none runs. Main thread: the sweeps write their logs here.</summary>
+        /// <summary>Takes every sweep that has its fine table; true once none is still without one. Not on the coarse table a sweep hands over first (KsaAeroSweep.Job.TryTakeFine): the plan is solved once, on the pad, and flies the whole climb on what it was solved with, so a few seconds sooner on the coarse grids would be a coarser plan for good. Main thread: the sweeps write their logs here.</summary>
         public bool TryCollect()
         {
-            if (_stackJob != null && _stackJob.TryTake(out KsaAeroSweep.Result stack, out string stackError))
+            if (_stackJob != null && _stackJob.TryTakeFine(out KsaAeroSweep.Result stack, out string stackError))
             {
                 Stack = stack;
                 StackError = stackError;
@@ -287,7 +288,7 @@ public static partial class GuidanceWindow
             }
             foreach (uint id in _boosterJobs.Keys.ToArray())
             {
-                if (_boosterJobs[id].TryTake(out KsaAeroSweep.Result aero, out string aeroError))
+                if (_boosterJobs[id].TryTakeFine(out KsaAeroSweep.Result aero, out string aeroError))
                 {
                     _boosters[id] = (aero, aeroError);
                     _boosterJobs.Remove(id);
@@ -301,7 +302,7 @@ public static partial class GuidanceWindow
         {
             if (_boosters.TryGetValue(rootId, out var swept) && swept.Aero != null)
             {
-                aero = swept.Aero;
+                aero = KsaAeroSweep.Latest(swept.Aero);
                 error = "";
                 return true;
             }
