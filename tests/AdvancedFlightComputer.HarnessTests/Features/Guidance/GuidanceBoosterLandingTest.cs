@@ -190,6 +190,8 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             state.SixDofLogging = true;
             state.SixDofTrack = Env("AFC_LANDING_SIXDOF_TRACK", 1.0) > 0.0;
             state.LandingPlanFloorMargin = Env("AFC_LANDING_FLOOR_MARGIN", state.LandingPlanFloorMargin);
+            // AFC_LANDING_AOA_LIMIT_DEG: touchdown's AOA LIMIT (SixDofAoaLimitDeg); 0 flies the plan as before the limit, for an A/B in one build.
+            state.SixDofAoaLimitDeg = Env("AFC_LANDING_AOA_LIMIT_DEG", state.SixDofAoaLimitDeg);
             state.AutoStage = true;
             // AFC_LANDING_MODE=6dof engages touchdown guidance directly, as its EXECUTE does, for a start low enough to be a hand-over; anything else engages entry guidance.
             string? mode = Environment.GetEnvironmentVariable("AFC_LANDING_MODE");
@@ -197,6 +199,10 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             {
                 // Its cold solve straight through on the worker rather than spread over frames: a hand-over finds the standby's plan ready, and a spread solve from this low falls for seconds first.
                 state.SixDofSpreadCold = Env("AFC_LANDING_SPREAD", 0.0) > 0.0;
+                // AFC_LANDING_SWEEP=1 sweeps the booster's tables first, as the glide before a real hand-over has: engaged directly, touchdown plans with no air at all
+                // (model@meas 0 against 5-11 m/s^2 felt, a Super Heavy at 150 m/s, 2026-12-07).
+                if (Env("AFC_LANDING_SWEEP", 0.0) > 0.0 && !SweepAero(t, booster, state, home, ambient))
+                    return;
                 object? before = ambient.GetValue(null);
                 ambient.SetValue(null, state);
                 if (expectedRockets == null)
@@ -773,8 +779,8 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
         RecreateResourceManagers.Invoke(tree, null);
     }
 
-    // Fires the stack's rows - ignition first, which lights the booster's engines - until one separates something, keeps the separated craft with the most engines as the booster, and removes the rest.
-    private static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting)
+    // Fires the stack's rows - ignition first, which lights the booster's engines - until one separates something, keeps the separated craft with the most engines as the booster, and removes the rest. The separated craft are looked for in system, the harness's own unless a loaded save's is given (GuidanceSaveCatchTest's).
+    internal static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting, CelestialSystem? system = null)
     {
         for (int row = 0; row < 6; row++)
         {
@@ -783,7 +789,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             driver.Step(StepS, 5);
 
             List<Vehicle> separated = new();
-            foreach (Astronomical body in t.System.All.AsSpan())
+            foreach (Astronomical body in (system ?? t.System).All.AsSpan())
                 if (body is Vehicle v && v is not KittenEva && !preexisting.Contains(v.Id) && !ReferenceEquals(v, stack))
                     separated.Add(v);
             if (separated.Count == 0)
@@ -838,7 +844,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
     }
 
     // Every tank to the same fraction of its capacity, so the load and its mixture come out as the target.
-    private static void SetPropellant(Vehicle vehicle, double targetKg, out double loadedKg, out double capacityKg)
+    internal static void SetPropellant(Vehicle vehicle, double targetKg, out double loadedKg, out double capacityKg)
     {
         capacityKg = 0.0;
         foreach (Tank tank in vehicle.Parts.Tanks.Modules)
@@ -856,7 +862,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
     }
 
     // Entry guidance refuses without a current aero table, and the sweep that makes one runs on its own thread. Swept here with the sim held, the table is in when the flight starts, and entry takes the glide over at the start this test is posed at.
-    private static bool SweepAero(TestContext t, Vehicle booster, VehicleAutopilotState state, IParentBody home, FieldInfo ambient)
+    internal static bool SweepAero(TestContext t, Vehicle booster, VehicleAutopilotState state, IParentBody home, FieldInfo ambient)
     {
         object? before = ambient.GetValue(null);
         ambient.SetValue(null, state);

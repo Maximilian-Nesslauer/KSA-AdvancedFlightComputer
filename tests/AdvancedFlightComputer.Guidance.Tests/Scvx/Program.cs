@@ -98,6 +98,9 @@ if (args.Contains("--3dof-far"))
 if (args.Contains("--6dof-lift"))
     return SixDofLiftCheck.Run(verbose);
 
+if (args.Contains("--booster-spiral"))
+    return BoosterSpiralCheck.Run(verbose);
+
 if (args.Contains("--6dof-coast"))
     return SixDofCoastCheck.Run(verbose);
 

@@ -601,7 +601,7 @@ public static partial class GuidanceWindow
                                    glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
                                    xScale: sizedOn?.StateScale, reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
-                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn))
+                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn)))
         {
             SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
             return null;
@@ -1207,6 +1207,30 @@ public static partial class GuidanceWindow
             // Diagnostics must never be the thing that breaks the step.
         }
     }
+
+    /// <summary>How long a flip seen at a build (AoaLimitDegNow) holds the angle-of-attack limit off, s: longer than a belly-flopper's standby, flip and burn.</summary>
+    private const double AoaFlipHoldS = 60.0;
+
+    /// <summary>
+    /// The angle-of-attack limit a touchdown build is given (Ksa6DofSetup.TryBuild's aoaLimitDeg): AOA LIMIT, or none for a flip landing. A build sees a flip
+    /// (AoaLimitFlipSeen) while bellyflop flies the craft - its standby's builds - or when the craft it plans from is belly first and fast with its engines off
+    /// (Ksa6DofSetup.FlipStart: a flipper engaged some other way), and that holds the limit off for AoaFlipHoldS, so the rebuilds of the node ladder through the
+    /// flip and after it, upright and slower, plan the same problem as the standby did: switched on halfway, at 50 deg and 70 m/s, the limit would price the rest of
+    /// a flip the gimbals are already turning as fast as they can. Not the craft's tables: every sweep has belly tables since 2026-11-25, a booster's too, and keyed
+    /// on them the limit was off for every craft (harness, launchpad_entry, 2026-12-07).
+    ///  NEVER FROM A LIT CRAFT'S STATE. A booster braking on its hull is exactly that state, 50-60 deg off its air at 70-120 m/s with its engines lit (2026-12-06,
+    ///  the Super Heavy this limit is for): keyed on the state alone, the first rebuild there switched the limit off for the rest of the landing (review, 2026-12-07).
+    /// </summary>
+    private static double AoaLimitDegNow(double[] x, bool engineLit)
+    {
+        double now = SimNow();
+        if (AoaLimitFlipSeen(_s.OrbitalEntry?.Phase == OrbitalEntryPhase.Bellyflop, engineLit, Ksa6DofSetup.FlipStart(x)))
+            _s.SixDofAoaFlipSeenAt = now;
+        return now - _s.SixDofAoaFlipSeenAt is >= 0.0 and < AoaFlipHoldS ? 0.0 : _s.SixDofAoaLimitDeg;
+    }
+
+    /// <summary>Whether a touchdown build plans a flip landing's flip (AoaLimitDegNow): bellyflop flying the craft (<paramref name="bellyflopFlies"/>), or a belly-first fast state (<paramref name="bellyFirstFast"/>, Ksa6DofSetup.FlipStart) with the engines off.</summary>
+    internal static bool AoaLimitFlipSeen(bool bellyflopFlies, bool engineLit, bool bellyFirstFast) => bellyflopFlies || (!engineLit && bellyFirstFast);
 
     /// <summary>
     /// The plan's floor margin (Ksa6DofSetup.TryBuild, KsaEnginePerf.LandingPlanFloorThrottle): LANDING PLAN FLOOR MARGIN, and none for a catch once touchdown guidance
@@ -3273,7 +3297,7 @@ public static partial class GuidanceWindow
                                      glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                      accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing,
                                      reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
-                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn);
+                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn));
     }
 
     /// <summary>

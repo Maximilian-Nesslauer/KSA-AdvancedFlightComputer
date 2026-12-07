@@ -57,6 +57,9 @@ public sealed class VehicleAutopilotState
     public int BackedOffTo = -1;
     internal bool GateRungsClarabel = true;
 
+    /// <summary>When a touchdown build last planned from a flip (Ksa6DofSetup.FlipStart), sim s: the angle-of-attack limit is held off for a while after (SixDof's AoaLimitDegNow).</summary>
+    public double SixDofAoaFlipSeenAt = double.NegativeInfinity;
+
     // Actuation values used by the telemetry and bias estimator.
     public double LastThrottle;
     public double CapabilityN;
@@ -984,6 +987,8 @@ public sealed class VehicleAutopilotState
     public double SixDofLastSecondsSmooth = 0.3;
     // The sideways-speed cone, 1/s per metre of height (0 = off). OFF BY DEFAULT since 2026-11-27 evening: at the ground it allows only its 0.3 m/s floor, so a plan with a metre still to go hovered at the contact height to creep it (a lunar lander, 17:16, landed 6 deg over leaning in that pretend hover), and the tip-over line (Scvx6DofConfig.TipLimit) now says how much sideways speed a touchdown can carry.
     public double SixDofSideSpeedPerM = 0.0;
+    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies and FlipStart): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. Built 2026-12-07 after a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. 15 BY DEFAULT (2026-12-07 review): headless, the same Super Heavy taken over by touchdown from entry guidance at 2.6 km and 208 m/s turned its course 735 deg round the pad without the limit (tilt to 120 deg, angle of attack to 144 deg, 37 m/s sideways under 300 m, landed 1.3 m/s sideways: FAIL) and 276 deg with it (tilt at most 35 deg, 14 deg off the air over 60 m/s, 21 m/s sideways under 300 m, landed 0.1 m off at 0.14 m/s sideways: PASS); from 2.4 km at 227 m/s both flew straight in. That is the flight's spiral: fast, on the hull. What it does not cure is a craft engaged slow and high on a floor it cannot hover on (thrust-to-weight over 1 at minimum throttle): it must throw thrust away below 30 m/s, where the limit is not priced, and a smaller circle is all any price buys there; an earlier ignition is the cure. An earlier harness campaign (lit at engage at 2.6 km, 164 m/s) circled 190-540 deg with and without it and had it off by default; that scenario is the slow one. 0 for none.</summary>
+    public double SixDofAoaLimitDeg = 15.0;
     public bool SixDofVzEnabled = true;
     public double SixDofVzMaxMs;
 
@@ -1280,6 +1285,12 @@ public sealed class VehicleAutopilotState
 
     /// <summary>A hand-over in the glide, waiting for the next step's claim (CheckPendingEntryTouchdownHandoff), or null.</summary>
     internal string ThreeDofGlideHandoff;
+
+    /// <summary>The glide's hand-over is the no-plan backstop's, for a catch (StepRetroCatchNoPlanBackstop): taken with the standby's cold solve still running, as bellyflop's forced one.</summary>
+    internal bool ThreeDofGlideHandoffForced;
+
+    /// <summary>A catch from a retro glide: when touchdown guidance's standby started in the glide, and when it last had a plan the hand-over could take, for the no-plan backstop (CatchApproachRules.NoPlanBackstop); NaN for none.</summary>
+    internal double RetroCatchStandbyAt = double.NaN, RetroCatchReadyAt = double.NaN;
 
     /// <summary>When the standby's forecast was last renewed in the glide.</summary>
     internal double ThreeDofPrepareForecastAt = double.NegativeInfinity;
