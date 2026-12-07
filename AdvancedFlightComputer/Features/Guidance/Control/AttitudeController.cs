@@ -112,6 +112,9 @@ internal static partial class AttitudeController
         public int LawSeq;
         /// <summary>The RCS's steady work moved onto the surfaces, model axes (x, y, z), N m: on each axis the RCS owns, its torque integrated over RcsTrimShiftS, asked of the surfaces with the trim. Zero on the surfaces' own axes.</summary>
         public double[] RcsTrimNm = new double[3];
+        /// <summary>BUMPLESS HAND-OVER (see the owner change in Step): on an axis the RCS has just taken, its RcsTrimNm is seeded at the next ask from what the surfaces last gave there; on one the surfaces have just taken back, the RCS's trim carried into their demand (HandbackNm, model axes, N m), fading over RcsTrimShiftS.</summary>
+        public readonly bool[] SeedTrim = new bool[3];
+        public readonly double[] HandbackNm = new double[3];
         public double RcsMinPulseS;
         /// <summary>The smallest pulse the RCS can fire about each model axis, N m s: one thruster's torque on the axis times its shortest pulse, the least of those that turn the axis at all (stock's MinRotationalImpulse).</summary>
         public double3 RcsMinImpulseNms;
@@ -213,7 +216,7 @@ internal static partial class AttitudeController
             // The acceleration the craft can spare about each model axis, after the trim it holds: the square-root law's a, and the surfaces' and the RCS's reach the axes' owners are picked by.
             using (new AdvancedFlightComputer.Core.PerfTracker.Scope("Attitude.SpareAccel"))
                 spare = SpareAccel(vehicle, slot, now, aero, momentLimiterPerPa, settings.UseSurfaces, settings.UseRcs, mx, my, mz, ixx, iyy, izz,
-                                   airKnown ? -Model(air, mx, my, mz) : default);
+                                   (airKnown ? -Model(air, mx, my, mz) : default) + LearnedTrim(slot, phasePlane));
             spareTotal = spare;
         }
         int rcsAxes = 0;
@@ -238,6 +241,20 @@ internal static partial class AttitudeController
                 if (slot.RcsOwns[i] != owned)
                 {
                     slot.RcsEpoch[i]++;
+                    // BUMPLESS HAND-OVER. The surfaces on the RCS's axis hold the trim; on the 2026-12-07 orbital entry the model's air moment was 0.2 in C_m off the game's and of the other sign,
+                    // and with the RCS's trim started from zero the flaps swung from full nose-down to the model's nose-up trim on the step the RCS took pitch, and the craft pitched up from
+                    // 59 to 140 deg against an RCS a tenth of the flaps' authority. Now the surfaces start the RCS's axis from what they gave (SeedTrim, at the ask), and the RCS's trim is
+                    // carried back into their demand when they take it back (HandbackNm), so neither change of owner moves them.
+                    if (slot.RcsOwns[i])
+                    {
+                        slot.SeedTrim[i] = true;
+                        slot.HandbackNm[i] = 0.0;
+                    }
+                    else
+                    {
+                        slot.HandbackNm[i] = slot.RcsTrimNm[i];
+                        slot.SeedTrim[i] = false;
+                    }
                     slot.RcsTrimNm[i] = 0.0;
                 }
                 if (slot.RcsOwns[i])
@@ -274,6 +291,21 @@ internal static partial class AttitudeController
         double3 feedback = law.Feedback(thetaPoint, thetaRoll, rateError);
         double3 gyro = double3.Cross(w, Inertia(w, mx, my, mz, ixx, iyy, izz));
         double3 demand = feedback + integral + gyro - air;
+        if (phasePlane)
+        {
+            double fade = dt > 0.0 ? Math.Exp(-dt / RcsTrimShiftS) : 1.0;
+            for (int i = 0; i < 3; i++)
+            {
+                if (slot.RcsOwns[i] || slot.HandbackNm[i] == 0.0)
+                {
+                    slot.HandbackNm[i] = slot.RcsOwns[i] ? 0.0 : slot.HandbackNm[i];
+                    continue;
+                }
+                double3 m = i == 0 ? mx : i == 1 ? my : mz;
+                demand += slot.HandbackNm[i] * m;
+                slot.HandbackNm[i] *= fade;
+            }
+        }
 
         // Command the full demand to lit gimbals and pass the 1-step rate-limited slew residual to surfaces and RCS.
         // THE STEP each actuator is asked to reach by: the span of game time the coming frame simulates (FrameClock, from Vehicle.PrepareWorker's SimStep), which is when
@@ -305,6 +337,13 @@ internal static partial class AttitudeController
             for (int i = 0; i < 3; i++)
             {
                 double3 m = i == 0 ? mx : i == 1 ? my : mz;
+                if (slot.RcsOwns[i] && slot.SeedTrim[i])
+                {
+                    // What the surfaces gave on this axis last step, less the trim: they hold it, and the RCS's own work moves it on from there (RcsTrimShiftS).
+                    if (slot.Last.FinCommandDeg != null && settings.UseSurfaces)
+                        slot.RcsTrimNm[i] = Axis(slot.Last.SurfacesNm, i) - double3.Dot(trim, m);
+                    slot.SeedTrim[i] = false;
+                }
                 ask += slot.RcsOwns[i] ? (double3.Dot(trim, m) + slot.RcsTrimNm[i]) * m : double3.Dot(remaining, m) * m;
             }
             remaining = ask;
@@ -404,6 +443,12 @@ internal static partial class AttitudeController
     /// </summary>
     internal static readonly bool WorkerLawOff = Environment.GetEnvironmentVariable("AFC_X_ATTITUDE_FRAME") == "1";
 
+    /// <summary>The trim learned beyond the model's air moment, model axes, N m: the RCS's steady work on its axes (RcsTrimNm) and the fading hand-back on the surfaces' (HandbackNm). The surfaces' spare is reckoned after it, so an axis is not handed back to surfaces that only the model says can hold it.</summary>
+    private static double3 LearnedTrim(Slot slot, bool phasePlane)
+        => phasePlane
+            ? new double3(slot.RcsTrimNm[0] + slot.HandbackNm[0], slot.RcsTrimNm[1] + slot.HandbackNm[1], slot.RcsTrimNm[2] + slot.HandbackNm[2])
+            : default;
+
     /// <summary>The time the RCS's steady work on its own axes is moved onto the surfaces over, s (Slot.RcsTrimNm).</summary>
     private const double RcsTrimShiftS = 10.0;
 
@@ -476,6 +521,9 @@ internal static partial class AttitudeController
             for (int i = 0; i < 3; i++)
                 slot.RcsEpoch[i]++;
             Array.Clear(slot.RcsOwns);
+            Array.Clear(slot.RcsTrimNm);
+            Array.Clear(slot.SeedTrim);
+            Array.Clear(slot.HandbackNm);
             slot.Jets = null;
             slot.Last = default;
             slot.LastT = double.NaN;
