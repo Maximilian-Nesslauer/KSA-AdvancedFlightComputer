@@ -361,36 +361,45 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// The plan the commit waited on has landed. Launch on it if it converged and still fits; a converged plan that no longer fits - solved under time warp, or across a change of target - is asked for once more; anything else fails the launch, and the console offers the backup.
+    /// The plan the commit waited on has landed. Launch on it if it is usable and still fits. A plan that stalled, or a converged one that no longer fits (solved under time warp, or across a change of target), is asked for once more; a second miss fails the launch, and the console offers the backup.
     /// </summary>
     private static void ContinueConvexLaunch(Vehicle vehicle, Orbit orbit, IParentBody parent, AscentPlan plan, string failure)
     {
         if (!ControlAvailable(vehicle))
             return;
         _s.ConvexLaunchPending = false;
+        // A solve that stalled is asked for once more too, not only a converged plan that no longer fits. The SCvx stall is that sensitive to its inputs: on 2026-12-07 a Super Heavy + Starship stack stalled with its gates not met on the first press and converged on the second, a request identical in every logged line but for 0.03 deg of LAN, with its aero tables collected afresh - so the player had to press LAUNCH twice. Once only: a problem that stalls twice is not this.
         if (plan == null || !plan.Usable)
         {
+            if (RetryConvexLaunch(vehicle, "the convex plan did not converge", failure))
+                return;
             FailConvexLaunch(vehicle, failure);
             return;
         }
         double launchAt = _s.ConvexLaunchAtWindow ? ExecuteLaunchInstant() : SimNow();
         if (!ConvexPlanFlyable(vehicle, orbit, parent, launchAt, out string why))
         {
-            if (!_s.ConvexLaunchRetried)
-            {
-                _s.ConvexLaunchRetried = true;
-                _s.ConvexLaunchPending = true;
-                RequestAscentPlan(_s.ConvexLaunchAtWindow ? WindowInstant() : double.NaN);
-                GuidanceLog.Info(vehicle, "launch: the convex plan does not fit the launch, calculating again.");
-                if (GuidanceLog.Enabled)
-                    GuidanceLog.DebugWrapped(vehicle, "launch plan misfit: ", why);
+            if (RetryConvexLaunch(vehicle, "the convex plan does not fit the launch", why))
                 return;
-            }
             FailConvexLaunch(vehicle, $"SOLVED PLAN DOES NOT FIT LAUNCH: {why}.");
             return;
         }
         GuidanceLog.Info(vehicle, $"launch: convex plan ready, {(_s.ConvexLaunchAtWindow ? "arming for the launch window" : "launching")}.");
         LaunchAscent(vehicle, orbit, parent, _s.ConvexLaunchAtWindow);
+    }
+
+    /// <summary>The launch's one retry: the plan asked for again, its sweeps collected afresh, unless it has had its retry already. True when it asked.</summary>
+    private static bool RetryConvexLaunch(Vehicle vehicle, string what, string why)
+    {
+        if (_s.ConvexLaunchRetried)
+            return false;
+        _s.ConvexLaunchRetried = true;
+        _s.ConvexLaunchPending = true;
+        RequestAscentPlan(_s.ConvexLaunchAtWindow ? WindowInstant() : double.NaN);
+        GuidanceLog.Info(vehicle, $"launch: {what}, calculating again.");
+        if (GuidanceLog.Enabled)
+            GuidanceLog.DebugWrapped(vehicle, "launch retry: ", why);
+        return true;
     }
 
     /// <summary>Nothing launches: the console says why and offers the backup gravity turn, which is the player's call and never taken for them.</summary>

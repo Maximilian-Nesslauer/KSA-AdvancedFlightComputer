@@ -570,7 +570,7 @@ public sealed class VehicleAutopilotState
     public bool ConvexLaunchPending;
     public bool ConvexLaunchAtWindow;
 
-    /// <summary>The plan came back converged but not flyable - solved under time warp, say - and was asked for once more. A second miss fails the launch.</summary>
+    /// <summary>The plan came back stalled, or converged but not flyable (solved under time warp, say), and was asked for once more. A second miss fails the launch.</summary>
     public bool ConvexLaunchRetried;
 
     /// <summary>Why the launch commit's plan could not be calculated or did not converge, so nothing launched; empty otherwise. The console shows it and offers the backup gravity turn until the next launch commit or ABORT.</summary>
