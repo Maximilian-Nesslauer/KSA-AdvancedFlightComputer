@@ -53,9 +53,6 @@ public static partial class GuidanceWindow
     /// <summary>Wait between cold-solve attempts after one fails, s.</summary>
     private const double ThreeDofColdRetryS = 2.0;
 
-    /// <summary>How long after a cold solve starts the emergency braking backstop waits for its first plan, s, when the ground is more than twice this away (Step3Dof).</summary>
-    private const double ThreeDofBackstopGraceS = 5.0;
-
     internal static bool CanRestartEntryGlide(double ignitionInS, double lockLeadS)
         => ignitionInS > lockLeadS + 2.0 * ThreeDofColdRetryS;
 
@@ -352,30 +349,9 @@ public static partial class GuidanceWindow
                 EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: false);
                 return;
             }
-            // Emergency braking backstop: if entry guidance has no live plan and descends to its stopping altitude with propellant, light immediately instead of impacting unpowered.
-            double legsAltM = x[2] - _s.VehicleHeightM;
-            double pressure = KsaEnginePerf.AmbientPressureAt(parent, siteCci.Length() - parent.MeanRadius + x[2]);
-            double maxThrustN = KsaEnginePerf.ActiveThrustCapability(vehicle, pressure);
-            double gravityMs2 = parent.Mu / orbit.StateVectors.PositionCci.LengthSquared();
-            // NOT BEFORE THE COLD SOLVE HAS HAD ITS CHANCE. The trigger is the stopping distance in vacuum, so a booster handed over high and fast is past it the moment entry guidance engages: on 2026-12-06 a Super Heavy at
-            // 57 km and 1498 m/s sink lit INNER 3 in the engage step, a tenth of a second before the first plan (ignition 45 s later) published, and the backstop left the phase on Burn. While the cold solve is
-            // inside its grace and the ground is well beyond it, the backstop waits.
-            bool coldGrace = _s.ThreeDofPlan == null && now - _s.ThreeDofColdTime < ThreeDofBackstopGraceS
-                && Ui.Logic.GuidanceModeGuards.SecondsToGround(legsAltM, x[5]) > 2.0 * ThreeDofBackstopGraceS;
-            if (!coldGrace && vehicle.IsAnyEnginePropellantAvailable()
-                && Ui.Logic.GuidanceModeGuards.ShouldTriggerEmergencyBrake(legsAltM, x[5], maxThrustN, vehicle.TotalMass, gravityMs2))
-            {
-                _s.ThreeDofStandby = false;
-                _s.ThreeDofPhase = ThreeDofPhase.Burn;
-                _s.ThreeDofEmergencyBrake = true;
-                GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                    $"Entry guidance emergency braking backstop at {legsAltM:F0} m, {-x[5]:F1} m/s sink: no live entry plan."));
-                _s.WarnEntry("NO ENTRY PLAN: EMERGENCY BRAKING.");
-                StepThreeDofEmergencyBrake(vehicle, orbit, parent, frame, siteCci, x, dt);
-                StepEntryTouchdownHandoff(vehicle, parent, siteCci, x14, now);
-                EntryLogRow(vehicle, parent, frame, x, att, now, onPlan: false);
-                return;
-            }
+            // NO EMERGENCY BRAKING BACKSTOP (removed 2026-12-07; it came in with #331). Its trigger was the stopping distance in vacuum, which a booster falling at 1000 m/s is inside from 27 km and more:
+            // on 2026-12-06 and 2026-12-07 it lit Super Heavy's INNER 3 at 57 and 27 km, 40-45 s before the plan's ignition, the second time on the very step a refused re-solve dropped the guidance while its last plan was
+            // still kept, and the booster ran dry at 3.8 km. Without a plan the craft flies the PID glide until the cold solve publishes.
             // The PID glide has its own trim (GlideDirection), so entry guidance's fades out under it.
             double3 glide = GlideDirection(vehicle, orbit, parent, now, dt);
             double3 glideRate = BoostbackTargetRate(glide, dt);
