@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Entry guidance's emergency braking backstop removed** (2026-12-07). It came in with #331 and lit when a glide with no live plan fell inside its stopping distance in vacuum, which a booster at 1000 m/s is inside from 27 km and more. On 2026-12-06 it lit Super Heavy's INNER 3 at 57 km, and on 2026-12-07 at 27 km, 40 s before the plan's ignition, on the step a refused re-solve dropped the guidance while its last plan was still kept; the booster ran dry at 3.8 km. A glide without a plan flies its kept plan, then the PID glide, until the cold solve publishes. `GuidanceModeGuards.ShouldTriggerEmergencyBrake` stays (unused) for a drag-aware trigger later.
 - **Booster entry burn (#170)** (2026-12-06, after a Super Heavy flight reached 5 g at 20 km and rising against the 5.6 g stock holds it to, with no entry burn to stop it).
   - **Loads on the coast prediction** (`EntryLoads`, `ImpactOptions.TrackLoads`): peak aerodynamic acceleration, peak dynamic pressure and a Sutton-Graves heat-flux proxy (KSA has no heating, so it limits nothing), each refined to its parabola's vertex, and the state where q first reaches the entry interface (interpolated on log q). Within 0.1 % of a fine-step reference offline.
   - **The burn** (`EntryBurn.Size`): the smallest impulse along the slowing null direction of the impact's velocity Jacobian that brings the peaks under the limits; the impact stays put to first order (0.5 km against 10.8 km for the same 688 m/s retrograde, offline).
