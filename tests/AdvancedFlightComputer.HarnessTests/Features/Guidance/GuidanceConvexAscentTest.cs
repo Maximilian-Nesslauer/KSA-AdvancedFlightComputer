@@ -64,6 +64,11 @@ public abstract class ConvexAscentFlightTest : AfcTest
     private const double TerminalStepDt = 0.02;
     private const double MaxFlightSeconds = 1500.0;
     private const double SampleIntervalS = 5.0;
+    // THE PITCH-OVER WATCH: through the first PitchOverWatchS the flight steps at PitchOverStepDt, near a game frame, and the command's and the craft's turning rate and angular acceleration are logged and their peaks reported, so a pitch-over that snaps (a step in the commanded rate) shows as a number.
+    private const double PitchOverWatchS = 60.0;
+    private const double PitchOverStepDt = 0.05;
+    // The craft's own angular acceleration is differenced over this span, s: shorter reads the gimbal loop's chatter, not the turn.
+    private const double BodyAccelSpanS = 0.25;
 
     // How far the flown climb may sit off the plan's altitude, at the flight's place on the plan, before the hand-over, km. On 2stage_new it stays within 4.5 km. Kept at twice that: the plan's drag is the whole stack's all the way up. Solids fly their own thrust curves in the plan since #73; the solids test reports how far each staging lands off the plan's.
     private const double ProfileAltitudeTolKm = 10.0;
@@ -345,13 +350,14 @@ public abstract class ConvexAscentFlightTest : AfcTest
         double peakRollRate = 0.0;
         double3 lastR = vehicle.Orbit.StateVectors.PositionCci, lastV = vehicle.Orbit.StateVectors.VelocityCci;
         double nextThrustLog = 0.0;
+        PitchOverWatch watch = new(vehicle, home);
         // The solves before the hand-over are only known to be before it once it happens, so they wait here and are logged then.
         var solvesBeforeHandover = new Queue<(double Time, string Line)>();
         double lastSolveTime = state.LastSolveTime;
         while (time < MaxFlightSeconds && state.Running)
         {
             // Fine steps through the terminal count: the cutoff lands on a step, and at four g a quarter second is 10 m/s, which is 35 km of apoapsis.
-            double dt = state.Phase == GuidanceWindow.AscentPhase.Terminal ? TerminalStepDt : StepDt;
+            double dt = state.Phase == GuidanceWindow.AscentPhase.Terminal ? TerminalStepDt : time < PitchOverWatchS ? PitchOverStepDt : StepDt;
             driver.Step(dt);
             time += dt;
             // A spent stage falls back to the ground minutes later, and the game's ground-impact effect throws in the headless runtime. The flight under test does not need them, so they go as soon as they separate.
@@ -372,6 +378,8 @@ public abstract class ConvexAscentFlightTest : AfcTest
             double altKm = (r.Length() - home.MeanRadius) / 1000.0;
             double air = (v - double3.Cross(new double3(0, 0, home.GetAngularVelocity()), r)).Length();
             upfgConverged |= state.Upfg.Converged;
+            if (time <= PitchOverWatchS)
+                watch.Step(t, vehicle, state, r, time, dt);
             {
                 double rollErr = RollErrorDeg(vehicle, state);
                 if (double.IsNaN(rollStart) && double.IsFinite(state.RollProgramStart))
@@ -398,8 +406,9 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 && AngleDeg(r, state.CommandDir) > 1.0)
             {
                 pitchOverObserved = true;
-                t.Check("the solid burn advances while the roll program holds pitch",
-                    plan.PlansPadRoll && double.IsFinite(state.RollProgramStart) && state.RollProgramDone
+                // The roll program no longer holds the pitch (GuidanceWindow.WatchRollProgram): the pitch-over comes once the pad is cleared, with the roll begun.
+                t.Check("the solid burn advances through the pad hold, and the roll has begun at the pitch-over",
+                    plan.PlansPadRoll && double.IsFinite(state.RollProgramStart)
                     && state.ConvexPlanTime > 0.0 && vehicle.TotalMass < plan.Mass0,
                     $"pitch-over at t={time:F2} s, plan t={state.ConvexPlanTime:F2} s, "
                     + $"{(plan.Mass0 - vehicle.TotalMass) / 1000.0:F2} t burned");
@@ -606,6 +615,7 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 firstSplitBurnTime, sol.Time[firstPlannedSplit], 2 * StepDt);
         }
         t.Info($"worst altitude deviation {worstDevKm:F2} km at {worstDevSpeed:F0} m/s air speed; worst at a staging {worstStagingAltKm:F2} km");
+        watch.Report(t);
         t.Info(FormattableString.Invariant($"ROLL PROGRAM: began t={rollStart:F1} s, ended t={rollEnd:F1} s ({rollEnd - rollStart:F1} s) {rollEndErr:F1} deg off; peak roll rate {peakRollRate:F2} deg/s; worst off the roll from 5 s after to the hand-over {worstHeldRoll:F1} deg at t={worstHeldRollTime:F1} s"));
         t.Check("the hand-over blends onto UPFG's steering", blended);
         t.Info($"the plan's attitude and UPFG's steering are {handoverApartDeg:F1} deg apart at the hand-over and {blendApartDeg:F1} deg at most through the blend"
@@ -710,6 +720,96 @@ public abstract class ConvexAscentFlightTest : AfcTest
             text += FormattableString.Invariant($"  ctrl |demand| {a.DemandNm.Length() / 1000.0:F0} gimbals {a.GimbalsNm.Length() / 1000.0:F0} rcs {a.RcsNm.Length() / 1000.0:F1} air {(a.AirKnown ? (a.AirNm.Length() / 1000.0).ToString("F0") : "-")} kN m");
         }
         return text;
+    }
+
+    /// <summary>
+    /// The pitch-over as numbers: how fast the command turns and how fast that rate changes (its angular acceleration), from the direction flown step to step and from the rate published with it (VehicleAutopilotState.CommandRate), and the craft's own pitch and yaw rate and acceleration from its body rates, roll left out. Logged every half second while the command is off vertical or turning, and the peaks reported at the end.
+    /// </summary>
+    private sealed class PitchOverWatch
+    {
+        private readonly double _startRadius;
+        private double3 _lastCmd, _lastCmdRate, _lastPublished;
+        private bool _haveCmdRate;
+        private readonly Queue<(double Time, double3 Rates)> _body = new();
+        private double _nextLog;
+        private double _peakCmdRate, _peakCmdAccel, _peakCmdAccelT, _peakCmdAccelAlt, _peakPubAccel, _peakPubAccelT;
+        private double _peakBodyRate, _peakBodyAccel, _peakBodyAccelT, _peakBodyAccelAlt;
+        private double _releaseT = double.NaN, _releaseAlt = double.NaN, _tilt10T = double.NaN;
+
+        public PitchOverWatch(Vehicle vehicle, IParentBody home)
+        {
+            _startRadius = vehicle.Orbit.StateVectors.PositionCci.Length();
+            double weight = vehicle.TotalMass * home.Mu / (_startRadius * _startRadius);
+            double altM = _startRadius - home.MeanRadius;
+            double thrust = KsaEnginePerf.ActiveThrustCapability(vehicle, KsaEnginePerf.AmbientPressureAt(home, altM));
+            Started = FormattableString.Invariant($"lift-off thrust {thrust / 1000.0:F0} kN on {vehicle.TotalMass / 1000.0:F1} t, TWR {thrust / weight:F2}");
+        }
+
+        public string Started { get; }
+
+        public void Step(TestContext t, Vehicle vehicle, VehicleAutopilotState state, double3 r, double time, double dt)
+        {
+            double above = r.Length() - _startRadius;
+            double3 cmd = state.CommandDir;
+            double3 published = state.CommandRate;
+            if (cmd.Length() < 0.5)
+                return;
+            cmd = double3.Normalize(cmd);
+            double tilt = AngleDeg(r, cmd);
+            if (double.IsNaN(_releaseT) && tilt > 0.05)
+            {
+                _releaseT = time;
+                _releaseAlt = above;
+            }
+            if (double.IsNaN(_tilt10T) && tilt > 10.0)
+                _tilt10T = time;
+            double cmdRate = 0.0, cmdAccel = 0.0, pubAccel = 0.0;
+            if (_lastCmd.Length() > 0.5 && dt > 1e-9)
+            {
+                double3 axis = double3.Cross(_lastCmd, cmd);
+                double angle = Math.Atan2(axis.Length(), double3.Dot(_lastCmd, cmd));
+                double3 w = axis.Length() > 1e-12 ? double3.Normalize(axis) * (angle / dt) : default;
+                cmdRate = w.Length() * 180.0 / Math.PI;
+                if (_haveCmdRate)
+                    cmdAccel = (w - _lastCmdRate).Length() / dt * 180.0 / Math.PI;
+                _lastCmdRate = w;
+                _haveCmdRate = true;
+                pubAccel = (published - _lastPublished).Length() / dt * 180.0 / Math.PI;
+            }
+            _lastCmd = cmd;
+            _lastPublished = published;
+            if (cmdRate > _peakCmdRate) _peakCmdRate = cmdRate;
+            if (cmdAccel > _peakCmdAccel) { _peakCmdAccel = cmdAccel; _peakCmdAccelT = time; _peakCmdAccelAlt = above; }
+            if (pubAccel > _peakPubAccel) { _peakPubAccel = pubAccel; _peakPubAccelT = time; }
+
+            // Pitch and yaw only: KSA's body X is the long axis, so its rate is the roll.
+            double3 rates = vehicle.BodyRates;
+            rates = new double3(0.0, rates.Y, rates.Z);
+            double bodyRate = rates.Length() * 180.0 / Math.PI;
+            if (double.IsFinite(bodyRate) && bodyRate > _peakBodyRate) _peakBodyRate = bodyRate;
+            _body.Enqueue((time, rates));
+            while (_body.Count > 1 && time - _body.Peek().Time > BodyAccelSpanS + 1e-6)
+                _body.Dequeue();
+            double bodyAccel = 0.0;
+            (double t0, double3 w0) = _body.Peek();
+            if (time - t0 > 0.5 * BodyAccelSpanS)
+                bodyAccel = (rates - w0).Length() / (time - t0) * 180.0 / Math.PI;
+            if (double.IsFinite(bodyAccel) && bodyAccel > _peakBodyAccel) { _peakBodyAccel = bodyAccel; _peakBodyAccelT = time; _peakBodyAccelAlt = above; }
+
+            if (time >= _nextLog && (tilt > 0.01 || cmdRate > 0.01 || bodyRate > 0.05))
+            {
+                _nextLog = time + 0.5;
+                t.Info(FormattableString.Invariant($"pitch-over t={time,5:F2}s {above,6:F0} m up  cmd tilt {tilt,5:F2} deg  cmd {cmdRate,5:F2} deg/s {cmdAccel,6:F2} deg/s2  published {published.Length() * 180.0 / Math.PI,5:F2} deg/s {pubAccel,6:F2} deg/s2  craft {bodyRate,5:F2} deg/s {bodyAccel,6:F2} deg/s2  {state.Phase}"));
+            }
+        }
+
+        public void Report(TestContext t)
+        {
+            t.Info(Started);
+            t.Info(FormattableString.Invariant($"PITCH-OVER: command leaves vertical at t={_releaseT:F2} s, {_releaseAlt:F0} m above the start, 10 deg off vertical at t={_tilt10T:F2} s; ")
+                + FormattableString.Invariant($"command peak {_peakCmdRate:F2} deg/s, peak {_peakCmdAccel:F2} deg/s2 at t={_peakCmdAccelT:F2} s ({_peakCmdAccelAlt:F0} m up); published rate's peak change {_peakPubAccel:F2} deg/s2 at t={_peakPubAccelT:F2} s; ")
+                + FormattableString.Invariant($"craft pitch/yaw peak {_peakBodyRate:F2} deg/s, peak {_peakBodyAccel:F2} deg/s2 over {BodyAccelSpanS:F2} s at t={_peakBodyAccelT:F2} s ({_peakBodyAccelAlt:F0} m up)."));
+        }
     }
 
     private static void CheckStageBoundary(TestContext t, AscentSolution sol, IParentBody home)
