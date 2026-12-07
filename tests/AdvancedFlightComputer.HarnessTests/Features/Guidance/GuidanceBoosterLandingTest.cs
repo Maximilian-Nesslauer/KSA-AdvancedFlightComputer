@@ -199,6 +199,10 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             {
                 // Its cold solve straight through on the worker rather than spread over frames: a hand-over finds the standby's plan ready, and a spread solve from this low falls for seconds first.
                 state.SixDofSpreadCold = Env("AFC_LANDING_SPREAD", 0.0) > 0.0;
+                // AFC_LANDING_SWEEP=1 sweeps the booster's tables first, as the glide before a real hand-over has: engaged directly, touchdown plans with no air at all
+                // (model@meas 0 against 5-11 m/s^2 felt, a Super Heavy at 150 m/s, 2026-12-07).
+                if (Env("AFC_LANDING_SWEEP", 0.0) > 0.0 && !SweepAero(t, booster, state, home, ambient))
+                    return;
                 object? before = ambient.GetValue(null);
                 ambient.SetValue(null, state);
                 if (expectedRockets == null)
