@@ -779,8 +779,8 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
         RecreateResourceManagers.Invoke(tree, null);
     }
 
-    // Fires the stack's rows - ignition first, which lights the booster's engines - until one separates something, keeps the separated craft with the most engines as the booster, and removes the rest.
-    private static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting)
+    // Fires the stack's rows - ignition first, which lights the booster's engines - until one separates something, keeps the separated craft with the most engines as the booster, and removes the rest. The separated craft are looked for in system, the harness's own unless a loaded save's is given (GuidanceSaveCatchTest's).
+    internal static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting, CelestialSystem? system = null)
     {
         for (int row = 0; row < 6; row++)
         {
@@ -789,7 +789,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             driver.Step(StepS, 5);
 
             List<Vehicle> separated = new();
-            foreach (Astronomical body in t.System.All.AsSpan())
+            foreach (Astronomical body in (system ?? t.System).All.AsSpan())
                 if (body is Vehicle v && v is not KittenEva && !preexisting.Contains(v.Id) && !ReferenceEquals(v, stack))
                     separated.Add(v);
             if (separated.Count == 0)
@@ -844,7 +844,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
     }
 
     // Every tank to the same fraction of its capacity, so the load and its mixture come out as the target.
-    private static void SetPropellant(Vehicle vehicle, double targetKg, out double loadedKg, out double capacityKg)
+    internal static void SetPropellant(Vehicle vehicle, double targetKg, out double loadedKg, out double capacityKg)
     {
         capacityKg = 0.0;
         foreach (Tank tank in vehicle.Parts.Tanks.Modules)
@@ -862,7 +862,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
     }
 
     // Entry guidance refuses without a current aero table, and the sweep that makes one runs on its own thread. Swept here with the sim held, the table is in when the flight starts, and entry takes the glide over at the start this test is posed at.
-    private static bool SweepAero(TestContext t, Vehicle booster, VehicleAutopilotState state, IParentBody home, FieldInfo ambient)
+    internal static bool SweepAero(TestContext t, Vehicle booster, VehicleAutopilotState state, IParentBody home, FieldInfo ambient)
     {
         object? before = ambient.GetValue(null);
         ambient.SetValue(null, state);
