@@ -134,6 +134,9 @@ if (args.Contains("--aero-com-move"))
 if (args.Contains("--aero-sweep-grids"))
     return AeroSweepGridsCheck.Run();
 
+if (args.Contains("--orbital-entry-cross"))
+    return OrbitalEntryCrossCheck.Run(verbose);
+
 if (args.Contains("--orbital-entry-gains"))
     return OrbitalEntryCheck.SweepGains();
 

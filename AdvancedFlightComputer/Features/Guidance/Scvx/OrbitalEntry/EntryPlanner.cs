@@ -942,4 +942,128 @@ public sealed class EntryPlanner
         }
         return null;
     }
+
+    /// <summary>Where <see cref="PredictStart3D"/> says the plan takes hold: the planner's start (range left 0, for the caller to fill in from the site), and the craft's place and velocity there, in the frame it was given, m and m/s.</summary>
+    public readonly record struct Start3D(double E, double[] X, double SecondsAhead, double[] Position, double[] Velocity);
+
+    /// <summary>
+    /// THE COAST DOWN TO THE PLAN'S START IN THREE DIMENSIONS, over a turning body: from a position and inertial velocity (planet-centred, not turning, m and m/s) and the body's spin vector (rad/s, same frame), with the air turning with the body, drag and the lift at <see cref="EntryConfig.PreStartBankDeg"/> to the given side (+1 right, -1 left), until the drag reaches the plan start drag. Null if the craft never meets the air, leaves it again, or hits the ground first.
+    ///
+    /// WHY NOT <see cref="PredictStart"/>: that one is two-dimensional, along the great circle the craft heads down at its first point, with the turning body's terms frozen at that point's latitude and heading. Over a shallow coast from the top of the air, 12-25 minutes and 6000-11000 km, neither holds. The ground track bends away from that great circle under the Coriolis term (to the right in the northern hemisphere), and the net pull downwards at near orbital speed is small (gravity less the centrifugal and Coriolis lift, ~0.1-0.3 m/s^2) so the coast's length moves a lot with the latitude it passes through. Offline (--orbital-entry-cross) from 140 km at -0.6 deg the 2-D coast put the site 500-760 km further and 300-400 km less to the left at the start of the air than flown: a deorbit aimed at 300 km of crossrange met the air with 600-700 km, which no belly-first craft can fly out, and spent its energy turning. In inertial coordinates the coast is just gravity, drag and lift; the site's place at the end is the caller's.
+    /// </summary>
+    public static Start3D? PredictStart3D(EntryModel model, EntryConfig cfg, ReadOnlySpan<double> positionM, ReadOnlySpan<double> velocityMs, ReadOnlySpan<double> omegaRadS, int bankSide)
+    {
+        double R0 = model.BodyRadius, mu = model.Mu;
+        double rTop = R0 + model.AtmosphereTop;
+        double startD = cfg.PlanStartDrag;
+        double sigma = Math.Sign(bankSide == 0 ? 1 : bankSide) * cfg.PreStartBankDeg * Math.PI / 180.0;
+        double cs = Math.Cos(sigma), sn = Math.Sin(sigma);
+        double wx = omegaRadS[0], wy = omegaRadS[1], wz = omegaRadS[2];
+        Span<double> y = stackalloc double[6];
+        Span<double> k1 = stackalloc double[6];
+        Span<double> k2 = stackalloc double[6];
+        Span<double> k3 = stackalloc double[6];
+        Span<double> k4 = stackalloc double[6];
+        Span<double> yt = stackalloc double[6];
+        for (int j = 0; j < 3; j++) { y[j] = positionM[j]; y[3 + j] = velocityMs[j]; }
+
+        // Drag along the air's velocity, lift square to it in the vertical plane turned by the bank about it; positive bank lifts to the right.
+        double Accel(ReadOnlySpan<double> s, Span<double> d)
+        {
+            double x = s[0], yy = s[1], z = s[2];
+            double r = Math.Sqrt(x * x + yy * yy + z * z);
+            double g = -mu / (r * r * r);
+            d[0] = s[3]; d[1] = s[4]; d[2] = s[5];
+            d[3] = g * x; d[4] = g * yy; d[5] = g * z;
+            double h = r - R0;
+            if (h >= model.AtmosphereTop)
+                return 0.0;
+            // The air's velocity: the inertial less the body's turn, w x r.
+            double ax = s[3] - (wy * z - wz * yy), ay = s[4] - (wz * x - wx * z), az = s[5] - (wx * yy - wy * x);
+            double va = Math.Sqrt(ax * ax + ay * ay + az * az);
+            if (va < 1.0)
+                return 0.0;
+            double drag = model.DragAccel(h, va);
+            double lift = drag * model.Ld(model.Mach(h, va));
+            double vx = ax / va, vy = ay / va, vz = az / va;
+            double ux = x / r, uy = yy / r, uz = z / r;
+            double dot = ux * vx + uy * vy + uz * vz;
+            double px = ux - dot * vx, py = uy - dot * vy, pz = uz - dot * vz;
+            double pl = Math.Sqrt(px * px + py * py + pz * pz);
+            if (pl > 1e-9) { px /= pl; py /= pl; pz /= pl; }
+            // right = v x up-in-plane
+            double qx = vy * pz - vz * py, qy = vz * px - vx * pz, qz = vx * py - vy * px;
+            d[3] += -drag * vx + lift * (cs * px + sn * qx);
+            d[4] += -drag * vy + lift * (cs * py + sn * qy);
+            d[5] += -drag * vz + lift * (cs * pz + sn * qz);
+            return drag;
+        }
+
+        bool wasInside = Math.Sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]) < rTop;
+        double t = 0.0, tMax = 4 * 3600.0;
+        while (t < tMax)
+        {
+            double drag = Accel(y, k1);
+            double r = Math.Sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+            if (drag >= startD)
+            {
+                double ax = y[3] - (wy * y[2] - wz * y[1]), ay = y[4] - (wz * y[0] - wx * y[2]), az = y[5] - (wx * y[1] - wy * y[0]);
+                double va = Math.Sqrt(ax * ax + ay * ay + az * az);
+                double gamma = Math.Asin(Math.Clamp((y[0] * ax + y[1] * ay + y[2] * az) / (r * Math.Max(va, 1e-9)), -1.0, 1.0));
+                double rn = r / R0, vn = va / model.SpeedUnit;
+                return new Start3D(EntryDynamics.Energy(rn, vn), [rn, gamma, 0.0], t, [y[0], y[1], y[2]], [y[3], y[4], y[5]]);
+            }
+            if (r < R0) return null;
+            bool inside = r < rTop;
+            if (wasInside && !inside && (y[0] * y[3] + y[1] * y[4] + y[2] * y[5]) > 0) return null;   // skipped back out
+            wasInside |= inside;
+
+            // Long steps in the vacuum, half seconds in the air, as PredictStart takes.
+            double dt = drag < 0.1 * startD && !inside ? 5.0 : drag < 0.1 * startD ? 2.0 : 0.5;
+            for (int j = 0; j < 6; j++) yt[j] = y[j] + 0.5 * dt * k1[j];
+            Accel(yt, k2);
+            for (int j = 0; j < 6; j++) yt[j] = y[j] + 0.5 * dt * k2[j];
+            Accel(yt, k3);
+            for (int j = 0; j < 6; j++) yt[j] = y[j] + dt * k3[j];
+            Accel(yt, k4);
+            for (int j = 0; j < 6; j++) y[j] += dt / 6.0 * (k1[j] + 2 * k2[j] + 2 * k3[j] + k4[j]);
+            t += dt;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// THE COAST'S SHARE OF THE RANGE, rad, from a state (as given to <see cref="PredictStart3D"/>) to its <paramref name="start"/>: how far ahead the start lies along the ground track the craft heads down at the first state, over the ground in the body's turning frame (the start turned back by the body's turn during the coast). Taken forward: a coast never runs backwards, so an angle more than a quarter of the globe behind reads as that far ahead.
+    ///
+    /// It depends on the coast alone, not on any site. The aimed deorbit's scan takes it off the site's range at the top of the air, so a site on the track reads at the start of the air about where the 3-D measure puts it (to within the coast's sideways bend), and each crossing it lines up lies within a short walk of the 3-D one. Taken as the difference of one site's along-track angles at the two ends instead, as it was briefly (2026-12-07), it depended on where that site sat against the reference pass: a site near the pole of that pass's great circle makes both atan2s ill-conditioned, and the body's turn during the coast enters divided by the cosine of the crossrange, so the coast could come out thousands of km off, or anywhere in half a globe, and no crossing lined up.
+    /// </summary>
+    public static double CoastArc(ReadOnlySpan<double> positionM, ReadOnlySpan<double> velocityMs, ReadOnlySpan<double> omegaRadS, Start3D start)
+    {
+        double wx = omegaRadS[0], wy = omegaRadS[1], wz = omegaRadS[2];
+        double x = positionM[0], y = positionM[1], z = positionM[2];
+        double r = Math.Sqrt(x * x + y * y + z * z);
+        double ux = x / r, uy = y / r, uz = z / r;
+        // The heading over the ground at the first state: the air-relative velocity, horizontal part.
+        double ax = velocityMs[0] - (wy * z - wz * y), ay = velocityMs[1] - (wz * x - wx * z), az = velocityMs[2] - (wx * y - wy * x);
+        double dot = ax * ux + ay * uy + az * uz;
+        double hx = ax - dot * ux, hy = ay - dot * uy, hz = az - dot * uz;
+        double hl = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+        if (!(hl > 1e-9))
+            return double.NaN;
+        hx /= hl; hy /= hl; hz /= hl;
+        // The start, turned back by the body's turn during the coast (Rodrigues about the spin axis), so it sits in the turning frame as it was at the first state.
+        double px = start.Position[0], py = start.Position[1], pz = start.Position[2];
+        double wl = Math.Sqrt(wx * wx + wy * wy + wz * wz);
+        if (wl > 0.0)
+        {
+            double kx = wx / wl, ky = wy / wl, kz = wz / wl;
+            double ang = -wl * start.SecondsAhead;
+            double c = Math.Cos(ang), s = Math.Sin(ang);
+            double kp = kx * px + ky * py + kz * pz;
+            double cx = ky * pz - kz * py, cy = kz * px - kx * pz, cz = kx * py - ky * px;
+            (px, py, pz) = (px * c + cx * s + kx * kp * (1 - c), py * c + cy * s + ky * kp * (1 - c), pz * c + cz * s + kz * kp * (1 - c));
+        }
+        double arc = Math.Atan2(px * hx + py * hy + pz * hz, px * ux + py * uy + pz * uz);
+        return arc < -0.5 * Math.PI ? arc + 2.0 * Math.PI : arc;
+    }
 }
