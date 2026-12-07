@@ -1035,28 +1035,6 @@ public static partial class KsaAeroSweep
             error = _result == null ? (_error.Length > 0 ? _error : "aero sweep gave no table") : "";
             return true;
         }
-
-        /// <summary>
-        /// <see cref="TryTake"/>, but not on the coarse table: false until the fine one is fitted (or the sweep has ended without one, when the coarse one is all there is). For a reader that solves once on what it takes and never reads it again - the convex ascent's plan and its booster reserves, priced on the pad for the whole climb: a flight mode takes the coarse table and follows it to the fine one (Latest), a one-shot plan would keep the coarse grids for good (2026-12-07 review). Main thread.
-        /// </summary>
-        public bool TryTakeFine(out Result result, out string error)
-        {
-            if (!TryTake(out result, out error))
-                return false;
-            if (result == null || Finished)
-            {
-                result = Latest(result);
-                return true;
-            }
-            Result latest = Latest(result);
-            if (latest.Pass == SweepPass.Coarse)
-            {
-                result = null;
-                return false;
-            }
-            result = latest;
-            return true;
-        }
     }
 
     /// <summary>The whole craft's sweep, started on its own thread. False, with the reason, where it cannot be prepared - <see cref="RebuildingError"/> while the game rebuilds the mesh. Main thread.</summary>

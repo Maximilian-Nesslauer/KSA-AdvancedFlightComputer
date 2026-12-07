@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **LAUNCH retries a stalled plan once** (2026-12-07): a Super Heavy + Starship stack's convex solve stalled with its gates not met on the first press and converged on the second, from a request identical but for 0.03 deg of LAN. A plan that does not converge is now asked for once more, its aero collected afresh, as a converged plan that no longer fits already was; a second miss still fails the launch and offers the backup.
 - **Gradual pitch-over** (2026-12-07, the user: "sudden pitch over at pitch over altitude, especially with high TWR vehicles").
   - **Why it was sudden**: the ascent's command was a rate-only slew (5 deg/s). At the end of the pad hold its rate stepped from 0 to 5 deg/s in one frame and back when it caught the plan, and the attitude controller flies that rate as its feed-forward. On Test Vehicle 1 (TWR 2.07) the command's rate changed at 100 deg/s^2 and the craft's at 12.8 deg/s^2. The pitch-over also started 897 m up: the roll program held the pitch until the roll was done (9 s) after the 50 m clearance.
   - **Command tracker** (`AttitudeCommandShaper`, `GuidanceWindow.CommandAccelLimitRadS2`): the command's rate change is held to min(1 deg/s^2, half the TVC torque authority), at least 0.25 deg/s^2, the wanted direction's rate fed forward, the error closed on a square-root stop law that also holds for warp-length steps. Flight-side only: the planner has no new rate rows.
@@ -27,7 +28,7 @@
     - A running look-ahead is never dropped to make room. Pieces that fail or are skipped are remembered, so they are not tried again on every ask.
     - `Job.Follow` never steps back from a fine table to the own sweep's coarse one behind adopted tables.
     - Booster rows (`SweepProgress.Booster`) no longer raise the band over the stack.
-    - The convex SOLVE and its booster reserves take the fine table (`Job.TryTakeFine`), since the plan is solved once.
+    - The convex SOLVE and its booster reserves are solved on the first table, the coarse one included, so the launch need not wait for the refinement; the flight follows each table to its fine one for control (`KsaAeroSweep.Latest`).
     - Sweeps without trim rows (booster reserves) no longer fly the trim rows just to choose the fine pass's Mach rows. On KSA the test never passed.
     - TUNE > DIAG shows a following row's source stage.
     - A booster or look-ahead piece that carries KSAero fins or flaps is meshed at KSAero's finer panel width, as the separated craft will be (`KsaBoosterAeroMesh.MarkSurfaceMeshing`). The adopted tables of a finned first stage were 15 % off a fresh sweep of the separated craft in force and 1.1 m in centre of pressure; they now match it. Such a piece's sweep takes longer (16 s against 2 s for the harness's first stage).
