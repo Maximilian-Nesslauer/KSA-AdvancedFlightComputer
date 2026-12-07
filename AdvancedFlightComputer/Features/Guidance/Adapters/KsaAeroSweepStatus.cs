@@ -46,6 +46,9 @@ public static partial class KsaAeroSweep
         /// <summary>A craft's own sweep behind tables it already flies (Prepared.Backed): the band reads it as sweeping surfaces.</summary>
         public bool Backed;
 
+        /// <summary>A booster's sweep, or a cached or look-ahead one handed to a booster reserve (TryStartBooster): filed under the stack's id, as its log lines name it, but none of the stack's own tables. DIAG shows it, the band does not.</summary>
+        public bool Booster;
+
         /// <summary>For a cache row that follows a sweep still running (Job.Follow): that sweep's row, whose stage and time left this one mirrors.</summary>
         public SweepProgress Source;
 
@@ -307,6 +310,7 @@ public static partial class KsaAeroSweep
     {
         SweepProgress row = TrackCached(p.Name ?? "", TablesText(p), p.Surfaces.Count, cached: false, ownerHash: p.OwnerHash, lookAhead: p.LookAhead);
         row.Backed = p.Backed;
+        row.Booster = p.BoosterName.Length > 0;
         int deflections = 0;
         foreach ((ControlSurface surface, _) in p.Surfaces)
             foreach (double d in SurfaceDeflections(surface.MinDeg, surface.MaxDeg))
@@ -345,7 +349,7 @@ public static partial class KsaAeroSweep
     }
 
     /// <summary>
-    /// What the aero data band says for this craft (AeroDataBandWindow): the least ready of its sweeps that still describe it, and the seconds to that sweep's next milestone - the first usable table while there is none (GENERATING), the fine one while the craft flies the coarse one (REFINING), the control surfaces after (SURFACES), or a cached sweep being handed over (LOADING). A sweep counts only while the craft still has the geometry it was asked for (SweepProgress.OwnerHash): a stack's sweep that runs on after staging belongs to no craft flying now, and kept the band up over an upper stage that had its tables (2026-12-07, "time estimate appears even when tables are built"). Sweeps taken ahead of a staging never count. Main thread.
+    /// What the aero data band says for this craft (AeroDataBandWindow): the least ready of its sweeps that still describe it, and the seconds to that sweep's next milestone - the first usable table while there is none (GENERATING), the fine one while the craft flies the coarse one (REFINING), the control surfaces after (SURFACES), or a cached sweep being handed over (LOADING). A sweep counts only while the craft still has the geometry it was asked for (SweepProgress.OwnerHash): a stack's sweep that runs on after staging belongs to no craft flying now, and kept the band up over an upper stage that had its tables (2026-12-07, "time estimate appears even when tables are built"). Sweeps taken ahead of a staging never count, nor do a booster reserve's (SweepProgress.Booster): filed under the stack's id, they said GENERATING over a stack whose own tables were done. Main thread.
     /// </summary>
     public static (double Seconds, AeroSweepEta.Phase Phase) AeroDataStatus(Vehicle vehicle)
     {
@@ -359,7 +363,7 @@ public static partial class KsaAeroSweep
         {
             foreach (SweepProgress p in Sweeps)
             {
-                if (p.Craft != craft || !p.Running || p.LookAhead || (p.OwnerHash != 0 && live != 0 && p.OwnerHash != live))
+                if (p.Craft != craft || !p.Running || p.LookAhead || p.Booster || (p.OwnerHash != 0 && live != 0 && p.OwnerHash != live))
                     continue;
                 (double coarse, double refined, double all) = p.Remaining();
                 SweepProgress.Stage stage = p.Shown;

@@ -8,6 +8,15 @@
   - **The band** (`AeroDataStatus`): a sweep counts only while the craft still has the mesh it was asked for (`OwnerHash`), so the stack's sweep after staging no longer shows over the upper stage. It reads GENERATING only while the craft has no table, then REFINING and SWEEPING CONTROL SURFACES. A stale sweep drops to the lowest thread priority.
   - **Look-ahead** (`KsaAeroSweepLookAhead`): a whole-craft sweep in air also sweeps each craft the next two staging rows drop (`PartsLeavingWith`, re-rooted as the craft it becomes). It sweeps every body table, at the lowest priority. The dropped craft adopts the result by its part set (its live mesh hash cannot be predicted), moved to its centre of mass and keyed to its live hash. A craft with control surfaces sweeps itself again behind the adopted tables, because KSAero finds surfaces in the live frame. `TryStartBooster` takes a look-ahead sweep of the same parts.
   - **Booster store key** (`KsaBoosterAeroMesh.TryGather`): the geometry key mixes template names and collider indices, not instance ids and object hashes, so a booster's saved sweep is found in the next session.
+  - **After review:**
+    - The craft that keeps the vehicle's root is looked ahead too, posed in the frame the vehicle keeps (`keepFrame`). Where the root sits in the first stage, that is the returning booster.
+    - Pieces without a control module are not swept ahead (`StageControl.Evaluate`).
+    - A running look-ahead is never dropped to make room. Pieces that fail or are skipped are remembered, so they are not tried again on every ask.
+    - `Job.Follow` never steps back from a fine table to the own sweep's coarse one behind adopted tables.
+    - Booster rows (`SweepProgress.Booster`) no longer raise the band over the stack.
+    - The convex SOLVE and its booster reserves take the fine table (`Job.TryTakeFine`), since the plan is solved once.
+    - Sweeps without trim rows (booster reserves) no longer fly the trim rows just to choose the fine pass's Mach rows. On KSA the test never passed.
+    - TUNE > DIAG shows a following row's source stage.
   - Offline: UiLogic pass (new `AeroSweepEtaRules`), Scvx `--aero-sweep-grids` (new) passes. Harness: `afc-guidance-aero-sweep-timing` (new) in profile 3.
 
 - **Booster entry burn (#170)** (2026-12-06, after a Super Heavy flight reached 5 g at 20 km and rising against the 5.6 g stock holds it to, with no entry burn to stop it).

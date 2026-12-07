@@ -25,8 +25,9 @@ internal static class KsaBoosterAeroMesh
     /// <summary>
     /// The booster's mesh source: its colliders, posed as the vehicle it becomes. Reads the parts, so main thread, between vehicle solver steps; the build from it (TryBuildHolder) reads nothing of the game's and can run on any thread.
     /// </summary>
+    /// <param name="keepFrame">The parts that stay with the vehicle, its root among them (KsaAeroSweepLookAhead's remainder): posed in the stack's own assembly frame, which the vehicle keeps when the others leave it. Vehicle.Split re-roots only the craft that leaves.</param>
     internal static bool TryGather(Part root, IReadOnlySet<Part> parts,
-        [NotNullWhen(true)] out AeroMeshSource? source, out ulong geometryHash, out string error)
+        [NotNullWhen(true)] out AeroMeshSource? source, out ulong geometryHash, out string error, bool keepFrame = false)
     {
         source = null;
         geometryHash = 0;
@@ -41,8 +42,8 @@ internal static class KsaBoosterAeroMesh
         {
             var shapes = new AeroShapeSetBuilder();
             var partNames = new List<string>(parts.Count);
-            double3 origin = root.PositionParentAsmb;
-            doubleQuat stackToBooster = root.Asmb2ParentAsmb.Inverse();
+            double3 origin = keepFrame ? double3.Zero : root.PositionParentAsmb;
+            doubleQuat stackToBooster = keepFrame ? doubleQuat.Identity : root.Asmb2ParentAsmb.Inverse();
             // THE KEY IS THE GEOMETRY'S, NOT THE SESSION'S (2026-12-07): part templates by name and collider poses by bits, so the same booster gets the same key in the next game session and its saved sweep is found (KsaAeroSweepStore). It mixed the parts' instance ids and the collider templates' object hashes before, which no two sessions share: a Super Heavy left 13 saved sweeps of itself, none of them ever read again.
             ulong key = Mix(MixText(14695981039346656037UL, root.Template.Id), (uint)parts.Count);
 

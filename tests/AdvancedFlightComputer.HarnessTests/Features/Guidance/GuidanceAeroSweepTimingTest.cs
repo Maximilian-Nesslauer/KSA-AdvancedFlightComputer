@@ -1,6 +1,7 @@
 using AdvancedFlightComputer.Features.AeroControl;
 using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.Ui.Logic;
+using AdvancedFlightComputer.Guidance.Numerics.Flight;
 using AdvancedFlightComputer.HarnessTests.Fixtures;
 using AdvancedFlightComputer.HarnessTests.Framework;
 using HeadlessHarness.Harness;
@@ -12,7 +13,9 @@ namespace AdvancedFlightComputer.HarnessTests;
 // band shows predicted each. On the player's 2stage_KSAero with KSAero's four fins, swept afresh on its own thread as a mode
 // asks for it (TryStart). Reports the time to the first usable table, to the fine one and to the end, and the estimate's error
 // against what each took, sampled every 50 ms. Then the look-ahead: the staging row that drops a stage was swept ahead, so the
-// craft it drops finds its tables waiting. Skipped where the save or KSAero is missing.
+// craft it drops (the finned first stage, rooted at its interstage) and the craft that stays (the upper stage, which keeps the
+// vehicle's root) find their tables waiting; both are checked against a fresh sweep of the craft as separated. Skipped where the
+// save or KSAero is missing.
 public sealed class GuidanceAeroSweepTimingTest : AfcTest
 {
     public override string Name => "afc-guidance-aero-sweep-timing";
@@ -140,14 +143,16 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
 
             // THE LOOK-AHEAD: the row that drops a stage was swept ahead when the sweep was asked for. A second ask (not fresh) starts it if the fresh one did not.
             KsaAeroSweep.TryStart(craft, home, Universe.GetElapsedSeconds(), out _, out _);
-            KsaAeroSweep.SweepProgress? ahead = KsaAeroSweep.SweepsOf(craft.Id, rows).FirstOrDefault(r => r.LookAhead);
-            if (!t.Check("a look-ahead sweep was started for the staging", ahead != null))
+            List<KsaAeroSweep.SweepProgress> aheads = KsaAeroSweep.SweepsOf(craft.Id, rows).Where(r => r.LookAhead).ToList();
+            if (!t.Check("a look-ahead sweep was started for the staging", aheads.Count > 0))
                 return;
+            t.Check("the craft that stays is swept ahead too", aheads.Any(r => r.Tables.Contains("(STAYS)")), string.Join(" | ", aheads.Select(r => r.Tables)));
             var aheadClock = System.Diagnostics.Stopwatch.StartNew();
-            while (ahead!.Running && aheadClock.Elapsed.TotalSeconds < 120.0)
+            while (aheads.Any(r => r.Running) && aheadClock.Elapsed.TotalSeconds < 240.0)
                 Thread.Sleep(20);
             KsaAeroSweep.WriteLog();
-            t.Info(FormattableString.Invariant($"look-ahead '{ahead.Tables}': {(ahead.Running ? "still running" : "done")}, coarse {ahead.BodyS:F1} s, fine {ahead.RefinedS:F1} s, all {ahead.ElapsedS:F1} s"));
+            foreach (KsaAeroSweep.SweepProgress ahead in aheads)
+                t.Info(FormattableString.Invariant($"look-ahead '{ahead.Tables}': {(ahead.Running ? "still running" : "done")}, coarse {ahead.BodyS:F1} s, fine {ahead.RefinedS:F1} s, all {ahead.ElapsedS:F1} s"));
 
             HashSet<string> beforeStaging = TestSupport.CollectVehicleIds(t.System);
             Vehicle? dropped = null;
@@ -175,13 +180,96 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
             bool adopted = droppedRows.Any(r => r.Tables.Contains("ADOPTED"));
             t.Info(FormattableString.Invariant($"LOOKAHEAD dropped '{dropped.Id}': first table in {adoptS * 1000.0:F0} ms after its first ask, {(adopted ? "from the look-ahead" : "swept afresh")}; rows: {string.Join(" | ", droppedRows.Select(r => r.Tables))}"));
             t.Check("the dropped craft's first table comes from the look-ahead", adopted && droppedAero?.BodyAero != null, droppedError);
-            t.Check("the dropped craft's table is keyed to its live mesh", droppedAero?.MeshHash == KsaAeroSweep.LiveMeshHash(dropped));
             t.Check("the dropped craft has a table within a second of asking", adoptS < 1.0, FormattableString.Invariant($"{adoptS:F2} s"));
+            t.Info($"dropped craft: {(droppedRows.Any(r => r.Backed) ? "has control surfaces, its own sweep runs behind the adopted tables" : "no control surfaces")}");
+
+            // THE TABLES THEMSELVES, against a sweep of the separated craft as it is (2026-12-07 review: the hash check above could not fail, and nothing compared the forces or the moments moved from the look-ahead's reference point to the live craft's centre of mass). Dimensional, so a different reference box cannot hide or fake a difference; the moment's difference over the force is a lever arm, metres, which is what a frame or centre-of-mass error would show as.
+            CompareWithFresh(t, "dropped", dropped, home, droppedAero);
+
+            // THE CRAFT THAT STAYS: the stack object, its parts now the upper stage's, adopts the look-ahead swept in the frame it keeps.
+            bool keptStarted = KsaAeroSweep.TryStart(craft, home, Universe.GetElapsedSeconds(), out KsaAeroSweep.Job keptJob, out string keptError);
+            for (int k = 0; k < 40 && !keptStarted && keptError == KsaAeroSweep.RebuildingError; k++)
+            {
+                driver.Step(0.05, 1);
+                keptStarted = KsaAeroSweep.TryStart(craft, home, Universe.GetElapsedSeconds(), out keptJob, out keptError);
+            }
+            var keptClock = System.Diagnostics.Stopwatch.StartNew();
+            while (keptStarted && !keptJob.Done && keptClock.Elapsed.TotalSeconds < 120.0)
+                Thread.Sleep(5);
+            KsaAeroSweep.Result? keptAero = null;
+            if (keptStarted)
+                keptJob.TryTake(out keptAero, out keptError);
+            KsaAeroSweep.WriteLog();
+            List<KsaAeroSweep.SweepProgress> keptRows = KsaAeroSweep.SweepsOf(craft.Id, rows).ToList();
+            t.Info(FormattableString.Invariant($"LOOKAHEAD kept '{craft.Id}': first table in {keptClock.Elapsed.TotalMilliseconds:F0} ms; rows: {string.Join(" | ", keptRows.Take(4).Select(r => r.Tables))}"));
+            t.Check("the craft that stays takes the look-ahead swept for it", keptRows.Any(r => r.Tables.Contains("(STAYS)") && r.Tables.Contains("ADOPTED")) && keptAero?.BodyAero != null, keptError);
+            CompareWithFresh(t, "kept", craft, home, keptAero);
         }
         finally
         {
             PhysicsBubble._forceOffRails = railsBefore;
             TestSupport.DespawnNewVehicles(t.System, preexisting);
         }
+    }
+
+    /// <summary>
+    /// The adopted look-ahead tables of <paramref name="vehicle"/> against its body swept now, inline (KsaAeroSweep.TryBuildBody): the
+    /// tail-first and nose-first body-axis force and moment at a few points, dimensional (coefficient times the reference area, and the
+    /// length for moments). Forces to 5 %; moments to a lever arm of 0.5 m (the moment's difference over the force there), which a frame
+    /// or a centre of mass moved wrongly would far exceed.
+    /// </summary>
+    private static void CompareWithFresh(TestContext t, string what, Vehicle vehicle, IParentBody home, KsaAeroSweep.Result? adopted)
+    {
+        if (adopted == null)
+        {
+            t.Check($"{what}: an adopted table to compare", false);
+            return;
+        }
+        adopted = KsaAeroSweep.Latest(adopted);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (!t.Check($"{what}: a fresh body sweep of the separated craft", KsaAeroSweep.TryBuildBody(vehicle, home, Universe.GetElapsedSeconds(), adopted.BellySide, out KsaAeroSweep.Result fresh, out string error), error))
+            return;
+        KsaAeroSweep.WriteLog();
+        t.Info(FormattableString.Invariant($"{what}: fresh body sweep {clock.Elapsed.TotalSeconds:F1} s; adopted {adopted.Pass} S {adopted.ReferenceArea:F2} m^2 L {adopted.ReferenceLength:F2} m CoM {adopted.BodyMomentComAsmb.X:F2},{adopted.BodyMomentComAsmb.Y:F2},{adopted.BodyMomentComAsmb.Z:F2}; fresh S {fresh.ReferenceArea:F2} m^2 L {fresh.ReferenceLength:F2} m CoM {fresh.BodyMomentComAsmb.X:F2},{fresh.BodyMomentComAsmb.Y:F2},{fresh.BodyMomentComAsmb.Z:F2}"));
+
+        double worstForce = 0.0, worstArm = 0.0;
+        var lines = new List<string>();
+        void At(string set, BodyAeroTable? fa, BodyAeroTable? ma, BodyAeroTable? ff, BodyAeroTable? mf, double mach, double aDeg, double bDeg)
+        {
+            if (fa == null || ff == null)
+                return;
+            double a = aDeg * Math.PI / 180.0, b = bDeg * Math.PI / 180.0;
+            fa.Coefficients(mach, a, b, out double ax, out double ay, out double az);
+            ff.Coefficients(mach, a, b, out double fx, out double fy, out double fz);
+            var forceA = new Brutal.Numerics.double3(ax, ay, az) * adopted.ReferenceArea;
+            var forceF = new Brutal.Numerics.double3(fx, fy, fz) * fresh.ReferenceArea;
+            double force = Math.Max(forceF.Length(), 1e-9);
+            double forceErr = (forceA - forceF).Length() / force;
+            double arm = double.NaN;
+            if (ma != null && mf != null)
+            {
+                ma.Coefficients(mach, a, b, out double mx, out double my, out double mz);
+                mf.Coefficients(mach, a, b, out double nx, out double ny, out double nz);
+                var momentA = new Brutal.Numerics.double3(mx, my, mz) * (adopted.ReferenceArea * adopted.ReferenceLength);
+                var momentF = new Brutal.Numerics.double3(nx, ny, nz) * (fresh.ReferenceArea * fresh.ReferenceLength);
+                arm = (momentA - momentF).Length() / force;
+                worstArm = Math.Max(worstArm, arm);
+            }
+            worstForce = Math.Max(worstForce, forceErr);
+            lines.Add(FormattableString.Invariant($"{set} M{mach:0.0} a{aDeg:0} b{bDeg:0}: F {forceErr * 100:F2} %, arm {arm:F3} m"));
+        }
+        foreach (double mach in new[] { 0.4, 1.5 })
+        {
+            foreach ((double aDeg, double bDeg) in new[] { (0.0, 0.0), (5.0, 0.0), (0.0, 8.0), (12.0, 12.0) })
+            {
+                At("tail", adopted.BodyAero, adopted.BodyMoment, fresh.BodyAero, fresh.BodyMoment, mach, aDeg, bDeg);
+                At("nose", adopted.NoseBodyAero, adopted.NoseBodyMoment, fresh.NoseBodyAero, fresh.NoseBodyMoment, mach, aDeg, bDeg);
+            }
+        }
+        double cdA = adopted.Table.Cd(0.4, 0.1) * adopted.ReferenceArea, cdF = fresh.Table.Cd(0.4, 0.1) * fresh.ReferenceArea;
+        t.Info($"{what}: adopted against fresh: " + string.Join("; ", lines));
+        t.Info(FormattableString.Invariant($"{what}: roll-averaged CdS at M0.4 a0.1: {cdA:F3} against {cdF:F3} m^2; damping {adopted.RotDampCoeff.X:F3},{adopted.RotDampCoeff.Y:F3},{adopted.RotDampCoeff.Z:F3} against {fresh.RotDampCoeff.X:F3},{fresh.RotDampCoeff.Y:F3},{fresh.RotDampCoeff.Z:F3}"));
+        t.Check($"{what}: the adopted forces match a fresh sweep of the separated craft to 5 %", lines.Count > 0 && worstForce < 0.05, FormattableString.Invariant($"worst {worstForce * 100:F2} %"));
+        t.Check($"{what}: the adopted moments match it to a lever arm of 0.5 m", lines.Count > 0 && worstArm < 0.5, FormattableString.Invariant($"worst {worstArm:F3} m"));
     }
 }

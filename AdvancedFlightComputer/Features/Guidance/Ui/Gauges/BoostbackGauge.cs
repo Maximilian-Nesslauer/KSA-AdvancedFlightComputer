@@ -455,8 +455,10 @@ public static partial class GuidanceWindow
             GaugeRowText(D, "SWEEPS", "NONE FOR THIS CRAFT SINCE THE GAME LOADED", ConsoleStyle.TextMuted);
             return;
         }
-        foreach (KsaAeroSweep.SweepProgress sweep in _sweepRows)
+        foreach (KsaAeroSweep.SweepProgress row in _sweepRows)
         {
+            // A cache row that follows a sweep still running (Job.Follow) only ever enters its first stage and Done itself: while it follows, the sweep it follows says where it is (SweepProgress.Shown, as the band reads it), and its own row speaks again once it has ended.
+            KsaAeroSweep.SweepProgress sweep = row.Running && row.Source is { Running: true } source ? source : row;
             int total = sweep.SurfacesTotal, done = sweep.SurfacesDone, swept = done - sweep.SurfacesMissing;
             string body = (double.IsNaN(sweep.BodyS) ? "" : FormattableString.Invariant($", COARSE IN {sweep.BodyS:F1} S"))
                 + (double.IsNaN(sweep.RefinedS) ? "" : FormattableString.Invariant($", FINE IN {sweep.RefinedS:F1} S"));
@@ -473,7 +475,7 @@ public static partial class GuidanceWindow
                     swept < total ? ConsoleUi.WarnInk : ConsoleStyle.TextPrimary),
                 _ => (FormattableString.Invariant($"FAILED AFTER {sweep.ElapsedS:F0} S, {sweep.AgoS:F0} S AGO"), ConsoleStyle.Danger),
             };
-            GaugeRowText(D, sweep.Tables, text, ink);
+            GaugeRowText(D, row.Tables, text, ink);
             if (sweep.Error.Length > 0)
                 GaugeRowText(D, "", sweep.Error, sweep.Now == KsaAeroSweep.SweepProgress.Stage.Failed ? ConsoleStyle.Danger : ConsoleUi.WarnInk);
             else if (sweep.Now == KsaAeroSweep.SweepProgress.Stage.Done && sweep.SurfacesMissing > 0)

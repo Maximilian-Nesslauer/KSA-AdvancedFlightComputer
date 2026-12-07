@@ -316,6 +316,20 @@ public static partial class KsaAeroSweep
         return Run(prepared, Log, out result, out error);
     }
 
+    /// <summary>The craft's body tables as a whole-craft sweep has them (tail, nose, belly trim and <paramref name="bellySide"/>), no control surfaces, on this thread: what a look-ahead sweep is checked against (afc-guidance-aero-sweep-timing). Main thread.</summary>
+    internal static bool TryBuildBody(Vehicle vehicle, IParentBody parent, double simTime, int bellySide, out Result result, out string error)
+    {
+        result = null;
+        if (!TryPrepareCraft(vehicle, parent, simTime, out Prepared prepared, out error))
+            return false;
+        prepared.Surfaces.Clear();
+        prepared.SurfaceKeys.Clear();
+        prepared.NoseFirst = true;
+        prepared.BellyFirst = true;
+        prepared.BellySide = bellySide;
+        return Run(prepared, Log, out result, out error);
+    }
+
     /// <summary>
     /// The sweep of a booster still attached to <paramref name="vehicle"/>: the subtree rooted at <paramref name="root"/>, as the vehicle it becomes when it separates (KsaBoosterGeometry). Its own properties go to the game's force function, so its table is what that vehicle would measure after the split, under whichever aero model is in.
     /// </summary>
@@ -708,12 +722,12 @@ public static partial class KsaAeroSweep
         return true;
     }
 
-    /// <summary>The booster's sweep, prepared on the main thread: its properties as the vehicle it becomes (KsaBoosterGeometry) and its mesh source (KsaBoosterAeroMesh.TryGather).</summary>
+    /// <summary>The booster's sweep, prepared on the main thread: its properties as the vehicle it becomes (KsaBoosterGeometry) and its mesh source (KsaBoosterAeroMesh.TryGather). <paramref name="keepFrame"/> for the parts that stay with the vehicle, in its own frame (KsaAeroSweepLookAhead's remainder).</summary>
     private static bool TryPrepareBooster(Vehicle vehicle, Part root, System.Collections.Generic.HashSet<Part> parts, IParentBody parent, double simTime,
-                                          out Prepared prepared, out string error)
+                                          out Prepared prepared, out string error, bool keepFrame = false)
     {
         prepared = null;
-        if (!KsaBoosterGeometry.TryProperties(vehicle, root, parts, out VehicleProperties props, out double3 extents, out error))
+        if (!KsaBoosterGeometry.TryProperties(vehicle, root, parts, out VehicleProperties props, out double3 extents, out error, keepFrame))
             return false;
         prepared = new Prepared
         {
@@ -728,7 +742,7 @@ public static partial class KsaAeroSweep
         CopyPhysics(vehicle, prepared);
         if (HasAir(parent))
         {
-            if (!KsaBoosterAeroMesh.TryGather(root, parts, out AeroMeshSource source, out ulong hash, out error))
+            if (!KsaBoosterAeroMesh.TryGather(root, parts, out AeroMeshSource source, out ulong hash, out error, keepFrame))
                 return false;
             prepared.Source = source;
             prepared.MeshHash = hash;
@@ -884,7 +898,14 @@ public static partial class KsaAeroSweep
                         bool finished = source.Finished;
                         Result src = source.Peek;
                         SurfaceTable[] surfaces = src != null ? System.Threading.Volatile.Read(ref src.Surfaces) : null;
-                        if (src != null && (!ReferenceEquals(src, lastSource) || !ReferenceEquals(surfaces, lastSurfaces)))
+                        // NEVER BACK FROM FINE TO COARSE. On the job behind (an adopted look-ahead's own sweep, KsaAeroSweepLookAhead.Then) the first result is that sweep's coarse one; where the tables handed over so far are already fine, readers going through Latest would step back to the coarse grids for the whole of its fine pass (15 to 20 s of a boostback or a flip) and see the tables change twice. It is passed over, and the follower waits for the fine one.
+                        bool backwards = src != null && lastView != null && src.Pass == SweepPass.Coarse && lastView.Pass == SweepPass.Fine;
+                        if (src != null && backwards)
+                        {
+                            lastSource = src;
+                            lastSurfaces = surfaces;
+                        }
+                        else if (src != null && (!ReferenceEquals(src, lastSource) || !ReferenceEquals(surfaces, lastSurfaces)))
                         {
                             Result next = view(src);
                             if (next != null)
@@ -1010,6 +1031,28 @@ public static partial class KsaAeroSweep
             WriteLog();
             result = _result;
             error = _result == null ? (_error.Length > 0 ? _error : "aero sweep gave no table") : "";
+            return true;
+        }
+
+        /// <summary>
+        /// <see cref="TryTake"/>, but not on the coarse table: false until the fine one is fitted (or the sweep has ended without one, when the coarse one is all there is). For a reader that solves once on what it takes and never reads it again - the convex ascent's plan and its booster reserves, priced on the pad for the whole climb: a flight mode takes the coarse table and follows it to the fine one (Latest), a one-shot plan would keep the coarse grids for good (2026-12-07 review). Main thread.
+        /// </summary>
+        public bool TryTakeFine(out Result result, out string error)
+        {
+            if (!TryTake(out result, out error))
+                return false;
+            if (result == null || Finished)
+            {
+                result = Latest(result);
+                return true;
+            }
+            Result latest = Latest(result);
+            if (latest.Pass == SweepPass.Coarse)
+            {
+                result = null;
+                return false;
+            }
+            result = latest;
             return true;
         }
     }

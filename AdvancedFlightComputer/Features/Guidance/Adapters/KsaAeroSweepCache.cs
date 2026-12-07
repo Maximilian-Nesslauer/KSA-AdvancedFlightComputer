@@ -146,6 +146,7 @@ public static partial class KsaAeroSweep
             job = Job.Completed(done);
             int surfaces = done.Surfaces?.Length ?? 0;
             SweepProgress row = TrackCached(vehicle?.Id ?? "", CacheTablesText(hit) + " (CACHED)", surfaces, ownerHash: LiveMeshHash(vehicle));
+            row.Booster = booster.Length > 0;
             row.Handed(surfaces, surfaces);
             row.Enter(SweepProgress.Stage.Done);
             return true;
@@ -169,6 +170,7 @@ public static partial class KsaAeroSweep
         {
             // Still sweeping: each table it hands over (coarse, fine, surfaces) is viewed as it comes, rather than all of them when it ends (Job.Follow).
             SweepProgress row = TrackCached(vehicle?.Id ?? "", label, 0, ownerHash: liveHash, source: source.Progress);
+            row.Booster = booster.Length > 0;
             row.Enter(SweepProgress.Stage.Body);
             job = Job.Follow(source, src => ViewNow(src, row), row);
             source.SetPriority(System.Threading.ThreadPriority.BelowNormal);
@@ -176,6 +178,7 @@ public static partial class KsaAeroSweep
         else
         {
             SweepProgress progress = TrackCached(vehicle?.Id ?? "", label, 0, ownerHash: liveHash);
+            progress.Booster = booster.Length > 0;
             progress.Enter(SweepProgress.Stage.Body);
             job = Job.Derived(() =>
             {
@@ -216,6 +219,7 @@ public static partial class KsaAeroSweep
             Owner = new WeakReference<Vehicle>(vehicle), Craft = vehicle?.Id ?? "",
         };
         SweepProgress progress = TrackCached(vehicle?.Id ?? "", CacheTablesText(entry) + " (SAVED)", 0, ownerHash: LiveMeshHash(vehicle));
+        progress.Booster = booster.Length > 0;
         progress.Enter(SweepProgress.Stage.Body);
         job = Job.Derived(() =>
         {

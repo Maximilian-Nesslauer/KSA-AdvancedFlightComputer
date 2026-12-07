@@ -256,9 +256,6 @@ public static partial class KsaAeroSweep
         }
     }
 
-    /// <summary>The trim rows' belly axes the Mach decision reads where the sweep keeps no trim rows of its own: two square planes are enough to see a Mach dependence.</summary>
-    private static readonly int[] ProbeAxesWithoutTrim = { 0, 2 };
-
     /// <summary>
     /// One body pass on grids <paramref name="g"/>: the roll-averaged table, the engine-first body-axis table, and as the sweep asks the nose-first, belly-first, whole-sphere and flip-band tables, then the belly-first trim rows (on every fine Mach row: they are what the refined pass's rows are chosen from). Dry, only counts.
     /// </summary>
@@ -339,11 +336,19 @@ public static partial class KsaAeroSweep
             FlySphere(s, su, g.BandLambda, g.BandMu, su.SphereFrame, bodyMach, b.Band, b.BandM);
         }
 
-        // THE BELLY-FIRST TRIM ROWS, on every fine Mach row: per candidate belly axis b, the air at angle of attack a comes from cos(a) x + sin(a) b, so 0 is nose-first and 90 is belly-first. Drag is along that direction, lift along sin(a) x - cos(a) b, and the pitch moment about b x x, positive when it raises a. A sweep that keeps no trim rows flies two axes on the coarse angles all the same: they are the Mach decision's data.
+        // THE BELLY-FIRST TRIM ROWS, on every fine Mach row: per candidate belly axis b, the air at angle of attack a comes from cos(a) x + sin(a) b, so 0 is nose-first and 90 is belly-first. Drag is along that direction, lift along sin(a) x - cos(a) b, and the pitch moment about b x x, positive when it raises a. They are the Mach decision's data too (ChooseRows).
+        // A SWEEP THAT KEEPS NO TRIM ROWS FLIES NONE (2026-12-07 review). A booster reserve's sweep flew two axes of them on all 32 rows (about 26 flow preparations and 800 force calls before its first table) only to decide the fine pass's rows - and on KSA, stock or KSAero, the coarse rows never reproduce them (skin friction goes with the Reynolds number, so every Mach row moves the drag a little): every fine row was kept anyway. Without them it keeps every fine row at once.
+        if (!p.BellyFirst)
+        {
+            b.Millis = clock.Elapsed.TotalMilliseconds;
+            b.Prepares = s.Prepares - prepares0;
+            b.Calls = s.Calls - calls0;
+            return b;
+        }
         double[] fineMach = AeroSweepGrids.Fine.Mach;
         int nf = fineMach.Length;
-        double[] trimAlpha = p.BellyFirst ? g.TrimAlpha : AeroSweepGrids.Coarse.TrimAlpha.Where(a => AeroSweepGrids.Coarse.Alpha.Contains(a) || a % 20.0 == 0.0).ToArray();
-        int[] axes = p.BellyFirst ? Enumerable.Range(0, BellyAxes.Length).ToArray() : ProbeAxesWithoutTrim;
+        double[] trimAlpha = g.TrimAlpha;
+        int[] axes = Enumerable.Range(0, BellyAxes.Length).ToArray();
         int nba = trimAlpha.Length;
         b.MachProbeSeries = axes.Length * nba * 3;
         b.MachProbe = new double[b.MachProbeSeries * nf];
@@ -384,8 +389,7 @@ public static partial class KsaAeroSweep
                 ReferenceArea = su.RefArea, ReferenceLength = su.MomentLength,
             };
         }
-        if (p.BellyFirst)
-            b.Trim = sweeps;
+        b.Trim = sweeps;
         b.Millis = clock.Elapsed.TotalMilliseconds;
         b.Prepares = s.Prepares - prepares0;
         b.Calls = s.Calls - calls0;
@@ -758,6 +762,7 @@ public static partial class KsaAeroSweep
         res2.SweepMillis = coarse.Millis + fine.Millis;
         string machText = fineGrids.Mach.Length < AeroSweepGrids.Fine.Mach.Length
             ? FormattableString.Invariant($"{fineGrids.Mach.Length} of {AeroSweepGrids.Fine.Mach.Length} Mach rows (the coarse rows' spline within {coarseError * 100.0:0.###} % of every fine row)")
+            : double.IsNaN(coarseError) ? "every Mach row (no trim rows to choose them by)"
             : FormattableString.Invariant($"every Mach row (the coarse rows' spline off by {coarseError * 100.0:0.###} %)");
         log(FormattableString.Invariant(
             $"[AFC] Aero sweep of '{su.Name}' over {(parent as Astronomical)?.Id}: coarse {coarse.Prepares} directions, {coarse.Calls} samples, {coarse.Millis:F0} ms; fine on {machText}, {fine.Prepares} more directions, {fine.Calls} more samples, {fine.Millis:F0} ms{(p.NoseFirst ? ", nose first" : "")}{(su.BellySide >= 0 ? ", belly first" : "")}; {progress?.MeterText() ?? ""}."));
