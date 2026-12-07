@@ -131,6 +131,9 @@ if (args.Contains("--phase-plane"))
 if (args.Contains("--aero-com-move"))
     return AeroComMoveCheck.Run();
 
+if (args.Contains("--orbital-entry-cross"))
+    return OrbitalEntryCrossCheck.Run(verbose);
+
 if (args.Contains("--orbital-entry-gains"))
     return OrbitalEntryCheck.SweepGains();
 
