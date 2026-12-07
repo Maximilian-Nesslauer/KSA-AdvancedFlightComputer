@@ -176,31 +176,34 @@ $$
 \mathbf u_k\parallel\hat{\mathbf e}_{\text{up}}(t_k)\quad\text{for } k \le K,
 $$
 
-two linear rows per node, as at node 0, with $\hat{\mathbf e}_{\text{up}}$ the pad's zenith turning with the body. There are no rate rows (on #171 the user rejected attitude-rate limits in the solver): the plan's own turn begins at node $K+1$.
+two linear rows per node, as at node 0, with $\hat{\mathbf e}_{\text{up}}$ the pad's zenith turning with the body. There are no rate rows (on #171 the user rejected attitude-rate limits in the solver): the plan's own turn begins at node $K$, which is put at the clearance.
 
 - **$t_{\text{clear}}$**, the time to climb the clearance straight up: for a pinned solid burn from rest at the floor throttle, as the roll program below, since the flight follows that plan by the time since ignition. For a liquid first stage at the stage's seed throttle (full thrust, or what holds its acceleration limit) from the problem's 10 m/s lift-off. The flight follows a liquid plan by air speed, and at any height the plan, given those 10 m/s, is faster than the craft that started from rest, so the plan is still straight up where the hold lets go.
-- **$K$ on a pinned burn** is the first node at or after $t_{\text{clear}}$.
-- **$K$ on a free burn.** Node $k$ is at $k\,\sigma_0/(n-1)$, so a fixed $K$ covers less time the shorter the stage burns. $K$ is taken at the shortest the stage can burn, $\sigma_{\text{short}}$:
+- **The first stage's mesh is re-spaced** (`AscentCase.PadClearanceNodes`, `NodeTau`). On the even mesh $K$ had to be the first node at or after $t_{\text{clear}}$, a whole interval past it on a coarse first stage: Escaton (1.2 s a node) was held straight up to 105 m for its 40 m clearance, Luna 2's lander (4 s a node) to 120 m for 15 m, and in flight the pitch-over comes at node $K$. Now the climb takes a share $s = t_{\text{clear}}/\sigma_{\text{lay}}$ of the burn: nodes $0..K$ evenly over $[0, s]$, $K = \lceil s(n-1)\rceil$ so they are no wider apart than the even mesh's, and the rest evenly over $[s, 1]$. Node count and indexing are unchanged; the collocation, the seed, the solids' table and the plan's node times all read `Dtau`/`NodeTau`.
+- **On a pinned burn** $\sigma_{\text{lay}}$ is the burn itself, so node $K$ is at $t_{\text{clear}}$ exactly.
+- **On a free burn** node $k$ is at $\tau_k\sigma_0$, and $\sigma_0$ is the solve's. The climb is laid at the shortest the stage can burn, $\sigma_{\text{short}}$, and the stage's least burn time raised to it, which keeps node $K$ at or past the clearance:
     - its whole load at full thrust, when it must burn it all (an exact load, no booster reserve in it);
     - for a single stage to orbit, the rocket equation's burn for the speed the orbit lacks;
     - otherwise half the seed's burn, or half its own load at full thrust if that is shorter.
 
-    The stage's least burn time is raised to $t_{\text{clear}}(n-1)/K$. That keeps node $K$ at or past the clearance, and it can only bind on the last of those three. A burn longer than $\sigma_{\text{short}}$ holds vertical a little past the clearance.
-- **The zeniths** are laid at the nodes' earliest times, node $K$ at $t_{\text{clear}}$. A burn that runs longer moves them by the spin over the difference, thousandths of a degree.
+    A burn longer than $\sigma_{\text{short}}$ holds vertical past the clearance by the share it runs over. **So where node $K$ ends up more than 10 % past $t_{\text{clear}}$, `AscentScvx.Solve` solves once more** from that plan, the climb laid at 0.98 of the burn it chose (least burn time raised to that), and keeps the second plan if it is usable and at least as settled (or, the first not usable, feasible and promising less). The first plan's nodes are read off at the new mesh's places in the stage (`WarmStart`), the pinned ones laid straight up.
+- **The zeniths** are laid at the nodes' times at $\sigma_{\text{lay}}$, node $K$ at $t_{\text{clear}}$. A burn that runs longer moves them by the spin over the difference, thousandths of a degree.
 
 The solve refuses a warm start whose pinned nodes are not straight up, and gates its answer on them (`PadRollControlsMet`). A first stage that never climbs the clearance, or ends first, keeps node 0 alone, and the solve says so.
 
-Offline (2026-12-07), against node 0 alone:
+Offline (2026-12-07), against node 0 alone; the plan's own turn starts at node $K$:
 
-| Case | Clearance | Off vertical at the clearance, node 0 alone | Pinned nodes | Cost |
-|---|---|---|---|---|
-| Saturn V (TWR 1.2) | 138 m | 3.9 deg at most below, 4.9 at 171 m | 0-3, to 172 m | 106 kg of 148.5 t (0.07 %) |
-| Escaton (TWR 3.9, 16.7 g cap) | 40 m | 2.9 deg below, 4.9 at 105 m | 0-2 | none (6 kg more to orbit, another local optimum) |
-| Luna 2 single stage | 15 m | first node already above it | 0-1 | 16 kg of 43 t |
-| Interstellar mk1, carry-over into a coast | 20 m | 19 deg at the first node, 40 m | 0-1 | 13 kg of 34 t |
-| 2stage, boosters first, no FORCE ROLL | 30 m | 2.4 deg at 33 m | 0-2 | 11 kg of 28 t |
+| Case | Clearance | Node 0 alone | Node $K$, even mesh (a155153b) | Node $K$, re-spaced | Cost |
+|---|---|---|---|---|---|
+| Saturn V (TWR 1.2) | 138 m | 3.9 deg at most below, 4.9 at 171 m | 172 m | node 3, 140 m | 68 kg of 148.5 t (0.05 %) |
+| Escaton (TWR 3.9, 16.7 g cap) | 40 m | 2.9 deg below, 4.9 at 105 m | 105 m | node 2, 44 m (second pass) | none (6 kg more to orbit) |
+| Luna 2 single stage | 15 m | first node already above it | 120 m | node 1, 16 m (second pass) | 2 kg of 43 t |
+| Interstellar mk1, carry-over into a coast | 20 m | 19 deg at the first node, 40 m | 22 m | node 1, 21 m (second pass) | none (3 kg more) |
+| 2stage, boosters first, no FORCE ROLL | 30 m | 2.4 deg at 33 m | 33 m | node 2, 48 m in the plan | 5 kg of 28 t |
 
-Replaying the game's dumped problems (`--ascent-replay --pad-clear M`): Test Vehicle 1 at its measured 31.7 m, 1.8 deg off at 15 m and 3.2 deg at 38 m with node 0 alone, pinned through node 2 at 38 m for about 10 kg of 25.1 t (25.09 to 25.08 t, as the replay rounds it); its plan then turns at about 2 deg/s, which the flight's tracker ramps onto at 1 deg/s^2.
+The pinned solid burn's $t_{\text{clear}}$ is from rest at the floor throttle, so the plan's own climb (from 10 m/s, at the thrust it chose) is higher there than the craft flown by the time since ignition. The second passes took 6-11 iterations on top of the first's.
+
+Replaying the game's dumped problems (`--ascent-replay --pad-clear M`, unpinned -> pinned): Test Vehicle 1 at its measured 31.7 m, 1.8 deg off at 15 m and 3.2 deg at 38 m with node 0 alone, now pinned through node 2 at 33.9 m (38.3 m on the even mesh) for 3 kg (25.088 -> 25.085 t); starship_stack (150 m) 334.47 -> 333.30 t, node 3 at 154 m; lunarlander (40 m) 27.925 -> 27.926 t, node 1 at 41 m; 2stage gimbal (50 m) converged, node 2 at 53 m after a second pass. The plan's turn after node $K$ still starts at its own rate, about 2.1 deg/s on Test Vehicle 1: the flight's tracker ramps onto it at 1 deg/s^2, about 1.8 deg behind at worst and 2.5 deg/s at its peak in an offline run of the tracker on that plan (3.7 deg and 2.7 deg/s on the plan with node 0 alone). Booster stacks that keep a reserve in their first stage are laid at half the seed's burn and can stay straight up to twice the clearance's time: NewRocket_1 (150 m) to 391 m, both meshes, its second pass stalling.
 
 ### Pad roll for a solid launch
 

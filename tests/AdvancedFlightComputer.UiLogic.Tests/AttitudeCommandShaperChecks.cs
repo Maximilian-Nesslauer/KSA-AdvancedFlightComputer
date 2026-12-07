@@ -17,6 +17,52 @@ internal static partial class Program
         ShaperSmoothTargetFollowed();
         ShaperOpposedTarget();
         ShaperClosingRateKnee();
+        ShaperReleaseOnTestVehicle1();
+    }
+
+    // TEST VEHICLE 1'S PITCH-OVER, offline (2026-12-07): the plan's tilt off the pad's zenith node by node, (plan seconds, deg), from --ascent-replay of the game's own problem (HarnessConvexAscent.json) - with node 0 alone pinned straight up, and with the plan pinned straight up through the 31.7 m pad clearance on the re-spaced mesh (AscentCase.PadClearanceNodes; node 2 at 33.9 m). The flight reads the plan by air speed, about 0.9 s of plan time behind a craft that lifted off from rest, so its pad hold lets go at about plan time 1.6 s whichever plan it flies.
+    private static readonly (double T, double Deg)[] Tv1Unpinned = [(0.0, 0.0), (0.90, 1.799), (1.80, 3.215), (2.70, 4.345), (3.60, 5.267), (4.50, 6.036), (5.40, 6.694), (6.30, 7.268), (7.20, 7.778), (8.10, 8.244), (8.99, 8.682)];
+    private static readonly (double T, double Deg)[] Tv1Pinned = [(0.0, 0.0), (0.83, 0.0), (1.65, 0.0), (2.55, 1.888), (3.45, 3.388), (4.36, 4.583), (5.26, 5.528), (6.16, 6.271), (7.06, 6.873), (7.96, 7.391), (8.87, 7.866)];
+
+    private static void ShaperReleaseOnTestVehicle1()
+    {
+        var was = ShaperFlyPlan(Tv1Unpinned, 1.6);
+        var now = ShaperFlyPlan(Tv1Pinned, 1.6);
+        Console.WriteLine($"  shaper on Test Vehicle 1's plan let go at 1.6 s: node 0 pinned - {was.LagDeg:F2} deg behind at release, {was.WorstLagDeg:F2} deg at worst, peak {was.PeakRateDegS:F2} deg/s, accel {was.PeakAccelDegS2:F2} deg/s2; "
+            + $"clearance pinned - {now.LagDeg:F2} deg at release, {now.WorstLagDeg:F2} deg at worst, peak {now.PeakRateDegS:F2} deg/s (the plan's own {now.PlanPeakRateDegS:F2}), accel {now.PeakAccelDegS2:F2} deg/s2");
+        Check("shaper: the clearance-pinned plan is straight up where the pad hold lets go", now.LagDeg < 0.01, $"{now.LagDeg:F3} deg");
+        Check("shaper: and it falls less far behind the plan's own turn than it did behind the turned plan", now.WorstLagDeg < was.WorstLagDeg, $"{now.WorstLagDeg:F2} against {was.WorstLagDeg:F2} deg");
+        Check("shaper: the pitch-over stays within the acceleration limit", now.PeakAccelDegS2 <= 1.0 + 1e-9, $"{now.PeakAccelDegS2:F3} deg/s2");
+    }
+
+    // The shaper at 50 Hz, 1 deg/s2 and 5 deg/s, held straight up until plan time releaseT, then following the plan's tilt (linear between its nodes, as the flight's slerp is) with its own rate fed forward. Peak rate and acceleration from the release on, and how far it fell behind.
+    private static (double LagDeg, double WorstLagDeg, double PeakRateDegS, double PeakAccelDegS2, double PlanPeakRateDegS) ShaperFlyPlan((double T, double Deg)[] plan, double releaseT)
+    {
+        const double accel = 1.0, cap = 5.0, dt = 0.02;
+        (double deg, double rate) At(double t)
+        {
+            for (int i = 0; i + 1 < plan.Length; i++)
+                if (t <= plan[i + 1].T)
+                {
+                    double r = (plan[i + 1].Deg - plan[i].Deg) / (plan[i + 1].T - plan[i].T);
+                    return (plan[i].Deg + r * (t - plan[i].T), r);
+                }
+            return (plan[^1].Deg, 0.0);
+        }
+        var c = new AttitudeCommandShaper.Command(ShaperPitched(0.0), default);
+        double3 lastRate = c.Rate;
+        double lag = At(releaseT).deg, worstLag = 0.0, peakRate = 0.0, peakAccel = 0.0, planPeak = 0.0;
+        for (double t = releaseT; t < plan[^1].T; t += dt)
+        {
+            (double deg, double rate) = At(t + dt);
+            c = AttitudeCommandShaper.Step(c, ShaperPitched(deg), ShaperPitchRate(rate), cap * ShaperDeg, accel * ShaperDeg, dt);
+            worstLag = Math.Max(worstLag, deg - ShaperPitchDeg(c.Dir));
+            peakRate = Math.Max(peakRate, c.Rate.Length() / ShaperDeg);
+            peakAccel = Math.Max(peakAccel, (c.Rate - lastRate).Length() / dt / ShaperDeg);
+            planPeak = Math.Max(planPeak, rate);
+            lastRate = c.Rate;
+        }
+        return (lag, worstLag, peakRate, peakAccel, planPeak);
     }
 
     // A direction pitched down from up = Z toward X by the given angle, deg.

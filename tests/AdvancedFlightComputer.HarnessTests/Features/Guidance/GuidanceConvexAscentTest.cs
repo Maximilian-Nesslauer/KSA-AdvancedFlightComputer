@@ -335,7 +335,11 @@ public abstract class ConvexAscentFlightTest : AfcTest
         if (double.IsFinite(state.LiftoffRadius))
         {
             (double below, double atClear, double clearHeight, int pinned) = PlanRise(sol, home.GetAngularVelocity(), state.PadClearM);
-            t.Info(FormattableString.Invariant($"PLAN RISE: pad clearance {state.PadClearM:F1} m, roll start {state.RollStartM:F1} m; the plan {below:F3} deg off vertical at most below the clearance, {atClear:F3} deg at its first node above it ({clearHeight:F0} m), {pinned} nodes straight up"));
+            // Where the plan's own turn starts: its last pinned node (AscentSolution.PadClearanceNode), at the clearance on the re-spaced mesh rather than up to a node interval past it.
+            double turnHeight = sol.PadClearanceNode > 0
+                ? new double3(sol.Position[3 * sol.PadClearanceNode], sol.Position[3 * sol.PadClearanceNode + 1], sol.Position[3 * sol.PadClearanceNode + 2]).Length() - new double3(sol.Position[0], sol.Position[1], sol.Position[2]).Length()
+                : double.NaN;
+            t.Info(FormattableString.Invariant($"PLAN RISE: pad clearance {state.PadClearM:F1} m, roll start {state.RollStartM:F1} m; the plan {below:F3} deg off vertical at most below the clearance, {atClear:F3} deg at its first node above it ({clearHeight:F0} m), {pinned} nodes straight up; pinned to node {sol.PadClearanceNode} at {turnHeight:F1} m, T+{(sol.PadClearanceNode > 0 ? sol.Time[sol.PadClearanceNode] : double.NaN):F2} s"));
             t.Check("the plan is straight up below the pad clearance", below <= PlanBelowClearanceTolDeg,
                 FormattableString.Invariant($"{below:F3} deg at most, {pinned} nodes straight up to {clearHeight:F0} m"));
         }

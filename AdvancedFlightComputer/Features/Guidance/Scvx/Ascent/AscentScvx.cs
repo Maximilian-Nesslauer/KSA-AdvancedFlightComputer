@@ -102,6 +102,11 @@ public sealed class AscentSolution
     /// <summary>How far the plan turned the target plane about the spin axis, radians, east positive (AscentProblem.PlaneTurnMin): a launch delay of -PlaneTurn / Omega for a plane fixed in space, or a LAN change for one that is not. The insertion residuals are taken in the turned plane.</summary>
     public double PlaneTurn { get; init; }
 
+    /// <summary>The last node pinned straight up through the pad clearance (AscentProblem.PadClearanceM), -1 when none is: the node at the clearance, where the plan's own turn starts. See AscentCase.PadClearanceNodes.</summary>
+    public int PadClearanceNode { get; init; } = -1;
+    /// <summary>The time the pinned climb was laid for, s from lift-off: the climb to the clearance straight up (AscentCase.PadClearanceSeconds). NaN without a pinned clearance.</summary>
+    public double PadClearanceSeconds { get; init; } = double.NaN;
+
     /// <summary>
     /// The same plan turned about the spin axis (z) by <paramref name="angle"/>, radians, east positive: positions, velocities and thrust directions; everything else is unchanged, since nothing else depends on where round the axis the plan is. A plan solved from a pad and flown <c>t</c> later, from where the spin has carried the pad, is this turned by Omega t.
     /// </summary>
@@ -133,6 +138,7 @@ public sealed class AscentSolution
             GatesMet = GatesMet, RemainingGainKg = RemainingGainKg, StallUsable = StallUsable, PlaneTurn = PlaneTurn + angle,
             RecoveryReserveKg = RecoveryReserveKg, RecoveryRequiredKg = RecoveryRequiredKg, BoostbackDv = BoostbackDv,
             LandingDv = LandingDv, SeparationTime = SeparationTime, EntryDv = EntryDv, Recoveries = Recoveries,
+            PadClearanceNode = PadClearanceNode, PadClearanceSeconds = PadClearanceSeconds,
         };
     }
     public double FinalMass => Mass[Nodes - 1];
@@ -151,16 +157,61 @@ public static class AscentScvx
     private const int NX = AscentCase.NX;
     private const int NU = AscentCase.NU;
 
+    /// <summary>
+    /// Solve an ascent problem: once, and where a pad clearance's pinned climb ran on well past the clearance, once more with the climb laid at the burn the first plan chose (<see cref="PadClearanceRanOn"/>).
+    /// </summary>
     /// <param name="start">A converged plan of the same stages to start from instead of a gravity-turn seed, or null. It is used only when its nodes fall into the same stages as this problem's, and its throttle is raised to this problem's floor where it is under it.</param>
     public static AscentSolution Solve(AscentProblem problem, Action<AscentIteration>? onIteration = null,
                                        Action<string>? onPhase = null, CancellationToken cancel = default, AscentSolution? start = null)
+    {
+        AscentSolution first = SolveOnce(problem, onIteration, onPhase, cancel, start, double.NaN);
+        if (!PadClearanceRanOn(problem, first, out double ranOnS))
+            return first;
+        double burnS = first.BurnTime[0];
+        onPhase?.Invoke(FormattableString.Invariant($"the pinned climb ran {ranOnS:F2} s past the pad clearance ({first.PadClearanceSeconds:F2} s) after {first.Iterations} iterations: laying it again at the {burnS:F1} s first-stage burn that plan chose"));
+        AscentSolution again = SolveOnce(problem, onIteration, onPhase, cancel, first, PadClearanceRelayShare * burnS);
+        if (again.Status == AscentStatus.Cancelled)
+            return again;
+        // The second plan where it is the better answer: usable and at least as settled as the first, or, the first not usable, at least feasible and promising less still to gain.
+        bool better = again.Nodes > 0 && (again.Usable
+            ? again.Converged || !first.Converged
+            : !first.Usable && again.GatesMet && again.RemainingGainKg < first.RemainingGainKg);
+        onPhase?.Invoke(better
+            ? FormattableString.Invariant($"laid again: {again.Message}, {again.FinalMass / 1000.0:F3} t to orbit (was {first.FinalMass / 1000.0:F3} t), straight up to {again.Time[again.PadClearanceNode]:F2} s")
+            : FormattableString.Invariant($"laid again: {again.Message}, {(again.Nodes > 0 ? again.FinalMass / 1000.0 : double.NaN):F3} t to orbit, {again.RemainingGainKg:F0} kg still promised; keeping the first plan ({first.FinalMass / 1000.0:F3} t, {first.RemainingGainKg:F0} kg)"));
+        return better ? again : first;
+    }
+
+    /// <summary>
+    /// The share of the first plan's first-stage burn a second pass lays the pinned climb at, and raises the stage's least burn time to (AscentCase.PadClearanceNodes): just under it, so the second solve is free to shorten the burn a little and the climb's last node is still at or past the clearance.
+    /// </summary>
+    internal const double PadClearanceRelayShare = 0.98;
+
+    /// <summary>
+    /// How far past the clearance the plan ran on before it let its last pinned node go, s; worth a second pass when it is more than <see cref="PadClearanceRunOnShare"/> of the climb. It runs on where the solve chose a free first-stage burn longer than the shortest the climb was laid at (AscentCase.PadClearanceNodes), and in flight the pitch-over comes at that node: a run-on of half the climb's time is a pitch-over at about twice the clearance's height (Luna 2's lander: 41 m for 15 m; Escaton 56 m for 40 m, 2026-12-07).
+    /// </summary>
+    private static bool PadClearanceRanOn(AscentProblem problem, AscentSolution s, out double ranOnS)
+    {
+        ranOnS = 0.0;
+        // Feasible is enough, usable or not: a stall that still promises a lot may be the long climb itself (NewRocket_1, a booster brought home, held straight up to 391 m for 150 m), and the climb laid at its own burn can settle where it could not.
+        if (s.Nodes == 0 || !s.GatesMet || s.PadClearanceNode < 1 || !(s.PadClearanceSeconds > 0.0) || problem.Stages[0].IsPinned)
+            return false;
+        ranOnS = s.Time[s.PadClearanceNode] - s.PadClearanceSeconds;
+        return ranOnS > PadClearanceRunOnShare * s.PadClearanceSeconds;
+    }
+
+    /// <summary>The run-on past the pad clearance, as a share of the time to climb it, that is worth a second pass (<see cref="PadClearanceRanOn"/>).</summary>
+    private const double PadClearanceRunOnShare = 0.1;
+
+    private static AscentSolution SolveOnce(AscentProblem problem, Action<AscentIteration>? onIteration,
+                                            Action<string>? onPhase, CancellationToken cancel, AscentSolution? start, double padClearanceBurnS)
     {
         var total = System.Diagnostics.Stopwatch.StartNew();
         string invalid = problem.Validate();
         if (invalid.Length > 0)
             return Failed(problem, invalid);
 
-        var c = new AscentCase(problem);
+        var c = new AscentCase(problem, padClearanceBurnS);
         if (!c.PadRollFits)
             return Failed(problem, "the first solid burn ends before the pad roll program can finish");
         // Not a failure: the plan flies as it did before the clearance was pinned, from node 0 straight up, and the flight's own pad hold still holds the command up to it.
@@ -197,7 +248,7 @@ public static class AscentScvx
                     if (held2.Nodes > 0 && held2.GatesMet)
                     {
                         problem = moved;
-                        c = new AscentCase(problem);
+                        c = new AscentCase(problem, padClearanceBurnS);
                         st = c.Settings;
                         held = held2;
                         warm = held2;
@@ -477,21 +528,33 @@ public static class AscentScvx
     /// <summary>
     /// J = fuel + smoothing + virtual-control penalty + insertion penalty + path penalty, with the TRUE nonlinear dynamics and constraints, each term of the same form and weight as its linearised counterpart in the subproblem.
     /// </summary>
-    /// <summary>A converged plan of the same problem as the reference to start from, in the case's canonical units: the same nodes, since a booster brought home changes no node.</summary>
+    /// <summary>A converged plan of the same problem as the reference to start from, in the case's canonical units: the same nodes, since a booster brought home changes no node - though a pad clearance can re-space the first stage's, so a plan whose nodes sit elsewhere in their stages is read off at this case's places.</summary>
     private static AscentSeed.Result WarmStart(AscentCase c, AscentSolution w)
     {
         AscentDynamics d = c.Dyn;
         var x = new double[c.N * NX];
         var u = new double[c.N * NU];
+        bool resampled = !SameMesh(c, w);
         for (int k = 0; k < c.N; k++)
         {
+            // THE SAME NODES, OR THE SAME PLACES IN THE STAGE. A pad clearance re-spaces the first stage by what the problem's stage list makes of its shortest burn (AscentCase.PadClearanceNodes), so a plan of a problem that differs in that - a booster's reserve held, then freed - has its first-stage nodes elsewhere, and node k of it is not node k here. Read off it at this node's place in the stage, linearly between its own nodes; the pinned nodes then laid straight up at the thrust it had, which is how far off they were (thousandths of a degree where both were pinned).
+            int j0 = k, j1 = k;
+            double f = 0.0;
+            if (resampled)
+                Bracket(c, w, k, out j0, out j1, out f);
             for (int i = 0; i < 3; i++)
             {
-                x[k * NX + i] = w.Position[k * 3 + i] / d.LU;
-                x[k * NX + 3 + i] = w.Velocity[k * 3 + i] / d.VU;
-                u[k * NU + i] = w.Throttle[k * 3 + i];
+                x[k * NX + i] = Lerp(w.Position[j0 * 3 + i], w.Position[j1 * 3 + i], f) / d.LU;
+                x[k * NX + 3 + i] = Lerp(w.Velocity[j0 * 3 + i], w.Velocity[j1 * 3 + i], f) / d.VU;
+                u[k * NU + i] = Lerp(w.Throttle[j0 * 3 + i], w.Throttle[j1 * 3 + i], f);
             }
-            x[k * NX + 6] = w.Mass[k] / d.MU;
+            x[k * NX + 6] = Lerp(w.Mass[j0], w.Mass[j1], f) / d.MU;
+            if (resampled && c.Problem.PadRoll == null && k < c.VerticalDirections.Length)
+            {
+                double un0 = Math.Sqrt(u[k * NU] * u[k * NU] + u[k * NU + 1] * u[k * NU + 1] + u[k * NU + 2] * u[k * NU + 2]);
+                for (int i = 0; i < 3; i++)
+                    u[k * NU + i] = un0 * c.VerticalDirections[k][i];
+            }
             // A plan solved to a lower floor can sit under this problem's floor, and a reference under its floor by more than the trust region leaves the first subproblem infeasible. The thrust direction is kept.
             int stage = c.NodeStage[k];
             if (c.IsCoast[stage])
@@ -511,6 +574,41 @@ public static class AscentScvx
         for (int s = 0; s < c.S; s++)
             sig[s] = double.IsFinite(c.SigFixed[s]) ? c.SigFixed[s] : Math.Clamp(w.BurnTime[s] / d.TU, c.SigMin[s], c.SigMax[s]);
         return new AscentSeed.Result(true, x, u, sig, w.KickDeg, 0.0, 0, w.SeedNote, w.SeedLeastMaxQ);
+    }
+
+    private static double Lerp(double a, double b, double f) => f == 0.0 ? a : a + (b - a) * f;
+
+    /// <summary>Whether a plan's nodes sit where this case's do in their stages (AscentCase.NodeTau), to a part in a million of the stage.</summary>
+    private static bool SameMesh(AscentCase c, AscentSolution w)
+    {
+        for (int k = 0; k < c.N; k++)
+        {
+            int s = c.NodeStage[k];
+            double span = w.Time[c.Ends[s]] - w.Time[c.Starts[s]];
+            if (!(span > 0.0))
+                continue;
+            if (Math.Abs((w.Time[k] - w.Time[c.Starts[s]]) / span - c.NodeTau[k]) > 1e-6)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>The plan's two nodes in node <paramref name="k"/>'s stage either side of its place in it (AscentCase.NodeTau), and how far between them, by the plan's own times.</summary>
+    private static void Bracket(AscentCase c, AscentSolution w, int k, out int j0, out int j1, out double f)
+    {
+        int s = c.NodeStage[k], a = c.Starts[s], b = c.Ends[s];
+        double t0 = w.Time[a], span = w.Time[b] - t0;
+        j0 = j1 = k;
+        f = 0.0;
+        if (!(span > 0.0))
+            return;
+        double want = c.NodeTau[k];
+        j0 = a;
+        while (j0 < b - 1 && (w.Time[j0 + 1] - t0) / span <= want)
+            j0++;
+        j1 = j0 + 1;
+        double lo = (w.Time[j0] - t0) / span, hi = (w.Time[j1] - t0) / span;
+        f = hi > lo ? Math.Clamp((want - lo) / (hi - lo), 0.0, 1.0) : 0.0;
     }
 
     private static double SepTime(AscentCase c, int stage, double[] sig)
@@ -805,6 +903,8 @@ public static class AscentScvx
             GatesMet = gatesMet,
             StallUsable = stallUsable,
             RemainingGainKg = remainingGainKg,
+            PadClearanceNode = c.Problem.PadRoll == null && c.VerticalDirections.Length > 1 ? c.VerticalDirections.Length - 1 : -1,
+            PadClearanceSeconds = c.Problem.PadRoll == null && c.VerticalDirections.Length > 1 ? c.PadClearanceSeconds : double.NaN,
         };
     }
 

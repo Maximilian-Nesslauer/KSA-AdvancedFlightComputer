@@ -100,6 +100,9 @@ internal static class AscentCheck
         int pci = Array.IndexOf(args, "--pad-clear");
         if (pci >= 0 && pci + 1 < args.Length && double.TryParse(args[pci + 1], System.Globalization.CultureInfo.InvariantCulture, out double padClear))
             p = p.WithPadClearance(padClear > 0.0 ? padClear : double.NaN);
+        // --drag-only: the problem with drag alone (AscentAtmosphere.DragOnly), as the planner's ladder solves it first (KsaAscentPlan.Run) before it adds the lift from that plan.
+        if (args.Contains("--drag-only"))
+            p = p.WithAero(p.Atmosphere.DragOnly(), p.QAlphaMax);
         int si = Array.IndexOf(args, "--stages");
         if (si >= 0 && si + 1 < args.Length && int.TryParse(args[si + 1], out int k) && k >= 1 && k < p.Stages.Length)
         {
@@ -213,7 +216,7 @@ internal static class AscentCheck
         Console.WriteLine($"{sol.Message}: kick {sol.KickDeg:F3} deg, seed {sol.SeedSeconds:F1} s, total {sol.SolveSeconds:F1} s, "
             + $"seeds' least max q {sol.SeedLeastMaxQ / 1000.0:F1} kPa");
         if (sol.Nodes > 0)
-            Console.WriteLine($"to orbit {sol.FinalMass / 1000.0:F2} t, burns {string.Join(" / ", sol.BurnTime.Select(b => b.ToString("F1")))} s, "
+            Console.WriteLine($"to orbit {sol.FinalMass / 1000.0:F3} t, burns {string.Join(" / ", sol.BurnTime.Select(b => b.ToString("F1")))} s, "
                 + $"max q {sol.DynamicPressure.Max() / 1000.0:F1} kPa, max q-alpha {sol.QAlpha.Max():F0}, miss {sol.TerminalResidual[0]:F0} m / {sol.TerminalResidual[1]:F2} m/s");
         if (double.IsFinite(sol.RecoveryReserveKg))
             Console.WriteLine($"booster keeps {sol.RecoveryReserveKg:F0} kg against a need of {sol.RecoveryRequiredKg:F0} kg: {sol.BoostbackDv:F0} m/s boostback, {sol.LandingDv:F0} m/s landing, separates at {sol.SeparationTime:F1} s");

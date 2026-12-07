@@ -37,6 +37,27 @@ internal static class AscentPadClearanceCheck
         return new Rise(maxBelow, atClear, clearHeight, vertical);
     }
 
+    /// <summary>Node <paramref name="k"/>'s height above lift-off, m.</summary>
+    internal static double HeightM(AscentProblem p, AscentSolution s, int k)
+    {
+        double r0 = Math.Sqrt(p.R0[0] * p.R0[0] + p.R0[1] * p.R0[1] + p.R0[2] * p.R0[2]);
+        double x = s.Position[3 * k], y = s.Position[3 * k + 1], z = s.Position[3 * k + 2];
+        return Math.Sqrt(x * x + y * y + z * z) - r0;
+    }
+
+    /// <summary>The first <paramref name="count"/> nodes of the plan: time, height above lift-off and angle off the pad's zenith, for the printout.</summary>
+    internal static string FirstNodes(AscentProblem p, AscentSolution s, int count)
+    {
+        double r0 = Math.Sqrt(p.R0[0] * p.R0[0] + p.R0[1] * p.R0[1] + p.R0[2] * p.R0[2]);
+        var parts = new List<string>();
+        for (int k = 0; k < Math.Min(count, s.Nodes) && s.NodeStage[k] == 0; k++)
+        {
+            double x = s.Position[3 * k], y = s.Position[3 * k + 1], z = s.Position[3 * k + 2];
+            parts.Add($"T+{s.Time[k]:F2} s {Math.Sqrt(x * x + y * y + z * z) - r0:F0} m {OffZenithDeg(p, s, k):F2} deg");
+        }
+        return string.Join(" | ", parts);
+    }
+
     /// <summary>The angle of node <paramref name="k"/>'s thrust off the pad's zenith at its time, deg.</summary>
     internal static double OffZenithDeg(AscentProblem p, AscentSolution s, int k)
     {
@@ -75,6 +96,8 @@ internal static class AscentPadClearanceCheck
             + (before.Nodes > 0 ? $", {before.FinalMass / 1000.0:F3} t to orbit, stage 1 {before.BurnTime[0]:F1} s; {was.OffAtClearanceDeg:F2} deg off vertical at {was.ClearanceNodeHeightM:F0} m, {was.MaxOffBelowDeg:F2} deg at most below the clearance" : ""));
         Console.WriteLine($"    clearance pinned:  {after.Message}, {after.Iterations} it"
             + (after.Nodes > 0 ? $", {after.FinalMass / 1000.0:F3} t to orbit, stage 1 {after.BurnTime[0]:F1} s; {now.VerticalNodes} nodes straight up, the first above the clearance at {now.ClearanceNodeHeightM:F0} m, {now.OffAtClearanceDeg:F2} deg off" : ""));
+        if (after.Nodes > 0)
+            Console.WriteLine($"    first nodes:       {FirstNodes(p, after, 5)}");
         foreach (string phase in phases)
             Console.WriteLine($"    -- {phase}");
         Console.WriteLine($"    cost of the vertical rise: {cost:F1} kg ({100.0 * cost / Math.Max(1.0, before.FinalMass):F3} % of the mass to orbit)");
@@ -86,6 +109,11 @@ internal static class AscentPadClearanceCheck
               $"{now.MaxOffBelowDeg:F3} deg at most (node 0 alone: {was.MaxOffBelowDeg:F2} deg)");
         check($"{label}: straight up to the clearance", now.VerticalNodes >= 2 && now.ClearanceNodeHeightM >= clearanceM && now.OffAtClearanceDeg < 0.05,
               $"{now.VerticalNodes} nodes, to {now.ClearanceNodeHeightM:F0} m");
+        // NOT FAR PAST IT EITHER (review, 2026-12-07): the pitch-over comes at the last pinned node, and on the even mesh that was up to a whole interval past the clearance - Escaton 105 m for 40 m, Luna 2 120 m for 15 m. The re-spaced mesh puts it at the clearance, a free burn the solve lengthens laid again at that burn (AscentScvx.Solve). A pinned solid burn's is timed from rest at the floor throttle, so the plan's own climb, from 10 m/s at the thrust it chose, is higher there.
+        double pinHeight = after.PadClearanceNode > 0 ? HeightM(p, after, after.PadClearanceNode) : double.NaN;
+        double pinLimit = p.Stages[0].IsPinned ? 2.0 * clearanceM : 1.25 * clearanceM + 2.0;
+        check($"{label}: the plan turns at the clearance, not past it", pinHeight >= clearanceM && pinHeight <= pinLimit,
+              $"last pinned node {after.PadClearanceNode} at {pinHeight:F0} m, T+{(after.PadClearanceNode > 0 ? after.Time[after.PadClearanceNode] : double.NaN):F2} s (laid for {after.PadClearanceSeconds:F2} s), limit {pinLimit:F0} m");
         check($"{label}: the rise costs under {100.0 * maxCostShare:F1} % to orbit", double.IsFinite(cost) && cost < maxCostShare * before.FinalMass,
               $"{cost:F1} kg");
         check($"{label}: still in orbit", Math.Abs(after.TerminalResidual[0]) < 150.0 && Math.Abs(after.TerminalResidual[1]) < 0.2,
