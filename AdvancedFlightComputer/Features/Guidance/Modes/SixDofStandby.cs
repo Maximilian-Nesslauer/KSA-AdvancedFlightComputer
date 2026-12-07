@@ -155,6 +155,9 @@ public static partial class GuidanceWindow
         if (cfg.GlideSlopeProgressive)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Touchdown guidance glide funnel: {FunnelText(cfg)}; outer cone {cfg.GlideSlopeDeg:F0} deg above the horizon."));
+        if (cfg.AoaLimitEnabled)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance angle of attack: at most {cfg.AoaMaxDeg:F0} deg off the air, {cfg.AoaLimitWeight:F0} a degree-second over it, in full from {cfg.AoaFullFromMs:F0} m/s and none under {0.5 * cfg.AoaFullFromMs:F0} m/s."));
         if (cfg.SideSpeedEnabled)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Touchdown guidance sideways speed: at most {cfg.SideSpeedPerM:F2} m/s per metre of height over the target plus {cfg.SideSpeedFloorMs:F1} m/s ({cfg.SideSpeedPerM * 10.0 + cfg.SideSpeedFloorMs:F1} m/s at 10 m)."));

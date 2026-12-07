@@ -587,7 +587,7 @@ public sealed class Scvx6DofSolver : IDisposable
         //  inside a box past what the row saw. Swapping the true excess for the slack hid that from rho, and the merit rose after the step was accepted. KeepOutModelGap charges the true need over the row's own need
         //  at the candidate, both computed exactly from x (the row's not from SCS's slack), so it is the linearisation's error alone, never the solver's tolerance, and 0 at the reference.
         double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
-        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x)
+        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x) + AoaCost(x)
                       + CatchTwistModelCost(x, sigma, coastSigma);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
@@ -694,7 +694,7 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + AoaCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
     }
 
     /// <summary>
@@ -716,6 +716,48 @@ public sealed class Scvx6DofSolver : IDisposable
             cost += share * (_cfg.TerminalPhaseTiltWeight * (qx * qx + qy * qy) + _cfg.TerminalPhaseRateWeight * (wx * wx + wy * wy));
         }
         return cost;
+    }
+
+    /// <summary>
+    /// The angle-of-attack limit's price (Scvx6DofConfig.AoaMaxDeg) on <paramref name="x"/>, as the subproblem's slack pays it at its least: each burn node's excess
+    /// over the cone's radius, measured against the air the REFERENCE meets there (its velocity, Scvx6DofConfig.AoaDirection) at the reference's node weights. Exact in
+    /// the state for that direction, so it goes in the true cost and the linear one alike (as PhaseCost) and moves the ratio test by nothing but the step; the air's
+    /// direction is re-taken from each new reference, as the subproblem re-takes it. Not a soft limit's slack (SoftLimitCost): the merit after a step is not swapped
+    /// for the subproblem's, whose rows were built on the old reference's air.
+    /// </summary>
+    public double AoaCost(double[] x)
+    {
+        if (!_cfg.AoaLimitEnabled || _xbar.Length < _n * NX)
+            return 0.0;
+        Span<double> air = stackalloc double[3];
+        Span<double> a = stackalloc double[4];
+        Span<double> b = stackalloc double[4];
+        double radius = _cfg.SinHalfAoaMax;
+        double cost = 0.0;
+        for (int k = 1; k < _n; k++)
+        {
+            double w = _cfg.AoaLimitNodeWeight(k, _n, _nCoast, _sigBar, Speed(_xbar, k));
+            if (!(w > 0.0))
+                continue;
+            Scvx6DofConfig.AoaDirection(_xbar.AsSpan(k * NX + Dynamics6Dof.IV, 3), _cfg.AoaBlendSpeedMs, air);
+            Scvx6DofConfig.AoaRows(air, a, b);
+            double pa = 0.0, pb = 0.0;
+            for (int i = 0; i < 4; i++)
+            {
+                double q = x[k * NX + Dynamics6Dof.IQ + i];
+                pa += a[i] * q;
+                pb += b[i] * q;
+            }
+            cost += w * Math.Max(Math.Sqrt(pa * pa + pb * pb) - radius, 0.0) / Scvx6DofConfig.AoaScaleQuat;
+        }
+        return cost;
+    }
+
+    /// <summary>Node <paramref name="k"/>'s speed in <paramref name="x"/>, m/s.</summary>
+    private static double Speed(double[] x, int k)
+    {
+        int iv = k * NX + Dynamics6Dof.IV;
+        return Math.Sqrt(x[iv] * x[iv] + x[iv + 1] * x[iv + 1] + x[iv + 2] * x[iv + 2]);
     }
 
     /// <summary>
