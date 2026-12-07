@@ -295,7 +295,6 @@ public static partial class GuidanceWindow
             {
                 GuidanceLog.Info(vehicle, FormattableString.Invariant($"Entry guidance lit its own burn at {x14[2]:F0} m with the catch at '{litAim.Name}' still set: the catch is waved off."));
                 DivertFromCatch(vehicle, parent, litAim, "ENTRY GUIDANCE LIT ITS OWN BURN");
-                RetargetEntryAfterWaveOff();
             }
             // Entry guidance lit the engine itself: a standby planning a coast carries on with the coast pinned at zero, and the burn is handed over as before.
             if (_s.SixDofCoastPending)
@@ -1344,7 +1343,6 @@ public static partial class GuidanceWindow
             if (_s.SixDofLogging)
                 SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.IgnitionTime - now:F0} s BEFORE THE GLIDE'S IGNITION AT {x14[2]:F0} m: CATCH WAVED OFF"));
             DivertFromCatch(vehicle, parent, aim, "NO TOUCHDOWN PLAN");
-            RetargetEntryAfterWaveOff();
             // A divert with no open side moves the site and leaves the standby on the catch's problem: it starts again for the new end on the next step.
             if (_s.SixDofStandby && !_s.Active)
             {
@@ -1361,16 +1359,21 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// After a catch is waved off while entry guidance flies (StepRetroCatchNoPlanBackstop, or its own burn lit with the catch set): its guidance's end moves to the
-    /// divert, the CoM on the craft's own vehicle height over the new site, and its floor with it (Guidance3Dof.Retarget), for the next re-solve. The site frame
-    /// already follows the new site every step (Step3Dof), so the end must too: begun on the catch, it sat a fitting's height below the site (review, 2026-12-07).
-    /// No cold restart: the wave-off comes seconds before ignition, inside the lock a cold retry needs (CanRestartEntryGlide), and a warm re-solve on a moved end is
-    /// what the burn's re-solves do anyway.
+    /// After any catch wave-off while entry guidance holds a plan (DivertFromCatch calls it: the no-plan backstop, its own burn lit with the catch set, the WAVE-OFF
+    /// key, the catch point gone, the fitting lost): its guidance's end moves to the divert, the CoM on the craft's own vehicle height over the new site, and its
+    /// floor with it (Guidance3Dof.Retarget), for the next re-solve. The site frame already follows the new site every step (Step3Dof), so the end must too: begun
+    /// on the catch, it sat a fitting's height below the site (review, 2026-12-07). No cold restart: the wave-off comes seconds before ignition, inside the lock a
+    /// cold retry needs (CanRestartEntryGlide), and a warm re-solve on a moved end is what the burn's re-solves do anyway.
+    ///  THE CRAFT'S OWN HEIGHT, MEASURED NOW: with VEHICLE HEIGHT on auto, EndCatchAim leaves the catch's height in place until the next refresh, so the refresh it
+    ///  asked for (VehicleHeightNextMs 0) runs here first; typed, or kept by the wave-off record, the height is already the craft's. Not during a wave-off's climb,
+    ///  whose height is the climb's (HoverUpM): that comes only when touchdown flies the craft, never in the glide.
     /// </summary>
-    private static void RetargetEntryAfterWaveOff()
+    private static void RetargetEntryAfterWaveOff(Vehicle vehicle)
     {
-        if (_s.ThreeDofGuidance is not { } g || _s.Catch != null)
+        if (_s.ThreeDofGuidance is not { } g || _s.Catch != null || CatchWaveOffClimbing)
             return;
+        if (_s.VehicleHeightAuto)
+            RefreshVehicleHeight(vehicle);
         g.Retarget([0.0, 0.0, _s.VehicleHeightM, 0.0, 0.0, 0.0]);
         _s.DiagEntry(FormattableString.Invariant($"ENTRY GUIDANCE RE-AIMED AT THE DIVERT, CoM {_s.VehicleHeightM:F1} m OVER IT."));
     }

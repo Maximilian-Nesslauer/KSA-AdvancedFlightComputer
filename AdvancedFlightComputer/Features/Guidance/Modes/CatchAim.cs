@@ -285,8 +285,12 @@ public static partial class GuidanceWindow
     private static void DivertFromCatch(Vehicle vehicle, IParentBody parent, CatchAim aim, string why)
     {
         // A catch that declares its open side: a late wave-off climbs off the structure first, and the divert lands from the catch point as it stands (BeginWaveOff).
+        // Entry guidance's plan, if it holds one, is re-aimed at the divert either way (RetargetEntryAfterWaveOff).
         if (BeginWaveOff(vehicle, parent, aim, why))
+        {
+            RetargetEntryAfterWaveOff(vehicle);
             return;
+        }
         LandingSite pad = CatchAimRules.DivertSite(LandingSiteRegistry.On(parent), aim.Spec?.DivertSiteId ?? "", site => !LandingSiteRegistry.IsCustom(site),
             aim.LatDeg, aim.LonDeg, parent.MeanRadius);
         double lat = pad?.LatDeg ?? aim.LatDeg, lon = pad?.LonDeg ?? aim.LonDeg;
@@ -308,6 +312,7 @@ public static partial class GuidanceWindow
         GuidanceLog.Info(vehicle, FormattableString.Invariant($"{text} ({lat:F6}, {lon:F6})."));
         if (_s.SixDofLogging && _s.Active)
             SixDofLog.Event(_s, SimNow(), text);
+        RetargetEntryAfterWaveOff(vehicle);
     }
 
     // Ends the aim and gives the craft its own heights back: measured on the next refresh, or the typed ones. The site stays on the catch point, so a repeat catch is one SET away.
