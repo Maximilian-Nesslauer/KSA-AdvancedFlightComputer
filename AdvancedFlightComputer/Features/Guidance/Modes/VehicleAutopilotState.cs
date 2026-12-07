@@ -57,6 +57,9 @@ public sealed class VehicleAutopilotState
     public int BackedOffTo = -1;
     internal bool GateRungsClarabel = true;
 
+    /// <summary>When a touchdown build last planned from a flip (Ksa6DofSetup.FlipStart), sim s: the angle-of-attack limit is held off for a while after (SixDof's AoaLimitDegNow).</summary>
+    public double SixDofAoaFlipSeenAt = double.NegativeInfinity;
+
     // Actuation values used by the telemetry and bias estimator.
     public double LastThrottle;
     public double CapabilityN;
@@ -977,7 +980,7 @@ public sealed class VehicleAutopilotState
     public double SixDofLastSecondsSmooth = 0.3;
     // The sideways-speed cone, 1/s per metre of height (0 = off). OFF BY DEFAULT since 2026-11-27 evening: at the ground it allows only its 0.3 m/s floor, so a plan with a metre still to go hovered at the contact height to creep it (a lunar lander, 17:16, landed 6 deg over leaning in that pretend hover), and the tip-over line (Scvx6DofConfig.TipLimit) now says how much sideways speed a touchdown can carry.
     public double SixDofSideSpeedPerM = 0.0;
-    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. 15 since 2026-12-07: a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. 0 for none.</summary>
+    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies and FlipStart): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. 15 since 2026-12-07: a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. 0 for none.</summary>
     public double SixDofAoaLimitDeg = 15.0;
     public bool SixDofVzEnabled = true;
     public double SixDofVzMaxMs;

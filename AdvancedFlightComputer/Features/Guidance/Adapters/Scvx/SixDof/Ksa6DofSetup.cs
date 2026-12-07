@@ -557,12 +557,32 @@ public static class Ksa6DofSetup
     internal static readonly bool FloorRaw = Environment.GetEnvironmentVariable("AFC_X_FLOOR_RAW") == "1";
 
     /// <summary>
-    /// Whether touchdown's angle-of-attack limit (Scvx6DofConfig.AoaMaxDeg) is for this craft and air: only with an aero table, in an atmosphere (in vacuum there is
-    /// no air to meet), and never with belly tables, which mark a belly-flopper (KsaAeroSweep's bellyFirst sweep): it lights belly first, 90 deg off its air, and
-    /// turns upright on the engines.
+    /// Whether touchdown's angle-of-attack limit (Scvx6DofConfig.AoaMaxDeg) is for this air: only with an aero table, in an atmosphere (in vacuum there is no air to
+    /// meet). Whether it is for the flight - not a belly-flopper's flip - is the caller's (FlipStart, held by SixDof's AoaLimitDegNow), passed as TryBuild's
+    /// aoaLimitDeg. Not the belly tables: every sweep has them since 2026-11-25 (KsaAeroSweep.TryStart, "EVERY TABLE, every time"), a booster's too, and keyed on
+    /// them the limit was off for every craft (harness, launchpad_entry, 2026-12-07).
     /// </summary>
     public static bool AoaLimitApplies(KsaAeroSweep.Result aero)
-        => aero?.Table != null && aero.Atmosphere != null && aero.BellyBodyAero == null;
+        => aero?.Table != null && aero.Atmosphere != null;
+
+    /// <summary>The thrust axis more than this off the air, fast, is a flip: a belly-flopper's start (FlipStart).</summary>
+    public const double AoaFlipDeg = 60.0;
+
+    /// <summary>
+    /// Whether the craft in state <paramref name="x"/> (Dynamics6Dof's, site frame) is in a flip landing's flip: its thrust axis more than AoaFlipDeg off the air it
+    /// meets while faster than where the angle-of-attack limit starts to be priced (half of AoaFullFromMs). A belly-flopper is handed to touchdown belly first, 90
+    /// deg off its air at 80-100 m/s, and turns upright on its engines: under the limit that turn would be priced at every node until it is done, and the plan would
+    /// trade the miss for a faster flip, which the gimbals cannot give. A booster's glide hands over engine first, its angle of attack under 10 deg.
+    /// </summary>
+    public static bool FlipStart(ReadOnlySpan<double> x)
+    {
+        double speed = Math.Sqrt(x[Dynamics6Dof.IV] * x[Dynamics6Dof.IV] + x[Dynamics6Dof.IV + 1] * x[Dynamics6Dof.IV + 1] + x[Dynamics6Dof.IV + 2] * x[Dynamics6Dof.IV + 2]);
+        if (!(speed > 0.5 * new AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig().AoaFullFromMs))
+            return false;
+        Span<double> u = stackalloc double[3];
+        AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.AoaDirection(x.Slice(Dynamics6Dof.IV, 3), 0.0, u);
+        return AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.AoaDeg(x.Slice(Dynamics6Dof.IQ, 4), u) > AoaFlipDeg;
+    }
 
     public static bool TryBuild(Vehicle vehicle, IParentBody parent, double3 siteCci,
                                 int nodes, double tiltMaxDeg, double throttleFloor,
@@ -922,7 +942,7 @@ public static class Ksa6DofSetup
             // THE ANGLE-OF-ATTACK LIMIT (AOA LIMIT, VehicleAutopilotState.SixDofAoaLimitDeg; Scvx6DofConfig.AoaMaxDeg): soft, priced in full from 60 m/s, so the plan
             // brakes on its engines and steers by the air only within it. 15 deg by default since 2026-12-07, after a Super Heavy on three engines flew its hull as an
             // airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. Only in air (an aero table), and never for a belly-flopper, which
-            // lights belly first, 90 deg off its air, and turns upright on the engines (AoaLimitApplies).
+            // lights belly first, 90 deg off its air, and turns upright on the engines (AoaLimitApplies; the caller passes 0 through a flip, SixDof.AoaLimitDegNow).
             AoaMaxDeg = AoaLimitApplies(aero) ? Math.Max(aoaLimitDeg, 0.0) : 0.0,
             VzMax = vzMaxMs,
             // Terminal position and speed are SOFT, heavily penalised. A hard terminal says "arrive exactly there, exactly at rest", and when that is not achievable the honest answer is a plan that misses rather than no plan at all - a descending booster cannot decline to land. The weights are high enough that both slacks sit at zero whenever the target is genuinely reachable, so this changes nothing on a normal descent.

@@ -601,7 +601,7 @@ public static partial class GuidanceWindow
                                    glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
                                    xScale: sizedOn?.StateScale, reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
-                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: _s.SixDofAoaLimitDeg))
+                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x)))
         {
             SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
             return null;
@@ -1206,6 +1206,24 @@ public static partial class GuidanceWindow
         {
             // Diagnostics must never be the thing that breaks the step.
         }
+    }
+
+    /// <summary>How long a flip seen at a build (Ksa6DofSetup.FlipStart) holds the angle-of-attack limit off, s: longer than a belly-flopper's standby, flip and burn.</summary>
+    private const double AoaFlipHoldS = 60.0;
+
+    /// <summary>
+    /// The angle-of-attack limit a touchdown build is given (Ksa6DofSetup.TryBuild's aoaLimitDeg): AOA LIMIT, or none for a flip landing. Every build looks at the
+    /// state it plans from, and one in a flip (Ksa6DofSetup.FlipStart: belly first and fast) holds the limit off for AoaFlipHoldS, so the rebuilds of the node ladder
+    /// through the flip and after it, upright and slower, plan the same problem as the standby did: switched on halfway, at 50 deg and 70 m/s, the limit would price
+    /// the rest of a flip the gimbals are already turning as fast as they can. Not the craft's tables: every sweep has belly tables since 2026-11-25, a booster's too,
+    /// and keyed on them the limit was off for every craft (harness, launchpad_entry, 2026-12-07).
+    /// </summary>
+    private static double AoaLimitDegNow(double[] x)
+    {
+        double now = SimNow();
+        if (Ksa6DofSetup.FlipStart(x))
+            _s.SixDofAoaFlipSeenAt = now;
+        return now - _s.SixDofAoaFlipSeenAt is >= 0.0 and < AoaFlipHoldS ? 0.0 : _s.SixDofAoaLimitDeg;
     }
 
     /// <summary>
@@ -3273,7 +3291,7 @@ public static partial class GuidanceWindow
                                      glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                      accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing,
                                      reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
-                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: _s.SixDofAoaLimitDeg);
+                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x));
     }
 
     /// <summary>
