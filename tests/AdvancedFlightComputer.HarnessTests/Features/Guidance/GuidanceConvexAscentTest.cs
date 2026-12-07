@@ -87,6 +87,15 @@ public abstract class ConvexAscentFlightTest : AfcTest
     private static readonly double ConvexBlendSeconds =
         (double)AccessTools.Field(typeof(GuidanceWindow), "ConvexBlendSeconds").GetRawConstantValue()!;
 
+    // The command tracker's acceleration limit (GuidanceWindow.CommandAccelMaxDegS2, AttitudeCommandShaper), deg/s^2: the most the commanded turning rate may change by, at the start of the pitch-over and at its end. Before it the pad hold's release stepped the rate to 5 deg/s in one frame, 100 deg/s^2 on the 20 ms step (2026-12-07).
+    private static readonly double CommandAccelMaxDegS2 =
+        (double)AccessTools.Field(typeof(GuidanceWindow), "CommandAccelMaxDegS2").GetRawConstantValue()!;
+    // Room over that limit for the watch's own differencing: the direction flown step to step is differenced twice, and a guidance step does not land exactly on each test step.
+    private const double CommandAccelTolFactor = 1.5;
+    // How far past the pad clearance the command may still be vertical, as a share of the clearance plus a fixed allowance, m: at 1 deg/s^2 the command is 0.05 deg off vertical a third of a second after the release, a few metres of climb; the roll-first hold it replaces let go 850 m late.
+    private const double ReleaseLateShare = 0.5;
+    private const double ReleaseLateM = 20.0;
+
     // A throttled plan is one that goes below this anywhere.
     private const double ThrottledBelow = 0.9;
     // GuidanceWindow.ConvexThrottle commands full throttle for a planned fraction at or above this.
@@ -735,6 +744,8 @@ public abstract class ConvexAscentFlightTest : AfcTest
         private double _peakCmdRate, _peakCmdAccel, _peakCmdAccelT, _peakCmdAccelAlt, _peakPubAccel, _peakPubAccelT;
         private double _peakBodyRate, _peakBodyAccel, _peakBodyAccelT, _peakBodyAccelAlt;
         private double _releaseT = double.NaN, _releaseAlt = double.NaN, _tilt10T = double.NaN;
+        // Where the command left vertical above the radius the ascent latched as its lift-off (VehicleAutopilotState.LiftoffRadius), and the pad clearance it held to; NaN with no pad hold.
+        private double _releaseAboveLiftoff = double.NaN, _padClearM = double.NaN;
 
         public PitchOverWatch(Vehicle vehicle, IParentBody home)
         {
@@ -760,6 +771,11 @@ public abstract class ConvexAscentFlightTest : AfcTest
             {
                 _releaseT = time;
                 _releaseAlt = above;
+                if (double.IsFinite(state.LiftoffRadius))
+                {
+                    _releaseAboveLiftoff = r.Length() - state.LiftoffRadius;
+                    _padClearM = state.PadClearM;
+                }
             }
             if (double.IsNaN(_tilt10T) && tilt > 10.0)
                 _tilt10T = time;
@@ -809,6 +825,17 @@ public abstract class ConvexAscentFlightTest : AfcTest
             t.Info(FormattableString.Invariant($"PITCH-OVER: command leaves vertical at t={_releaseT:F2} s, {_releaseAlt:F0} m above the start, 10 deg off vertical at t={_tilt10T:F2} s; ")
                 + FormattableString.Invariant($"command peak {_peakCmdRate:F2} deg/s, peak {_peakCmdAccel:F2} deg/s2 at t={_peakCmdAccelT:F2} s ({_peakCmdAccelAlt:F0} m up); published rate's peak change {_peakPubAccel:F2} deg/s2 at t={_peakPubAccelT:F2} s; ")
                 + FormattableString.Invariant($"craft pitch/yaw peak {_peakBodyRate:F2} deg/s, peak {_peakBodyAccel:F2} deg/s2 over {BodyAccelSpanS:F2} s at t={_peakBodyAccelT:F2} s ({_peakBodyAccelAlt:F0} m up)."));
+            // The shaped pitch-over, held as checks so a rate step cannot come back unnoticed (a path that writes the command's rate around the tracker, say).
+            double accelTol = CommandAccelTolFactor * CommandAccelMaxDegS2;
+            t.Check("the commanded rate changes no faster than the tracker's acceleration limit",
+                _peakPubAccel <= accelTol && _peakCmdAccel <= accelTol,
+                FormattableString.Invariant($"published {_peakPubAccel:F2}, flown {_peakCmdAccel:F2} deg/s2 at most, limit {CommandAccelMaxDegS2:F2} deg/s2 (x{CommandAccelTolFactor:F1} allowed)"));
+            if (double.IsFinite(_padClearM))
+                t.Check("the pitch-over starts at the pad clearance",
+                    _releaseAboveLiftoff >= _padClearM - 1.0 && _releaseAboveLiftoff <= (1.0 + ReleaseLateShare) * _padClearM + ReleaseLateM,
+                    FormattableString.Invariant($"command left vertical {_releaseAboveLiftoff:F1} m above lift-off, clearance {_padClearM:F1} m"));
+            else
+                t.Info("no pad hold (engaged in flight): the pitch-over's start is not checked.");
         }
     }
 

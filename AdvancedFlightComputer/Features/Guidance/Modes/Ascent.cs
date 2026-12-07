@@ -833,7 +833,8 @@ public static partial class GuidanceWindow
         {
             case AscentPhase.Vertical:
                 // Not before the pad is cleared either: the turn's ramp runs on its own clock from here, and a turn begun while the pad hold still held the command up - TURN START ALTITUDE above the mean radius is under a high pad - was let go partway down its ramp, all at once. TURN START ALTITUDE is 0 by default, so the turn starts at the pad clearance, 1.25 times the vehicle's height (PadClearHeights).
-                if (!padHold && alt >= _s.TurnStartAltKm * 1000.0)
+                // 0 MEANS NO ALTITUDE GATE AT ALL, not "at the mean radius": a pad below the datum (a lunar mare, a Martian basin, km under the mean radius) would otherwise climb straight up past its clearance until it got back to the mean radius, hundreds of metres to kilometres up, which is the late pitch-over the clearance is there to end.
+                if (!padHold && (!(_s.TurnStartAltKm > 0.0) || alt >= _s.TurnStartAltKm * 1000.0))
                 {
                     _s.Phase = AscentPhase.Turn;
                     _s.TurnStartTime = SimNow();

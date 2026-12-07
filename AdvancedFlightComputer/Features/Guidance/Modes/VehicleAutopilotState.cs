@@ -534,7 +534,7 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public long LaunchWindowTick;
 
-    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps. The turn starts at the pad clearance at the earliest (GuidanceWindow.PadHold), and not below TurnStartAltKm above the mean radius: 0 by default, so at the pad clearance.</summary>
+    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps. The turn starts at the pad clearance at the earliest (GuidanceWindow.PadHold), and not below TurnStartAltKm above the mean radius: 0 by default, which is no altitude gate at all, so at the pad clearance even from a pad below the datum.</summary>
     public double TurnStartAltKm = 0.0;
     public double TurnRateDegS = 1.0;
 

@@ -10,7 +10,7 @@ When convex ascent is disabled or unavailable, UPFG flies the entire closed-loop
 stateDiagram-v2
     [*] --> Profile: convex plan flyable
     [*] --> Vertical: backup / UPFG-only
-    Vertical --> Turn: pad hold over & alt >= TurnStartAltKm
+    Vertical --> Turn: pad hold over & (TurnStartAltKm = 0 or alt >= TurnStartAltKm)
     Turn --> ClosedLoop: UPFG converged & pitch match<br/>or failsafe alt
     Profile --> ClosedLoop: alt >= HandoverAltKm & UPFG converged<br/>(15 s smoothstep blend)
     ClosedLoop --> Terminal: UPFG converged & tgo <= 10 s
@@ -22,7 +22,7 @@ Overlaying the early climb on any phase, `IsPadAscent` (air speed `< 30 m/s`) en
 - **Pad hold (`PadHold`):** commands straight up with decoupled roll until `r - LiftoffRadius >= PadClearM`: 1.25 times the stack's height (`PadClearanceM`, the collider-measured CoM-to-legs plus CoM-to-top height, `PadClearHeights`), 50 m when the height cannot be measured (`PadClearFallbackM`). The engage log line gives the value.
 - **Roll program (`WatchRollProgram`):** when `ForceRoll` is set, the roll is flown alongside the pitch-over; it no longer holds the pitch. Until 2026-12-07 it held vertical until `RollErrorDeg <= 3 deg` or `10 s`: a 112 deg roll on Test Vehicle 1 took 9 s, so the pitch-over started 900 m up. It now only logs when the roll is done.
 
-`TurnStartAltKm` (default 0) is the backup gravity turn's lowest start altitude; from a pad it never starts before the pad hold is over, so by default it starts at the clearance.
+`TurnStartAltKm` (default 0) is the backup gravity turn's lowest start altitude above the mean radius; from a pad it never starts before the pad hold is over. 0 is no altitude gate at all, so by default the turn starts at the clearance, also from a pad below the datum.
 
 ### Convex-ascent hand-over
 

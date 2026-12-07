@@ -254,6 +254,18 @@ internal static class AscentSolidCheck
         AscentProblem p = Problem(stages, m0, roll, qMax: 115000.0);
         AscentProblem replay = AscentProblemFile.FromJson(AscentProblemFile.ToJson(p));
         Check("pad roll parameters survive the problem file", replay.PadRoll == roll);
+        // The game pins every pad ascent's first node to the local vertical (LiftoffDirection, 2026-12-07); a replay that lost it would pin node 0 to the air-relative velocity instead.
+        double r0 = Math.Sqrt(p.R0.Sum(x => x * x));
+        double[] upDir = [p.R0[0] / r0, p.R0[1] / r0, p.R0[2] / r0];
+        AscentProblem pinned = new()
+        {
+            Mu = p.Mu, BodyRadius = p.BodyRadius, Omega = p.Omega, R0 = p.R0, V0 = p.V0, M0 = p.M0, Stages = p.Stages,
+            Atmosphere = p.Atmosphere, GroundRadius = p.GroundRadius, TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed,
+            PlaneNormal = p.PlaneNormal, QMax = p.QMax, QAlphaMax = p.QAlphaMax, LiftoffDirection = upDir,
+        };
+        double[]? back = AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned)).LiftoffDirection;
+        Check("the lift-off direction survives the problem file", back != null && back.SequenceEqual(upDir)
+            && AscentProblemFile.FromJson(AscentProblemFile.ToJson(p)).LiftoffDirection == null);
         AscentProblem shortBurn = Problem(stages, m0, roll with { MaxSeconds = burn }, qMax: 115000.0);
         AscentSolution refused = AscentScvx.Solve(shortBurn);
         Check("the plan refuses a solid phase too short for clearance and roll",

@@ -79,6 +79,8 @@ public static class AscentProblemFile
         public double? PlaneTurnMin { get; set; }
         public double? PlaneTurnMax { get; set; }
         public AscentProblem.RollProgram? PadRoll { get; set; }
+        // The first node's thrust direction, CCI unit vector; the game pins it to the local vertical for every pad ascent (2026-12-07). Null, and missing in an older dump, for the air-relative velocity - without it a replay of a plan asked for while the craft was settling (10-30 m/s, not straight up) pinned node 0 somewhere else than the game did.
+        public double[]? LiftoffDirection { get; set; }
         // The first booster, for a reader older than Recoveries; a dump from before them has only this.
         public RecoveryDto? Recovery { get; set; }
         public RecoveryDto[]? Recoveries { get; set; }
@@ -160,6 +162,7 @@ public static class AscentProblemFile
             PlaneTurnMin = p.PlaneTurnMin != 0.0 ? p.PlaneTurnMin : null,
             PlaneTurnMax = p.PlaneTurnMax != 0.0 ? p.PlaneTurnMax : null,
             PadRoll = p.PadRoll,
+            LiftoffDirection = p.LiftoffDirection,
             RollAngleRad = p.RollAngleRad,
         };
         if (p.Atmosphere.BodyForce is { } body)
@@ -331,6 +334,7 @@ public static class AscentProblemFile
             PlaneTurnMin = dto.PlaneTurnMin ?? 0.0,
             PlaneTurnMax = dto.PlaneTurnMax ?? 0.0,
             PadRoll = dto.PadRoll,
+            LiftoffDirection = dto.LiftoffDirection,
             RollAngleRad = dto.RollAngleRad,
             Recoveries = recoveries,
         };
