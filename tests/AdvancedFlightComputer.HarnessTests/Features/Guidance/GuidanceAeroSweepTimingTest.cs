@@ -154,6 +154,26 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
             foreach (KsaAeroSweep.SweepProgress ahead in aheads)
                 t.Info(FormattableString.Invariant($"look-ahead '{ahead.Tables}': {(ahead.Running ? "still running" : "done")}, coarse {ahead.BodyS:F1} s, fine {ahead.RefinedS:F1} s, all {ahead.ElapsedS:F1} s"));
 
+            // The shapes the look-ahead gathers for the first separating row's pieces, gathered again here, to set against the separated craft's own after staging: a pose or frame error shows here, a meshing difference (KsaBoosterAeroMesh.MarkSurfaceMeshing) only in the tables below.
+            var predicted = new Dictionary<uint, KSA.Aero.AeroMeshSource>();
+            {
+                ReadOnlySpan<Sequence> sequences = craft.Parts.SequenceList.Sequences;
+                var roots = new List<Part>();
+                for (int i = 0; i < sequences.Length && predicted.Count == 0; i++)
+                {
+                    if (sequences[i].Activated || sequences[i].Parts.IsEmpty)
+                        continue;
+                    GuidanceWindow.SequenceRoots(sequences[i], roots);
+                    foreach (Part root in roots)
+                    {
+                        HashSet<Part> parts = GuidanceWindow.PartsLeavingWith(craft, root, i);
+                        if (parts.Count > 0 && !parts.Contains(craft.Parts.Root)
+                            && KsaBoosterAeroMesh.TryGather(root, parts, out KSA.Aero.AeroMeshSource? source, out _, out _))
+                            predicted[root.InstanceId] = source!;
+                    }
+                }
+            }
+
             HashSet<string> beforeStaging = TestSupport.CollectVehicleIds(t.System);
             Vehicle? dropped = null;
             for (int k = 0; k < 4 && dropped == null; k++)
@@ -167,6 +187,8 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
             if (!t.Check("a staging drops a craft", dropped != null))
                 return;
             driver.Step(0.05, 4);
+            if (predicted.TryGetValue(dropped!.Parts.Root.InstanceId, out KSA.Aero.AeroMeshSource? before) && dropped.Parts.AwaitAerodynamics()?.Source is { } after)
+                t.Info("dropped mesh, predicted against separated: " + CompareSources(before, after));
             var adoptClock = System.Diagnostics.Stopwatch.StartNew();
             bool started = KsaAeroSweep.TryStart(dropped!, home, Universe.GetElapsedSeconds(), out KsaAeroSweep.Job droppedJob, out string droppedError);
             while (started && !droppedJob.Done && adoptClock.Elapsed.TotalSeconds < 120.0)
@@ -210,6 +232,33 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
             PhysicsBubble._forceOffRails = railsBefore;
             TestSupport.DespawnNewVehicles(t.System, preexisting);
         }
+    }
+
+    /// <summary>Two mesh sources shape by shape (as GuidanceBoosterAeroMeshTest.SameColliders): part names, shape counts, and the worst position and orientation difference, with the part it is on.</summary>
+    private static string CompareSources(KSA.Aero.AeroMeshSource a, KSA.Aero.AeroMeshSource b)
+    {
+        bool names = a.PartNames.SequenceEqual(b.PartNames);
+        if (a.Shapes.Count != b.Shapes.Count)
+            return $"names {(names ? "equal" : "differ")}, shapes {a.Shapes.Count} against {b.Shapes.Count}; parts {string.Join(",", a.PartNames)} | {string.Join(",", b.PartNames)}";
+        double worstPos = 0.0, worstAngle = 0.0;
+        string worstPart = "";
+        int differ = 0;
+        for (int i = 0; i < a.Shapes.Count; i++)
+        {
+            KSA.Aero.AeroShape l = a.Shapes.Shapes[i], r = b.Shapes.Shapes[i];
+            double pos = System.Numerics.Vector3.Distance(l.Position, r.Position);
+            double angle = 2.0 * Math.Acos(Math.Min(1.0, Math.Abs(System.Numerics.Quaternion.Dot(l.Orientation, r.Orientation)))) * 180.0 / Math.PI;
+            if (pos > 1e-3 || angle > 0.05)
+                differ++;
+            if (pos + angle * 0.01 > worstPos + worstAngle * 0.01)
+            {
+                worstPos = pos;
+                worstAngle = angle;
+                int part = a.Shapes.SourcePartIndices[i];
+                worstPart = part >= 0 && part < a.PartNames.Length ? a.PartNames[part] : "?";
+            }
+        }
+        return FormattableString.Invariant($"names {(names ? "equal" : "differ")}, {a.Shapes.Count} shapes, {differ} off by more than 1 mm or 0.05 deg; worst {worstPos:F4} m, {worstAngle:F3} deg on {worstPart}");
     }
 
     /// <summary>
@@ -256,7 +305,9 @@ public sealed class GuidanceAeroSweepTimingTest : AfcTest
                 worstArm = Math.Max(worstArm, arm);
             }
             worstForce = Math.Max(worstForce, forceErr);
-            lines.Add(FormattableString.Invariant($"{set} M{mach:0.0} a{aDeg:0} b{bDeg:0}: F {forceErr * 100:F2} %, arm {arm:F3} m"));
+            string vectors = aDeg == 0.0 && bDeg == 0.0 && mach < 1.0
+                ? FormattableString.Invariant($" (F {forceA.X:F2},{forceA.Y:F2},{forceA.Z:F2} against {forceF.X:F2},{forceF.Y:F2},{forceF.Z:F2} m^2)") : "";
+            lines.Add(FormattableString.Invariant($"{set} M{mach:0.0} a{aDeg:0} b{bDeg:0}: F {forceErr * 100:F2} %, arm {arm:F3} m{vectors}"));
         }
         foreach (double mach in new[] { 0.4, 1.5 })
         {

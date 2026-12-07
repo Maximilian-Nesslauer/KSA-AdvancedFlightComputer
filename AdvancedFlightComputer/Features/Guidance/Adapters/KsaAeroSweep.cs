@@ -744,6 +744,8 @@ public static partial class KsaAeroSweep
         {
             if (!KsaBoosterAeroMesh.TryGather(root, parts, out AeroMeshSource source, out ulong hash, out error, keepFrame))
                 return false;
+            // A piece with fins or flaps is meshed as finely as Gather will mesh it once it separates (see MarkSurfaceMeshing).
+            KsaBoosterAeroMesh.MarkSurfaceMeshing(vehicle, parts, source, ref hash);
             prepared.Source = source;
             prepared.MeshHash = hash;
         }

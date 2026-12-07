@@ -17,7 +17,8 @@
     - The convex SOLVE and its booster reserves take the fine table (`Job.TryTakeFine`), since the plan is solved once.
     - Sweeps without trim rows (booster reserves) no longer fly the trim rows just to choose the fine pass's Mach rows. On KSA the test never passed.
     - TUNE > DIAG shows a following row's source stage.
-  - Offline: UiLogic pass (new `AeroSweepEtaRules`), Scvx `--aero-sweep-grids` (new) passes. Harness: `afc-guidance-aero-sweep-timing` (new) in profile 3.
+    - A booster or look-ahead piece that carries KSAero fins or flaps is meshed at KSAero's finer panel width, as the separated craft will be (`KsaBoosterAeroMesh.MarkSurfaceMeshing`). The adopted tables of a finned first stage were 15 % off a fresh sweep of the separated craft in force and 1.1 m in centre of pressure; they now match it. Such a piece's sweep takes longer (16 s against 2 s for the harness's first stage).
+  - Offline: UiLogic pass (new `AeroSweepEtaRules`), Scvx `--aero-sweep-grids` (new) passes. Harness: `afc-guidance-aero-sweep-timing` (new) in profile 3, with the adopted look-ahead tables of both separated craft checked against fresh sweeps.
 
 - **Booster entry burn (#170)** (2026-12-06, after a Super Heavy flight reached 5 g at 20 km and rising against the 5.6 g stock holds it to, with no entry burn to stop it).
   - **Loads on the coast prediction** (`EntryLoads`, `ImpactOptions.TrackLoads`): peak aerodynamic acceleration, peak dynamic pressure and a Sutton-Graves heat-flux proxy (KSA has no heating, so it limits nothing), each refined to its parabola's vertex, and the state where q first reaches the entry interface (interpolated on log q). Within 0.1 % of a fine-step reference offline.
