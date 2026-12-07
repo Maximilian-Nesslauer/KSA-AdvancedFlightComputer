@@ -134,7 +134,7 @@ internal static class BoosterSpiralCheck
         return ok;
     }
 
-    /// <summary>The limit checked: AOA LIMIT's suggested value (VehicleAutopilotState.SixDofAoaLimitDeg, off by default since the harness flights of 2026-12-07 still circled).</summary>
+    /// <summary>The limit checked: AOA LIMIT's default (VehicleAutopilotState.SixDofAoaLimitDeg).</summary>
     private const double Ksa6DofLimitDeg = 15.0;
 
     private sealed class Flight
