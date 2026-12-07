@@ -335,7 +335,7 @@ public sealed class GuidanceAimedEntryTest : AfcTest
 
         t.Check("orbital entry engages", engaged, state.OrbitalEntry.Status);
         t.Check("no guidance step exceptions during entry", state.FailedSteps == 0, $"failed steps: {state.FailedSteps}");
-        if (t.Check("the plan takes hold", !double.IsNaN(startAt), "the drag never reached the start"))
+        if (t.Check("the plan takes hold", !double.IsNaN(startAt), double.IsNaN(startAt) ? "the drag never reached the start" : Inv($"at {startAt:F0} s, {startAlt / 1000:F1} km up")))
             t.Check("the site lies inside the corridor where the plan takes hold",
                 corridorRange >= corridorShort && corridorRange <= corridorLong,
                 FormattableString.Invariant($"site {corridorRange / 1000:F0} km ahead, corridor {corridorShort / 1000:F0}-{corridorLong / 1000:F0}; the aim said {aimStartKm:F0} in {aimShortKm:F0}-{aimLongKm:F0}"));

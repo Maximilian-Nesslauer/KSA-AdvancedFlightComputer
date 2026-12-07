@@ -398,7 +398,8 @@ public static partial class GuidanceWindow
             return false;
         }
         // The scan's measure: the range at the top of the air less the coast's share of it, as the 3-D coast covered it from this burn.
-        double coastRangeM = (refDown - refStartDown) * R0;
+        // The coast is a fraction of the globe, so the difference is taken about zero: with the site more than half the globe ahead at the top of the air, the atan2 there reads it behind while StartOfAir unwraps it ahead, and the coast came out one globe short (harness, a 400 km orbit: -36817 km, and no pass lined up).
+        double coastRangeM = Upfg.UpfgTarget.WrapPi(refDown - refStartDown) * R0;
         double coastS = coast.SecondsAhead;
         // Flown from the predicted start of the air itself, as the plans' own corridor is (EntryPlanner.ReachBand).
         (double shortM, double longM) = EntryPlanner.Corridor(refModel, cfg, coast.E, coast.X);
@@ -523,7 +524,7 @@ public static partial class GuidanceWindow
                     st.AimStartRangeM = down * R0;
                     st.AimCrossM = cross * R0;
                     // The coast's share of the range for this burn, for the Lambert's entry point.
-                    st.AimCoastRangeM = (downTop - down) * R0;
+                    st.AimCoastRangeM = Upfg.UpfgTarget.WrapPi(downTop - down) * R0;
                     st.AimCoastS = start.SecondsAhead;
                     GuidanceLog.Info(vehicle, FormattableString.Invariant(
                         $"Aimed entry search: corridor {shortM / 1000:F0}-{longM / 1000:F0} km at the start of the air (coast {start.SecondsAhead:F0} s, {st.AimCoastRangeM / 1000:F0} km from the interface, in 3-D), aimed {target / 1000:F0} km (fraction {fraction:F2}, shift {st.AimShiftM / 1000:F0} km); burn in {td - now:F0} s, site {st.AimStartRangeM / 1000:F0} km ahead and {st.AimCrossM / 1000:F1} km across where the plan takes hold ({crossTop * R0 / 1000:F1} km across at the top of the air)."));
