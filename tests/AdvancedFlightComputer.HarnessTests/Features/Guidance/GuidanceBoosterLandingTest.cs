@@ -190,6 +190,8 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
             state.SixDofLogging = true;
             state.SixDofTrack = Env("AFC_LANDING_SIXDOF_TRACK", 1.0) > 0.0;
             state.LandingPlanFloorMargin = Env("AFC_LANDING_FLOOR_MARGIN", state.LandingPlanFloorMargin);
+            // AFC_LANDING_AOA_LIMIT_DEG: touchdown's AOA LIMIT (SixDofAoaLimitDeg); 0 flies the plan as before the limit, for an A/B in one build.
+            state.SixDofAoaLimitDeg = Env("AFC_LANDING_AOA_LIMIT_DEG", state.SixDofAoaLimitDeg);
             state.AutoStage = true;
             // AFC_LANDING_MODE=6dof engages touchdown guidance directly, as its EXECUTE does, for a start low enough to be a hand-over; anything else engages entry guidance.
             string? mode = Environment.GetEnvironmentVariable("AFC_LANDING_MODE");
