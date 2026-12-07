@@ -19,8 +19,9 @@ stateDiagram-v2
 
 Overlaying the early climb on any phase, `IsPadAscent` (air speed `< 30 m/s`) enforces two pad guards:
 
-- **Pad hold (`PadHold`):** commands straight up with decoupled roll until `r - LiftoffRadius >= PadClearM`: 1.25 times the stack's height (`PadClearanceM`, the collider-measured CoM-to-legs plus CoM-to-top height, `PadClearHeights`), 50 m when the height cannot be measured (`PadClearFallbackM`). The engage log line gives the value.
-- **Roll program (`WatchRollProgram`):** when `ForceRoll` is set, the roll is flown alongside the pitch-over; it no longer holds the pitch. Until 2026-12-07 it held vertical until `RollErrorDeg <= 3 deg` or `10 s`: a 112 deg roll on Test Vehicle 1 took 9 s, so the pitch-over started 900 m up. It now only logs when the roll is done.
+- **Pad hold (`PadHold`):** commands straight up until `r - LiftoffRadius >= PadClearM`: 1.25 times the stack's height (`PadClearanceM`, the collider-measured CoM-to-legs plus CoM-to-top height, `PadClearHeights`), 50 m when the height cannot be measured (`PadClearFallbackM`). The convex plan is pinned straight up through the same clearance (see [the ascent planner](scvx/ascent.md#pad-clearance)), so the command the hold lets go of is already where the plan is.
+- **Roll start (`RollHold`):** the roll stays decoupled until `r - LiftoffRadius >= RollStartM`: one stack height (`RollStartHeights`), 40 m when the height cannot be measured (`RollStartFallbackM`). With `ForceRoll` set, the forced roll is flown from there, while still vertical, and on through the pitch-over, which starts a quarter of a height later (the user's call, 2026-12-07). The engage log line gives both heights.
+- **Roll program (`WatchRollProgram`):** only logs when the forced roll began and when it is done; it does not hold the pitch. Until 2026-12-07 it held vertical until `RollErrorDeg <= 3 deg` or `10 s`: a 112 deg roll on Test Vehicle 1 took 9 s, so the pitch-over started 900 m up.
 
 `TurnStartAltKm` (default 0) is the backup gravity turn's lowest start altitude above the mean radius; from a pad it never starts before the pad hold is over. 0 is no altitude gate at all, so by default the turn starts at the clearance, also from a pad below the datum.
 

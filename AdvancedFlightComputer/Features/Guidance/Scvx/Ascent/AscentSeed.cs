@@ -436,22 +436,26 @@ internal static class AscentSeed
     private static double Energy(ReadOnlySpan<double> x)
         => 0.5 * (x[3] * x[3] + x[4] * x[4] + x[5] * x[5]) - 1.0 / AscentCase.Norm3(x);
 
-    internal static double TimeToClearPad(AscentCase c, double heightM)
+    /// <summary>The time to climb <paramref name="heightM"/> straight up, s, at <paramref name="throttle"/> (the seed's throttle when null), from rest or from the problem's own lift-off velocity, within the first stage's burn - its pinned time, or its longest; infinite if it never gets there.</summary>
+    internal static double TimeToClearPad(AscentCase c, double heightM, double? throttle, bool fromRest = true)
     {
         Span<double> x = stackalloc double[AscentCase.NX];
         Span<double> next = stackalloc double[AscentCase.NX];
         c.X0.AsSpan().CopyTo(x);
-        // Start from rest because the numerical lift-off velocity must not shorten pad clearance.
-        x[3] = -c.Dyn.OmegaC * x[1];
-        x[4] = c.Dyn.OmegaC * x[0];
-        x[5] = 0.0;
+        // Start from rest because the numerical lift-off velocity must not shorten pad clearance: a solid burn's plan is flown by the time since ignition, and the craft starts from rest.
+        if (fromRest)
+        {
+            x[3] = -c.Dyn.OmegaC * x[1];
+            x[4] = c.Dyn.OmegaC * x[0];
+            x[5] = 0.0;
+        }
         double target = AscentCase.Norm3(x) + heightM / c.Dyn.LU;
         double step = 0.05 / c.Dyn.TU;
-        double end = c.SigFixed[0];
+        double end = double.IsFinite(c.SigFixed[0]) ? c.SigFixed[0] : c.SigMax[0];
         for (double t = 0.0; t < end; t += step)
         {
             double h = Math.Min(step, end - t);
-            Rk4(c, x, h, 0, t, false, next, vertical: true, throttle: c.ThrottleMin[0]);
+            Rk4(c, x, h, 0, t, false, next, vertical: true, throttle: throttle);
             if (AscentCase.Norm3(next) >= target)
                 return (t + h) * c.Dyn.TU;
             next.CopyTo(x);

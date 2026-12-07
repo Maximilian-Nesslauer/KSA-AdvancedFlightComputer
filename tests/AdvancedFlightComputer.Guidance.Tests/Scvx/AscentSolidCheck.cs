@@ -221,6 +221,8 @@ internal static class AscentSolidCheck
                 + $"speed {Speed(before, 0):F0} against {Speed(after, 0):F0} m/s");
         PadRoll(plan.Stages, m0, grain, burn, after);
         PadClearanceOnly(plan.Stages, m0, after);
+        // Without FORCE ROLL there is no roll program, and since 2026-12-07 the plan is still pinned straight up through the pad clearance (AscentProblem.PadClearanceM), as every pad ascent's is: on a solid burn, at its fixed node times.
+        AscentPadClearanceCheck.Compare("2stage, boosters first, no FORCE ROLL", Problem(plan.Stages, m0, qMax: 115000.0), 30.0, 0.01, Check);
     }
 
     // The pad hold as the flight plans it since 2026-12-07 (the user: "current pitch altitude is too high, should be set to 1.25 x vehicle height"): straight up only until the clearance, the roll flown alongside the pitch-over rather than before it, so the roll program has no timeout (MaxSeconds 0). The plan must take that and still hold vertical below the clearance.
@@ -266,6 +268,9 @@ internal static class AscentSolidCheck
         double[]? back = AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned)).LiftoffDirection;
         Check("the lift-off direction survives the problem file", back != null && back.SequenceEqual(upDir)
             && AscentProblemFile.FromJson(AscentProblemFile.ToJson(p)).LiftoffDirection == null);
+        Check("the pad clearance survives the problem file",
+            AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned.WithPadClearance(31.7))).PadClearanceM == 31.7
+            && double.IsNaN(AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned)).PadClearanceM));
         AscentProblem shortBurn = Problem(stages, m0, roll with { MaxSeconds = burn }, qMax: 115000.0);
         AscentSolution refused = AscentScvx.Solve(shortBurn);
         Check("the plan refuses a solid phase too short for clearance and roll",
@@ -273,7 +278,7 @@ internal static class AscentSolidCheck
         var phases = new List<string>();
         AscentSolution s = AscentScvx.Solve(replay, onPhase: phases.Add, start: unrolled);
         Check("a warm start that skips the vertical hold is rejected",
-            phases.Contains("the warm start does not meet the pad roll constraints"));
+            phases.Contains("the warm start is not straight up where the pad roll or the pad clearance pins it"));
         Check("the pad roll plan is usable", s.Usable, s.Message);
         if (s.Nodes == 0)
             return;

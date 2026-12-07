@@ -163,6 +163,9 @@ public static class AscentScvx
         var c = new AscentCase(problem);
         if (!c.PadRollFits)
             return Failed(problem, "the first solid burn ends before the pad roll program can finish");
+        // Not a failure: the plan flies as it did before the clearance was pinned, from node 0 straight up, and the flight's own pad hold still holds the command up to it.
+        if (problem.PadRoll == null && double.IsFinite(problem.PadClearanceM) && c.VerticalDirections.Length <= 1)
+            onPhase?.Invoke(FormattableString.Invariant($"the pad clearance ({problem.PadClearanceM:F0} m) is not planned: the first stage ends before it, or does not lift off at its seed throttle"));
         AscentSettings st = c.Settings;
 
         // A BOOSTER BROUGHT HOME STARTS FROM THE PLAN WITH ITS RESERVE AS SET. SCvx is local, and the reserve and the separation feed each other - a booster that keeps more separates slower and needs less - so the plan it reaches depends on where it starts. From a gravity-turn seed far short of the need, the slack's price mends it in the most local way, bending the climb to cheapen the boostback: on the 2stage_new stack that reached 7.84 t to orbit where a fixed 7.06 t reserve that comes home reaches 8.01 t. Solved first with the reserve held where it was set - an efficient climb for that reserve - and freed from there, the solve only trades the reserve against that climb.
@@ -216,7 +219,7 @@ public static class AscentScvx
         AscentSeed.Result? warmSeed = warm != null ? WarmStart(c, warm) : null;
         if (warmSeed != null && !c.PadRollControlsMet(warmSeed.U))
         {
-            onPhase?.Invoke("the warm start does not meet the pad roll constraints");
+            onPhase?.Invoke("the warm start is not straight up where the pad roll or the pad clearance pins it");
             warmSeed = null;
             warm = null;
             fromStart = false;

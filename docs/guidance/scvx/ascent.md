@@ -168,8 +168,39 @@ The path limits on $q$, q-alpha and the airflow apply only at the nodes where th
 
 The first thrust points straight up. The direction $\hat{\mathbf e}_{\text{up}}$ is the lift-off air-relative velocity, which for a vehicle at rest is the local vertical. It is two linear rows, $\mathbf p_1\cdot\mathbf u_0 = \mathbf p_2\cdot\mathbf u_0 = 0$, with $\mathbf p_1,\mathbf p_2$ perpendicular to $\hat{\mathbf e}_{\text{up}}$. The throttle floor and the trust region at node 0 use the same direction.
 
-!!! note "The pad hold is flown, not planned"
-    The flight holds the command straight up, with no roll, until the vehicle is 1.25 times its own height above where it engaged (`PadHold`; 50 m when the height cannot be measured), whatever the plan says, and then ramps onto the plan within the command's acceleration limit (see [UPFG](../upfg.md)). The planner does not model that hold for a liquid first stage: it pins only the first node, to the local vertical for a pad ascent (below 30 m/s air speed: the air-relative velocity of a craft that has not yet climbed points anywhere). A solid first stage with FORCE ROLL plans the hold and the pitch-over rate, as below. So the liquid plan is already over by the time the hold lets go, and the tracker closes that lag at its acceleration limit on top of the plan's own rate: offline, with node 0 pinned vertical, a Saturn V plan (TWR 1.2) is 2.3 deg over at 39 m and 3.9 deg at 96 m, and the TWR 3.9 Escaton case 2.9 deg at 32 m and 5.0 deg at 105 m (2026-12-07). Planning a liquid vertical rise was left out on purpose: on #171 the user wanted the plan as solved and the hold flown.
+### Pad clearance
+
+The flight holds the command straight up until the vehicle is 1.25 times its own height above where it engaged (`PadHold`; 50 m when the height cannot be measured), whatever the plan says, and then ramps onto the plan within the command's acceleration limit (see [UPFG](../upfg.md)). For a pad ascent (below 30 m/s air speed) the game pins node 0 to the local vertical, and since 2026-12-07 the plan holds straight up through the same clearance (`AscentProblem.PadClearanceM`), liquid first stage or solid, so the plan and the hold agree and nothing is left to catch up when the hold lets go:
+
+$$
+\mathbf u_k\parallel\hat{\mathbf e}_{\text{up}}(t_k)\quad\text{for } k \le K,
+$$
+
+two linear rows per node, as at node 0, with $\hat{\mathbf e}_{\text{up}}$ the pad's zenith turning with the body. There are no rate rows (on #171 the user rejected attitude-rate limits in the solver): the plan's own turn begins at node $K+1$.
+
+- **$t_{\text{clear}}$**, the time to climb the clearance straight up: for a pinned solid burn from rest at the floor throttle, as the roll program below, since the flight follows that plan by the time since ignition. For a liquid first stage at the stage's seed throttle (full thrust, or what holds its acceleration limit) from the problem's 10 m/s lift-off. The flight follows a liquid plan by air speed, and at any height the plan, given those 10 m/s, is faster than the craft that started from rest, so the plan is still straight up where the hold lets go.
+- **$K$ on a pinned burn** is the first node at or after $t_{\text{clear}}$.
+- **$K$ on a free burn.** Node $k$ is at $k\,\sigma_0/(n-1)$, so a fixed $K$ covers less time the shorter the stage burns. $K$ is taken at the shortest the stage can burn, $\sigma_{\text{short}}$:
+    - its whole load at full thrust, when it must burn it all (an exact load, no booster reserve in it);
+    - for a single stage to orbit, the rocket equation's burn for the speed the orbit lacks;
+    - otherwise half the seed's burn, or half its own load at full thrust if that is shorter.
+
+    The stage's least burn time is raised to $t_{\text{clear}}(n-1)/K$. That keeps node $K$ at or past the clearance, and it can only bind on the last of those three. A burn longer than $\sigma_{\text{short}}$ holds vertical a little past the clearance.
+- **The zeniths** are laid at the nodes' earliest times, node $K$ at $t_{\text{clear}}$. A burn that runs longer moves them by the spin over the difference, thousandths of a degree.
+
+The solve refuses a warm start whose pinned nodes are not straight up, and gates its answer on them (`PadRollControlsMet`). A first stage that never climbs the clearance, or ends first, keeps node 0 alone, and the solve says so.
+
+Offline (2026-12-07), against node 0 alone:
+
+| Case | Clearance | Off vertical at the clearance, node 0 alone | Pinned nodes | Cost |
+|---|---|---|---|---|
+| Saturn V (TWR 1.2) | 138 m | 3.9 deg at most below, 4.9 at 171 m | 0-3, to 172 m | 106 kg of 148.5 t (0.07 %) |
+| Escaton (TWR 3.9, 16.7 g cap) | 40 m | 2.9 deg below, 4.9 at 105 m | 0-2 | none (6 kg more to orbit, another local optimum) |
+| Luna 2 single stage | 15 m | first node already above it | 0-1 | 16 kg of 43 t |
+| Interstellar mk1, carry-over into a coast | 20 m | 19 deg at the first node, 40 m | 0-1 | 13 kg of 34 t |
+| 2stage, boosters first, no FORCE ROLL | 30 m | 2.4 deg at 33 m | 0-2 | 11 kg of 28 t |
+
+Replaying the game's dumped problems (`--ascent-replay --pad-clear M`): Test Vehicle 1 at its measured 31.7 m, 1.8 deg off at 15 m and 3.2 deg at 38 m with node 0 alone, pinned through node 2 at 38 m for about 10 kg of 25.1 t (25.09 to 25.08 t, as the replay rounds it); its plan then turns at about 2 deg/s, which the flight's tracker ramps onto at 1 deg/s^2.
 
 ### Pad roll for a solid launch
 

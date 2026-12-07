@@ -96,6 +96,9 @@ public abstract class ConvexAscentFlightTest : AfcTest
     private const double ReleaseLateShare = 0.5;
     private const double ReleaseLateM = 20.0;
 
+    // How far off the pad's zenith the plan may point below the pad clearance, deg: it is pinned straight up there (AscentProblem.PadClearanceM, 2026-12-07), to the solver's tolerance; before the pin Test Vehicle 1's plan was 1.8 deg off at 15 m and 3.2 deg at 38 m.
+    private const double PlanBelowClearanceTolDeg = 0.05;
+
     // A throttled plan is one that goes below this anywhere.
     private const double ThrottledBelow = 0.9;
     // GuidanceWindow.ConvexThrottle commands full throttle for a planned fraction at or above this.
@@ -328,6 +331,14 @@ public abstract class ConvexAscentFlightTest : AfcTest
         if (!t.Check("EXECUTE flies the convex profile", state.Running && state.Phase == GuidanceWindow.AscentPhase.Profile,
                 $"running {state.Running}, phase {state.Phase}, status '{state.Status}'"))
             return;
+        // THE PLAN'S RISE THROUGH THE PAD CLEARANCE: pinned straight up to it, so the command the pad hold lets go of is already where the plan is.
+        if (double.IsFinite(state.LiftoffRadius))
+        {
+            (double below, double atClear, double clearHeight, int pinned) = PlanRise(sol, home.GetAngularVelocity(), state.PadClearM);
+            t.Info(FormattableString.Invariant($"PLAN RISE: pad clearance {state.PadClearM:F1} m, roll start {state.RollStartM:F1} m; the plan {below:F3} deg off vertical at most below the clearance, {atClear:F3} deg at its first node above it ({clearHeight:F0} m), {pinned} nodes straight up"));
+            t.Check("the plan is straight up below the pad clearance", below <= PlanBelowClearanceTolDeg,
+                FormattableString.Invariant($"{below:F3} deg at most, {pinned} nodes straight up to {clearHeight:F0} m"));
+        }
 
         double time = 1.0, nextSample = 0.0;
         double handoverAltKm = double.NaN, handoverTime = double.NaN, handoverSpeed = double.NaN;
@@ -356,7 +367,7 @@ public abstract class ConvexAscentFlightTest : AfcTest
         bool pitchOverObserved = false;
         // The roll program: when it starts and ends, and how far the roll is off its reference, logged each second through the first minute and at worst after.
         double rollStart = double.NaN, rollEnd = double.NaN, rollEndErr = double.NaN, nextRollLog = 0.0, worstHeldRoll = 0.0, worstHeldRollTime = double.NaN;
-        double peakRollRate = 0.0;
+        double peakRollRate = 0.0, rollStartAbove = double.NaN;
         double3 lastR = vehicle.Orbit.StateVectors.PositionCci, lastV = vehicle.Orbit.StateVectors.VelocityCci;
         double nextThrustLog = 0.0;
         PitchOverWatch watch = new(vehicle, home);
@@ -392,7 +403,10 @@ public abstract class ConvexAscentFlightTest : AfcTest
             {
                 double rollErr = RollErrorDeg(vehicle, state);
                 if (double.IsNaN(rollStart) && double.IsFinite(state.RollProgramStart))
+                {
                     rollStart = time;
+                    rollStartAbove = double.IsFinite(state.LiftoffRadius) ? r.Length() - state.LiftoffRadius : double.NaN;
+                }
                 if (double.IsNaN(rollEnd) && state.RollProgramDone)
                 {
                     rollEnd = time;
@@ -625,7 +639,13 @@ public abstract class ConvexAscentFlightTest : AfcTest
         }
         t.Info($"worst altitude deviation {worstDevKm:F2} km at {worstDevSpeed:F0} m/s air speed; worst at a staging {worstStagingAltKm:F2} km");
         watch.Report(t);
-        t.Info(FormattableString.Invariant($"ROLL PROGRAM: began t={rollStart:F1} s, ended t={rollEnd:F1} s ({rollEnd - rollStart:F1} s) {rollEndErr:F1} deg off; peak roll rate {peakRollRate:F2} deg/s; worst off the roll from 5 s after to the hand-over {worstHeldRoll:F1} deg at t={worstHeldRollTime:F1} s"));
+        t.Info(FormattableString.Invariant($"ROLL PROGRAM: began t={rollStart:F1} s, {rollStartAbove:F1} m above lift-off (roll start {state.RollStartM:F1} m, pad clearance {state.PadClearM:F1} m), ended t={rollEnd:F1} s ({rollEnd - rollStart:F1} s) {rollEndErr:F1} deg off; peak roll rate {peakRollRate:F2} deg/s; worst off the roll from 5 s after to the hand-over {worstHeldRoll:F1} deg at t={worstHeldRollTime:F1} s"));
+        // The forced roll starts at one vehicle height (GuidanceWindow.RollStartHeights), a quarter of a height under the pitch-over, with the same allowance for the step it is seen on as the pitch-over's start.
+        if (state.ForceRoll && double.IsFinite(state.LiftoffRadius))
+            t.Check("the roll starts at one vehicle height",
+                rollStartAbove >= state.RollStartM - 1.0 && rollStartAbove <= (1.0 + ReleaseLateShare) * state.RollStartM + ReleaseLateM
+                && rollStartAbove < state.PadClearM,
+                FormattableString.Invariant($"roll began {rollStartAbove:F1} m above lift-off, roll start {state.RollStartM:F1} m, pitch-over {state.PadClearM:F1} m"));
         t.Check("the hand-over blends onto UPFG's steering", blended);
         t.Info($"the plan's attitude and UPFG's steering are {handoverApartDeg:F1} deg apart at the hand-over and {blendApartDeg:F1} deg at most through the blend"
              + (keptThrottledPlan ? "; the planner kept a plan that throttles a stage UPFG flies at full thrust" : ""));
@@ -837,6 +857,39 @@ public abstract class ConvexAscentFlightTest : AfcTest
             else
                 t.Info("no pad hold (engaged in flight): the pitch-over's start is not checked.");
         }
+    }
+
+    /// <summary>How the plan rises through <paramref name="clearanceM"/>: its thrust's largest angle off the pad's zenith (turned with the body at <paramref name="omega"/>) at any first-stage node below it, deg; at the first node at or above it, deg, and that node's height, m; and how many nodes from lift-off are within 0.01 deg of straight up.</summary>
+    private static (double Below, double AtClear, double ClearHeight, int Pinned) PlanRise(AscentSolution sol, double omega, double clearanceM)
+    {
+        double3 r0 = new(sol.Position[0], sol.Position[1], sol.Position[2]);
+        double3 up0 = double3.Normalize(r0);
+        double below = 0.0, atClear = double.NaN, clearHeight = double.NaN;
+        int pinned = 0;
+        bool still = true;
+        for (int k = 0; k < sol.Nodes && sol.NodeStage[k] == 0; k++)
+        {
+            double3 rk = new(sol.Position[3 * k], sol.Position[3 * k + 1], sol.Position[3 * k + 2]);
+            double3 u = new(sol.Throttle[3 * k], sol.Throttle[3 * k + 1], sol.Throttle[3 * k + 2]);
+            if (!(u.Length() > 0.0))
+                break;
+            (double sn, double cs) = Math.SinCos(omega * sol.Time[k]);
+            double3 zenith = new(cs * up0.X - sn * up0.Y, sn * up0.X + cs * up0.Y, up0.Z);
+            double off = AngleDeg(zenith, u);
+            if (still && off < 0.01)
+                pinned++;
+            else
+                still = false;
+            double height = rk.Length() - r0.Length();
+            if (height < clearanceM)
+                below = Math.Max(below, off);
+            else if (double.IsNaN(atClear))
+            {
+                atClear = off;
+                clearHeight = height;
+            }
+        }
+        return (below, atClear, clearHeight, pinned);
     }
 
     private static void CheckStageBoundary(TestContext t, AscentSolution sol, IParentBody home)

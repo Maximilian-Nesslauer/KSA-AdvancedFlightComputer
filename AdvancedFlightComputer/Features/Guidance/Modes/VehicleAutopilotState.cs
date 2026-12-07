@@ -189,15 +189,18 @@ public sealed class VehicleAutopilotState
     public bool RollLatched;
 
     /// <summary>
-    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed PadClearM above it, the ascent commands straight up and no roll.
+    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed PadClearM above it, the ascent commands straight up, and until RollStartM, no roll.
     /// </summary>
     public double LiftoffRadius = double.NaN;
 
     /// <summary>The pad clearance of this ascent, m: 1.25 times the vehicle's height, measured when it engaged on the pad (GuidanceWindow.PadClearanceM).</summary>
     public double PadClearM = GuidanceWindow.PadClearFallbackM;
 
+    /// <summary>The roll start of this ascent, m: one times the vehicle's height, measured when it engaged on the pad (GuidanceWindow.RollStartM). A forced roll is flown from here (GuidanceWindow.RollHold), below the pitch-over's PadClearM.</summary>
+    public double RollStartM = GuidanceWindow.RollStartFallbackM;
+
     /// <summary>
-    /// The roll program (GuidanceWindow.WatchRollProgram): once clear of the pad, an ascent with a forced roll rolls, while it pitches over. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
+    /// The roll program (GuidanceWindow.WatchRollProgram): from its roll start, an ascent with a forced roll rolls, on into the pitch-over. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
     /// </summary>
     public double RollProgramStart = double.NaN;
     public bool RollProgramDone;

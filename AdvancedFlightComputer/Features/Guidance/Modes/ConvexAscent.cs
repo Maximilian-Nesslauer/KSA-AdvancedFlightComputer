@@ -569,8 +569,8 @@ public static partial class GuidanceWindow
         bool startsWithSolid = allStages[0] is { IsPinned: true, Solid: not null };
         bool padAscent = IsPadAscent(r, v, parent);
         bool plansPadRoll = startsWithSolid && _s.ForceRoll && padAscent;
-        // The pad clearance the flight will hold straight up to (PadHold), measured here on the main thread for the solid launch's planned hold.
-        double padClearM = plansPadRoll ? PadClearanceM(vehicle, out _) : PadClearFallbackM;
+        // The pad clearance the flight will hold straight up to (PadHold), measured here on the main thread: every pad ascent's plan climbs straight up through it (AscentProblem.PadClearanceM), and a solid launch's roll program plans its hold to it.
+        double padClearM = padAscent ? PadClearanceM(vehicle, out _) : double.NaN;
         bool atRest = (v - double3.Cross(spin, r)).Length() < 10.0;
         if (atRest)
             v = double3.Cross(spin, r) + 10.0 * up;
@@ -783,6 +783,8 @@ public static partial class GuidanceWindow
                 // The solid launch plans the pad hold (2026-12-07: to the pad clearance alone, with no time added for the roll, since the flight no longer waits for the roll before it pitches over; WatchRollProgram).
                 PadRoll = plansPadRoll ? new AscentProblem.RollProgram(padClearM, 0.0, MaxSlewDegS) : null,
                 LiftoffDirection = liftoffDir,
+                // THE PLAN IS PINNED STRAIGHT UP THROUGH THE PAD CLEARANCE, liquid first stage or solid (2026-12-07, the user's call): the flight holds the command straight up to it whatever the plan says (PadHold), and a plan already turning by then left the command to catch it up on release - 4.7 deg behind and 2.6 deg/s on Test Vehicle 1. Pinned directions only, no rate rows (#171).
+                PadClearanceM = padClearM,
                 RollAngleRad = rollAngle,
                 PlaneTurnMin = turnMin,
                 PlaneTurnMax = turnMax,

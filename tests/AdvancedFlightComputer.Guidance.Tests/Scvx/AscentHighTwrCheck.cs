@@ -201,6 +201,7 @@ internal static class AscentHighTwrCheck
         TestCoastSerializationAndValidation();
         TestPersistentWorkspaceParity(verbose);
         TestTurnedBodyForcePlaneNormal(verbose);
+        TestPadClearance();
 
         Console.WriteLine();
         Console.WriteLine(_fails == 0 ? "ALL PASS" : $"{_fails} FAILED");
@@ -272,6 +273,16 @@ internal static class AscentHighTwrCheck
                 Math.Abs(s.TerminalResidual[0]) < 150.0 && Math.Abs(s.TerminalResidual[1]) < 0.2,
                 $"dr {s.TerminalResidual[0]:F1} m, dv {s.TerminalResidual[1]:F3} m/s");
         }
+    }
+
+    // THE PAD CLEARANCE PINNED STRAIGHT UP (2026-12-07) where the first stage's burn time is free and climbs fastest: a high-TWR liquid stack under a g cap (its first stage must burn its load: the pinned node count is exact), a single stage to orbit from the Moon (it burns only what the orbit needs: the count from the rocket equation), and a carry-over burn into a coast (the count from half the seed's burn).
+    private static void TestPadClearance()
+    {
+        Console.WriteLine();
+        Console.WriteLine("7. The pad clearance pinned straight up on free first-stage burns");
+        AscentPadClearanceCheck.Compare("Escaton continuous", Escaton(withCoast: false), 40.0, 0.005, Check);
+        AscentPadClearanceCheck.Compare("Luna 2 continuous", Luna2(withCoast: false), 15.0, 0.005, Check);
+        AscentPadClearanceCheck.Compare("interstellar mk1 coast", InterstellarMk1Coast(), 20.0, 0.005, Check);
     }
 
     private static void TestCoastSerializationAndValidation()

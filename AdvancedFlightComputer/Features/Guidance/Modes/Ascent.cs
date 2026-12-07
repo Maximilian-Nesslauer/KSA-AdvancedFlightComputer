@@ -436,10 +436,12 @@ public static partial class GuidanceWindow
             double3 v0 = vehicle.Orbit.StateVectors.VelocityCci;
             _s.LiftoffRadius = IsPadAscent(r0, v0, parent) ? r0.Length() : double.NaN;
             _s.PadClearM = PadClearFallbackM;
+            _s.RollStartM = RollStartFallbackM;
             if (double.IsFinite(_s.LiftoffRadius))
             {
                 _s.PadClearM = PadClearanceM(vehicle, out string how);
-                GuidanceLog.Info(vehicle, FormattableString.Invariant($"pad hold: straight up, no roll, until {_s.PadClearM:F1} m above lift-off ({how})."));
+                _s.RollStartM = RollStartM(vehicle);
+                GuidanceLog.Info(vehicle, FormattableString.Invariant($"pad hold: straight up until {_s.PadClearM:F1} m above lift-off ({how}), no roll until {_s.RollStartM:F1} m."));
             }
         }
         _s.RollProgramStart = double.NaN;
@@ -723,7 +725,7 @@ public static partial class GuidanceWindow
     private const double GuidanceLogIntervalS = 5.0;
 
     /// <summary>
-    /// THE PAD CLEARANCE: how far above where it engaged the vehicle climbs straight up, with no roll, before the ascent may turn it (#171), as a multiple of the vehicle's own height - the whole stack, base to tip along the thrust axis (<see cref="PadClearanceM"/>).
+    /// THE PAD CLEARANCE: how far above where it engaged the vehicle climbs straight up before the ascent may pitch it over (#171), as a multiple of the vehicle's own height - the whole stack, base to tip along the thrust axis (<see cref="PadClearanceM"/>). The roll starts lower, at <see cref="RollStartHeights"/>.
     ///
     /// WHY THE VEHICLE'S HEIGHT, NOT A FIXED 50 m. What the hold is for is the tower, and a tower stands about as tall as the vehicle it serves: a 50 m hold was more than a small rocket needs and less than a Starship's, and the user asked for the pitch-over at 1.25 times the vehicle's height (2026-12-07). Its base is then a quarter of its height above the top of a tower its own height.
     /// </summary>
@@ -733,21 +735,49 @@ public static partial class GuidanceWindow
     internal const double PadClearFallbackM = 50.0;
 
     /// <summary>
-    /// <see cref="PadClearHeights"/> times the vehicle's height, m: its colliders' extent along the thrust axis with every part where it is now (KsaVehicleHeight: CurrentM below the centre of mass plus TopM above it), which on the pad is the stack as it stands. <see cref="PadClearFallbackM"/> when it cannot be measured. <paramref name="how"/> says which, for the log. Main thread: it reads the part tree.
+    /// THE ROLL START: how far above where it engaged the vehicle climbs with its roll left free before a forced roll (FORCE ROLL) is flown, as a multiple of its own height, as the pad clearance is.
+    ///
+    /// WHY ONE HEIGHT, BELOW THE PITCH-OVER'S 1.25 (the user's call, 2026-12-07). With its base level with the top of a tower its own height the vehicle is past anything it could roll into, and starting the roll a quarter of its height before the pitch-over gets the first of the roll done while it is still vertical, the cheapest roll it will have, without holding the pitch-over for it (WatchRollProgram). Roll and pitch overlap from the clearance on.
     /// </summary>
-    internal static double PadClearanceM(Vehicle vehicle, out string how)
+    internal const double RollStartHeights = 1.0;
+
+    /// <summary>The roll start when the vehicle's height cannot be measured, m: the fallback clearance scaled the same way, 40 m.</summary>
+    internal const double RollStartFallbackM = PadClearFallbackM * RollStartHeights / PadClearHeights;
+
+    /// <summary>
+    /// The vehicle's height, m: its colliders' extent along the thrust axis with every part where it is now (KsaVehicleHeight: CurrentM below the centre of mass plus TopM above it), which on the pad is the stack as it stands. NaN when it cannot be measured. Main thread: it reads the part tree.
+    /// </summary>
+    private static double StackHeightM(Vehicle vehicle)
     {
         if (KsaVehicleHeight.TryMeasure(vehicle, out KsaVehicleHeight.Result height))
         {
             double stack = height.CurrentM + height.TopM;
             if (double.IsFinite(stack) && stack > 0.0)
-            {
-                how = FormattableString.Invariant($"{PadClearHeights:F2} x the vehicle's {stack:F1} m");
-                return PadClearHeights * stack;
-            }
+                return stack;
+        }
+        return double.NaN;
+    }
+
+    /// <summary>
+    /// <see cref="PadClearHeights"/> times the vehicle's height (<see cref="StackHeightM"/>), m; <see cref="PadClearFallbackM"/> when it cannot be measured. <paramref name="how"/> says which, for the log. Main thread.
+    /// </summary>
+    internal static double PadClearanceM(Vehicle vehicle, out string how)
+    {
+        double stack = StackHeightM(vehicle);
+        if (double.IsFinite(stack))
+        {
+            how = FormattableString.Invariant($"{PadClearHeights:F2} x the vehicle's {stack:F1} m");
+            return PadClearHeights * stack;
         }
         how = "the vehicle's height not measured";
         return PadClearFallbackM;
+    }
+
+    /// <summary><see cref="RollStartHeights"/> times the vehicle's height (<see cref="StackHeightM"/>), m; <see cref="RollStartFallbackM"/> when it cannot be measured. Main thread.</summary>
+    internal static double RollStartM(Vehicle vehicle)
+    {
+        double stack = StackHeightM(vehicle);
+        return double.IsFinite(stack) ? RollStartHeights * stack : RollStartFallbackM;
     }
 
     /// <summary>The surface speed under which an engagement counts as standing on the pad, m/s: a vehicle engaged in flight gets no pad hold.</summary>
@@ -757,10 +787,16 @@ public static partial class GuidanceWindow
         => AirSpeed(r, v, parent) < PadHoldMaxSpeedMs;
 
     /// <summary>
-    /// Whether the ascent is still clearing the pad: engaged on the pad and not yet the pad clearance (VehicleAutopilotState.PadClearM, <see cref="PadClearanceM"/> measured at engagement) above where it engaged. Until then the command is straight up and the flight computer's roll stays decoupled, whatever the solved profile or the forced roll asks for.
+    /// Whether the ascent is still clearing the pad: engaged on the pad and not yet the pad clearance (VehicleAutopilotState.PadClearM, <see cref="PadClearanceM"/> measured at engagement) above where it engaged. Until then the command is straight up, whatever the solved profile asks for. The roll has its own, lower, gate: <see cref="RollHold"/>.
     /// </summary>
     internal static bool PadHold(double3 r)
         => double.IsFinite(_s.LiftoffRadius) && r.Length() - _s.LiftoffRadius < _s.PadClearM;
+
+    /// <summary>
+    /// Whether an ascent engaged on the pad still leaves its roll free: not yet the roll start (VehicleAutopilotState.RollStartM, <see cref="RollStartM"/> measured at engagement, one vehicle height) above where it engaged. Until then the flight computer's roll stays decoupled, whatever the forced roll asks for; after it the forced roll is flown, straight up until the pad clearance and through the pitch-over after it.
+    /// </summary>
+    internal static bool RollHold(double3 r)
+        => double.IsFinite(_s.LiftoffRadius) && r.Length() - _s.LiftoffRadius < _s.RollStartM;
 
     /// <summary>How close the roll has to come to the forced roll for the roll program to count as done, deg.</summary>
     private const double RollProgramDoneDeg = 3.0;
@@ -769,21 +805,21 @@ public static partial class GuidanceWindow
     private const double RollProgramMaxS = 10.0;
 
     /// <summary>
-    /// THE ROLL PROGRAM, watched, no longer waited for. Once an ascent engaged on the pad has cleared it (PadHold), a forced roll (ForceRoll) is flown, and this logs when it began and when it came within RollProgramDoneDeg of the roll, or ran out of RollProgramMaxS.
+    /// THE ROLL PROGRAM, watched, no longer waited for. Once an ascent engaged on the pad has climbed its roll start (RollHold: one vehicle height, a quarter of one below the pitch-over's pad clearance), a forced roll (ForceRoll) is flown, and this logs when it began and when it came within RollProgramDoneDeg of the roll, or ran out of RollProgramMaxS.
     ///
-    /// IT NO LONGER HOLDS THE PITCH-OVER (2026-12-07). From 2026-11-17 the pitch-over waited here for the roll, up to ten seconds: rolling while vertical is the cheapest roll, and the pitch-over then started facing its azimuth. But ten seconds of a climb is hundreds of metres - Test Vehicle 1 (TWR 2.1) rolled for the whole ten and let the pitch go 900 m above the pad (harness, 2026-12-07) - and the plan ran on meanwhile, so the command was let go 8 deg behind it and slewed after it at the full 5 deg/s: the high, sudden pitch-over the user reported, worst on a high-TWR craft, which climbs furthest in those seconds. The user asked for the pitch-over at 1.25 times the vehicle's height. So the roll and the pitch-over now both start when the pad is cleared, and the command's acceleration limit (CommandAccelMaxDegS2) ramps the pitch rate in, so the first degrees of the turn come while the roll is still under way.
+    /// IT NO LONGER HOLDS THE PITCH-OVER (2026-12-07). From 2026-11-17 the pitch-over waited here for the roll, up to ten seconds: rolling while vertical is the cheapest roll, and the pitch-over then started facing its azimuth. But ten seconds of a climb is hundreds of metres - Test Vehicle 1 (TWR 2.1) rolled for the whole ten and let the pitch go 900 m above the pad (harness, 2026-12-07) - and the plan ran on meanwhile, so the command was let go 8 deg behind it and slewed after it at the full 5 deg/s: the high, sudden pitch-over the user reported, worst on a high-TWR craft, which climbs furthest in those seconds. The user asked for the pitch-over at 1.25 times the vehicle's height. So the roll and the pitch-over now both start when the pad is cleared, and the command's acceleration limit (CommandAccelMaxDegS2) ramps the pitch rate in, so the first degrees of the turn come while the roll is still under way. Later that day the user moved the roll's start down to one vehicle height (RollStartHeights), so it begins vertical and runs on into the pitch-over.
     ///
     /// Nothing to watch without a forced roll (the vehicle keeps the roll it lifted off with), or for an ascent engaged in flight, which has no pad hold.
     /// </summary>
     private static void WatchRollProgram(Vehicle vehicle, double3 r)
     {
-        if (_s.RollProgramDone || !_s.ForceRoll || !double.IsFinite(_s.LiftoffRadius) || PadHold(r))
+        if (_s.RollProgramDone || !_s.ForceRoll || !double.IsFinite(_s.LiftoffRadius) || RollHold(r))
             return;
         double now = SimNow();
         if (double.IsNaN(_s.RollProgramStart))
         {
             _s.RollProgramStart = now;
-            GuidanceLog.Debug(vehicle, FormattableString.Invariant($"clear of the pad: roll program to {_s.ForceRollDeg:F0} deg, with the pitch-over."));
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant($"{r.Length() - _s.LiftoffRadius:F0} m above lift-off: roll program to {_s.ForceRollDeg:F0} deg, the pitch-over from {_s.PadClearM:F0} m."));
         }
         double errorDeg = RollErrorDeg(vehicle);
         double held = now - _s.RollProgramStart;
