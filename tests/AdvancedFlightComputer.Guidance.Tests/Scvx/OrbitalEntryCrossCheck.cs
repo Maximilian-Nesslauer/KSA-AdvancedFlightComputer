@@ -6,7 +6,9 @@ using AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
 ///
 /// The aim (Modes/OrbitalEntryAim.cs) measures the site from the entry interface: its range along the ground track there and its crossrange, on the great circle the craft is heading along at that moment. It then takes the coast's own along-track range off that range (EntryPlanner.PredictStart, a 2-D coast with the turning body's terms at the interface's latitude and heading) and calls what is left the site's range at the start of the air, the range the entry plans from. Here the same steps are run from one interface state, the site is put where the aim would put it (at mid-corridor, and crossrange off to the left), and a 3-D point mass flies the coast and the entry over a turning, spherical Earth with the planner and tracker in the loop, as the flight does: the range to go is the along-track one, and the heading error the bearing off the ground track.
 ///
-/// Reported per crossrange: the site's range and crossrange at the start of the air as the aim predicted and as flown, whether the flown start was inside the corridor, and the miss at the hand-over (range, crossrange, speed and height). Not gated by default: a tool to see what the aim gets wrong.
+/// Reported per crossrange: the site's range and crossrange at the start of the air as the aim predicted and as flown, whether the flown start was inside the corridor, and the miss at the hand-over (range, crossrange, speed and height). Run twice: the aim as it was, with the flight planning its coast on the 2-D PredictStart (main to 2026-12-06), and the 3-D aim, with the flight planning its coast in 3-D on the tracker's side as QueueOrbitalEntrySolve now does. Gated: the 3-D aim's start where it was aimed, to 25 km, and the scan's coast (CoastArcCheck).
+///
+/// What this does not run: SearchAimedDeparture, its Refine, AimLambert and the check need the game's orbits and bodies (DeorbitRequest, IParentBody), so the aim's placing of the site is done here by hand, the same steps on the same game-independent pieces (EntryPlanner.PredictStart3D, CoastArc, Corridor). The search itself is covered only by the opt-in harness test afc-guidance-aimed-entry.
 /// </summary>
 internal static class OrbitalEntryCrossCheck
 {
@@ -50,7 +52,7 @@ internal static class OrbitalEntryCrossCheck
     {
         var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = 2.5 };
         bool quick = Environment.GetEnvironmentVariable("AFC_CROSS_QUICK") is { Length: > 0 };
-        int fails = 0;
+        int fails = CoastArcCheck(cfg);
         foreach (bool aim3D in new[] { false, true })
         {
             Console.WriteLine(aim3D
@@ -95,6 +97,68 @@ internal static class OrbitalEntryCrossCheck
         double down = Math.Atan2(Math.Sin(s) * Math.Cos(he), Math.Cos(s));
         double cross = Math.Asin(Math.Clamp(Math.Sin(s) * Math.Sin(he), -1, 1));
         return (down, cross, he, s);
+    }
+
+    /// <summary>Where the plan takes hold, as OrbitalEntryAim.StartOfAir finds it: from a state over the turning ground (r, lon, lat, speed over the ground, gamma, heading), the coast flown in 3-D (EntryPlanner.PredictStart3D) in the inertial axes that sit with the ground at this moment, and the end turned back by the planet's turn during the coast to the ground's own axes. Also the inertial state it started from, for CoastArc.</summary>
+    sealed record Start3DOnGround(EntryPlanner.Start3D Start, double Lat, double Lon, double Psi, double[] PositionIn, double[] VelocityIn);
+
+    static Start3DOnGround? Start3D(EntryModel nominal, EntryConfig cfg, double r, double lon, double lat, double speed, double gamma, double psi, int side)
+    {
+        double3 up = Up(lat, lon), head = North(lat, lon) * Math.Cos(psi) + East(lon) * Math.Sin(psi);
+        double3 w = new(0, 0, Omega);
+        double3 rIn = up * r;
+        double3 vIn = (head * Math.Cos(gamma) + up * Math.Sin(gamma)) * speed + double3.Cross(w, rIn);
+        double[] pIn = [rIn.X, rIn.Y, rIn.Z], vInA = [vIn.X, vIn.Y, vIn.Z];
+        var s3 = EntryPlanner.PredictStart3D(nominal, cfg, pIn, vInA, [0, 0, Omega], side);
+        if (s3 == null) return null;
+        double turn = -Omega * s3.Value.SecondsAhead;
+        double3 Rot(double3 v) => new(v.X * Math.Cos(turn) - v.Y * Math.Sin(turn), v.X * Math.Sin(turn) + v.Y * Math.Cos(turn), v.Z);
+        double3 rs = Rot(new double3(s3.Value.Position[0], s3.Value.Position[1], s3.Value.Position[2]));
+        double3 vsRel = Rot(new double3(s3.Value.Velocity[0], s3.Value.Velocity[1], s3.Value.Velocity[2])) + double3.Cross(w, rs) * -1.0;
+        double3 ups = rs * (1.0 / Math.Sqrt(double3.Dot(rs, rs)));
+        double3 hs = vsRel + ups * -double3.Dot(vsRel, ups);
+        double latS = Math.Asin(ups.Z), lonS = Math.Atan2(ups.Y, ups.X);
+        double psiS = Math.Atan2(double3.Dot(hs, East(lonS)), double3.Dot(hs, North(latS, lonS)));
+        return new Start3DOnGround(s3.Value, latS, lonS, psiS, pIn, vInA);
+    }
+
+    /// <summary>
+    /// THE SCAN'S COAST (EntryPlanner.CoastArc), gated. The aim's scan lines passes up on the site's range at the top of the air less the coast's arc, then refines each on the 3-D measure within AimRefineSpanS (900 s, ~6700 km of burn time): the cheap measure must land a site on the track near its 3-D range. For a site at mid-corridor ahead of the 3-D start, 0/300/500 km off its track: the cheap measure against the 3-D one, gated at 25 km for 0 km and 300 km for the others (the coast bends sideways, so the top of the air's great circle is not the start's track). Then, ungated, sites far off this pass (60-89 deg across, as a site is from the first burn the planner can have when the orbit's plane is far from it): the coast as the difference of the site's along-track angles at the two ends, the first version of the 3-D aim, against CoastArc, which no site moves.
+    /// </summary>
+    static int CoastArcCheck(EntryConfig cfg)
+    {
+        int fails = 0;
+        Console.WriteLine("  THE SCAN'S COAST (EntryPlanner.CoastArc): the site's range at the start of the air from the top of the air less the coast's arc, against the 3-D measure");
+        foreach (var c in Crafts)
+            foreach (var i in Interfaces)
+            {
+                var nominal = Model(c);
+                double lat0 = i.LatDeg * Math.PI / 180, psi0 = i.HeadingDeg * Math.PI / 180, g0 = i.GammaDeg * Math.PI / 180;
+                if (Start3D(nominal, cfg, R0 + i.AltM, 0, lat0, i.SpeedMs, g0, psi0, -1) is not { } s3) { Console.WriteLine("      the 3-D coast never meets the air"); fails++; continue; }
+                double arc = EntryPlanner.CoastArc(s3.PositionIn, s3.VelocityIn, [0, 0, Omega], s3.Start);
+                var mS = nominal.WithRotation(Omega, s3.Lat, s3.Psi);
+                var (sh, lo) = EntryPlanner.Corridor(mS, cfg, s3.Start.E, s3.Start.X);
+                double a = 0.5 * (sh + lo) / R0;
+                double3 ups = Up(s3.Lat, s3.Lon), hs = North(s3.Lat, s3.Lon) * Math.Cos(s3.Psi) + East(s3.Lon) * Math.Sin(s3.Psi);
+                double3 ls = double3.Cross(ups, hs);
+                Console.WriteLine(FormattableString.Invariant($"    {c.Name}, interface {i.Name}: coast {s3.Start.SecondsAhead:F0} s, arc {arc * R0 / 1000:F0} km"));
+                foreach (double xDeg in new[] { 0.0, 300_000 / R0 * 180 / Math.PI, 500_000 / R0 * 180 / Math.PI, 60, 80, 89 })
+                {
+                    double x = xDeg * Math.PI / 180;
+                    double3 site = (ups * Math.Cos(a) + hs * Math.Sin(a)) * Math.Cos(x) + ls * Math.Sin(x);
+                    double tLat = Math.Asin(Math.Clamp(site.Z, -1, 1)), tLon = Math.Atan2(site.Y, site.X);
+                    double downTop = Geometry(lat0, 0, psi0, tLat, tLon).Down;
+                    double downStart = Geometry(s3.Lat, s3.Lon, s3.Psi, tLat, tLon).Down;
+                    double siteCoast = Math.IEEERemainder(downTop - downStart, 2 * Math.PI);
+                    double errM = (downTop - arc - downStart) * R0;
+                    bool near = x * R0 <= 600_000;
+                    bool ok = !near || Math.Abs(errM) <= (x == 0 ? 25_000 : 300_000);
+                    if (!ok) fails++;
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"      site {x * R0 / 1000,6:F0} km across: at the start {downStart * R0 / 1000,7:F0} km, scan {(downTop - arc) * R0 / 1000,7:F0} km (off {errM / 1000,6:F0}{(near ? ok ? ", ok" : ", FAIL" : "")}); the coast from this site's two ends {siteCoast * R0 / 1000,7:F0} km against the arc {arc * R0 / 1000:F0}"));
+                }
+            }
+        return fails;
     }
 
     // ---- the truth: a point mass over a turning sphere (Lu 2008 Eqs. 1-6), speed over the ground ----
@@ -155,31 +219,15 @@ internal static class OrbitalEntryCrossCheck
             (double Down, double Cross, double HeadingErr, double Great) check = default;
             for (int pass = 0; pass < 2; pass++)
             {
-                double3 vRel = (head * Math.Cos(g0) + up * Math.Sin(g0)) * i.SpeedMs;
-                double3 rIn = up * r0;
-                double3 w = new(0, 0, Omega);
-                double3 vIn = vRel + double3.Cross(w, rIn);
-                var s3 = EntryPlanner.PredictStart3D(nominal, cfg, [rIn.X, rIn.Y, rIn.Z], [vIn.X, vIn.Y, vIn.Z], [0, 0, Omega], side);
-                if (s3 == null) { Console.WriteLine("      the 3-D coast never meets the air"); return 1; }
-                // Into the turning frame at that time: the body has turned Omega t about +Z.
-                double turn = -Omega * s3.Value.SecondsAhead;
-                double3 Rot(double3 v) => new(v.X * Math.Cos(turn) - v.Y * Math.Sin(turn), v.X * Math.Sin(turn) + v.Y * Math.Cos(turn), v.Z);
-                double3 rs = Rot(new double3(s3.Value.Position[0], s3.Value.Position[1], s3.Value.Position[2]));
-                double3 vsIn = Rot(new double3(s3.Value.Velocity[0], s3.Value.Velocity[1], s3.Value.Velocity[2]));
-                double3 vsRel = vsIn + double3.Cross(w, rs) * -1.0;
-                double rsLen = Math.Sqrt(double3.Dot(rs, rs));
-                double3 ups = rs * (1.0 / rsLen);
-                double3 hs = vsRel + ups * -double3.Dot(vsRel, ups);
-                hs = hs * (1.0 / Math.Sqrt(double3.Dot(hs, hs)));
+                if (Start3D(nominal, cfg, r0, 0, lat0, i.SpeedMs, g0, psi0, side) is not { } s3) { Console.WriteLine("      the 3-D coast never meets the air"); return 1; }
+                double3 ups = Up(s3.Lat, s3.Lon), hs = North(s3.Lat, s3.Lon) * Math.Cos(s3.Psi) + East(s3.Lon) * Math.Sin(s3.Psi);
                 double3 ls = double3.Cross(ups, hs);
-                double latS = Math.Asin(ups.Z), lonS = Math.Atan2(ups.Y, ups.X);
-                double psiS = Math.Atan2(double3.Dot(hs, East(lonS)), double3.Dot(hs, North(latS, lonS)));
-                var mS = nominal.WithRotation(Omega, latS, psiS);
-                var (sh, lo) = EntryPlanner.Corridor(mS, cfg, s3.Value.E, s3.Value.X);
+                var mS = nominal.WithRotation(Omega, s3.Lat, s3.Psi);
+                var (sh, lo) = EntryPlanner.Corridor(mS, cfg, s3.Start.E, s3.Start.X);
                 double a = 0.5 * (sh + lo) / R0, x = crossM / R0;
                 double3 site = (ups * Math.Cos(a) + hs * Math.Sin(a)) * Math.Cos(x) + ls * Math.Sin(x);
                 tLat = Math.Asin(Math.Clamp(site.Z, -1, 1)); tLon = Math.Atan2(site.Y, site.X);
-                check = Geometry(latS, lonS, psiS, tLat, tLon);
+                check = Geometry(s3.Lat, s3.Lon, s3.Psi, tLat, tLon);
                 int atTop = Geometry(lat0, 0, psi0, tLat, tLon).HeadingErr > 0 ? -1 : 1;
                 if (atTop == side) break;
                 side = atTop;
@@ -221,21 +269,29 @@ internal static class OrbitalEntryCrossCheck
             if (t >= nextSolve)
             {
                 double e0; double[] x0;
+                var mPlan = m;
                 if (drag >= cfg.PlanStartDrag) { e0 = e; x0 = [rN, y[4], geo.Down]; }
+                // As the flight plans the coast (QueueOrbitalEntrySolve): in 3-D on the tracker's side, the site measured where the coast ends, with the planet's turn there (StartOfAir); before the fix, the 2-D PredictStart.
+                else if (aim3D && Start3D(nominal, cfg, y[0], y[1], y[2], vel, y[4], y[5], tracker.Side != 0 ? tracker.Side : (geo.HeadingErr > 0 ? -1 : 1)) is { } s3)
+                {
+                    var g3 = Geometry(s3.Lat, s3.Lon, s3.Psi, tLat, tLon);
+                    e0 = s3.Start.E;
+                    x0 = [s3.Start.X[0], s3.Start.X[1], g3.Down < -0.5 * Math.PI ? g3.Down + 2 * Math.PI : g3.Down];
+                    mPlan = nominal.WithRotation(Omega, s3.Lat, s3.Psi);
+                }
                 else
                 {
                     var st = EntryPlanner.PredictStart(m, cfg, y[0], vel, y[4], geo.Down);
                     if (st == null) break;
                     e0 = st.Value.E; x0 = st.Value.X;
                 }
-                var res = planner.Solve(m, cfg, e0, x0, plan);
+                var res = planner.Solve(mPlan, cfg, e0, x0, plan);
                 if (res.Plan != null && res.Plan.Converged) plan = res.Plan;
                 nextSolve = t + (drag >= cfg.PlanStartDrag ? 5.0 : 30.0);
             }
             var outp = tracker.Update(new EntryTracker.Input(dt, e, drag, vel * Math.Sin(y[4]), nominal.Ld(nominal.Mach(h, vel)), Hs, geo.HeadingErr, vN, plan, h < Top, 3.0));
             if (outp.Phase == EntryTracker.Phase.Tracking) worstBank = Math.Max(worstBank, Math.Abs(outp.BankDeg));
             double bank = outp.BankDeg * Math.PI / 180;
-            if (Environment.GetEnvironmentVariable("AFC_CROSS_FIXED_COAST") is { Length: > 0 } && !startSeen) bank = (crossM >= 0 ? -1 : 1) * cfg.PreStartBankDeg * Math.PI / 180;
             Truth(y, bank, nominal, k1);
             for (int j = 0; j < 6; j++) yt[j] = y[j] + 0.5 * dt * k1[j];
             Truth(yt, bank, nominal, k2);

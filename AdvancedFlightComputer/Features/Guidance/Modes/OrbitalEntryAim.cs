@@ -16,9 +16,9 @@ using KSA;
 ///  1. MEASURE. The belly-first sweep and its trim schedule, as the entry itself takes them, give the planner's model of the craft.
 ///  2. CORRIDOR. From one predicted entry state, the coast down to the start drag and the corridor there (EntryPlanner.Corridor): the shortest and longest range still reachable. Every burn time gives the same entry energy, so this is done once.
 ///  3. SEARCH. Departure times are scanned over the coming hours (AimHorizonH) for a pass whose ground track comes within AimMaxCrossKm of the site, and on it the burn time that puts the site at the aimed range ahead of the start of the air, refined by bisection. Burns are horizontal, down to the entry periapsis: they cannot turn the orbit plane, so the crossrange is the pass's.
-///  3a. WHERE THE PLAN TAKES HOLD, IN 3-D. The range and the crossrange the search lines up are the site's from where the plan will take hold (StartOfAir: EntryPlanner.PredictStart3D, the coast flown in inertial axes with the air turning with the planet, the site where it will be by then), not from the top of the air. Measured at the top of the air along the great circle the craft heads down there, less a 2-D coast with the planet's turn frozen at that point (as it was to 2026-12-07), both were out by hundreds of km over a long shallow coast: the ground track bends under the Coriolis term and the coast's length moves with the latitude it crosses. Offline (--orbital-entry-cross, from 140 km at -0.6 deg) the site sat 500-760 km closer and 300-400 km further left where the plan took hold than aimed: an aim of 300 km of crossrange met the air with 600-700 km, which the entry spent its energy turning to fly out (a starship-like L/D 0.59 at the hand-over 190 km short and 290 km to the side). The scan still runs on the cheap measure from the top of the air, with a wide crossrange allowance, and each pass it lines up is refined on the 3-D one and judged on its crossrange there.
+///  3a. WHERE THE PLAN TAKES HOLD, IN 3-D. The range and the crossrange the search lines up are the site's from where the plan will take hold (StartOfAir: EntryPlanner.PredictStart3D, the coast flown in inertial axes with the air turning with the planet, the site where it will be by then), not from the top of the air. Measured at the top of the air along the great circle the craft heads down there, less a 2-D coast with the planet's turn frozen at that point (as it was to 2026-12-07), both were out by hundreds of km over a long shallow coast: the ground track bends under the Coriolis term and the coast's length moves with the latitude it crosses. Offline (--orbital-entry-cross, from 140 km at -0.6 deg) the site sat 500-760 km closer and 300-400 km further left where the plan took hold than aimed: an aim of 300 km of crossrange met the air with 600-700 km, which the entry spent its energy turning to fly out (a starship-like L/D 0.59 at the hand-over 190 km short and 290 km to the side). The scan still runs on the cheap measure from the top of the air, less the 3-D coast's own arc along the track (EntryPlanner.CoastArc, the same for every site), with a wide crossrange allowance, and each pass it lines up is refined on the 3-D one and judged on its crossrange there.
 ///  3b. AIM AT THE POINT. A horizontal burn cannot take out the pass's crossrange. With the departure and flight time the search found, Maxi's Lambert transfer of DEORBIT + LAND (DeorbitPlanner.TryLambert) aims at the entry point itself: at the top of the air, on the great circle to the site, the coast and the aimed corridor point short of it. It is taken when it costs little more than the horizontal burn and meets the air at the same flight path angle, for which the corridor was worked out (AimLambert); else the horizontal burn stands.
-///  4. CHECK. The predicted start must be where the search aimed it, and one cold plan from there must reach the site: converged, with a small miss. A start off the aim moves the aim by that error, a miss moves it by the miss, and it searches again, up to three times; a plan that cannot be had refuses the burn. The start is judged first: a cold plan from outside the corridor meets the site by breaking its dynamics, miss 0, and (2026-12-06) one with a defect of 0.65, inside five gates, committed a burn that put the site 2550 km beyond the aim and the craft flew the whole entry LOW ENERGY.
+///  4. CHECK. The predicted start must be where the search aimed it, and one cold plan from there must reach the site: converged, with a small miss. A start off the aim moves the aim by that error, a miss moves it by the miss, and it searches again, up to three times; a plan that cannot be had refuses the burn. The start is judged first: a cold plan from outside the corridor meets the site by breaking its dynamics, miss 0, and (2026-12-06) one with a defect of 0.65, inside five gates, committed a burn that put the site 2550 km beyond the aim and the craft flew the whole entry LOW ENERGY. That start came from a different measure than the search's; now both use the 3-D start (3a), which is what closes that gap, and the start test only guards the search's own consistency. Neither sees the 3-D prediction's error against the game's air (30-48 km in the harness), which the flight's re-solves take out.
 /// </summary>
 public static partial class GuidanceWindow
 {
@@ -162,6 +162,7 @@ public static partial class GuidanceWindow
                 return false;
             }
             // Where the check starts against where the search aimed, first: a burn that does not put the site where the search meant to, by more than the gate, is moved by that error, whatever the plan says. A cold plan from outside the corridor meets the site by breaking its dynamics, miss 0 (2026-11-25: three identical tries, 220 km short each time; 2026-12-06: defect 0.65, under five gates, so it was taken as reaching, and the burn put the site 2550 km past the aim).
+            // What this can and cannot see: the search, the Lambert and this check now take the start from the same 3-D prediction (StartOfAir), so the start is the aim by construction, and the 2026-12-06 gap (aimed 4900 km on one measure, checked from 7452 on another) is closed by that, not here. This catches only a search that bisected across a jump in the prediction (the coast's bank changing side as the site crosses the track) or a Lambert start that drifted; it cannot see the prediction's own error against the game's air (harness, 2026-12-07: flown starts 30-48 km off a 3-D aim the check had passed), which the flight's re-solves take out.
             double startErrorM = st.AimTargetM - st.AimStartRangeM;
             bool startOff = Math.Abs(startErrorM) > cfg.GateRangeM;
             // A plan that reaches the site from that start is enough to commit the burn: the flight's own re-solves refine it. A defect a few times the flight gate (2026-11-21: 0.084 against 0.05, miss 0 km, three times over) is not a reason to refuse.
@@ -355,7 +356,7 @@ public static partial class GuidanceWindow
     /// <summary>The crossrange allowance of the scan, m, over AimMaxCrossKm: the scan measures the crossrange at the top of the air, which can sit this far off the crossrange where the plan takes hold (3a), so a pass is only judged on the latter.</summary>
     private const double AimScanCrossSlackM = 1_000_000.0;
 
-    /// <summary>How far, s, the refinement of a pass on the 3-D measure walks from the burn time the scan lined up before it gives the pass up: the scan's measure was 500-760 km out offline, about 100 s of burn time, and 2550 km in the 2026-12-06 flight.</summary>
+    /// <summary>How far, s, the refinement of a pass on the 3-D measure walks from the burn time the scan lined up before it gives the pass up: the old 2-D measure was 500-760 km out offline, about 100 s of burn time, and 2550 km in the 2026-12-06 flight; the scan's measure with the 3-D coast's arc is within 13 km offline for sites up to 500 km off the track, so this is a wide margin for the coast's bend and the game's air.</summary>
     private const double AimRefineSpanS = 900.0;
 
     /// <summary>
@@ -390,16 +391,22 @@ public static partial class GuidanceWindow
             refusal = "AIMED ENTRY: THE ENTRY BURN DOES NOT MEET THE AIR.";
             return false;
         }
-        SiteGeometry(parent, refState.PositionCci, refState.VelocityCci, refArrival, out double refDown, out _, out _);
         if (!StartOfAir(parent, model, cfg, refState.PositionCci, refState.VelocityCci, refArrival, CoastSide(parent, refState.PositionCci, refState.VelocityCci, refArrival),
-                        out EntryPlanner.Start3D coast, out double refStartDown, out _, out EntryModel refModel))
+                        out EntryPlanner.Start3D coast, out _, out _, out EntryModel refModel))
         {
             refusal = "AIMED ENTRY: THE ENTRY DOES NOT REACH THE START DRAG.";
             return false;
         }
-        // The scan's measure: the range at the top of the air less the coast's share of it, as the 3-D coast covered it from this burn.
-        // The coast is a fraction of the globe, so the difference is taken about zero: with the site more than half the globe ahead at the top of the air, the atan2 there reads it behind while StartOfAir unwraps it ahead, and the coast came out one globe short (harness, a 400 km orbit: -36817 km, and no pass lined up).
-        double coastRangeM = Upfg.UpfgTarget.WrapPi(refDown - refStartDown) * R0;
+        // The scan's measure: the range at the top of the air less the coast's share of it, the arc the 3-D coast from this burn covers along its track over the turning ground (EntryPlanner.CoastArc). It is the coast's alone, as main's 2-D coast arc was, not the site's: taken as the difference of the site's along-track angles at the top of the air and at the start of this reference burn, as the first version of 3a did, it depended on where the site sat against this one pass (the first burn that can be had, not one near the site). A site near the pole of that pass's great circle reads ill-conditioned at both ends, the planet's turn during the coast enters divided by the cosine of the crossrange, and the coast came out thousands of km off, or one globe short past half a globe (harness, a 400 km orbit: -36817 km, and no pass lined up).
+        double3 wRef = parent.GetAngularVelocityCci();
+        double coastRad = EntryPlanner.CoastArc([refState.PositionCci.X, refState.PositionCci.Y, refState.PositionCci.Z],
+                                                [refState.VelocityCci.X, refState.VelocityCci.Y, refState.VelocityCci.Z], [wRef.X, wRef.Y, wRef.Z], coast);
+        if (!double.IsFinite(coastRad))
+        {
+            refusal = "AIMED ENTRY: THE ENTRY DOES NOT REACH THE START DRAG.";
+            return false;
+        }
+        double coastRangeM = coastRad * R0;
         double coastS = coast.SecondsAhead;
         // Flown from the predicted start of the air itself, as the plans' own corridor is (EntryPlanner.ReachBand).
         (double shortM, double longM) = EntryPlanner.Corridor(refModel, cfg, coast.E, coast.X);

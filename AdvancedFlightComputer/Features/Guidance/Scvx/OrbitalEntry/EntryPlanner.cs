@@ -1031,4 +1031,39 @@ public sealed class EntryPlanner
         }
         return null;
     }
+
+    /// <summary>
+    /// THE COAST'S SHARE OF THE RANGE, rad, from a state (as given to <see cref="PredictStart3D"/>) to its <paramref name="start"/>: how far ahead the start lies along the ground track the craft heads down at the first state, over the ground in the body's turning frame (the start turned back by the body's turn during the coast). Taken forward: a coast never runs backwards, so an angle more than a quarter of the globe behind reads as that far ahead.
+    ///
+    /// It depends on the coast alone, not on any site. The aimed deorbit's scan takes it off the site's range at the top of the air, so a site on the track reads at the start of the air about where the 3-D measure puts it (to within the coast's sideways bend), and each crossing it lines up lies within a short walk of the 3-D one. Taken as the difference of one site's along-track angles at the two ends instead, as it was briefly (2026-12-07), it depended on where that site sat against the reference pass: a site near the pole of that pass's great circle makes both atan2s ill-conditioned, and the body's turn during the coast enters divided by the cosine of the crossrange, so the coast could come out thousands of km off, or anywhere in half a globe, and no crossing lined up.
+    /// </summary>
+    public static double CoastArc(ReadOnlySpan<double> positionM, ReadOnlySpan<double> velocityMs, ReadOnlySpan<double> omegaRadS, Start3D start)
+    {
+        double wx = omegaRadS[0], wy = omegaRadS[1], wz = omegaRadS[2];
+        double x = positionM[0], y = positionM[1], z = positionM[2];
+        double r = Math.Sqrt(x * x + y * y + z * z);
+        double ux = x / r, uy = y / r, uz = z / r;
+        // The heading over the ground at the first state: the air-relative velocity, horizontal part.
+        double ax = velocityMs[0] - (wy * z - wz * y), ay = velocityMs[1] - (wz * x - wx * z), az = velocityMs[2] - (wx * y - wy * x);
+        double dot = ax * ux + ay * uy + az * uz;
+        double hx = ax - dot * ux, hy = ay - dot * uy, hz = az - dot * uz;
+        double hl = Math.Sqrt(hx * hx + hy * hy + hz * hz);
+        if (!(hl > 1e-9))
+            return double.NaN;
+        hx /= hl; hy /= hl; hz /= hl;
+        // The start, turned back by the body's turn during the coast (Rodrigues about the spin axis), so it sits in the turning frame as it was at the first state.
+        double px = start.Position[0], py = start.Position[1], pz = start.Position[2];
+        double wl = Math.Sqrt(wx * wx + wy * wy + wz * wz);
+        if (wl > 0.0)
+        {
+            double kx = wx / wl, ky = wy / wl, kz = wz / wl;
+            double ang = -wl * start.SecondsAhead;
+            double c = Math.Cos(ang), s = Math.Sin(ang);
+            double kp = kx * px + ky * py + kz * pz;
+            double cx = ky * pz - kz * py, cy = kz * px - kx * pz, cz = kx * py - ky * px;
+            (px, py, pz) = (px * c + cx * s + kx * kp * (1 - c), py * c + cy * s + ky * kp * (1 - c), pz * c + cz * s + kz * kp * (1 - c));
+        }
+        double arc = Math.Atan2(px * hx + py * hy + pz * hz, px * ux + py * uy + pz * uz);
+        return arc < -0.5 * Math.PI ? arc + 2.0 * Math.PI : arc;
+    }
 }
