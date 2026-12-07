@@ -14,7 +14,7 @@
     - A running look-ahead is never dropped to make room. Pieces that fail or are skipped are remembered, so they are not tried again on every ask.
     - `Job.Follow` never steps back from a fine table to the own sweep's coarse one behind adopted tables.
     - Booster rows (`SweepProgress.Booster`) no longer raise the band over the stack.
-    - The convex SOLVE and its booster reserves take the fine table (`Job.TryTakeFine`), since the plan is solved once.
+    - The convex SOLVE and its booster reserves are solved on the first table, the coarse one included, so the launch need not wait for the refinement; the flight follows each table to its fine one for control (`KsaAeroSweep.Latest`).
     - Sweeps without trim rows (booster reserves) no longer fly the trim rows just to choose the fine pass's Mach rows. On KSA the test never passed.
     - TUNE > DIAG shows a following row's source stage.
     - A booster or look-ahead piece that carries KSAero fins or flaps is meshed at KSAero's finer panel width, as the separated craft will be (`KsaBoosterAeroMesh.MarkSurfaceMeshing`). The adopted tables of a finned first stage were 15 % off a fresh sweep of the separated craft in force and 1.1 m in centre of pressure; they now match it. Such a piece's sweep takes longer (16 s against 2 s for the harness's first stage).

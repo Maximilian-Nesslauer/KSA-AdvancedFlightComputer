@@ -247,7 +247,7 @@ public static partial class GuidanceWindow
 
         /// <summary>The stack's table, or null with the reason in <see cref="StackError"/>, once collected.</summary>
         public KsaAeroSweep.Result Stack { get => KsaAeroSweep.Latest(_stack); private set => _stack = value; }
-        private KsaAeroSweep.Result _stack; // Taken fine (TryCollect), and read through KsaAeroSweep.Latest all the same, as every result kept in a field is.
+        private KsaAeroSweep.Result _stack; // Taken at its first table (TryCollect), and read through KsaAeroSweep.Latest, as every result kept in a field is.
         public string StackError { get; private set; } = "";
 
         /// <summary>The sweeps started for this craft now, or null with the reason the stack's could not start.</summary>
@@ -277,10 +277,10 @@ public static partial class GuidanceWindow
             return sweeps;
         }
 
-        /// <summary>Takes every sweep that has its fine table; true once none is still without one. Not on the coarse table a sweep hands over first (KsaAeroSweep.Job.TryTakeFine): the plan is solved once, on the pad, and flies the whole climb on what it was solved with, so a few seconds sooner on the coarse grids would be a coarser plan for good. Main thread: the sweeps write their logs here.</summary>
+        /// <summary>Takes every sweep that has a table, the coarse one included; true once none is still without one. The plan is solved on the coarse grids when that is what there is (the user, 2026-12-07: coarse is for planning, so the player can get on with the launch, and the refinement is for control): the flight's own readers follow each result to its fine table through KsaAeroSweep.Latest. Main thread: the sweeps write their logs here.</summary>
         public bool TryCollect()
         {
-            if (_stackJob != null && _stackJob.TryTakeFine(out KsaAeroSweep.Result stack, out string stackError))
+            if (_stackJob != null && _stackJob.TryTake(out KsaAeroSweep.Result stack, out string stackError))
             {
                 Stack = stack;
                 StackError = stackError;
@@ -288,7 +288,7 @@ public static partial class GuidanceWindow
             }
             foreach (uint id in _boosterJobs.Keys.ToArray())
             {
-                if (_boosterJobs[id].TryTakeFine(out KsaAeroSweep.Result aero, out string aeroError))
+                if (_boosterJobs[id].TryTake(out KsaAeroSweep.Result aero, out string aeroError))
                 {
                     _boosters[id] = (aero, aeroError);
                     _boosterJobs.Remove(id);
