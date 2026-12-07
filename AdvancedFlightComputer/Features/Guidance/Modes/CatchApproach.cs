@@ -330,6 +330,61 @@ public static partial class GuidanceWindow
         return FormattableString.Invariant($"ITS CATCH MARGIN LOW ({e.GeometryWorst:F2} OF IT USED, {e.GeometryFamily} AT NODE {e.GeometryNode}: FUNNEL {e.FunnelM:F1} m, BOXES {e.KeepOutM:F1} m, TILT {e.UprightDeg:F1} deg, SPEED {e.EnvelopeMs:F1} m/s, PROPELLANT {e.MassKg:F0} kg SHORT).");
     }
 
+    // ------------------------------------------------------------------ the hand-over, shared by every mode that hands a catch to touchdown before ignition
+
+    // Bellyflop (the flip) and entry guidance's glide (the retro burn, CatchApproachRules.RetroCatchHandoverDue) both hand a catch to touchdown guidance before any
+    // engine lights, from a standby that solves the catch's problem. What a catch adds to that hand-over is here once, so both fly it the same: the history and the
+    // margin start afresh with each standby, every published plan is noted for its ignition's commitment, and the plan's own rules wait for a committed ignition.
+
+    /// <summary>A catch standby's state for the hand-over starts afresh: the cold restarts, the corridor margin, the plans' ignition history, the hold said, the ignition search.</summary>
+    private static void ResetCatchStandby()
+    {
+        _s.CatchColdRestarts = 0;
+        ResetCatchHandoverHistory();
+        ResetIgnitionSearch();
+    }
+
+    /// <summary>The margin and the ignition history go with a standby that is stopped, so a retry cannot hand over on a stale one.</summary>
+    private static void ResetCatchHandoverHistory()
+    {
+        _s.Catch?.Margin.Reset();
+        _s.CatchStandbyIgnitions.Reset();
+        _s.CatchHandoverHeldWhy = CatchPlanHold.None;
+    }
+
+    /// <summary>
+    /// A catch: every plan the standby publishes, once, for whether its ignition is committed (CatchIgnitionCommit), over CommitWindowLeads of the hand-over's lead
+    /// <paramref name="beforeIgnitionS"/> (at least the ignition lock's: a lead set to nothing still needs plans to judge). Nothing without a catch.
+    /// </summary>
+    private static void NoteCatchStandbyIgnition(double beforeIgnitionS)
+    {
+        if (_s.Catch != null && _s.Guidance?.Published is { } published)
+            _s.CatchStandbyIgnitions.Note(published, published.SolveTime, published.HasCoast ? published.IgnitionTime : published.SolveTime,
+                CatchApproachRules.CommitWindowLeads * Math.Max(beforeIgnitionS, _s.Guidance.IgnitionLockS));
+    }
+
+    /// <summary>
+    /// A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) only on a COMMITTED IGNITION: whether the standby plan's ignition is committed, the turn-away
+    /// time the rule may use (<paramref name="turnAway"/>, or never while it is not), and what holds it. With the feasibility-first ignition (IgnitionSearchRules.On),
+    /// committed once a search has found the ignition, which is locked there from then on (StepIgnitionSearch); without it, the plans' history (CatchIgnitionCommit)
+    /// or a probe's NO LATER IGNITION, whose ignition cannot slide with the clock, its turn-away still waiting for the history.
+    ///  WHY (2026-11-29 17:29-18:44): six of nine catches handed over 23-25 s before bellyflop's ground on plans lit about 5 s ahead with 35-56 s burns, their ignitions
+    ///  moving with the clock; three crashed. Offline (--catch-flown --standby-probe) the probes' plans turned away at 953-1169 m, 200-450 m above the flown hand-overs.
+    /// </summary>
+    private static bool CatchHandoverCommitted(double turnAway, out double turnAwayRule, out CatchPlanHold hold)
+    {
+        bool history = _s.CatchStandbyIgnitions.Committed;
+        bool committed = history || _s.Guidance?.IgnitionCapArmed == true;
+        turnAwayRule = history ? turnAway : double.PositiveInfinity;
+        if (IgnitionSearchRules.On)
+        {
+            committed = IgnitionSearchRules.Committed(_s.IgnitionSearchLockedAt);
+            turnAwayRule = committed ? turnAway : double.PositiveInfinity;
+        }
+        hold = CatchApproachRules.CatchPlanHoldWhy(committed);
+        return committed;
+    }
+
     /// <summary>The corridor's pattern for a solver build (Ksa6DofSetup.TryBuild): null for none, which builds exactly a landing's problem.</summary>
     internal static CatchCorridorLayout CatchLayoutNow(Vehicle vehicle, IParentBody parent)
         => CatchCorridorNow(vehicle, parent, 0.0) is { } v && CatchCorridorLayout.Of(v) is { Any: true } layout ? layout : null;

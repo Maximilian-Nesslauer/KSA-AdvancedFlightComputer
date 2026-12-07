@@ -5,6 +5,7 @@ namespace AdvancedFlightComputer.Features.Guidance;
 using System;
 using Brutal.Numerics;
 using KSA;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.Ui.Logic;
 using AdvancedFlightComputer.Guidance.Scvx.ThreeDof;
 
@@ -1122,17 +1123,21 @@ public static partial class GuidanceWindow
         Guidance3Dof g = _s.ThreeDofGuidance;
         Plan3Dof plan = g?.Published;
         Plan3Dof lockPlan = g?.LockPlan;
-        if (!_s.ThreeDofSixDofHandover || !_s.ThreeDofTouchdownPrepare || plan == null
+        // A CATCH FROM A RETRO BURN (CatchApproachRules.RetroTouchdownTakes): touchdown guidance always takes it, before ignition, whatever the switches say.
+        bool isCatch = RetroCatch;
+        if (!CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofSixDofHandover, isCatch) || !CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofTouchdownPrepare, isCatch) || plan == null
             || now >= plan.IgnitionTime || _s.ThreeDofNominal == null)
             return;
         // In the lock window the craft flies the lock plan open loop, so the forecast follows it. EARLIER, in the glide, once ignition is ThreeDofTouchdownPrepareS away, the forecast follows the glide plan: the standby's cold solve then has seconds of glide to converge in rather than the 2.4 s of the lock, and re-solves warm on a forecast that sharpens as ignition nears. On 2026-11-20 a cold solve with RCS took 4-7 s offline, longer than the lock window.
+        // A catch's standby starts as early as bellyflop's too, TOUCHDOWN FROM before the glide's ground (CatchApproachRules.RetroStandbyDue), so its ignition search has the time it has there.
         bool locked = plan.Phase == Phase3Dof.Locked && lockPlan != null;
-        bool gliding = plan.Phase == Phase3Dof.Glide && plan.IgnitionTime - now <= _s.ThreeDofTouchdownPrepareS;
+        bool gliding = plan.Phase == Phase3Dof.Glide
+            && CatchApproachRules.RetroStandbyDue(now, plan.IgnitionTime, plan.EndTime, _s.ThreeDofTouchdownPrepareS, isCatch, _s.OrbitalEntryBellyflopTouchdownS);
         if (!locked && !gliding)
             return;
         double ignition = plan.IgnitionTime;
         // TOUCHDOWN GUIDANCE OWNS IGNITION (SixDofOwnsIgnition): its standby plans the coast and the burn from the craft as it is, every step, and is handed the craft in the glide. The forecast below then only scales its problem.
-        bool owns = _s.SixDofOwnsIgnition;
+        bool owns = CatchApproachRules.RetroTouchdownTakes(_s.SixDofOwnsIgnition, isCatch);
         bool forecast = !gliding || now - _s.ThreeDofPrepareForecastAt >= SixDofStandbyGlideForecastS || _s.SixDofCoastScaleState == null;
         if (!forecast)
         {
@@ -1177,6 +1182,11 @@ public static partial class GuidanceWindow
                 _s.SixDofStandbyRetryAt = now;
                 _s.SixDofStandbyPredicted = false;
                 _s.SixDofCoastPending = true;
+                // A catch's hand-over state starts afresh with the standby, as bellyflop's does (ResetCatchStandby).
+                ResetCatchStandby();
+                _s.RetroCatchStandbyAt = now;
+                _s.RetroCatchReadyAt = double.NaN;
+                _s.ThreeDofGlideHandoffForced = false;
             }
             StepEntryTouchdownOwn(vehicle, parent, siteCci, plan, x14, now);
             return;
@@ -1227,10 +1237,27 @@ public static partial class GuidanceWindow
         double ignition = plan.IgnitionTime;
         _s.SixDofCoastSeedS = Math.Max(ignition - now, 0.0);
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, Math.Max(plan.SigmaBurn, SixDofStandbyMinSeedS));
-        if (_s.ThreeDofGlideHandoff != null || !SixDofStandbyReady(now))
+        bool isCatch = RetroCatch;
+        // A catch: every plan the standby publishes, for whether its ignition is committed, as under bellyflop (NoteCatchStandbyIgnition).
+        if (isCatch)
+            NoteCatchStandbyIgnition(_s.ThreeDofTakeoverBeforeIgnitionS);
+        if (_s.ThreeDofGlideHandoff != null)
             return;
+        if (!SixDofStandbyReady(now))
+        {
+            // A catch with no plan the hand-over can take: bellyflop's no-plan backstop, on the glide's ground.
+            if (isCatch)
+                StepRetroCatchNoPlanBackstop(vehicle, parent, plan, x14, now);
+            return;
+        }
         // Or before touchdown's plan turns away from the attitude the glide flies (SixDofTurnAwayDue), as bellyflop's hand-over.
         double turnAway = SixDofTurnAwayDue(x14, now);
+        if (isCatch && _s.Guidance?.Published is { } catchPlan)
+        {
+            _s.RetroCatchReadyAt = now;
+            StepRetroCatchHandover(vehicle, plan, catchPlan, x14, now, turnAway);
+            return;
+        }
         double due = Math.Min(Math.Min(plan.EndTime - _s.ThreeDofTakeoverBeforeImpactS, ignition - _s.ThreeDofTakeoverBeforeIgnitionS), turnAway);
         // A booster catch: due at once when the standby's plans use up the corridor's margin while the glide flies on (CatchMarginTracker), as bellyflop's hand-over, and
         // as there no earlier than CatchMarginHandoverLeadMaxS before the standby plan's ignition (CatchApproachRules.HandoverDue), the same override for an A/B.
@@ -1242,6 +1269,79 @@ public static partial class GuidanceWindow
         if (now < due)
             return;
         _s.ThreeDofGlideHandoff = FormattableString.Invariant($"HANDOVER IN THE GLIDE: TOUCHDOWN, {ignition - now:F1} s BEFORE ENTRY'S IGNITION, {plan.EndTime - now:F1} s FROM PAD, {x14[2]:F0} m") + (now >= turnAway ? ", ITS PLAN TURNING AWAY." : marginLow ? ", " + CatchMarginText(_s.Guidance?.Published) : ".");
+    }
+
+    /// <summary>A landing aimed at a catch point, not in a wave-off's climb: entry guidance's glide hands it to touchdown guidance as bellyflop does (CatchApproachRules.RetroTouchdownTakes).</summary>
+    private static bool RetroCatch => _s.Catch != null && !CatchWaveOffClimbing;
+
+    /// <summary>
+    /// A CATCH'S HAND-OVER IN THE GLIDE, with a standby plan ready: bellyflop's rule (CatchHandoverCommitted, CatchApproachRules.HandoverDue) on the touchdown plan's
+    /// own ignition, THREE-DOF TAKEOVER BEFORE IGNITION ahead of it and THREE-DOF TAKEOVER BEFORE IMPACT ahead of the glide's ground, with the glide's own ignition less
+    /// the lead as one more backstop (CatchApproachRules.RetroCatchHandoverDue); what holds it is said as bellyflop's is (SayCatchHandoverHeld).
+    /// </summary>
+    private static void StepRetroCatchHandover(Vehicle vehicle, Plan3Dof plan, Ksa6DofPlan td, double[] x14, double now, double turnAway)
+    {
+        double beforeIgnition = _s.ThreeDofTakeoverBeforeIgnitionS, beforeImpact = _s.ThreeDofTakeoverBeforeImpactS;
+        double ignition = td.HasCoast ? td.IgnitionTime : now;
+        bool marginLow = NoteCatchMargin(vehicle, td, x14[2]);
+        double marginLeadMax = BellyflopExperiment.Number("CatchMarginHandoverLeadMaxS", CatchApproachRules.CatchMarginHandoverLeadMaxS);
+        bool committed = CatchHandoverCommitted(turnAway, out double turnAwayRule, out CatchPlanHold hold);
+        (double due, HandoverReason reason) = CatchApproachRules.RetroCatchHandoverDue(
+            now, ignition, beforeIgnition, plan.IgnitionTime, plan.EndTime, beforeImpact, turnAwayRule, marginLow, marginLeadMax, committed);
+        if (now < due)
+        {
+            SayCatchHandoverHeld(vehicle, td, hold, now, ignition, beforeIgnition, plan.EndTime, beforeImpact, turnAway, marginLow, marginLeadMax, x14[2], "entry guidance's glide");
+            return;
+        }
+        _s.CatchHandoverHeldWhy = CatchPlanHold.None;
+        string why = reason switch
+        {
+            HandoverReason.CatchMargin => CatchMarginText(td),
+            HandoverReason.TurnAway => "ITS PLAN TURNING AWAY.",
+            HandoverReason.Impact => "THE GLIDE'S GROUND LESS THE LEAD.",
+            HandoverReason.GlideIgnition => "THE GLIDE'S OWN IGNITION LESS THE LEAD.",
+            _ => "AT THE LATEST.",
+        };
+        _s.ThreeDofGlideHandoff = FormattableString.Invariant(
+            $"HANDOVER IN THE GLIDE FOR THE CATCH: TOUCHDOWN AT {x14[2]:F0} m, IGNITION IN {ignition - now:F1} s, {plan.IgnitionTime - now:F1} s BEFORE ENTRY'S IGNITION, {plan.EndTime - now:F1} s FROM ITS GROUND, ") + why;
+    }
+
+    /// <summary>
+    /// A CATCH WITH NO TOUCHDOWN PLAN in the glide: bellyflop's backstop (CatchApproachRules.NoPlanBackstop, StepBellyflopNoPlanBackstop) on the glide's ground. Once the
+    /// standby has had no plan the hand-over can take for NoPlanWaveOffAfterS, NoPlanWaveOffLeadS before the glide's ground the catch is waved off (DivertFromCatch,
+    /// "NO TOUCHDOWN PLAN") and the standby starts again for the ground off the structure; THREE-DOF TAKEOVER BEFORE IMPACT before it, still with no plan, touchdown
+    /// guidance takes the craft with its cold solve running. After the wave-off the aim is gone and the glide lands as any landing does.
+    /// </summary>
+    private static void StepRetroCatchNoPlanBackstop(Vehicle vehicle, IParentBody parent, Plan3Dof plan, double[] x14, double now)
+    {
+        if (_s.Catch is not { } aim)
+            return;
+        double noPlanFor = now - Math.Max(double.IsFinite(_s.RetroCatchReadyAt) ? _s.RetroCatchReadyAt : double.NegativeInfinity,
+                                          double.IsFinite(_s.RetroCatchStandbyAt) ? _s.RetroCatchStandbyAt : now);
+        // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on, as bellyflop's.
+        bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
+        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, false, noPlanFor, _s.SixDofStandby && _s.Guidance != null, false,
+            CatchApproachRules.NoPlanWaveOffLeadS, _s.ThreeDofTakeoverBeforeImpactS, worthWaiting);
+        if (action == NoPlanAction.WaveOff)
+        {
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Touchdown guidance has no plan {plan.EndTime - now:F0} s before the glide's ground at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
+            if (_s.SixDofLogging)
+                SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.EndTime - now:F0} s BEFORE THE GLIDE'S GROUND AT {x14[2]:F0} m: CATCH WAVED OFF"));
+            DivertFromCatch(vehicle, parent, aim, "NO TOUCHDOWN PLAN");
+            // A divert with no open side moves the site and leaves the standby on the catch's problem: it starts again for the new end on the next step.
+            if (_s.SixDofStandby && !_s.Active)
+            {
+                StopSixDofStandby();
+                _s.SixDofCoastPending = false;
+            }
+        }
+        else if (action == NoPlanAction.ForceHandover)
+        {
+            _s.ThreeDofGlideHandoffForced = true;
+            _s.ThreeDofGlideHandoff = FormattableString.Invariant(
+                $"HANDOVER IN THE GLIDE FOR THE CATCH: TOUCHDOWN AT {x14[2]:F0} m WITH NO PLAN, {plan.EndTime - now:F0} s FROM THE GLIDE'S GROUND ({SixDofStandbyText(now)}): ITS COLD SOLVE FLIES ON.");
+        }
     }
 
     /// <summary>
@@ -1329,7 +1429,9 @@ public static partial class GuidanceWindow
     {
         // IN THE GLIDE (SixDofOwnsIgnition): the engine is off and stays off until touchdown guidance's plan lights it.
         string glide = _s.ThreeDofGlideHandoff;
+        bool forced = _s.ThreeDofGlideHandoffForced;
         _s.ThreeDofGlideHandoff = null;
+        _s.ThreeDofGlideHandoffForced = false;
         if (glide != null && _s.ThreeDofPhase == ThreeDofPhase.Glide && _s.SixDofCoastPending && !HasTouchedDown(vehicle))
         {
             if (!Can6DofTake(vehicle, out string why) || !StandbyEnginesStillMatch(vehicle))
@@ -1337,9 +1439,12 @@ public static partial class GuidanceWindow
                 GuidanceLog.Info(vehicle, "Touchdown guidance cannot take the glide: " + (why ?? "ENGINE CONFIGURATION CHANGED.") + " Entry guidance keeps it.");
                 StopSixDofStandby();
                 _s.SixDofCoastPending = false;
+                // A catch's margin and ignition history go with the standby, as bellyflop's (ResetCatchHandoverHistory).
+                ResetCatchHandoverHistory();
                 return;
             }
-            if (!SixDofStandbyReady(SimNow()))
+            // A catch's no-plan backstop (StepRetroCatchNoPlanBackstop) takes the standby as it is, its cold solve running, as bellyflop's does.
+            if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow()))
                 return;
             GuidanceLog.Info(vehicle, glide);
             Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);

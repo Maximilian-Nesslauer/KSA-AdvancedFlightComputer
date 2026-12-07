@@ -15,6 +15,8 @@ internal enum HandoverReason
     Impact,
     /// <summary>A catch whose standby plan has used up half its corridor margin, and more of it than before (CatchMarginTracker).</summary>
     CatchMargin,
+    /// <summary>A catch from a retro glide: the glide's own ignition comes within the lead (CatchApproachRules.RetroCatchHandoverDue), the backstop that never leaves a catch to entry guidance's burn.</summary>
+    GlideIgnition,
 }
 
 /// <summary>What holds a catch's hand-over on its standby plan's own rules, the ignition and the turn-away (CatchApproachRules.CatchPlanHoldWhy).</summary>
@@ -157,6 +159,51 @@ internal static class CatchApproachRules
 
     /// <summary>What the margin rule reads off a standby plan's excess (CatchMarginTracker.Note): the geometry alone, never the mass floor's PROPELLANT flag.</summary>
     public static double MarginReading(CatchExcess excess) => excess?.GeometryWorst ?? 0.0;
+
+    // ---------------------------------------------------------------- a catch from a retro burn
+
+    // A CATCH FROM A RETRO BURN. Entry guidance's glide (3-DOF: RETRO BURN after an orbital entry, a booster's glide after its boostback, LAND NOW's RETRO BURN) ends in
+    // touchdown guidance as bellyflop does, so a catch flies through it on the SAME machinery as through bellyflop, not a copy of it: touchdown guidance takes the
+    // craft in the glide, before any engine lights, owns the ignition (its standby plans the coast and the burn, and the catch's ignition search locks the ignition),
+    // and plans inside the catch's corridor and keep-outs, at chopstick height, as a ground landing's touchdown with its site raised. The hand-over waits for a committed
+    // ignition with the same backstops as bellyflop's (HandoverDue, NoPlanBackstop). Only three things differ, below: the switches that let entry guidance fly its own
+    // burn are overridden for a catch, the standby starts as early as bellyflop's (TOUCHDOWN FROM before the glide's ground), and the glide's own ignition is one more
+    // backstop, since unlike bellyflop the glide lights an engine itself.
+    //  WHY (the user, 2026-12-07): "we also need a path for a catch from a retro burn ... as a start, this should use existing catch machinery." Through entry
+    //  guidance's own burn, the catch would have been flown on a point-mass plan that knows neither the corridor nor the keep-outs, and handed to touchdown guidance
+    //  mid-burn, 5 s from the catch point (ThreeDofSixDofTimeS).
+
+    /// <summary>
+    /// Whether touchdown guidance owns the ignition of entry guidance's glide (takes the craft before the engine lights, VehicleAutopilotState.SixDofOwnsIgnition), and
+    /// whether entry guidance hands over to it and prepares it at all (ThreeDofSixDofHandover, ThreeDofTouchdownPrepare): the switch as set, or always for a catch
+    /// (<paramref name="isCatch"/>), which is never left to entry guidance's own burn.
+    /// </summary>
+    public static bool RetroTouchdownTakes(bool setting, bool isCatch) => setting || isCatch;
+
+    /// <summary>
+    /// Whether touchdown guidance's standby runs in entry guidance's glide at <paramref name="now"/>: <paramref name="prepareS"/> (TOUCHDOWN PREPARES, 15 s) before the
+    /// glide's ignition, as before; for a catch also from <paramref name="touchdownFromS"/> (TOUCHDOWN FROM, bellyflop's, 45 s) before the glide's ground, whichever
+    /// is earlier, so the catch's ignition search has as long to find and lock an ignition as it has under bellyflop. A plan with no ignition or ground starts nothing.
+    /// </summary>
+    public static bool RetroStandbyDue(double now, double glideIgnition, double glideEnd, double prepareS, bool isCatch, double touchdownFromS)
+        => glideIgnition - now <= prepareS || (isCatch && glideEnd - now <= touchdownFromS);
+
+    /// <summary>
+    /// A CATCH'S HAND-OVER FROM A RETRO GLIDE: the catch's own rule (HandoverDue with <paramref name="isCatch"/>: the touchdown plan's ignition less
+    /// <paramref name="leadS"/> and the turn-away only on a committed ignition, the margin, the glide's ground less <paramref name="impactLeadS"/>), and the glide's
+    /// OWN ignition less the lead (<paramref name="glideIgnition"/>) as one more backstop, never held: unlike bellyflop, the glide lights an engine itself, and a catch
+    /// left to that burn is flown on a plan without its corridor or keep-outs. A glide whose burn is shorter than THREE-DOF TAKEOVER BEFORE IMPACT (a booster's 5-7 s)
+    /// never reaches it, the ground's backstop comes first; a longer burn (a ship's, after an orbital entry) can. NaN for no glide ignition: HandoverDue's rule alone.
+    /// </summary>
+    public static (double Due, HandoverReason Reason) RetroCatchHandoverDue(double now, double touchdownIgnition, double leadS, double glideIgnition, double glideEnd,
+                                                                          double impactLeadS, double turnAway, bool marginLow, double marginLeadMaxS, bool committed)
+    {
+        (double due, HandoverReason why) = HandoverDue(now, touchdownIgnition, leadS, glideEnd, impactLeadS, turnAway, true, marginLow, marginLeadMaxS, committed);
+        double byGlide = glideIgnition - Math.Max(leadS, 0.0);
+        if (why == HandoverReason.CatchMargin || !(byGlide < due))
+            return (due, why);
+        return (byGlide, now >= byGlide ? HandoverReason.GlideIgnition : HandoverReason.None);
+    }
 
     // ---------------------------------------------------------------- no standby plan
 

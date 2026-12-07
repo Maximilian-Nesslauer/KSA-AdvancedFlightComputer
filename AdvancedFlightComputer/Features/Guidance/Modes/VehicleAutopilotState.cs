@@ -1279,6 +1279,12 @@ public sealed class VehicleAutopilotState
     /// <summary>A hand-over in the glide, waiting for the next step's claim (CheckPendingEntryTouchdownHandoff), or null.</summary>
     internal string ThreeDofGlideHandoff;
 
+    /// <summary>The glide's hand-over is the no-plan backstop's, for a catch (StepRetroCatchNoPlanBackstop): taken with the standby's cold solve still running, as bellyflop's forced one.</summary>
+    internal bool ThreeDofGlideHandoffForced;
+
+    /// <summary>A catch from a retro glide: when touchdown guidance's standby started in the glide, and when it last had a plan the hand-over could take, for the no-plan backstop (CatchApproachRules.NoPlanBackstop); NaN for none.</summary>
+    internal double RetroCatchStandbyAt = double.NaN, RetroCatchReadyAt = double.NaN;
+
     /// <summary>When the standby's forecast was last renewed in the glide.</summary>
     internal double ThreeDofPrepareForecastAt = double.NegativeInfinity;
 

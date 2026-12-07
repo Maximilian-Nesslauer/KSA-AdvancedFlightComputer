@@ -154,7 +154,10 @@ public static class Ksa3DofSetup
         var max = new double[PointMass3Dof.NX];
         Array.Fill(min, double.NegativeInfinity);
         Array.Fill(max, double.PositiveInfinity);
-        min[PointMass3Dof.IR + 2] = Math.Max(comFloorM, 0.0);
+        // A CATCH'S GROUND IS ITS END, UNDER ITS SITE: the site is the catch point and the plan ends with the CoM a fitting's height below it (CatchAimRules.VehicleHeightM,
+        // negative), so the floor goes down with it, as touchdown's does (Scvx6DofConfig.GroundFloorFor). Held at the site's 0, the retro glide's plans for a catch
+        // ended on the floor, the fitting's height (about 30 m for a Super Heavy) short of their own soft end. A landing's vehicle height is never negative.
+        min[PointMass3Dof.IR + 2] = double.IsFinite(comFloorM) ? comFloorM : 0.0;
         min[PointMass3Dof.IM] = Math.Max(vehicle.TotalMass - vehicle.PropellantMass, 1.0);
         double minimum = Math.Clamp(vehicle.GetMinThrottle(), 0.01, 0.95);
         // The margin as a share of the thrust range at the site, held under the hover line when the engines can go under the craft's weight (KsaEnginePerf.LandingPlanFloorThrottle): in throttle points it made the stock booster's planned minimum 1.24 of its weight against the engines' 0.85. The weight is the craft's now, at the glide, which the burn only lightens: the line it sets stays under the weight at the end of a burn that takes off up to a tenth of it.

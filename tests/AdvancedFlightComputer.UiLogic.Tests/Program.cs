@@ -81,6 +81,7 @@ internal static partial class Program
         ExternalContactRules();
         CatchAimRuleChecks();
         CatchApproachChecks();
+        CatchRetroChecks();
         RcsPulseSchedulerChecks();
         CatchBudgetChecks();
         IgnitionSearchChecks();
