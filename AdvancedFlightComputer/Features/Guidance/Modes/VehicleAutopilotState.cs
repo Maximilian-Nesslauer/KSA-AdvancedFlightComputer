@@ -2133,7 +2133,7 @@ public sealed class VehicleAutopilotState
     /// <summary>Where in the corridor the site is aimed: 0 at its short end (most drag), 1 at its long end (the glide).</summary>
     public double OrbitalEntryAimFraction = 0.5;
     /// <summary>The farthest the site may sit off the pass's ground track, km.</summary>
-    public double OrbitalEntryAimMaxCrossKm = 200.0;
+    public double OrbitalEntryAimMaxCrossKm = 500.0;
     /// <summary>How far ahead the aimed burn is searched for, h.</summary>
     public double OrbitalEntryAimHorizonH = 24.0;
     /// <summary>Fly the entry attitude with AFC's own attitude controller; off steers through the stock flight computer.</summary>
