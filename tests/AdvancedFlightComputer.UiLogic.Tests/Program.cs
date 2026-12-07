@@ -68,6 +68,7 @@ internal static partial class Program
         UpfgGuidanceRules();
         So3AxisAngleRules();
         AttitudeControllerRules();
+        AttitudeCommandShaperRules();
         GuidanceModeGuardsRules();
         CutSupervisorRules();
         BurnTurnChecks();

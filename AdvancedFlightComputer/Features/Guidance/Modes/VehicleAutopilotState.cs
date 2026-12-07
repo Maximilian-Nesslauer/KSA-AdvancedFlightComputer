@@ -189,12 +189,15 @@ public sealed class VehicleAutopilotState
     public bool RollLatched;
 
     /// <summary>
-    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed GuidanceWindow.PadClearM above it, the ascent commands straight up and no roll.
+    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed PadClearM above it, the ascent commands straight up and no roll.
     /// </summary>
     public double LiftoffRadius = double.NaN;
 
+    /// <summary>The pad clearance of this ascent, m: 1.25 times the vehicle's height, measured when it engaged on the pad (GuidanceWindow.PadClearanceM).</summary>
+    public double PadClearM = GuidanceWindow.PadClearFallbackM;
+
     /// <summary>
-    /// The roll program (GuidanceWindow.RollProgramHolds): once clear of the pad, an ascent with a forced roll rolls first and pitches after. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
+    /// The roll program (GuidanceWindow.WatchRollProgram): once clear of the pad, an ascent with a forced roll rolls, while it pitches over. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
     /// </summary>
     public double RollProgramStart = double.NaN;
     public bool RollProgramDone;
@@ -531,8 +534,8 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public long LaunchWindowTick;
 
-    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps.</summary>
-    public double TurnStartAltKm = 0.5;
+    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps. The turn starts at the pad clearance at the earliest (GuidanceWindow.PadHold), and not below TurnStartAltKm above the mean radius: 0 by default, so at the pad clearance.</summary>
+    public double TurnStartAltKm = 0.0;
     public double TurnRateDegS = 1.0;
 
     // Convex ascent: the minimum-propellant ascent solved offline by SCvx and flown open loop to the UPFG hand-over. See Modes/ConvexAscent.cs.

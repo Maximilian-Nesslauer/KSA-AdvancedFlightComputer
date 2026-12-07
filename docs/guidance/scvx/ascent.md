@@ -169,19 +169,19 @@ The path limits on $q$, q-alpha and the airflow apply only at the nodes where th
 The first thrust points straight up. The direction $\hat{\mathbf e}_{\text{up}}$ is the lift-off air-relative velocity, which for a vehicle at rest is the local vertical. It is two linear rows, $\mathbf p_1\cdot\mathbf u_0 = \mathbf p_2\cdot\mathbf u_0 = 0$, with $\mathbf p_1,\mathbf p_2$ perpendicular to $\hat{\mathbf e}_{\text{up}}$. The throttle floor and the trust region at node 0 use the same direction.
 
 !!! note "The pad hold is flown, not planned"
-    The flight holds the command straight up, with no roll, until the vehicle is 50 m above where it engaged (`PadHold`), whatever the plan says. The planner does not model that hold for a liquid first stage: it pins only the first node. A solid first stage with FORCE ROLL plans the hold, the roll and the pitch-over rate, as below.
+    The flight holds the command straight up, with no roll, until the vehicle is 1.25 times its own height above where it engaged (`PadHold`; 50 m when the height cannot be measured), whatever the plan says, and then ramps onto the plan within the command's acceleration limit (see [UPFG](../upfg.md)). The planner does not model that hold for a liquid first stage: it pins only the first node, to the local vertical for a pad ascent (below 30 m/s air speed: the air-relative velocity of a craft that has not yet climbed points anywhere). A solid first stage with FORCE ROLL plans the hold and the pitch-over rate, as below.
 
 ### Pad roll for a solid launch
 
 A solid first stage cannot throttle to wait for a roll, so with FORCE ROLL on a pad launch the plan models the roll program. In continuous form:
 
 $$
-\mathbf u(t)\parallel\hat{\mathbf e}_{\text{up}}(t)\quad\text{for } t \le t_{\text{clear}} + 10\text{ s},
+\mathbf u(t)\parallel\hat{\mathbf e}_{\text{up}}(t)\quad\text{for } t \le t_{\text{clear}} + t_{\text{roll}},
 \qquad
 \big\lVert\dot{\hat{\mathbf u}}\big\rVert \le 5^\circ/\text{s}\quad\text{in stage 1}.
 $$
 
-$t_{\text{clear}}$ is the time to climb 50 m straight up from rest at the floor throttle, and $\hat{\mathbf e}_{\text{up}}(t)$ is the pad's zenith turning with the body. The vertical part is two linear rows per node, up to the first node at or after the deadline. The rate limit becomes a cone on each first-stage interval:
+$t_{\text{clear}}$ is the time to climb the pad clearance (`RollProgram.ClearanceM`: the flight plans 1.25 times the stack's height) straight up from rest at the floor throttle, $t_{\text{roll}}$ is `RollProgram.MaxSeconds` (0 as flown since 2026-12-07, when the roll moved alongside the pitch-over; it was 10 s), and $\hat{\mathbf e}_{\text{up}}(t)$ is the pad's zenith turning with the body. The vertical part is two linear rows per node, up to the first node at or after the deadline. The rate limit becomes a cone on each first-stage interval:
 
 $$
 \lVert\mathbf u_{k+1} - \mathbf u_k\rVert \le 2\,\theta_{\min}\sin\!\big(\tfrac12\,\omega_{\max}\,\Delta t\big).
@@ -291,7 +291,7 @@ $$
 \qquad s^{q\alpha}_k \ge 0 .
 $$
 
-This is the planner's only angle-of-attack limit. It has no attitude-rate limit outside the [pad roll](#pad-roll-for-a-solid-launch): the [smoothing term](#objective) damps the node-to-node turn, and the flight's own 5 deg/s command slew limit guards the rest.
+This is the planner's only angle-of-attack limit. It has no attitude-rate limit outside the [pad roll](#pad-roll-for-a-solid-launch): the [smoothing term](#objective) damps the node-to-node turn, and the flight's own command tracker (5 deg/s, and its rate change within the vehicle's TVC authority) guards the rest.
 
 ### Thrust with the airflow
 

@@ -220,6 +220,32 @@ internal static class AscentSolidCheck
                 + $"altitude at booster burnout {(Radius(before, 0) - Re) / 1000.0:F1} km against {(Radius(after, 0) - Re) / 1000.0:F1} km, "
                 + $"speed {Speed(before, 0):F0} against {Speed(after, 0):F0} m/s");
         PadRoll(plan.Stages, m0, grain, burn, after);
+        PadClearanceOnly(plan.Stages, m0, after);
+    }
+
+    // The pad hold as the flight plans it since 2026-12-07 (the user: "current pitch altitude is too high, should be set to 1.25 x vehicle height"): straight up only until the clearance, the roll flown alongside the pitch-over rather than before it, so the roll program has no timeout (MaxSeconds 0). The plan must take that and still hold vertical below the clearance.
+    private static void PadClearanceOnly(AscentStage[] stages, double m0, AscentSolution unrolled)
+    {
+        var hold = new AscentProblem.RollProgram(30.0, 0.0);
+        AscentProblem p = Problem(stages, m0, hold, qMax: 115000.0);
+        AscentSolution s = AscentScvx.Solve(p, start: unrolled);
+        Check("a pad hold to the clearance alone, no roll timeout, is accepted and usable", s.Usable, s.Message);
+        if (s.Nodes == 0)
+            return;
+        double startRadius = Math.Sqrt(p.R0.Sum(x => x * x));
+        double worst = 0.0;
+        for (int k = 0; k < s.Nodes && s.NodeStage[k] == 0; k++)
+        {
+            int j = k * 3;
+            double rx = s.Position[j], ry = s.Position[j + 1], rz = s.Position[j + 2];
+            double ux = s.Throttle[j], uy = s.Throttle[j + 1], uz = s.Throttle[j + 2];
+            double radius = Math.Sqrt(rx * rx + ry * ry + rz * rz);
+            if (radius - startRadius >= hold.ClearanceM)
+                break;
+            double dot = (rx * ux + ry * uy + rz * uz) / (radius * Math.Sqrt(ux * ux + uy * uy + uz * uz));
+            worst = Math.Max(worst, Math.Acos(Math.Clamp(dot, -1.0, 1.0)) * 180.0 / Math.PI);
+        }
+        Check("and holds vertical below the clearance", worst < 0.25, $"{worst:F3} deg off vertical");
     }
 
     private static void PadRoll(AscentStage[] stages, double m0, double grain, double burn, AscentSolution unrolled)

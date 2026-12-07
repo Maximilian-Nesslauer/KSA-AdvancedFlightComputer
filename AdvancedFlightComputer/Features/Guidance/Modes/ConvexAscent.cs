@@ -567,7 +567,10 @@ public static partial class GuidanceWindow
         double3 spin = new double3(0, 0, omega);
         double3 up = double3.Normalize(r);
         bool startsWithSolid = allStages[0] is { IsPinned: true, Solid: not null };
-        bool plansPadRoll = startsWithSolid && _s.ForceRoll && IsPadAscent(r, v, parent);
+        bool padAscent = IsPadAscent(r, v, parent);
+        bool plansPadRoll = startsWithSolid && _s.ForceRoll && padAscent;
+        // The pad clearance the flight will hold straight up to (PadHold), measured here on the main thread for the solid launch's planned hold.
+        double padClearM = plansPadRoll ? PadClearanceM(vehicle, out _) : PadClearFallbackM;
         bool atRest = (v - double3.Cross(spin, r)).Length() < 10.0;
         if (atRest)
             v = double3.Cross(spin, r) + 10.0 * up;
@@ -619,6 +622,8 @@ public static partial class GuidanceWindow
         double qAlphaMax = ConvexQAlphaMaxUsed();
         double throttleRequestedPct = _s.ConvexThrottleMinPct;
         double[] r0 = [r.X, r.Y, r.Z], v0 = [v.X, v.Y, v.Z], n0 = [normal.X, normal.Y, normal.Z];
+        // THE PLAN LIFTS OFF STRAIGHT UP WHERE THE FLIGHT DOES. A pad ascent is held straight up until it clears the pad (PadHold), so its plan's first thrust is pinned to the local vertical, not to the air-relative velocity the problem takes by default: a stack that had begun to settle back at 10-30 m/s when the plan was asked for (the harness's mid-air pads) had its first node pinned pointing at the ground, and the plan's attitude swung through the horizontal on its way to the second node, which the flight met when the hold let go. At rest on a real pad the two are the same (the lift-off velocity is set to 10 m/s straight up above).
+        double[] liftoffDir = padAscent ? [r.X / r.Length(), r.Y / r.Length(), r.Z / r.Length()] : null;
         // The roll the flight will hold about the thrust axis (AscentRollRef), which the body-axis force is read at.
         double rollAngle = AscentRollAngle(vehicle, normal);
 
@@ -775,7 +780,9 @@ public static partial class GuidanceWindow
                 PlaneNormal = n0,
                 QMax = qLimit,
                 QAlphaMax = qAlphaMax,
-                PadRoll = plansPadRoll ? new AscentProblem.RollProgram(PadClearM, RollProgramMaxS, MaxSlewDegS) : null,
+                // The solid launch plans the pad hold (2026-12-07: to the pad clearance alone, with no time added for the roll, since the flight no longer waits for the roll before it pitches over; WatchRollProgram).
+                PadRoll = plansPadRoll ? new AscentProblem.RollProgram(padClearM, 0.0, MaxSlewDegS) : null,
+                LiftoffDirection = liftoffDir,
                 RollAngleRad = rollAngle,
                 PlaneTurnMin = turnMin,
                 PlaneTurnMax = turnMax,

@@ -581,7 +581,7 @@ public sealed class AscentProblem
     /// </summary>
     public double[]? LiftoffDirection { get; init; }
 
-    /// <summary>The clearance height, roll timeout and steering rate of a solid launch with a pinned first burn.</summary>
+    /// <summary>The clearance height, roll timeout and steering rate of a solid launch with a pinned first burn: straight up until ClearanceM is climbed and MaxSeconds more have passed (0: none, the pitch-over from the clearance), and the first stage's steering turned at no more than MaxTurnRateDegS from node to node.</summary>
     public sealed record RollProgram(double ClearanceM, double MaxSeconds, double MaxTurnRateDegS = 5.0);
 
     public RollProgram? PadRoll { get; init; }
@@ -645,7 +645,7 @@ public sealed class AscentProblem
             return "the structural limits must be positive";
         if (PadRoll is { } roll && (!Stages[0].IsPinned || Stages[0].Solid == null
             || !double.IsFinite(roll.ClearanceM) || !(roll.ClearanceM > 0.0)
-            || !double.IsFinite(roll.MaxSeconds) || !(roll.MaxSeconds > 0.0)
+            || !double.IsFinite(roll.MaxSeconds) || !(roll.MaxSeconds >= 0.0)
             || !double.IsFinite(roll.MaxTurnRateDegS) || !(roll.MaxTurnRateDegS > 0.0)))
             return "the pad roll program needs a fixed solid burn, clearance height, roll timeout and turn rate";
         if (!double.IsFinite(PlaneTurnMin) || !double.IsFinite(PlaneTurnMax) || PlaneTurnMin > PlaneTurnMax)

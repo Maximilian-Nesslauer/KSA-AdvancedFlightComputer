@@ -32,8 +32,8 @@ internal static class GuidanceSettingSpecs
         "THEN: the periapsis altitude at the moon that the injection and its corrections aim for. The capture burn makes its orbit there.");
     public static readonly SettingSpec GLimitG = new("GLimitG", "MAX ACCELERATION", "g", P, 4.0, 0.11, 100.0, "%.2f",
         "Acceleration limit of the whole flight with G-LIMIT on. A landing refuses to start at 0.1 g or less.");
-    public static readonly SettingSpec TurnStartAltKm = new("TurnStartAltKm", "TURN START ALTITUDE", "km", E, 0.5, 0.0, 1000.0, "%.1f",
-        "GRAVITY TURN: altitude where the turn starts.");
+    public static readonly SettingSpec TurnStartAltKm = new("TurnStartAltKm", "TURN START ALTITUDE", "km", E, 0.0, 0.0, 1000.0, "%.1f",
+        "GRAVITY TURN: lowest altitude the turn starts at. From a pad it never starts before 1.25 times the vehicle's height above it; 0 starts it there.");
     public static readonly SettingSpec TurnRateDegS = new("TurnRateDegS", "TURN RATE", "deg/s", E, 1.0, 0.0, 90.0, "%.2f",
         "GRAVITY TURN: pitch rate of the turn.");
     public static readonly SettingSpec ForceRollDeg = new("ForceRollDeg", "ROLL ANGLE", "deg", E, 180.0, -360.0, 360.0, "%.1f",

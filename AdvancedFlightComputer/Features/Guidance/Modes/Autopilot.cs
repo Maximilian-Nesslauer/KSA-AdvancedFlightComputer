@@ -2030,7 +2030,7 @@ public static partial class GuidanceWindow
         else if (_s.Running)
         {
             double altM = r.Length() - parent.MeanRadius;
-            // An ascent engaged on the pad rolls as soon as it is clear of it (PadHold), while it still climbs straight up: the roll program (RollProgramHolds) holds the pitch-over until the roll is done. ForceRollMinAltM, above the mean radius, only gates an ascent engaged in flight, which has no pad to clear; on a pad near sea level it came 150 m after the pitch-over had begun.
+            // An ascent engaged on the pad rolls as soon as it is clear of it (PadHold), as its pitch-over starts (WatchRollProgram; the pitch-over no longer waits for the roll, since 2026-12-07). ForceRollMinAltM, above the mean radius, only gates an ascent engaged in flight, which has no pad to clear; on a pad near sea level it came 150 m after the pitch-over had begun.
             bool clear = double.IsFinite(_s.LiftoffRadius) ? !PadHold(r) : altM >= ForceRollMinAltM;
             fc.RollMode = _s.ForceRoll && clear
                 ? FlightComputerRollMode.Up
