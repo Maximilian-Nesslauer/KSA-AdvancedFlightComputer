@@ -65,6 +65,9 @@ internal static class LandChain
     /// touchdown guidance's (a ground landing at the catch's height, with its corridor and keep-outs), and touchdown takes the craft from whatever flies the fall
     /// before it, bellyflop's flip or a retro glide alike (CatchApproachRules.RetroTouchdownTakes): a path that ends in TOUCHDOWN ends on the catch. One that ends in
     /// anything else (G-FOLD, HOVER, the parachutes, the pilot, an impact) cannot, and says so as a warning. Nothing without a catch or a path.
+    ///  ONLY A FALL FLOWN BY BELLYFLOP OR THE RETRO GLIDE IS TAKEN BEFORE ITS BURN (CatchHandsOverBeforeBurn): those two hand a catch over before any engine lights, with
+    ///  the catch's ignition search and hand-over rules. TOUCHDOWN engaged from here (LAND NOW), or after a braking burn, plans the corridor and the keep-outs but
+    ///  lights at once or takes a burn already lit, with no coast or ignition search for the catch: it still ends on the catch, said as a warning (review, 2026-12-07).
     /// </summary>
     public static LandVerdict CatchNote(ReadOnlySpan<ChainStep> steps, string catchName)
     {
@@ -72,10 +75,17 @@ internal static class LandChain
             return LandVerdict.None;
         string name = catchName.ToUpperInvariant();
         string last = steps[^1].Text;
-        if (last == GuidanceModes.TouchdownStep)
+        if (last != GuidanceModes.TouchdownStep)
+            return new LandVerdict($"CATCH AT {name}: THIS PATH ENDS IN {last}, NOT TOUCHDOWN, SO IT CANNOT CATCH.", Severity.Warning);
+        if (CatchHandsOverBeforeBurn(steps))
             return new LandVerdict($"CATCH AT {name}: TOUCHDOWN TAKES THE CRAFT BEFORE ITS LANDING BURN AND ENDS ON THE CATCH.");
-        return new LandVerdict($"CATCH AT {name}: THIS PATH ENDS IN {last}, NOT TOUCHDOWN, SO IT CANNOT CATCH.", Severity.Warning);
+        string from = steps.Length > 1 ? $"AFTER {steps[^2].Text}" : "FROM HERE";
+        return new LandVerdict($"CATCH AT {name}: TOUCHDOWN ENDS ON THE CATCH, BUT {from} IT LIGHTS AT ONCE OR TAKES THE BURN LIT, WITH NO COAST OR IGNITION SEARCH FOR THE CATCH.", Severity.Warning);
     }
+
+    /// <summary>Whether the step before TOUCHDOWN flies the fall and hands a catch over before any engine lights: BELLYFLOP, or the retro glide (RETRO BURN; CatchApproachRules.RetroTouchdownTakes).</summary>
+    public static bool CatchHandsOverBeforeBurn(ReadOnlySpan<ChainStep> steps)
+        => steps.Length > 1 && steps[^2].Text is Bellyflop or EntryMethods.GlideBurnLabel;
 
     /// <summary>A step of the path that has settings of its own, so a click on it shows them (GuidanceWindow.DrawStepRows). A coast, a hold, the pilot's part, the parachutes and a crash have none, and nor have a boostback's settle and slew.</summary>
     public static bool HasSettings(string step) => step is StockBurn or StockBurnIfNeeded or Bellyflop or "TOUCHDOWN" or "G-FOLD" or "HOVER" or "BURN" or "GLIDE"

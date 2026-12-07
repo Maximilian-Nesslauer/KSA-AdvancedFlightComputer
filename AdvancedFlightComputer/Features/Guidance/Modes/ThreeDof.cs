@@ -287,6 +287,16 @@ public static partial class GuidanceWindow
 
         if (burning)
         {
+            // A CATCH IS NEVER FLOWN ON ENTRY GUIDANCE'S OWN BURN (CatchApproachRules.RetroTouchdownTakes): lit with a catch still set - touchdown guidance did not take
+            // the craft before ignition, its claim refused or its standby never started - the catch is waved off as the no-plan backstop waves it off (an early wave-off:
+            // touchdown does not fly the craft, CatchApproachRules.WaveOffIsLate), and the burn lands off the structure, handed to touchdown guidance on the landing's
+            // own rule, rather than at the tower on a point-mass plan that knows neither the corridor nor the keep-outs (review, 2026-12-07).
+            if (RetroCatch && _s.Catch is { } litAim)
+            {
+                GuidanceLog.Info(vehicle, FormattableString.Invariant($"Entry guidance lit its own burn at {x14[2]:F0} m with the catch at '{litAim.Name}' still set: the catch is waved off."));
+                DivertFromCatch(vehicle, parent, litAim, "ENTRY GUIDANCE LIT ITS OWN BURN");
+                RetargetEntryAfterWaveOff();
+            }
             // Entry guidance lit the engine itself: a standby planning a coast carries on with the coast pinned at zero, and the burn is handed over as before.
             if (_s.SixDofCoastPending)
             {
@@ -1310,7 +1320,11 @@ public static partial class GuidanceWindow
     /// A CATCH WITH NO TOUCHDOWN PLAN in the glide: bellyflop's backstop (CatchApproachRules.NoPlanBackstop, StepBellyflopNoPlanBackstop) on the glide's ground. Once the
     /// standby has had no plan the hand-over can take for NoPlanWaveOffAfterS, NoPlanWaveOffLeadS before the glide's ground the catch is waved off (DivertFromCatch,
     /// "NO TOUCHDOWN PLAN") and the standby starts again for the ground off the structure; THREE-DOF TAKEOVER BEFORE IMPACT before it, still with no plan, touchdown
-    /// guidance takes the craft with its cold solve running. After the wave-off the aim is gone and the glide lands as any landing does.
+    /// guidance takes the craft with its cold solve running. After the wave-off the aim is gone and the glide lands as any landing does, on an end moved to the
+    /// divert (RetargetEntryAfterWaveOff).
+    ///  THE GLIDE'S GROUND HERE IS NEVER LATER THAN ITS OWN IGNITION (CatchApproachRules.RetroNoPlanEnd): the forced hand-over falls THREE-DOF TAKEOVER BEFORE
+    ///  IGNITION before the glide would light its own burn, the wave-off 8 s before that. On the glide's ground alone, a glide burn longer than the leads (12 s and
+    ///  20 s; a booster's after its boostback is 15-20 s) lit before either was due, and this step, which runs only before ignition, never ran again (review, 2026-12-07).
     /// </summary>
     private static void StepRetroCatchNoPlanBackstop(Vehicle vehicle, IParentBody parent, Plan3Dof plan, double[] x14, double now)
     {
@@ -1320,15 +1334,17 @@ public static partial class GuidanceWindow
                                           double.IsFinite(_s.RetroCatchStandbyAt) ? _s.RetroCatchStandbyAt : now);
         // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on, as bellyflop's.
         bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
-        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, false, noPlanFor, _s.SixDofStandby && _s.Guidance != null, false,
+        double end = CatchApproachRules.RetroNoPlanEnd(plan.IgnitionTime, plan.EndTime, _s.ThreeDofTakeoverBeforeIgnitionS, _s.ThreeDofTakeoverBeforeImpactS);
+        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, end, false, noPlanFor, _s.SixDofStandby && _s.Guidance != null, false,
             CatchApproachRules.NoPlanWaveOffLeadS, _s.ThreeDofTakeoverBeforeImpactS, worthWaiting);
         if (action == NoPlanAction.WaveOff)
         {
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                $"Touchdown guidance has no plan {plan.EndTime - now:F0} s before the glide's ground at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
+                $"Touchdown guidance has no plan {plan.IgnitionTime - now:F0} s before the glide's ignition, {plan.EndTime - now:F0} s before its ground, at {x14[2]:F0} m ({SixDofStandbyText(now)}): the catch is waved off."));
             if (_s.SixDofLogging)
-                SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.EndTime - now:F0} s BEFORE THE GLIDE'S GROUND AT {x14[2]:F0} m: CATCH WAVED OFF"));
+                SixDofLog.Event(_s, now, FormattableString.Invariant($"NO TOUCHDOWN PLAN {plan.IgnitionTime - now:F0} s BEFORE THE GLIDE'S IGNITION AT {x14[2]:F0} m: CATCH WAVED OFF"));
             DivertFromCatch(vehicle, parent, aim, "NO TOUCHDOWN PLAN");
+            RetargetEntryAfterWaveOff();
             // A divert with no open side moves the site and leaves the standby on the catch's problem: it starts again for the new end on the next step.
             if (_s.SixDofStandby && !_s.Active)
             {
@@ -1340,8 +1356,23 @@ public static partial class GuidanceWindow
         {
             _s.ThreeDofGlideHandoffForced = true;
             _s.ThreeDofGlideHandoff = FormattableString.Invariant(
-                $"HANDOVER IN THE GLIDE FOR THE CATCH: TOUCHDOWN AT {x14[2]:F0} m WITH NO PLAN, {plan.EndTime - now:F0} s FROM THE GLIDE'S GROUND ({SixDofStandbyText(now)}): ITS COLD SOLVE FLIES ON.");
+                $"HANDOVER IN THE GLIDE FOR THE CATCH: TOUCHDOWN AT {x14[2]:F0} m WITH NO PLAN, {plan.IgnitionTime - now:F1} s BEFORE THE GLIDE'S IGNITION, {plan.EndTime - now:F0} s FROM ITS GROUND ({SixDofStandbyText(now)}): ITS COLD SOLVE FLIES ON.");
         }
+    }
+
+    /// <summary>
+    /// After a catch is waved off while entry guidance flies (StepRetroCatchNoPlanBackstop, or its own burn lit with the catch set): its guidance's end moves to the
+    /// divert, the CoM on the craft's own vehicle height over the new site, and its floor with it (Guidance3Dof.Retarget), for the next re-solve. The site frame
+    /// already follows the new site every step (Step3Dof), so the end must too: begun on the catch, it sat a fitting's height below the site (review, 2026-12-07).
+    /// No cold restart: the wave-off comes seconds before ignition, inside the lock a cold retry needs (CanRestartEntryGlide), and a warm re-solve on a moved end is
+    /// what the burn's re-solves do anyway.
+    /// </summary>
+    private static void RetargetEntryAfterWaveOff()
+    {
+        if (_s.ThreeDofGuidance is not { } g || _s.Catch != null)
+            return;
+        g.Retarget([0.0, 0.0, _s.VehicleHeightM, 0.0, 0.0, 0.0]);
+        _s.DiagEntry(FormattableString.Invariant($"ENTRY GUIDANCE RE-AIMED AT THE DIVERT, CoM {_s.VehicleHeightM:F1} m OVER IT."));
     }
 
     /// <summary>

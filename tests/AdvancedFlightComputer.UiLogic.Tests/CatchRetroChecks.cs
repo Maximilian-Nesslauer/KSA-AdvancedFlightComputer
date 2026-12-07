@@ -11,7 +11,33 @@ internal static partial class Program
         CatchRetroSwitches();
         CatchRetroStandbyStart();
         CatchRetroHandover();
+        CatchRetroNoPlan();
         CatchRetroPathNote();
+    }
+
+    private static void CatchRetroNoPlan()
+    {
+        // THREE-DOF TAKEOVER BEFORE IGNITION 5 s, BEFORE IMPACT 12 s; the wave-off 20 s before the backstop's ground (NoPlanWaveOffLeadS).
+        const double lead = 5.0, impact = 12.0, waveOff = CatchApproachRules.NoPlanWaveOffLeadS;
+        // A 25 s glide burn (a ship's after an orbital entry): the glide lights at 130 s for its ground at 155 s.
+        double end = CatchApproachRules.RetroNoPlanEnd(130.0, 155.0, lead, impact);
+        Check("a glide burn longer than the leads backstops a catch with no plan on its ignition: the ground moved to 137 s", end == 137.0, $"{end}");
+        Check("so the forced hand-over is due the lead before the glide's ignition, before it lights its own burn",
+            CatchApproachRules.NoPlanBackstop(124.9, end, false, 10.0, true, false, waveOff, impact) != NoPlanAction.ForceHandover
+            && CatchApproachRules.NoPlanBackstop(125.0, end, false, 10.0, true, false, waveOff, impact) == NoPlanAction.ForceHandover);
+        Check("and the wave-off 8 s before that, still before the glide lights",
+            CatchApproachRules.NoPlanBackstop(116.9, end, false, 10.0, true, false, waveOff, impact) == NoPlanAction.None
+            && CatchApproachRules.NoPlanBackstop(117.0, end, false, 10.0, true, false, waveOff, impact) == NoPlanAction.WaveOff);
+        // The old rule on the glide's ground: both after ignition, where the step never runs.
+        Check("on the glide's ground alone both would have come after the glide's ignition",
+            CatchApproachRules.NoPlanBackstop(129.9, 155.0, false, 10.0, true, false, waveOff, impact) == NoPlanAction.None);
+        // A booster's 18 s burn: its wave-off was due 2 s before ignition, but a cold solve worth waiting for holds it, and the forced hand-over then came 6 s into the glide's own burn.
+        double booster = CatchApproachRules.RetroNoPlanEnd(130.0, 148.0, lead, impact);
+        Check("a booster's 18 s glide burn: with the wave-off held for a cold solve, the forced hand-over still comes before the glide lights",
+            booster == 137.0 && CatchApproachRules.NoPlanBackstop(125.0, booster, false, 10.0, true, false, waveOff, impact, coldSolveWorthWaiting: true) == NoPlanAction.ForceHandover
+            && CatchApproachRules.NoPlanBackstop(129.9, 148.0, false, 10.0, true, false, waveOff, impact, coldSolveWorthWaiting: true) == NoPlanAction.None, $"{booster}");
+        Check("a short glide burn (7 s) keeps the glide's ground", CatchApproachRules.RetroNoPlanEnd(140.0, 147.0, lead, impact) == 147.0);
+        Check("no glide ignition keeps the glide's ground", CatchApproachRules.RetroNoPlanEnd(double.NaN, 147.0, lead, impact) == 147.0);
     }
 
     private static void CatchRetroSwitches()
@@ -80,11 +106,23 @@ internal static partial class Program
         ChainStep[] orbitRetro = LandChain.For(LandWay.FromOrbit, LandSolver.Touchdown, CraftSituation.Orbit, true, flip: false);
         ChainStep[] here = LandChain.For(LandWay.FromHere, LandSolver.Touchdown, CraftSituation.FallingAir, true);
         ChainStep[] gfold = LandChain.For(LandWay.FromHere, LandSolver.Gfold, CraftSituation.FallingNoAir, false);
-        foreach ((string name, ChainStep[] steps) in new[] { ("a boostback's retro glide", boostback), ("RETRO BURN", retro), ("FLIP LANDING", flip), ("an orbital entry's retro burn", orbitRetro), ("LAND NOW's touchdown", here) })
+        foreach ((string name, ChainStep[] steps) in new[] { ("a boostback's retro glide", boostback), ("RETRO BURN", retro), ("FLIP LANDING", flip), ("an orbital entry's retro burn", orbitRetro) })
         {
             LandVerdict v = LandChain.CatchNote(steps, "OLIT-1");
-            Check($"a catch on {name} ({Path(steps)}) is said to end on the catch", v.Severity == Severity.Info && v.Text.StartsWith("CATCH AT OLIT-1:", StringComparison.Ordinal)
-                && v.Text.Contains("ENDS ON THE CATCH", StringComparison.Ordinal), v.Text);
+            Check($"a catch on {name} ({Path(steps)}) is said to be taken before its burn and to end on the catch", v.Severity == Severity.Info && v.Text.StartsWith("CATCH AT OLIT-1:", StringComparison.Ordinal)
+                && v.Text.Contains("BEFORE ITS LANDING BURN", StringComparison.Ordinal) && v.Text.Contains("ENDS ON THE CATCH", StringComparison.Ordinal), v.Text);
+        }
+        // LAND NOW's touchdown lights at engage: it ends on the catch with its corridor, but with no ignition search, and the note does not say it takes the craft before its burn.
+        LandVerdict now = LandChain.CatchNote(here, "OLIT-1");
+        Check($"a catch on LAND NOW's touchdown ({Path(here)}) is warned it lights at once, with no ignition search", now.Severity == Severity.Warning
+            && now.Text.Contains("ENDS ON THE CATCH", StringComparison.Ordinal) && now.Text.Contains("NO COAST OR IGNITION SEARCH", StringComparison.Ordinal)
+            && !now.Text.Contains("BEFORE ITS LANDING BURN", StringComparison.Ordinal), now.Text);
+        ChainStep[] braking = LandChain.For(LandWay.FromOrbit, LandSolver.Touchdown, CraftSituation.Orbit, false);
+        if (braking.Length > 0 && braking[^1].Text == GuidanceModes.TouchdownStep)
+        {
+            LandVerdict b = LandChain.CatchNote(braking, "OLIT-1");
+            Check($"a catch after a vacuum braking burn ({Path(braking)}) is warned too: touchdown takes that burn lit", b.Severity == Severity.Warning
+                && !b.Text.Contains("BEFORE ITS LANDING BURN", StringComparison.Ordinal), b.Text);
         }
         LandVerdict g = LandChain.CatchNote(gfold, "OLIT-1");
         Check($"a catch on a path that ends in G-FOLD or HOVER ({Path(gfold)}) is warned it cannot catch", g.Severity == Severity.Warning && g.Text.Contains("CANNOT CATCH", StringComparison.Ordinal)

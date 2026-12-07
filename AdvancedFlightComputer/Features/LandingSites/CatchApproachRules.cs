@@ -205,6 +205,18 @@ internal static class CatchApproachRules
         return (byGlide, now >= byGlide ? HandoverReason.GlideIgnition : HandoverReason.None);
     }
 
+    /// <summary>
+    /// The "ground" a retro glide's catch with no standby plan is backstopped on (NoPlanBackstop's modeEnd): the glide's own ground <paramref name="glideEnd"/>, or,
+    /// earlier, its ignition less <paramref name="leadS"/> plus <paramref name="impactLeadS"/>, so the forced hand-over (impactLeadS before modeEnd) is due
+    /// <paramref name="leadS"/> before the glide lights its own burn, as RetroCatchHandoverDue's glide backstop is with a plan, and the wave-off
+    /// (NoPlanWaveOffLeadS before modeEnd) before that. The glide's ground alone for no ignition.
+    ///  WHY (review, 2026-12-07). The backstop runs only in the glide, before its ignition (StepEntryTouchdownPrepare). On the glide's ground, a glide burn longer
+    ///  than its leads (12 s, 20 s; a booster's after a boostback is 15-20 s) lit with neither due, and entry guidance flew its own burn at the catch with no
+    ///  corridor or keep-outs, which is what a catch from a retro burn is there to stop.
+    /// </summary>
+    public static double RetroNoPlanEnd(double glideIgnition, double glideEnd, double leadS, double impactLeadS)
+        => double.IsFinite(glideIgnition) ? Math.Min(glideEnd, glideIgnition - Math.Max(leadS, 0.0) + Math.Max(impactLeadS, 0.0)) : glideEnd;
+
     // ---------------------------------------------------------------- no standby plan
 
     /// <summary>
