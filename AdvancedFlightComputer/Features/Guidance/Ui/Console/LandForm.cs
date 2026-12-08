@@ -275,6 +275,11 @@ public static partial class GuidanceWindow
         ChainStep[] chain = LandChain.For(way, solver, situation.Where, situation.HasAir, GlideFlips(way), canLand, BelowBrakingStart(vehicle), _landHoverFlies, KsaParachutes.Count(vehicle) > 0);
         if (LandChain.Shows(chain))
             DrawPathStrip(way, chain, WayCannotFly(vehicle, way, solver, in situation), situation.HasAir);
+        // A landing aimed at a catch (TARGETS > CATCHES > SET): whether this path ends on it, whatever flies the fall (LandChain.CatchNote).
+        LandVerdict catchNote = LandChain.CatchNote(chain, _s.Catch?.Name);
+        ConsoleUi.NoteShape("AfcLandCatch", catchNote.Text.Length);
+        if (catchNote.Text.Length > 0)
+            ConsoleUi.Sentence(catchNote.Text.AsSpan(), catchNote.Severity >= Severity.Warning ? ConsoleUi.WarnInk : ConsoleStyle.TextLabel);
         DrawPathNotes(way, solver, in situation, read.Descent);
         ConsoleUi.Gap();
     }

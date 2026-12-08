@@ -2030,8 +2030,8 @@ public static partial class GuidanceWindow
         else if (_s.Running)
         {
             double altM = r.Length() - parent.MeanRadius;
-            // An ascent engaged on the pad rolls as soon as it is clear of it (PadHold), while it still climbs straight up: the roll program (RollProgramHolds) holds the pitch-over until the roll is done. ForceRollMinAltM, above the mean radius, only gates an ascent engaged in flight, which has no pad to clear; on a pad near sea level it came 150 m after the pitch-over had begun.
-            bool clear = double.IsFinite(_s.LiftoffRadius) ? !PadHold(r) : altM >= ForceRollMinAltM;
+            // An ascent engaged on the pad rolls from one vehicle height above it (RollHold), a quarter of a height before its pitch-over starts at the pad clearance (PadHold), and the two overlap from there (WatchRollProgram; the pitch-over no longer waits for the roll, since 2026-12-07). ForceRollMinAltM, above the mean radius, only gates an ascent engaged in flight, which has no pad to clear; on a pad near sea level it came 150 m after the pitch-over had begun.
+            bool clear = double.IsFinite(_s.LiftoffRadius) ? !RollHold(r) : altM >= ForceRollMinAltM;
             fc.RollMode = _s.ForceRoll && clear
                 ? FlightComputerRollMode.Up
                 : FlightComputerRollMode.Decoupled;
@@ -2372,14 +2372,14 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// Whether the ascent holds its roll this step, by the stock flight computer's rule (CommandAttitude): only with FORCE ROLL on, and only clear of the pad (PadHold), or ForceRollMinAltM up for an ascent engaged in flight. Elsewhere the roll is free.
+    /// Whether the ascent holds its roll this step, by the stock flight computer's rule (CommandAttitude): only with FORCE ROLL on, and only from the roll start (RollHold, one vehicle height above the pad), or ForceRollMinAltM up for an ascent engaged in flight. Elsewhere the roll is free.
     /// </summary>
     private static bool AscentHoldsRoll(Vehicle vehicle, IParentBody parent)
     {
         if (!_s.ForceRoll)
             return false;
         double3 r = vehicle.Orbit.StateVectors.PositionCci;
-        return double.IsFinite(_s.LiftoffRadius) ? !PadHold(r) : r.Length() - parent.MeanRadius >= ForceRollMinAltM;
+        return double.IsFinite(_s.LiftoffRadius) ? !RollHold(r) : r.Length() - parent.MeanRadius >= ForceRollMinAltM;
     }
 
     /// <summary>How long the ascent's controller waits after a failed aero sweep before it asks again, s.</summary>

@@ -49,7 +49,8 @@ internal static class KsaBoosterGeometry
     ///
     /// NOT THE WHOLE SUBTREE. Side boosters hang off the core in the part tree, so the core's subtree on the pad holds them too: measured whole, a heavy's core came out three cores wide again, the stack's own 100 m^2 (2026-11-17).
     /// </summary>
-    internal static bool TryProperties(Vehicle vehicle, Part root, HashSet<Part> parts, out VehicleProperties props, out double3 extents, out string error)
+    /// <param name="keepFrame">The parts that stay with the vehicle, its root among them (KsaAeroSweepLookAhead's remainder): bounded along the stack's own assembly axes, which the vehicle keeps when the others leave it. Vehicle.Split re-roots only the craft that leaves.</param>
+    internal static bool TryProperties(Vehicle vehicle, Part root, HashSet<Part> parts, out VehicleProperties props, out double3 extents, out string error, bool keepFrame = false)
     {
         props = default;
         extents = default;
@@ -59,7 +60,7 @@ internal static class KsaBoosterGeometry
             error = "no booster to measure";
             return false;
         }
-        if (!TryBox(vehicle, root, parts, out double3 min, out double3 max, out int colliders))
+        if (!TryBox(vehicle, root, parts, keepFrame, out double3 min, out double3 max, out int colliders))
         {
             error = colliders == 0 ? "the booster has no colliders to bound" : "the booster's bounds are not finite";
             return false;
@@ -74,14 +75,14 @@ internal static class KsaBoosterGeometry
     }
 
     /// <summary>The union of the booster's collider bounds along its root part's assembly axes, each collider at its live pose: the box Vehicle.UpdateCollisionGeometry would take for it once it is a vehicle of its own.</summary>
-    private static bool TryBox(Vehicle vehicle, Part root, HashSet<Part> parts, out double3 min, out double3 max, out int colliders)
+    private static bool TryBox(Vehicle vehicle, Part root, HashSet<Part> parts, bool keepFrame, out double3 min, out double3 max, out int colliders)
     {
         min = new double3(double.PositiveInfinity);
         max = new double3(double.NegativeInfinity);
         colliders = 0;
 
-        // The separated vehicle's assembly axes, in the stack's: the root part's own.
-        doubleQuat rootRot = root.Asmb2VehicleAsmb;
+        // The separated vehicle's assembly axes, in the stack's: the root part's own. The stack's own for the parts that stay with it.
+        doubleQuat rootRot = keepFrame ? doubleQuat.Identity : root.Asmb2VehicleAsmb;
         double3 mx = new double3(1, 0, 0).Transform(rootRot);
         double3 my = new double3(0, 1, 0).Transform(rootRot);
         double3 mz = new double3(0, 0, 1).Transform(rootRot);

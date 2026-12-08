@@ -276,6 +276,9 @@ public static partial class GuidanceWindow
         // Range to go ALONG the ground track, signed: negative once the site is behind. The planner is longitudinal, so it plans this, and the crossrange is the reversal band's.
         double3 headHat = (vHat - double3.Dot(vHat, rHat) * rHat).NormalizeOrZero();
         double downRad = Math.Atan2(double3.Dot(siteHat, headHat), double3.Dot(siteHat, rHat));
+        // A site more than half the globe ahead reads as behind on the atan2: from a 400 km orbit (2026-12-06) the coast's first plans started 31865 km PAST the site and every one was refused. An entry never leaves its site a quarter of the globe astern, so that far behind is far ahead.
+        if (downRad < -0.5 * Math.PI)
+            downRad += 2.0 * Math.PI;
         double greatCircleRad = rangeRad;
         rangeRad = downRad;
 
@@ -366,7 +369,7 @@ public static partial class GuidanceWindow
             // RETRO BURN: the hand-over short of the site by the ground the retro burn's glide covers, a fixed estimate (RETRO AIM SHORT).
             else if (EntryRetro)
                 cfg.TerminalRangeM = Math.Max(_s.OrbitalEntryRetroAimShortKm, 0.0) * 1000.0;
-            QueueOrbitalEntrySolve(vehicle, parent, st, cfg, nominal, e, rMag, vMag, gamma, rangeRad, drag, now);
+            QueueOrbitalEntrySolve(vehicle, parent, st, cfg, nominal, e, rMag, vMag, gamma, rangeRad, drag, now, r, orbit.StateVectors.VelocityCci);
         }
 
         // ---- hand-over ----
@@ -594,7 +597,8 @@ public static partial class GuidanceWindow
     }
 
     private static void QueueOrbitalEntrySolve(Vehicle vehicle, IParentBody parent, OrbitalEntryState st, EntryConfig cfg, EntryModel nominal,
-                                               double e, double rMag, double vMag, double gamma, double rangeRad, double drag, double now)
+                                               double e, double rMag, double vMag, double gamma, double rangeRad, double drag, double now,
+                                               double3 rCci, double3 vCci)
     {
         EntryModel model = nominal.WithScales(st.DensityScale, st.LiftToDragScale);
         double R0 = model.BodyRadius;
@@ -608,6 +612,16 @@ public static partial class GuidanceWindow
             x0 = [rMag / R0, gamma, rangeRad];
             st.PredictedStartS = double.NaN;
             st.NextSolveAt = now + Math.Max(_s.OrbitalEntryResolveS, 0.25);
+        }
+        // The coast in three dimensions, as the aimed deorbit predicts it (StartOfAir): the site where it will be when the plan takes hold, measured from where the craft will be, on the side the tracker banks to. The 2-D coast below, along today's ground track with the planet's turn frozen here, was 500-760 km out over a long shallow coast (--orbital-entry-cross).
+        else if (StartOfAir(parent, model, cfg, rCci, vCci, SimNow(), st.Tracker.Side != 0 ? st.Tracker.Side : (st.HeadingErrorDeg > 0 ? -1 : 1),
+                            out EntryPlanner.Start3D start3, out _, out _, out EntryModel startModel))
+        {
+            model = startModel;
+            e0 = start3.E;
+            x0 = start3.X;
+            st.PredictedStartS = start3.SecondsAhead;
+            st.NextSolveAt = now + 10.0;
         }
         else
         {

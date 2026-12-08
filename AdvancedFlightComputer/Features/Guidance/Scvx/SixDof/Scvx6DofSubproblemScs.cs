@@ -39,12 +39,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly double _dtau;
     private readonly double[] _xs, _us;
 
-    private readonly int _oX, _oU, _oW, _iSig, _oGs, _oVz, _oTm, _oAc, _oRr, _iSigC, _oGf, _oSv, _oTip, _oDz, _oDf, _nVars;
+    private readonly int _oX, _oU, _oW, _iSig, _oGs, _oVz, _oTm, _oAc, _oRr, _iSigC, _oGf, _oSv, _oTip, _oDz, _oDf, _oAoa, _nVars;
 
     // The coast before ignition (Scvx6DofConfig.CoastIntervals): its interval count, and each phase's share of normalised time per interval.
     private readonly int _nCoast;
     private readonly double _dtauC, _dtauB;
-    private readonly int _nGs, _nVz, _nTm, _nTmPos, _nTmVel, _nTmAtt, _nTmRate, _nAc, _nRr, _nGf, _nSv, _nAnchor, _nTip, _nDz, _nDf;
+    private readonly int _nGs, _nVz, _nTm, _nTmPos, _nTmVel, _nTmAtt, _nTmRate, _nAc, _nRr, _nGf, _nSv, _nAnchor, _nTip, _nDz, _nDf, _nAoa;
     // The first node with an acceleration row: the rows run over nodes _acFirst.._n-1 (Scvx6DofConfig.AccelFirstNode).
     private readonly int _acFirst;
     private readonly int _nEq, _lDim, _nCone;   // _nCone = total rows = nEq + lDim + sum(soc)
@@ -113,6 +113,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     public int ISv(int k) => _oSv + k;
     public int IDz(int k) => _oDz + k;
     public int IDf(int k) => _oDf + k;
+    public int IAoa(int k) => _oAoa + k;
     public int IVz(int k) => _oVz + k;
 
     public Scvx6DofSubproblemScs(Scvx6DofConfig cfg)
@@ -182,6 +183,10 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nDf = cfg.DescentFloorEnabled ? _n - 1 : 0;
         _oDf = _nVars;
         _nVars += _nDf;
+        // THE ANGLE-OF-ATTACK LIMIT's slacks, one per node from node 1, after everything else (Scvx6DofConfig.AoaMaxDeg).
+        _nAoa = cfg.AoaLimitEnabled ? _n - 1 : 0;
+        _oAoa = _nVars;
+        _nVars += _nAoa;
         int nBase = _nVars;
         // The catch corridor's columns, after everything else, the descent floor's included (see the fields).
         _cl = cfg.HasCatch ? cfg.CatchLayout : null;
@@ -215,10 +220,10 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // + two rows per node for each fin's range, and two per interval for its rate, after the RCS's.
         _lDim = _n * 5 + 2 * _n * NX + 2 * _n * NU + 4 + _nVz + _nGs + _nVz + _nTm + 2 * _nAc + _nSlew
                 + 2 * _n * Dynamics6Dof.NRCS + 2 * _n * _cfg.FinCount + 2 * (_n - 1) * _cfg.FinCount
-                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf
+                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf + _nAoa
                 // The catch corridor: keep-out half-spaces, the envelope's linear rows, the mass floor, and the slacks' non-negativity (t has none: its cone bounds it).
                 + _nKoRows + _nEnv + _nMf + _nFun + _nUp + _nBox * (_n - 1) + _nEnv + _nMf;
-        int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0);
+        int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + _nAoa;
         _socDims = new int[catchSoc + _nFun + _nUp + _nEnv];
         for (int k = catchSoc; k < _socDims.Length; k++) _socDims[k] = 3;   // funnel, upright, envelope cones, LAST: after the sideways-speed and tip-over cones
         for (int k = 0; k < _n; k++) _socDims[k] = 3;             // gimbal cone per node
@@ -230,6 +235,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // ...and the sideways-speed cones after those, for the same reason.
         for (int k = 0; k < _nSv; k++) _socDims[_n + _nGs + _n + _nRr + k] = 3;
         for (int k = 0; k < (_nTip > 0 ? 3 : 0); k++) _socDims[_n + _nGs + _n + _nRr + _nSv + k] = 3;
+        // ...and the angle-of-attack cones after the tip-over line's, before the catch's.
+        for (int k = 0; k < _nAoa; k++) _socDims[_n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + k] = 3;
         _nCone = _nEq + _lDim + _socDims.Sum();
 
         _A = new CcsAssembler(_nCone, _nVars);
@@ -261,6 +268,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         for (int k = 0; k < _nVz; k++) _colScale[IVz(k)] = _xs[Dynamics6Dof.IV];
         for (int k = 0; k < _nDz; k++) _colScale[IDz(k)] = _xs[Dynamics6Dof.IV];
         for (int k = 0; k < _nDf; k++) _colScale[IDf(k)] = _xs[Dynamics6Dof.IV];
+        // The angle-of-attack slack is a half-angle sine, as the quaternion's parts are: about six degrees for its scale.
+        for (int k = 0; k < _nAoa; k++) _colScale[IAoa(k)] = 0.1;
         for (int i = 0; i < _nTmPos; i++) _colScale[_oTm + i] = _xs[Dynamics6Dof.IR];
         for (int i = 0; i < _nTmVel; i++) _colScale[_oTm + _nTmPos + i] = _xs[Dynamics6Dof.IV];
         for (int i = 0; i < _nTmAtt; i++) _colScale[_oTm + _nTmPos + _nTmVel + i] = _xs[Dynamics6Dof.IQ + 1];
@@ -650,6 +659,13 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _c[IDz(k)] += _cfg.SinkWeight * _colScale[IDz(k)] / Scvx6DofConfig.SideSpeedPriceScaleMs;
         for (int k = 0; k < _nDf; k++)
             _c[IDf(k)] += _cfg.DescentFloorWeight * _colScale[IDf(k)] / Scvx6DofConfig.SideSpeedPriceScaleMs;
+        // The angle-of-attack limit's slack, a degree over it for a second at AoaLimitWeight (Scvx6DofConfig.AoaLimitNodeWeight), at the reference's burn time and speed.
+        for (int k = 0; k < _nAoa; k++)
+        {
+            int iv = (k + 1) * NX + Dynamics6Dof.IV;
+            double speed = Math.Sqrt(xbar[iv] * xbar[iv] + xbar[iv + 1] * xbar[iv + 1] + xbar[iv + 2] * xbar[iv + 2]);
+            _c[IAoa(k)] += _cfg.AoaLimitNodeWeight(k + 1, _n, _nCoast, sigBar, speed) * _colScale[IAoa(k)] / Scvx6DofConfig.AoaScaleQuat;
+        }
         // The tip-over line's slack, a degree of it at TipWeight (Scvx6DofConfig.TipLimit).
         if (_nTip > 0)
             _c[_oTip + 3] += _cfg.TipWeight * _colScale[_oTip + 3] / (Math.PI / 180.0);
@@ -1159,6 +1175,13 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = 0.0;
         }
 
+        // The angle-of-attack slacks are non-negative.
+        for (int k = 0; k < _nAoa; k++)
+        {
+            AddA(row, IAoa(k), -1.0);
+            _b[row++] = 0.0;
+        }
+
         // The catch corridor's orthant rows, the last of them (none without a layout).
         if (_cl != null)
             AssembleCatchOrthants(x0, xbar, tr);
@@ -1304,6 +1327,31 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 AddA(row, IX(last, comp), -1.0);
                 _b[row++] = 0.0;
                 AddA(row, IX(last, comp + 1), -1.0);
+                _b[row++] = 0.0;
+            }
+        }
+
+        // THE ANGLE-OF-ATTACK LIMIT, from node 1 on: ||(a_k.q_k, b_k.q_k)|| <= sin(AoaMaxDeg / 2) + s_k (Scvx6DofConfig.AoaMaxDeg), the rows a_k, b_k from the air's direction
+        // at the reference's velocity there (Scvx6DofConfig.AoaDirection, AoaRows), re-taken every iteration. A second-order cone in q, exact for that direction, as the
+        // tilt cone is for straight up. All four of q's entries on each row every pass, explicit zeros included, so the pattern is the first fill's.
+        if (_nAoa > 0)
+        {
+            Span<double> air = stackalloc double[3];
+            Span<double> ra = stackalloc double[4];
+            Span<double> rb = stackalloc double[4];
+            double radius = _cfg.SinHalfAoaMax;
+            for (int k = 0; k < _nAoa; k++)
+            {
+                int node = k + 1;
+                Scvx6DofConfig.AoaDirection(xbar.AsSpan(node * NX + Dynamics6Dof.IV, 3), _cfg.AoaBlendSpeedMs, air);
+                Scvx6DofConfig.AoaRows(air, ra, rb);
+                AddA(row, IAoa(k), -1.0);
+                _b[row++] = radius;
+                for (int i = 0; i < 4; i++)
+                    AddA(row, IX(node, Dynamics6Dof.IQ + i), -ra[i]);
+                _b[row++] = 0.0;
+                for (int i = 0; i < 4; i++)
+                    AddA(row, IX(node, Dynamics6Dof.IQ + i), -rb[i]);
                 _b[row++] = 0.0;
             }
         }
@@ -1720,6 +1768,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         if (_nBox > 0 && col >= _oKap && col < _oKap + _nBox * (_n - 1)) return $"keep-out slack interval {(col - _oKap) / _nBox} box {(col - _oKap) % _nBox}";
         if (_nUp > 0 && col >= _oTau && col < _oTau + _nUp) return $"upright slack {col - _oTau}";
         if (_nFun > 0 && col >= _oPhi && col < _oPhi + _nFun) return $"funnel slack {col - _oPhi}";
+        if (col >= _oAoa && _nAoa > 0) return $"angle-of-attack slack {col - _oAoa}";
         if (col >= _oDf && _nDf > 0) return $"descent-floor slack {col - _oDf}";
         if (col >= _oDz && _nDz > 0) return $"sink-rate slack {col - _oDz}";
         if (col >= _oSv && _nSv > 0) return $"sideways speed slack {col - _oSv}";

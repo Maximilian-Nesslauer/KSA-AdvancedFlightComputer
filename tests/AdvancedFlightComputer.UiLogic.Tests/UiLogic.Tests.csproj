@@ -20,6 +20,7 @@
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Upfg/UpfgInsertionSearch.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/So3AxisAngle.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/AttitudeControlMath.cs" LinkBase="Logic" />
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Control/AttitudeCommandShaper.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTranslation/RcsLpSolver.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsTorqueAllocator.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/RcsTorque/RcsPulseScheduler.cs" LinkBase="Logic" />

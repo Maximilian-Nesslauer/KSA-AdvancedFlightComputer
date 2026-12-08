@@ -26,6 +26,16 @@ namespace AdvancedFlightComputer.HarnessTests;
 // lost, or a hull knock - the ship's velocity jumping by more than its thrust and drag can - with nothing holding it), on the ground (terrain contact), destroyed,
 // or timeout; plus how the approach came in: the hand-over height, the pins' height above the catch point and their offset from it as they crossed the capture
 // band, the tilt there, the catch's states in order and its abort reason.
+//
+// A BOOSTER FROM A RETRO BURN (AFC_CATCH_DESIGN, AFC_CATCH_MODE): the save's ship is removed too and a booster from the game's Vehicles folder flies instead
+// (AFC_CATCH_DESIGN=starship_stack: the stack is spawned and staged as GuidanceBoosterLandingTest does, and its Super Heavy kept), posed AFC_CATCH_HEIGHT_M over
+// the catch point and AFC_CATCH_RANGE_M out on its open side, sinking AFC_CATCH_SINK_MS and closing at AFC_CATCH_GROUND_SPEED_MS, with
+// AFC_CATCH_PROPELLANT_KG aboard and AFC_CATCH_GROUP (template ids, as AFC_LANDING_GROUP) as its landing group. AFC_CATCH_MODE=retro (the default with a design)
+// engages entry guidance's glide and landing burn, the RETRO BURN path, with the catch SET: the glide hands the catch to touchdown before ignition
+// (CatchApproachRules.RetroCatchHandoverDue). AFC_CATCH_MODE=touchdown engages touchdown guidance directly, as LAND NOW's EXECUTE.
+//
+// RUN: ... -EnvVars 'AFC_CATCH_SAVE=bellyflop_catch_high;AFC_CATCH_DESIGN=starship_stack;AFC_CATCH_GROUP=RaptorCentre1,RaptorCentre2,RaptorCentre3'
+// (the KSAStarship deployed must declare the Super Heavy's catch pins fitting and its booster tank part).
 public sealed class GuidanceSaveCatchTest : AfcTest
 {
     public override string Name => "afc-guidance-save-catch";
@@ -138,6 +148,14 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 return;
             }
             int restored = CraftSettings.RestoreFrom(new DirectoryInfo(saveDir), system);
+            string design = EnvText("AFC_CATCH_DESIGN", "");
+            string mode = EnvText("AFC_CATCH_MODE", design.Length > 0 ? "retro" : "orbital").ToLowerInvariant();
+            if (design.Length > 0)
+            {
+                t.Info($"removed the save's craft '{craft.Id}': '{design}' flies instead");
+                VehicleSpawner.Despawn(craft);
+                craft = null;
+            }
             var others = new List<Vehicle>();
             for (int i = 0; i < system.Count; i++)
                 if (system.GetIndex(i) is Vehicle other && !ReferenceEquals(other, craft) && !ReferenceEquals(other, site) && !other.IsDisposed)
@@ -148,11 +166,21 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 VehicleSpawner.Despawn(other);
             }
             PhysicsBubble._forceOffRails = true;
-            Program.ControlledVehicle = craft;
-            IParentBody body = craft.Orbit.Parent;
+            IParentBody body = site.Orbit.Parent;
             SimDriver driver = t.Session.CreateDriver();
             driver.StepOrbits = true;
+            if (craft != null)
+                Program.ControlledVehicle = craft;
             driver.Step(StepS, 2);
+            if (design.Length > 0)
+            {
+                craft = SpawnDesign(t, design, system, body, site, driver);
+                if (craft == null)
+                    return;
+                Program.ControlledVehicle = craft;
+                driver.Step(StepS, 2);
+            }
+            craft ??= v;
             t.Info($"save '{saveName}': craft '{craft.Id}' {craft.TotalMass:F0} kg, {(craft.Orbit.StateVectors.PositionCci.Length() - body.MeanRadius):F0} m above the mean radius; site '{site.Id}'; AFC settings restored for {restored} craft");
 
             VehicleAutopilotState state = VehicleAutopilotState.For(craft);
@@ -204,12 +232,39 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             Press(controller, tower!, "Arm");
             t.Info("tower catch ARM pressed");
 
-            state.OrbitalEntryBellyflop = true;
-            state.OrbitalEntryFlip = true;
-            state.OrbitalEntry.StopPending = false;
-            state.OrbitalEntry.EngagePending = true;
-            state.OrbitalEntry.TrajWindowClosed = false;
-            t.Info($"ORBITAL ENTRY requested; SCvx backend {(state.ScvxClarabel ? "Clarabel" : "SCS")}");
+            if (EnvText("AFC_CATCH_GROUP", "") is { Length: > 0 } groupKeys && !SetLandingGroup(t, craft, state, groupKeys))
+                return;
+            if (mode == "retro")
+            {
+                // As GuidanceBoosterLandingTest's entry start: the booster's tables swept with the sim held, then RETRO BURN engaged (entry guidance's glide and
+                // landing burn), which hands the catch to touchdown in the glide.
+                if (!GuidanceBoosterLandingTest.SweepAero(t, craft, state, body, ambient))
+                    return;
+                state.UseThreeDofLanding = true;
+                state.ThreeDofOwnAttitude = true;
+                state.ThreeDofEngagePending = true;
+                t.Info($"RETRO BURN (entry guidance) requested with the catch SET; SCvx backend {(state.ScvxClarabel ? "Clarabel" : "SCS")}");
+            }
+            else if (mode == "touchdown")
+            {
+                if (Env("AFC_CATCH_SWEEP", 1.0) > 0.0 && !GuidanceBoosterLandingTest.SweepAero(t, craft, state, body, ambient))
+                    return;
+                object? before = ambient.GetValue(null);
+                ambient.SetValue(null, state);
+                typeof(GuidanceWindow).GetMethod("Engage6Dof", PrivateStatic, [typeof(Vehicle), typeof(bool), typeof(double), typeof(bool)])!
+                    .Invoke(null, [craft, false, double.NaN, false]);
+                ambient.SetValue(null, before);
+                t.Info("touchdown guidance engaged directly with the catch SET");
+            }
+            else
+            {
+                state.OrbitalEntryBellyflop = true;
+                state.OrbitalEntryFlip = true;
+                state.OrbitalEntry.StopPending = false;
+                state.OrbitalEntry.EngagePending = true;
+                state.OrbitalEntry.TrajWindowClosed = false;
+                t.Info($"ORBITAL ENTRY requested; SCvx backend {(state.ScvxClarabel ? "Clarabel" : "SCS")}");
+            }
 
             Fly(t, craft, site, controller, state, driver, body, ambient, target, saveName);
         }
@@ -225,6 +280,71 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             PhysicsBubble._forceOffRails = railsBefore;
             try { modType.GetMethod("Unload", All)?.Invoke(sbMod, null); } catch (Exception e) { t.Info($"KSAStarbase unload threw {e.GetBaseException().Message}"); }
         }
+    }
+
+    private static Vehicle? SpawnDesign(TestContext t, string design, CelestialSystem system, IParentBody body, Vehicle site, SimDriver driver)
+    {
+        double heightM = Env("AFC_CATCH_HEIGHT_M", 8000.0), rangeM = Env("AFC_CATCH_RANGE_M", 2000.0);
+        double sinkMs = Env("AFC_CATCH_SINK_MS", 250.0), groundSpeedMs = Env("AFC_CATCH_GROUND_SPEED_MS", 60.0);
+        double propellantKg = Env("AFC_CATCH_PROPELLANT_KG", 60000.0);
+        CatchTarget? listed = CatchPointRegistry.InSession().FirstOrDefault(c => ReferenceEquals(c.Vehicle, site));
+        if (listed == null || !CatchPointRegistry.TryLocate(site, listed.PartId, listed.Spec, out CatchTarget point))
+        {
+            t.Fail("design", $"no catch point located on '{site.Id}' to pose '{design}' against.");
+            return null;
+        }
+        doubleQuat toCci = body.GetCcf2Cci();
+        double3 pointCci = point.PointCcf.Transform(toCci);
+        double3 up = Normalize(pointCci);
+        double3 omega = body.GetAngularVelocityCci();
+        // Out on the catch's open side, where the arms let a craft in; east for a catch with none.
+        double3 open = double.IsFinite(point.OpenCcf.X) ? point.OpenCcf.Transform(toCci) : double3.Cross(omega, up);
+        open = Normalize(open - up * double3.Dot(open, up));
+        double3 r0 = pointCci + up * heightM + open * rangeM;
+        double3 v0 = -up * sinkMs - open * groundSpeedMs + double3.Cross(omega, r0);
+        Orbit orbit = Orbit.CreateFromStateCci(body, driver.Elapsed, r0, v0, VehicleSpawner.OrbitLineColor);
+        double3 axis = double3.Cross(double3.UnitX, up);
+        double angle = Math.Acos(Math.Clamp(double3.Dot(double3.UnitX, up), -1.0, 1.0));
+        doubleQuat body2Cci = axis.Length() > 1e-12 ? doubleQuat.CreateFromAxisAngle(double3.Normalize(axis), angle) : doubleQuat.Identity;
+        doubleQuat body2Cce = doubleQuat.Concatenate(body2Cci, body.GetCci2Cce());
+
+        var preexisting = new HashSet<string>(StringComparer.Ordinal);
+        foreach (Astronomical a in system.All.AsSpan())
+            if (a is Vehicle existing)
+                preexisting.Add(existing.Id);
+        Vehicle stack;
+        try
+        {
+            stack = GuidanceBoosterLandingTest.Spawn(design, system, body, "HarnessCatchBooster", orbit, body2Cce, freshDesign: true);
+        }
+        catch (InvalidOperationException e)
+        {
+            t.Fail("design", e.Message);
+            return null;
+        }
+        driver.Step(StepS, 5);
+        Vehicle? booster = GuidanceBoosterLandingTest.SeparateBooster(t, stack, driver, preexisting, system);
+        if (booster == null)
+            return null;
+        GuidanceBoosterLandingTest.SetPropellant(booster, propellantKg, out double loadedKg, out double capacityKg);
+        booster.Parts.RecomputeTotalFillFraction();
+        booster.UpdateAfterPartTreeModification();
+        t.Info($"'{design}' booster '{booster.Id}': {booster.TotalMass:F0} kg with {loadedKg:F0} of {capacityKg:F0} kg propellant, {heightM:F0} m over the catch point, " +
+               $"{rangeM:F0} m out on its {(double.IsFinite(point.OpenCcf.X) ? "open side" : "east (no open side)")}, sinking {sinkMs:F0} m/s, closing at {groundSpeedMs:F0} m/s");
+        return booster;
+    }
+
+    // AFC_CATCH_GROUP: the landing group, the engines of these template ids, as GuidanceBoosterLandingTest's AFC_LANDING_GROUP.
+    private static bool SetLandingGroup(TestContext t, Vehicle craft, VehicleAutopilotState state, string keys)
+    {
+        var names = new HashSet<string>(keys.Split(','), StringComparer.Ordinal);
+        var members = LandingEngineGroups.Controllers(craft, craft.Parts.Root).Where(item => item.Value != null && names.Contains(item.Value.TemplateId)).ToArray();
+        if (!t.Check("all selected controllers resolve", members.Length == names.Count && members.Length > 0, keys))
+            return false;
+        var group = new LandingEngineGroup("Approach", members.Select(item => item.Key).ToArray());
+        state.EngineGroups[LandingEngineGroups.CraftScope] = new LandingEngineGroups([group], group.Name);
+        t.Info($"landing group: {keys}");
+        return true;
     }
 
     private static void Press(object controller, object tower, string field)
@@ -261,6 +381,7 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         double3 lastV = default;
         bool haveV = false;
         GuidanceWindow.OrbitalEntryPhase lastPhase = GuidanceWindow.OrbitalEntryPhase.Idle;
+        GuidanceWindow.ThreeDofPhase lastEntryPhase = GuidanceWindow.ThreeDofPhase.Idle;
 
         while (sim < timeoutS)
         {
@@ -332,6 +453,11 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 t.Info($"  t {sim,7:F2}  WAVE-OFF ({state.CatchWaveOff.Phase}) at alt {alt:F1} m, {range:F1} m off");
             }
 
+            if (state.ThreeDofPhase != lastEntryPhase)
+            {
+                t.Info($"  t {sim,7:F2}  entry {lastEntryPhase} -> {state.ThreeDofPhase} at {alt:F0} m over the catch point, {range:F0} m off, {vSurface.Length():F0} m/s [{Trim(state.ThreeDofStatus)}]");
+                lastEntryPhase = state.ThreeDofPhase;
+            }
             if (st.Phase != lastPhase)
             {
                 t.Info($"  t {sim,7:F2}  phase {lastPhase} -> {st.Phase} at {alt:F0} m over the catch point, {range:F0} m off, {vSurface.Length():F0} m/s");
@@ -376,9 +502,11 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             if (sim >= nextSample)
             {
                 nextSample = sim + (cs is "Track" or "Close" ? 0.1 : touchdownFlies || state.SixDofStandby || alt < 600.0 ? 0.5 : 5.0);
-                string what = touchdownFlies ? state.Converging ? "6-DOF converging" : "6-DOF flying" : st.Phase != GuidanceWindow.OrbitalEntryPhase.Idle ? st.Phase.ToString() : $"landing {state.LandingPhase}";
+                bool entryFlies = state.ThreeDofPhase is GuidanceWindow.ThreeDofPhase.Glide or GuidanceWindow.ThreeDofPhase.Burn;
+                string what = touchdownFlies ? state.Converging ? "6-DOF converging" : "6-DOF flying" : entryFlies ? $"entry {state.ThreeDofPhase}{(state.SixDofStandby ? " (touchdown on standby)" : "")}"
+                    : st.Phase != GuidanceWindow.OrbitalEntryPhase.Idle ? st.Phase.ToString() : $"landing {state.LandingPhase}";
                 t.Info($"  t {sim,7:F2}  alt {alt,8:F1} m  off {range,7:F1} m  vz {vz,7:F2}  vh {vh,6:F2} m/s  tilt {tilt,5:F1} deg  throttle {(engineOn ? inputs.EngineThrottle : 0f),4:P0}  " +
-                       $"catch {cs} dz {dz,6:F2} ey {ey,6:F2} ez {ez,6:F2}  {what}  [{Trim(touchdownFlies ? state.Error : st.Status)}]");
+                       $"catch {cs} dz {dz,6:F2} ey {ey,6:F2} ez {ez,6:F2}  {what}  [{Trim(touchdownFlies ? state.Error : entryFlies ? state.ThreeDofStatus : st.Status)}]");
                 if (cs is "Track" or "Close" or "Clamp" or "Hold" && Get(controller, "Forces") is { } forces)
                     t.Info($"  t {sim,7:F2}  TOWER SENSOR {Get(forces, "Status")}: rail {D(Get(forces, "RailPort")) / 1000.0:F0} / {D(Get(forces, "RailStbd")) / 1000.0:F0} kN, pad {D(Get(forces, "PadPort")) / 1000.0:F0} / {D(Get(forces, "PadStbd")) / 1000.0:F0} kN, other {D(Get(forces, "Other")) / 1000.0:F0} kN, contacts {Get(forces, "Contacts")}");
                 if (cs is "Close" or "Clamp" or "Hold" && Get(core, "Strips") is { } caps && Get(caps, "Sides") is Array capSides && capSides.Length == 2)
@@ -435,9 +563,10 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 endReason = waveOff ? "waved off, on the ground" : "on the ground";
                 break;
             }
-            if (double.IsNaN(handoverAt) && sim > 60.0 && st.Phase == GuidanceWindow.OrbitalEntryPhase.Idle && !state.SixDofStandby && state.LandingPhase.ToString() is "Idle" or "Done")
+            if (double.IsNaN(handoverAt) && sim > 60.0 && st.Phase == GuidanceWindow.OrbitalEntryPhase.Idle && !state.SixDofStandby && state.LandingPhase.ToString() is "Idle" or "Done"
+                && state.ThreeDofPhase is GuidanceWindow.ThreeDofPhase.Idle or GuidanceWindow.ThreeDofPhase.Done && !state.ThreeDofEngagePending)
             {
-                endReason = "nothing flies: " + Trim(st.Status);
+                endReason = "nothing flies: " + Trim(state.ThreeDofStatus.Length > 0 ? st.Status + " / entry: " + state.ThreeDofStatus : st.Status);
                 break;
             }
         }

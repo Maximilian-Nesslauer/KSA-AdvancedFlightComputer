@@ -402,6 +402,118 @@ public sealed class Scvx6DofConfig
     public const double PhaseRateScaleRadS = Math.PI / 180.0;
 
     /// <summary>
+    /// THE ANGLE-OF-ATTACK LIMIT, deg, or 0 for none: soft, on every burn node from 1 (the ignition node on, never the coast's), the angle between the thrust axis and
+    /// the air the craft meets at most this, each degree over it for a second of burn costing <see cref="AoaLimitWeight"/> (an L1 slack, exact: under the limit it costs
+    /// nothing at all, so every attitude under it is left to propellant as before). The air's direction is the reference's velocity reversed, leaned towards straight
+    /// up at low speed (<see cref="AoaDirection"/>, <see cref="AoaBlendSpeedMs"/>), and the price fades out below <see cref="AoaFullFromMs"/> (<see cref="AoaSpeedFactor"/>).
+    /// A second-order cone in the attitude for the reference's air direction (Scvx6DofSubproblemScs, re-taken every iteration), as the tilt limit is one for straight up.
+    ///  WHY (2026-12-06 21:11, Super Heavy on its three-engine group, KittenSpaceAgency.261206.9.log). Propellant was the only term that cared about the path's shape,
+    ///  and that body is a lifting body: 23-26 m^2 of normal force per degree of attack (0.5 m/s^2 a degree at 100 m/s, against 0.19 from the thrust's own sideways
+    ///  part on its floor), nearly linear to 50 deg. So the cheapest plan flew the hull as an airbrake and a wing: 50-60 deg of attack at 80-120 m/s, braking for free
+    ///  and steering by swinging the lean round, and the lift's side push turns over to the thrust's as the speed falls, the other way. Flown, the booster went 100 m
+    ///  past the pad, came back at 60 deg of tilt, stopped 37 m off at 160 m up and, on a throttle floor it cannot hover on (TWR 1.2), circled in leaning to throw
+    ///  thrust away, its course turning through 360 deg in the last 50 m: the spiral. Offline (--booster-spiral, the flight's craft and states) the plans from 78 m
+    ///  past the pad flew 68 deg of attack and 24 m/s sideways under 200 m; at 15 deg they keep under 20, carry 12 m/s, and burn 3 t less.
+    ///  WHY A LIMIT AND NOT A PRICE ON EVERY DEGREE. A quadratic price held the airbrake off only at a weight that also priced the few degrees every landing steers by,
+    ///  a thousand times the propellant's term: the plans then bought those degrees back with time, correcting slowly at low speed, and the clean hand-over burned
+    ///  27 t to 35 t.
+    ///  WHY IT FADES AT LOW SPEED. Under 30 m/s the air no longer pushes (a fortieth of its 100 m/s force at 15 m/s), and a craft that cannot hover on its floor must
+    ///  lean to throw thrust away: priced there, a plan from 173 m up and 54 m/s down climbed away rather than lean, and wandered 300 m.
+    ///  NOT for a craft that flips in its burn (a belly-flopper lights belly first, 90 deg off its air, and turns upright on the engines), nor in vacuum: Ksa6DofSetup
+    ///  leaves it at 0 there.
+    /// </summary>
+    public double AoaMaxDeg { get; set; }
+
+    /// <summary>The angle-of-attack limit's price, per degree over <see cref="AoaMaxDeg"/> per second of burn: 100, a quarter of a metre of miss (TerminalMissWeight), so 30 deg over for 3 s costs 22 m.</summary>
+    public double AoaLimitWeight { get; set; } = 100.0;
+
+    public bool AoaLimitEnabled => AoaMaxDeg > 0.0 && AoaLimitWeight > 0.0;
+
+    /// <summary>
+    /// The speed at which the air's direction in the angle-of-attack limit is halfway between the reference's velocity reversed and straight up, m/s: the direction is
+    /// (-v + <see cref="AoaBlendSpeedMs"/> up) normalised. 10 m/s: at 100 m/s a few degrees of lean on top of the angle of attack; slow, the tilt from vertical, where a
+    /// craft sinking at 2 m/s with 1 m/s of drift is not meeting air at 27 deg.
+    /// </summary>
+    public double AoaBlendSpeedMs { get; set; } = 10.0;
+
+    /// <summary>The reference's speed, m/s, from which the angle-of-attack limit is priced in full; none of it under half this, the square of a ramp between (<see cref="AoaSpeedFactor"/>). 0 for the full price at every speed.</summary>
+    public double AoaFullFromMs { get; set; } = 60.0;
+
+    /// <summary>The angle-of-attack limit's share at the reference's speed <paramref name="speedMs"/>: 0 under AoaFullFromMs / 2, 1 from AoaFullFromMs, the square of a ramp between.</summary>
+    public double AoaSpeedFactor(double speedMs)
+        => AoaFullFromMs > 0.0 && double.IsFinite(speedMs) ? Math.Pow(Math.Clamp(2.0 * speedMs / AoaFullFromMs - 1.0, 0.0, 1.0), 2.0) : 1.0;
+
+    /// <summary>sin(AoaMaxDeg / 2): the limit as the cone's radius on the angle-of-attack measure (AoaRows).</summary>
+    public double SinHalfAoaMax => Math.Sin(0.5 * Math.Clamp(AoaMaxDeg, 0.0, 180.0) * Math.PI / 180.0);
+
+    /// <summary>
+    /// Node <paramref name="k"/>'s weight in the angle-of-attack limit's price, s times AoaLimitWeight: half of each burn interval next to it (the trapezoid), at the
+    /// burn's <paramref name="sigma"/> s, times AoaSpeedFactor at the reference's <paramref name="speedMs"/> there. 0 at node 0 (the measurement), on the coast's nodes
+    /// before the ignition node, and without the limit.
+    /// </summary>
+    public double AoaLimitNodeWeight(int k, int n, int coastIntervals, double sigma, double speedMs)
+    {
+        if (!AoaLimitEnabled || k <= 0 || k >= n || k < coastIntervals || !(sigma > 0.0))
+            return 0.0;
+        double dt = sigma / Math.Max(n - 1 - coastIntervals, 1);
+        double share = (k > coastIntervals ? 0.5 * dt : 0.0) + (k < n - 1 ? 0.5 * dt : 0.0);
+        return share * AoaLimitWeight * AoaSpeedFactor(speedMs);
+    }
+
+    /// <summary>A degree as the angle-of-attack measure's quaternion component, sin(0.5 deg): what the limit's price is per.</summary>
+    public static readonly double AoaScaleQuat = Math.Sin(0.5 * Math.PI / 180.0);
+
+    /// <summary>
+    /// The air's direction the angle-of-attack limit measures the thrust axis from (site frame, +z up), unit: the velocity <paramref name="v"/> reversed plus
+    /// <paramref name="blendMs"/> straight up, normalised. Straight up for a craft at rest.
+    /// </summary>
+    public static void AoaDirection(ReadOnlySpan<double> v, double blendMs, Span<double> u)
+    {
+        double ux = -v[0], uy = -v[1], uz = -v[2] + Math.Max(blendMs, 0.0);
+        double n = Math.Sqrt(ux * ux + uy * uy + uz * uz);
+        if (!(n > 1e-9) || !double.IsFinite(n))
+        {
+            u[0] = 0.0; u[1] = 0.0; u[2] = 1.0;
+            return;
+        }
+        u[0] = ux / n; u[1] = uy / n; u[2] = uz / n;
+    }
+
+    /// <summary>
+    /// The angle-of-attack measure's two rows against air direction <paramref name="u"/>: with q_u the shortest turn from +z to u, the attitude seen from the air is
+    /// q' = conj(q_u) q, linear in q, and its (x, y) parts are <paramref name="a"/>.q and <paramref name="b"/>.q (q as w, x, y, z), so ||(a.q, b.q)|| = sin(angle / 2) for a unit q,
+    /// as ||(qx, qy)|| is the tilt from vertical's (Scvx6DofConfig.SinHalfTilt). Exact for a unit quaternion.
+    /// Air pointing straight down (a craft rising at speed) has no shortest turn; it is taken about x.
+    /// </summary>
+    public static void AoaRows(ReadOnlySpan<double> u, Span<double> a, Span<double> b)
+    {
+        // q_u = (1 + uz, -uy, ux, 0) / norm: the half-angle form of the turn from +z to u.
+        double w = 1.0 + u[2], x = -u[1], y = u[0];
+        double n = Math.Sqrt(w * w + x * x + y * y);
+        if (!(n > 1e-6))
+        {
+            w = 0.0; x = 1.0; y = 0.0;
+            n = 1.0;
+        }
+        w /= n; x /= n; y /= n;
+        // conj(q_u) q with q_u = (w, x, y, 0): x' = w qx - x qw - y qz, y' = w qy + x qz - y qw.
+        a[0] = -x; a[1] = w; a[2] = 0.0; a[3] = -y;
+        b[0] = -y; b[1] = 0.0; b[2] = w; b[3] = x;
+    }
+
+    /// <summary>The angle between attitude <paramref name="q"/>'s thrust axis and air direction <paramref name="u"/>, degrees (for the log and the checks).</summary>
+    public static double AoaDeg(ReadOnlySpan<double> q, ReadOnlySpan<double> u)
+    {
+        double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+        double n = qw * qw + qx * qx + qy * qy + qz * qz;
+        if (!(n > 0.0))
+            return double.NaN;
+        // The thrust axis, body +z, in the site frame: R(q)'s third column.
+        double bx = 2.0 * (qx * qz + qw * qy) / n, by = 2.0 * (qy * qz - qw * qx) / n, bz = 1.0 - 2.0 * (qx * qx + qy * qy) / n;
+        return Math.Acos(Math.Clamp(bx * u[0] + by * u[1] + bz * u[2], -1.0, 1.0)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>
     /// THE CATCH TWIST, PRICED AT EVERY NODE (2026-11-29, the user's: "a high weighting on the roll ... keep the roll aligned to the expected catch direction"): the
     /// price per degree squared second of the fitting line's twist off the plan's end heading, on the burn's nodes; <see cref="CatchTwistCoastShare"/> of it on the
     /// coast's. 0 for none, and then the problem is exactly what it was (no entry is added).

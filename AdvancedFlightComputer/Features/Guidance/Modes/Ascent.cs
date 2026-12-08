@@ -11,7 +11,7 @@ using AdvancedFlightComputer.Features.Ui.Logic;
 
 // The CAT-S / UPFG ascent and its guidance: reads the controlled vehicle's live inertial (CCI) state, runs the standalone UPFG guidance toward a target orbit, and (optionally) commands the flight computer through a full ascent profile:
 //
-// Vertical flight continues straight up from the pad until the turn-start altitude.
+// Vertical flight continues straight up from the pad until it is clear of it (1.25 times the vehicle's height, PadHold) and above the turn-start altitude.
 // The turn phase pitches down from vertical at a fixed rate in deg/s toward the launch azimuth until the commanded pitch meets UPFG's command or reaches the failsafe altitude.
 // The closed-loop phase flies the converged UPFG steering.
 // At tgo <= 10 s, the terminal phase latches UPFG's steering law, flies it to the end of the burn and counts down to cutoff.
@@ -68,8 +68,27 @@ public static partial class GuidanceWindow
     /// where it turns an instantaneous attitude snap into a maneuver. The number is
     /// chosen to sit well above any rate the trajectory legitimately asks for, so
     /// binding it at all is a signal that something upstream jumped.
+    ///
+    /// It is the rate cap of the command's tracker (AttitudeCommandShaper), whose
+    /// acceleration limit (CommandAccelLimitRadS2) is what shapes those jumps now: a
+    /// rate cap alone stepped the rate from nothing to this in one frame.
     /// </summary>
     private const double MaxSlewDegS = 5.0;
+
+    /// <summary>
+    /// The most the ascent's command may change its turning rate by, deg/s^2: the acceleration limit of the command's tracker (AttitudeCommandShaper), at the start of a turn and at its end alike, whatever the craft could do.
+    ///
+    /// WHY THIS NUMBER. The trajectory itself never needs more: a launcher's pitch programme turns at about a degree a second, the gravity turn's ramp at TURN RATE (1 deg/s by default), and the hand-over blend onto UPFG (ConvexBlendWeight's smoothstep) peaks near 0.3 deg/s^2 for a ten-degree difference. So the limit only shapes the steps: the pad hold let go with the plan already some degrees off vertical, the open-loop turn's ramp starting, a staging's new solution. At 1 deg/s^2 a step to the plan's 1-2 deg/s of pitch rate takes one to two seconds to ramp in, and the five-degree-a-second cap is two and a half seconds from rest - a gradual pitch-over, not the one-frame step to 5 deg/s that the slew limit gave, which a high-TWR craft's gimbals could actually follow (2026-12-07).
+    /// </summary>
+    private const double CommandAccelMaxDegS2 = 1.0;
+
+    /// <summary>
+    /// The share of the craft's gimbal turning authority (FlightComputer.TvcTorqueAuthority, the stock flight computer's own measure, rad/s^2 about pitch and yaw) the command may ask for when that is less than <see cref="CommandAccelMaxDegS2"/>: half, so the attitude loop keeps the other half for the air and the thrust's misalignment. A craft that cannot turn at 1 deg/s^2 is not handed a command it would only fall behind and overshoot.
+    /// </summary>
+    private const double CommandAccelAuthorityShare = 0.5;
+
+    /// <summary>The least the authority share may bring the acceleration limit down to, deg/s^2: a reading low for a moment (the thrust still building at ignition) must not freeze the command.</summary>
+    private const double CommandAccelMinDegS2 = 0.25;
 
     /// <summary>Wall-clock gate on re-deriving an unarmed launch window, ms.</summary>
     private const long LaunchWindowIntervalMs = 250;
@@ -406,7 +425,8 @@ public static partial class GuidanceWindow
         }
         _s.Phase = _s.FlyingPlan != null ? AscentPhase.Profile : AscentPhase.Vertical;
         _s.HasCommand = false;
-        _s.CommandDir = default;   // nothing to be continuous with: the slew starts fresh
+        _s.CommandDir = default;   // nothing to be continuous with: the tracker starts fresh
+        _s.CommandRate = default;
         _s.LastSolveTime = double.NegativeInfinity;
         _s.LastStepTime = SimNow();
         _s.RollLatched = false;    // re-measure the vehicle's roll at this engagement
@@ -415,6 +435,14 @@ public static partial class GuidanceWindow
             double3 r0 = vehicle.Orbit.StateVectors.PositionCci;
             double3 v0 = vehicle.Orbit.StateVectors.VelocityCci;
             _s.LiftoffRadius = IsPadAscent(r0, v0, parent) ? r0.Length() : double.NaN;
+            _s.PadClearM = PadClearFallbackM;
+            _s.RollStartM = RollStartFallbackM;
+            if (double.IsFinite(_s.LiftoffRadius))
+            {
+                _s.PadClearM = PadClearanceM(vehicle, out string how);
+                _s.RollStartM = RollStartM(vehicle);
+                GuidanceLog.Info(vehicle, FormattableString.Invariant($"pad hold: straight up until {_s.PadClearM:F1} m above lift-off ({how}), no roll until {_s.RollStartM:F1} m."));
+            }
         }
         _s.RollProgramStart = double.NaN;
         _s.RollProgramDone = false;
@@ -696,8 +724,61 @@ public static partial class GuidanceWindow
     }
     private const double GuidanceLogIntervalS = 5.0;
 
-    /// <summary>How far the vehicle climbs straight up, with no roll, before the ascent may turn it: clear of the tower (#171).</summary>
-    internal const double PadClearM = 50.0;
+    /// <summary>
+    /// THE PAD CLEARANCE: how far above where it engaged the vehicle climbs straight up before the ascent may pitch it over (#171), as a multiple of the vehicle's own height - the whole stack, base to tip along the thrust axis (<see cref="PadClearanceM"/>). The roll starts lower, at <see cref="RollStartHeights"/>.
+    ///
+    /// WHY THE VEHICLE'S HEIGHT, NOT A FIXED 50 m. What the hold is for is the tower, and a tower stands about as tall as the vehicle it serves: a 50 m hold was more than a small rocket needs and less than a Starship's, and the user asked for the pitch-over at 1.25 times the vehicle's height (2026-12-07). Its base is then a quarter of its height above the top of a tower its own height.
+    /// </summary>
+    internal const double PadClearHeights = 1.25;
+
+    /// <summary>The pad clearance when the vehicle's height cannot be measured (no collider), m: the old fixed hold.</summary>
+    internal const double PadClearFallbackM = 50.0;
+
+    /// <summary>
+    /// THE ROLL START: how far above where it engaged the vehicle climbs with its roll left free before a forced roll (FORCE ROLL) is flown, as a multiple of its own height, as the pad clearance is.
+    ///
+    /// WHY ONE HEIGHT, BELOW THE PITCH-OVER'S 1.25 (the user's call, 2026-12-07). With its base level with the top of a tower its own height the vehicle is past anything it could roll into, and starting the roll a quarter of its height before the pitch-over gets the first of the roll done while it is still vertical, the cheapest roll it will have, without holding the pitch-over for it (WatchRollProgram). Roll and pitch overlap from the clearance on.
+    /// </summary>
+    internal const double RollStartHeights = 1.0;
+
+    /// <summary>The roll start when the vehicle's height cannot be measured, m: the fallback clearance scaled the same way, 40 m.</summary>
+    internal const double RollStartFallbackM = PadClearFallbackM * RollStartHeights / PadClearHeights;
+
+    /// <summary>
+    /// The vehicle's height, m: its colliders' extent along the thrust axis with every part where it is now (KsaVehicleHeight: CurrentM below the centre of mass plus TopM above it), which on the pad is the stack as it stands. NaN when it cannot be measured. Main thread: it reads the part tree.
+    /// </summary>
+    private static double StackHeightM(Vehicle vehicle)
+    {
+        if (KsaVehicleHeight.TryMeasure(vehicle, out KsaVehicleHeight.Result height))
+        {
+            double stack = height.CurrentM + height.TopM;
+            if (double.IsFinite(stack) && stack > 0.0)
+                return stack;
+        }
+        return double.NaN;
+    }
+
+    /// <summary>
+    /// <see cref="PadClearHeights"/> times the vehicle's height (<see cref="StackHeightM"/>), m; <see cref="PadClearFallbackM"/> when it cannot be measured. <paramref name="how"/> says which, for the log. Main thread.
+    /// </summary>
+    internal static double PadClearanceM(Vehicle vehicle, out string how)
+    {
+        double stack = StackHeightM(vehicle);
+        if (double.IsFinite(stack))
+        {
+            how = FormattableString.Invariant($"{PadClearHeights:F2} x the vehicle's {stack:F1} m");
+            return PadClearHeights * stack;
+        }
+        how = "the vehicle's height not measured";
+        return PadClearFallbackM;
+    }
+
+    /// <summary><see cref="RollStartHeights"/> times the vehicle's height (<see cref="StackHeightM"/>), m; <see cref="RollStartFallbackM"/> when it cannot be measured. Main thread.</summary>
+    internal static double RollStartM(Vehicle vehicle)
+    {
+        double stack = StackHeightM(vehicle);
+        return double.IsFinite(stack) ? RollStartHeights * stack : RollStartFallbackM;
+    }
 
     /// <summary>The surface speed under which an engagement counts as standing on the pad, m/s: a vehicle engaged in flight gets no pad hold.</summary>
     private const double PadHoldMaxSpeedMs = 30.0;
@@ -706,44 +787,49 @@ public static partial class GuidanceWindow
         => AirSpeed(r, v, parent) < PadHoldMaxSpeedMs;
 
     /// <summary>
-    /// Whether the ascent is still clearing the pad: engaged on the pad and not yet <see cref="PadClearM"/> above where it engaged. Until then the command is straight up and the flight computer's roll stays decoupled, whatever the solved profile or the forced roll asks for.
+    /// Whether the ascent is still clearing the pad: engaged on the pad and not yet the pad clearance (VehicleAutopilotState.PadClearM, <see cref="PadClearanceM"/> measured at engagement) above where it engaged. Until then the command is straight up, whatever the solved profile asks for. The roll has its own, lower, gate: <see cref="RollHold"/>.
     /// </summary>
     internal static bool PadHold(double3 r)
-        => double.IsFinite(_s.LiftoffRadius) && r.Length() - _s.LiftoffRadius < PadClearM;
+        => double.IsFinite(_s.LiftoffRadius) && r.Length() - _s.LiftoffRadius < _s.PadClearM;
 
-    /// <summary>How close the roll has to come to the forced roll before the pitch-over may start, deg.</summary>
+    /// <summary>
+    /// Whether an ascent engaged on the pad still leaves its roll free: not yet the roll start (VehicleAutopilotState.RollStartM, <see cref="RollStartM"/> measured at engagement, one vehicle height) above where it engaged. Until then the flight computer's roll stays decoupled, whatever the forced roll asks for; after it the forced roll is flown, straight up until the pad clearance and through the pitch-over after it.
+    /// </summary>
+    internal static bool RollHold(double3 r)
+        => double.IsFinite(_s.LiftoffRadius) && r.Length() - _s.LiftoffRadius < _s.RollStartM;
+
+    /// <summary>How close the roll has to come to the forced roll for the roll program to count as done, deg.</summary>
     private const double RollProgramDoneDeg = 3.0;
 
-    /// <summary>The longest the roll program holds the vehicle vertical, s: a vehicle that cannot roll still pitches over.</summary>
+    /// <summary>How long the roll program is watched before it is called out of time, s.</summary>
     private const double RollProgramMaxS = 10.0;
 
     /// <summary>
-    /// THE ROLL PROGRAM: roll first, then pitch. Once an ascent engaged on the pad has cleared it (PadHold), a forced roll (ForceRoll) is flown while the command stays straight up, and the pitch-over waits until the roll is within RollProgramDoneDeg of its target, or RollProgramMaxS has passed. True while it holds.
+    /// THE ROLL PROGRAM, watched, no longer waited for. Once an ascent engaged on the pad has climbed its roll start (RollHold: one vehicle height, a quarter of one below the pitch-over's pad clearance), a forced roll (ForceRoll) is flown, and this logs when it began and when it came within RollProgramDoneDeg of the roll, or ran out of RollProgramMaxS.
     ///
-    /// WHY. The roll and the pitch-over were let go on two separate tests - the roll at ForceRollMinAltM above the mean radius, the pitch 50 m above the pad - so on a pad near sea level the vehicle started pitching over and rolled only some way into the turn, and even with one test the two would have run together (2026-11-17). Rolling while vertical turns the vehicle about its long axis alone, which is the cheapest roll it will ever have, and it starts the pitch-over already facing its azimuth.
+    /// IT NO LONGER HOLDS THE PITCH-OVER (2026-12-07). From 2026-11-17 the pitch-over waited here for the roll, up to ten seconds: rolling while vertical is the cheapest roll, and the pitch-over then started facing its azimuth. But ten seconds of a climb is hundreds of metres - Test Vehicle 1 (TWR 2.1) rolled for the whole ten and let the pitch go 900 m above the pad (harness, 2026-12-07) - and the plan ran on meanwhile, so the command was let go 8 deg behind it and slewed after it at the full 5 deg/s: the high, sudden pitch-over the user reported, worst on a high-TWR craft, which climbs furthest in those seconds. The user asked for the pitch-over at 1.25 times the vehicle's height. So the roll and the pitch-over now both start when the pad is cleared, and the command's acceleration limit (CommandAccelMaxDegS2) ramps the pitch rate in, so the first degrees of the turn come while the roll is still under way. Later that day the user moved the roll's start down to one vehicle height (RollStartHeights), so it begins vertical and runs on into the pitch-over.
     ///
-    /// Nothing to wait for without a forced roll (the vehicle keeps the roll it lifted off with), or for an ascent engaged in flight, which has no pad hold.
+    /// Nothing to watch without a forced roll (the vehicle keeps the roll it lifted off with), or for an ascent engaged in flight, which has no pad hold.
     /// </summary>
-    private static bool RollProgramHolds(Vehicle vehicle, double3 r)
+    private static void WatchRollProgram(Vehicle vehicle, double3 r)
     {
-        if (_s.RollProgramDone || !_s.ForceRoll || !double.IsFinite(_s.LiftoffRadius) || PadHold(r))
-            return false;
+        if (_s.RollProgramDone || !_s.ForceRoll || !double.IsFinite(_s.LiftoffRadius) || RollHold(r))
+            return;
         double now = SimNow();
         if (double.IsNaN(_s.RollProgramStart))
         {
             _s.RollProgramStart = now;
-            GuidanceLog.Debug(vehicle, FormattableString.Invariant($"clear of the pad: roll program to {_s.ForceRollDeg:F0} deg before the pitch-over."));
+            GuidanceLog.Debug(vehicle, FormattableString.Invariant($"{r.Length() - _s.LiftoffRadius:F0} m above lift-off: roll program to {_s.ForceRollDeg:F0} deg, the pitch-over from {_s.PadClearM:F0} m."));
         }
         double errorDeg = RollErrorDeg(vehicle);
         double held = now - _s.RollProgramStart;
         bool rolled = double.IsFinite(errorDeg) && errorDeg <= RollProgramDoneDeg;
         if (!rolled && held < RollProgramMaxS)
-            return true;
+            return;
         _s.RollProgramDone = true;
         GuidanceLog.Debug(vehicle, rolled
             ? FormattableString.Invariant($"roll program done in {held:F1} s ({errorDeg:F1} deg off).")
             : FormattableString.Invariant($"roll program out of time after {held:F0} s, {errorDeg:F1} deg off the roll."));
-        return false;
     }
 
     /// <summary>How far the vehicle's roll is from the roll the ascent commands, deg: its body Y against the roll reference, both taken across the thrust axis. NaN where either has no direction across it.</summary>
@@ -762,13 +848,15 @@ public static partial class GuidanceWindow
         return AngleBetween(want, have) * 180.0 / Math.PI;
     }
 
-    // Ascent phase state machine. Transitions cascade naturally over successive frames, so initializing mid-flight fast-forwards to the right phase. stepDt is the sim time since the previous step, for the command slew limit.
+    // Ascent phase state machine. Transitions cascade naturally over successive frames, so initializing mid-flight fast-forwards to the right phase. stepDt is the sim time since the previous step, for the command's tracker.
     private static void UpdatePhase(Vehicle vehicle, double3 r, double3 v, IParentBody parent,
                                     double bodyRadius, double stepDt)
     {
         double3 up = double3.Normalize(r);
         double alt = r.Length() - bodyRadius;
         double turnPitch = TurnPitchDeg();
+        bool padHold = PadHold(r);
+        WatchRollProgram(vehicle, r);
 
         // THE STEERING LAW EVALUATED ONCE, HERE, and used for everything downstream: the pitch the turn hands over at, the azimuth it flies, the closed-loop command, and the direction the terminal phase freezes. UpfgGuidance.Steering is the tau = 0 sample from the last solve - up to a cycle old - and mixing the two would have the phase machine deciding against one direction while the vehicle flew another.
         //
@@ -780,11 +868,14 @@ public static partial class GuidanceWindow
         switch (_s.Phase)
         {
             case AscentPhase.Vertical:
-                if (alt >= _s.TurnStartAltKm * 1000.0)
+                // Not before the pad is cleared either: the turn's ramp runs on its own clock from here, and a turn begun while the pad hold still held the command up - TURN START ALTITUDE above the mean radius is under a high pad - was let go partway down its ramp, all at once. TURN START ALTITUDE is 0 by default, so the turn starts at the pad clearance, 1.25 times the vehicle's height (PadClearHeights).
+                // 0 MEANS NO ALTITUDE GATE AT ALL, not "at the mean radius": a pad below the datum (a lunar mare, a Martian basin, km under the mean radius) would otherwise climb straight up past its clearance until it got back to the mean radius, hundreds of metres to kilometres up, which is the late pitch-over the clearance is there to end.
+                if (!padHold && (!(_s.TurnStartAltKm > 0.0) || alt >= _s.TurnStartAltKm * 1000.0))
                 {
                     _s.Phase = AscentPhase.Turn;
                     _s.TurnStartTime = SimNow();
-                    GuidanceLog.Debug(vehicle, $"turn starts at {alt / 1000.0:F1} km.");
+                    GuidanceLog.Debug(vehicle, FormattableString.Invariant($"turn starts at {alt / 1000.0:F2} km")
+                        + (double.IsFinite(_s.LiftoffRadius) ? FormattableString.Invariant($", {r.Length() - _s.LiftoffRadius:F0} m above lift-off.") : "."));
                 }
                 break;
 
@@ -881,27 +972,37 @@ public static partial class GuidanceWindow
                 break;
         }
 
-        // The clearance and roll checks protect the live craft even when its planned vertical segment ends earlier.
-        if ((PadHold(r) || RollProgramHolds(vehicle, r)) && want.Length() > 0.5)
+        // The clearance check protects the live craft even when its planned vertical segment ends earlier.
+        if (padHold && want.Length() > 0.5)
         {
             want = up;
             wantRate = default;
         }
 
-        // The command SLEWS toward the solution rather than jumping to it. With the law evaluated continuously above this should never bind in flight - what is left for it is the hand-over out of the open-loop turn and whatever a stage list changing shape mid-burn does to the solution. When it DOES bind, the commanded rate is the slew's own, not the law's: publishing a feedforward the command is not actually following would have the flight computer drive toward one rate while the target moved at another.
-        double maxRad = UpfgTarget.DegToRad(MaxSlewDegS) * stepDt;
-        double3 slewed = SlewToward(_s.CommandDir, want, maxRad, out bool clamped);
-        if (clamped && stepDt > 1e-9)
-        {
-            double3 axis = double3.Cross(_s.CommandDir, slewed);
-            wantRate = axis.Length() > 1e-12
-                ? double3.Normalize(axis) * (maxRad / stepDt)
-                : default;
-        }
+        // The command TRACKS the solution rather than jumping to it: rate- and acceleration-limited (AttitudeCommandShaper), so the rate ramps in and out at CommandAccelLimitRadS2 at the start and the end of every turn - the pad hold let go, the open-loop turn's ramp, the hand-over out of it, and whatever a stage list changing shape mid-burn does to the solution. Where the wanted direction moves smoothly within the limits the command sits on it, carried by its own rate. The rate published is the tracker's, not the law's: a feedforward the command is not actually following would have the flight computer drive toward one rate while the target moved at another.
+        AttitudeCommandShaper.Command shaped = AttitudeCommandShaper.Step(new AttitudeCommandShaper.Command(_s.CommandDir, _s.CommandRate),
+            want, wantRate, UpfgTarget.DegToRad(MaxSlewDegS), CommandAccelLimitRadS2(vehicle), stepDt);
 
-        _s.CommandDir = slewed;
-        _s.CommandRate = wantRate;
+        _s.CommandDir = shaped.Dir;
+        _s.CommandRate = shaped.Rate;
         _s.HasCommand = _s.CommandDir.Length() > 0.5;
+    }
+
+    /// <summary>
+    /// The command tracker's acceleration limit, rad/s^2: <see cref="CommandAccelMaxDegS2"/>, or less on a craft whose gimbals cannot turn it that fast - <see cref="CommandAccelAuthorityShare"/> of the weaker of its pitch and yaw authority (FlightComputer.TvcTorqueAuthority, at the thrust it is burning now; at full thrust in a moment with none, a staging), but never under <see cref="CommandAccelMinDegS2"/>. With no gimbal authority known at all, the constant.
+    /// </summary>
+    private static double CommandAccelLimitRadS2(Vehicle vehicle)
+    {
+        double limit = UpfgTarget.DegToRad(CommandAccelMaxDegS2);
+        FlightComputer fc = vehicle?.FlightComputer;
+        if (fc == null)
+            return limit;
+        double tvc = Math.Min(fc.TvcTorqueAuthority.Y, fc.TvcTorqueAuthority.Z);
+        if (!(tvc > 0.0) || !double.IsFinite(tvc))
+            tvc = Math.Min(fc.TvcTorqueAuthorityMax.Y, fc.TvcTorqueAuthorityMax.Z);
+        if (!(tvc > 0.0) || !double.IsFinite(tvc))
+            return limit;
+        return Math.Clamp(CommandAccelAuthorityShare * tvc, UpfgTarget.DegToRad(CommandAccelMinDegS2), limit);
     }
 
     /// <summary>

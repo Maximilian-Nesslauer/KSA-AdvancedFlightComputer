@@ -530,7 +530,7 @@ public sealed class AscentProblem
         Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
         Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
         TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
+        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, PadClearanceM = PadClearanceM, RollAngleRad = RollAngleRad, Settings = Settings,
         Recoveries = recoveries,
     };
 
@@ -552,10 +552,20 @@ public sealed class AscentProblem
             Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = stages,
             Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
             TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-            PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
+            PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, PadClearanceM = PadClearanceM, RollAngleRad = RollAngleRad, Settings = Settings,
             Recoveries = Recoveries.Select(r => r.Stage == rec.Stage ? r.WithInitialReserve(reserveKg) : r).ToArray(),
         };
     }
+
+    /// <summary>This problem with its pad clearance pinned straight up through <paramref name="clearanceM"/> (<see cref="PadClearanceM"/>; NaN for none); the settings object is shared.</summary>
+    public AscentProblem WithPadClearance(double clearanceM) => new()
+    {
+        Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
+        Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
+        TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
+        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, PadClearanceM = clearanceM, RollAngleRad = RollAngleRad, Settings = Settings,
+        Recoveries = Recoveries,
+    };
 
     /// <summary>This problem with the plane free to turn between <paramref name="min"/> and <paramref name="max"/>, radians; the settings object is shared.</summary>
     public AscentProblem WithPlaneTurn(double min, double max) => new()
@@ -563,7 +573,7 @@ public sealed class AscentProblem
         Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
         Atmosphere = Atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
         TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = QAlphaMax,
-        PlaneTurnMin = min, PlaneTurnMax = max, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings, Recoveries = Recoveries,
+        PlaneTurnMin = min, PlaneTurnMax = max, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, PadClearanceM = PadClearanceM, RollAngleRad = RollAngleRad, Settings = Settings, Recoveries = Recoveries,
     };
 
     /// <summary>This problem with another atmosphere and q-alpha limit, Pa rad: the plan job's fall-backs when lift cannot be solved for (AscentPlanJob). The settings object is shared.</summary>
@@ -572,7 +582,7 @@ public sealed class AscentProblem
         Mu = Mu, BodyRadius = BodyRadius, Omega = Omega, R0 = R0, V0 = V0, M0 = M0, Stages = Stages,
         Atmosphere = atmosphere, GroundRadius = GroundRadius, TargetRadius = TargetRadius, TargetSpeed = TargetSpeed,
         TargetRadialRate = TargetRadialRate, PlaneNormal = PlaneNormal, QMax = QMax, QAlphaMax = qAlphaMax,
-        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, RollAngleRad = RollAngleRad, Settings = Settings,
+        PlaneTurnMin = PlaneTurnMin, PlaneTurnMax = PlaneTurnMax, LiftoffDirection = LiftoffDirection, PadRoll = PadRoll, PadClearanceM = PadClearanceM, RollAngleRad = RollAngleRad, Settings = Settings,
         Recoveries = Recoveries,
     };
 
@@ -581,10 +591,17 @@ public sealed class AscentProblem
     /// </summary>
     public double[]? LiftoffDirection { get; init; }
 
-    /// <summary>The clearance height, roll timeout and steering rate of a solid launch with a pinned first burn.</summary>
+    /// <summary>The clearance height, roll timeout and steering rate of a solid launch with a pinned first burn: straight up until ClearanceM is climbed and MaxSeconds more have passed (0: none, the pitch-over from the clearance), and the first stage's steering turned at no more than MaxTurnRateDegS from node to node.</summary>
     public sealed record RollProgram(double ClearanceM, double MaxSeconds, double MaxTurnRateDegS = 5.0);
 
     public RollProgram? PadRoll { get; init; }
+
+    /// <summary>
+    /// THE PAD CLEARANCE, m, for a pad ascent: the plan's thrust is pinned straight up (the pad's zenith, turning with the body) at every first-stage node up to the first at or after the time it takes to climb this far, liquid first stage or solid alike. NaN (the default) pins node 0 alone. A <see cref="PadRoll"/> plans its own hold to its own ClearanceM and takes precedence.
+    ///
+    /// WHY THE PLAN HOLDS IT TOO (2026-12-07). The flight holds the command straight up until the vehicle is 1.25 times its height above the pad (GuidanceWindow.PadHold) whatever the plan says. A plan pinned at node 0 alone was already some degrees off vertical by then - 4.7 deg at the clearance on Test Vehicle 1 - so the command was let go behind the plan and had to catch it up, at 2.6 deg/s. The user asked for the plan to be pinned vertical through the clearance instead, so the two agree and nothing is left to catch up on release. Pinned directions only: no turn-rate or attitude-rate rows, which the user rejected for the solver on #171.
+    /// </summary>
+    public double PadClearanceM { get; init; } = double.NaN;
 
     /// <summary>
     /// The roll the ascent holds about its thrust axis, radians, as GuidanceWindow.AscentRollRef builds it: body y is the plane's -n square to the thrust axis, turned by this about it. Only a body-axis force reads it (AscentAtmosphere.BodyForce), and only an airframe that is not symmetric about its axis cares.
@@ -645,9 +662,11 @@ public sealed class AscentProblem
             return "the structural limits must be positive";
         if (PadRoll is { } roll && (!Stages[0].IsPinned || Stages[0].Solid == null
             || !double.IsFinite(roll.ClearanceM) || !(roll.ClearanceM > 0.0)
-            || !double.IsFinite(roll.MaxSeconds) || !(roll.MaxSeconds > 0.0)
+            || !double.IsFinite(roll.MaxSeconds) || !(roll.MaxSeconds >= 0.0)
             || !double.IsFinite(roll.MaxTurnRateDegS) || !(roll.MaxTurnRateDegS > 0.0)))
             return "the pad roll program needs a fixed solid burn, clearance height, roll timeout and turn rate";
+        if (!double.IsNaN(PadClearanceM) && !(double.IsFinite(PadClearanceM) && PadClearanceM > 0.0))
+            return "the pad clearance must be a positive height, or none";
         if (!double.IsFinite(PlaneTurnMin) || !double.IsFinite(PlaneTurnMax) || PlaneTurnMin > PlaneTurnMax)
             return "the plane-turn bounds are not valid";
         for (int i = 0; i < Recoveries.Count; i++)

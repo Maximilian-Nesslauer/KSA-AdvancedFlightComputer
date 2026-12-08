@@ -32,8 +32,8 @@ internal static class GuidanceSettingSpecs
         "THEN: the periapsis altitude at the moon that the injection and its corrections aim for. The capture burn makes its orbit there.");
     public static readonly SettingSpec GLimitG = new("GLimitG", "MAX ACCELERATION", "g", P, 4.0, 0.11, 100.0, "%.2f",
         "Acceleration limit of the whole flight with G-LIMIT on. A landing refuses to start at 0.1 g or less.");
-    public static readonly SettingSpec TurnStartAltKm = new("TurnStartAltKm", "TURN START ALTITUDE", "km", E, 0.5, 0.0, 1000.0, "%.1f",
-        "GRAVITY TURN: altitude where the turn starts.");
+    public static readonly SettingSpec TurnStartAltKm = new("TurnStartAltKm", "TURN START ALTITUDE", "km", E, 0.0, 0.0, 1000.0, "%.1f",
+        "GRAVITY TURN: lowest altitude the turn starts at. From a pad it never starts before 1.25 times the vehicle's height above it; 0 starts it there.");
     public static readonly SettingSpec TurnRateDegS = new("TurnRateDegS", "TURN RATE", "deg/s", E, 1.0, 0.0, 90.0, "%.2f",
         "GRAVITY TURN: pitch rate of the turn.");
     public static readonly SettingSpec ForceRollDeg = new("ForceRollDeg", "ROLL ANGLE", "deg", E, 180.0, -360.0, 360.0, "%.1f",
@@ -217,6 +217,8 @@ internal static class GuidanceSettingSpecs
         "The landing funnel's half-angle from vertical, seen from the target, 1000 m over it; above, it widens at least as fast, inside the GLIDE SLOPE cone. 0 leaves this height out.");
     public static readonly SettingSpec SixDofSideSpeedPerM = new("SixDofSideSpeedPerM", "SIDE SPEED PER M", "1/s", T, 0.0, 0.0, 5.0, "%.2f",
         "The most sideways speed the plan may carry per metre of height over the target, plus 0.3 m/s: 0.3 allows 3.3 m/s at 10 m and 0.9 m/s at 2 m, so the craft comes down the last metres straight. Lower is straighter but costs accuracy when the burn starts low and moving sideways; at the ground only the 0.3 m/s floor is left, so a plan with a metre to go creeps it in a hover. Off (0) by default: the tip-over line limits the touchdown's sideways speed instead.");
+    public static readonly SettingSpec SixDofAoaLimitDeg = new("SixDofAoaLimitDeg", "AOA LIMIT", "deg", T, 15.0, 0.0, 90.0, "%.0f",
+        "The most the plan may point the thrust axis off the air the craft meets while it is fast (in full from 60 m/s, none under 30): each degree over it for a second costs a quarter of a metre of miss, so the plan brakes on its engines and does not fly the hull as an airbrake or a wing. In air only, never for a belly-flopper. 15 by default: built for a Super Heavy on three engines that braked at 50-60 deg and spiralled in on its throttle floor; headless (2026-12-07) it cut that booster's course turn from 735 to 276 deg and its tilt from 120 to 35 deg, and it landed. It cannot stop a craft engaged slow and high on a floor it cannot hover on from circling: that is planned under 30 m/s, where it is not priced. 0 switches it off.");
     public static readonly SettingSpec SixDofLastSecondsSmooth = new("SixDofLastSecondsSmooth", "LAST SECONDS SMOOTH", "x", T, 0.3, 0.0, 20.0, "%.2f",
         "How much the plan pays for tilt and turning over the last 3 s, ramping up to touchdown, so it kills the sideways speed early or lands with a little drift instead of leaning late and swinging back through upright. 1: two degrees of tilt or 4 deg/s held through the last second cost about a metre of miss. 0 switches it off. 0.3 by default: headless on 2026-11-27 it stood a booster upright at contact in 4 of 4 landings (0.1-0.2 deg, against 3-7 deg tilts without it, the plan leaning to the end and the legs touching first).");
     public static readonly SettingSpec SixDofVzMaxMs = new("SixDofVzMaxMs", "MAX CLIMB RATE", "m/s", T, 0.0, -1e4, 1e4, "%.1f",
@@ -371,7 +373,7 @@ internal static class GuidanceSettingSpecs
         "The tracker takes hold as soon as the craft is below the top of the atmosphere, whatever the drag; off, it waits for START DRAG.");
     public static readonly SettingSpec OrbitalEntryAimFraction = new("OrbitalEntryAimFraction", "AIM IN CORRIDOR", "", E, 0.5, 0.0, 1.0, "%.2f",
         "Where the deorbit burn aims the site in the corridor at the start of the air: 0 the short end (most drag), 1 the long end (the glide), 0.5 the middle, the most margin both ways.");
-    public static readonly SettingSpec OrbitalEntryAimMaxCrossKm = new("OrbitalEntryAimMaxCrossKm", "AIM MAX CROSSRANGE", "km", E, 200.0, 1.0, 5000.0, "%.0f",
+    public static readonly SettingSpec OrbitalEntryAimMaxCrossKm = new("OrbitalEntryAimMaxCrossKm", "AIM MAX CROSSRANGE", "km", E, 500.0, 1.0, 5000.0, "%.0f",
         "The farthest the site may sit off a pass's ground track for the aimed burn to take that pass. Within 25 % extra delta-v, a Lambert burn can still trim crossrange to the entry point.");
     public static readonly SettingSpec OrbitalEntryAimHorizonH = new("OrbitalEntryAimHorizonH", "AIM HORIZON", "h", E, 24.0, 0.1, 240.0, "%.1f",
         "How far ahead the aimed entry burn is searched for.");
@@ -482,7 +484,7 @@ internal static class GuidanceSettingSpecs
 
     public static readonly SettingSpec[] TuningSixDof =
     {
-        SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed, SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofLastSecondsSmooth,
+        SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed, SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth,
         SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS, SixDofReplanSec, SixDofRateDampShare,
         SixDofControlSmooth, SixDofProximal, SixDofTrackKp, SixDofTrackKd, LandingPlanFloorMargin, SixDofSurfaceShare,
         CutSupervisorSinkMs, CutSupervisorShortfallM, CutSupervisorMaxHeightM, CutSupervisorWatchHeightM,
@@ -493,7 +495,7 @@ internal static class GuidanceSettingSpecs
         SixDofSpreadCold, SixDofBiasEnabled, SixDofTrack, ScvxClarabel, CutSupervisorOn,
     };
     public static readonly SettingSpec[] TuningSixDofLimits =
-        { SixDofTiltDeg, SixDofThrottleFloor, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofLastSecondsSmooth, SixDofVzMaxMs, LandingPlanFloorMargin, SixDofSurfaceShare };
+        { SixDofTiltDeg, SixDofThrottleFloor, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth, SixDofVzMaxMs, LandingPlanFloorMargin, SixDofSurfaceShare };
     public static readonly BoolSpec[] TuningSixDofLimitBools = { SixDofFloorAuto, SixDofVzEnabled };
     public static readonly SettingSpec[] TuningSixDofTracking = { SixDofTrackKp, SixDofTrackKd, SixDofReplanSec };
     public static readonly BoolSpec[] TuningSixDofTrackingBools = { SixDofTrack, SixDofBiasEnabled };
@@ -536,7 +538,7 @@ internal static class GuidanceSettingSpecs
         GfoldGlideSlopeDeg, GfoldPointingDeg, GfoldVMaxMs, GfoldThrottleMin, GfoldThrottleMax, GfoldSlewReg,
         GfoldIntervalS, GfoldNodes, GfoldKp, GfoldKd, GfoldSmoothTau, GfoldSolveTimeLimitS,
         SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed,
-        SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofLastSecondsSmooth, SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS,
+        SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth, SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS,
         SixDofReplanSec, SixDofRateDampShare, SixDofControlSmooth, SixDofProximal, SixDofTrackKp, SixDofTrackKd,
         CutSupervisorSinkMs, CutSupervisorShortfallM, CutSupervisorMaxHeightM, CutSupervisorWatchHeightM,
         ThreeDofStandbyQkPa, ThreeDofEngageQkPa, ThreeDofEngageTgoS, ThreeDofSixDofTimeS, ThreeDofSmoothTau, ThreeDofTurnAccelDegS2, ThreeDofGlideCeiling,

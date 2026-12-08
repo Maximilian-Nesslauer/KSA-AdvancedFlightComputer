@@ -96,6 +96,13 @@ internal static class AscentCheck
             return 2;
         }
         AscentProblem p = AscentProblemFile.FromJson(File.ReadAllText(path));
+        // --pad-clear M: pin the plan straight up through M metres (AscentProblem.PadClearanceM), or 0 for none, whatever the dump holds - to price the vertical rise on a problem the game wrote before it planned one.
+        int pci = Array.IndexOf(args, "--pad-clear");
+        if (pci >= 0 && pci + 1 < args.Length && double.TryParse(args[pci + 1], System.Globalization.CultureInfo.InvariantCulture, out double padClear))
+            p = p.WithPadClearance(padClear > 0.0 ? padClear : double.NaN);
+        // --drag-only: the problem with drag alone (AscentAtmosphere.DragOnly), as the planner's ladder solves it first (KsaAscentPlan.Run) before it adds the lift from that plan.
+        if (args.Contains("--drag-only"))
+            p = p.WithAero(p.Atmosphere.DragOnly(), p.QAlphaMax);
         int si = Array.IndexOf(args, "--stages");
         if (si >= 0 && si + 1 < args.Length && int.TryParse(args[si + 1], out int k) && k >= 1 && k < p.Stages.Length)
         {
@@ -109,7 +116,7 @@ internal static class AscentCheck
                 TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed, TargetRadialRate = p.TargetRadialRate,
                 PlaneNormal = p.PlaneNormal, QMax = p.QMax, QAlphaMax = p.QAlphaMax,
                 PlaneTurnMin = p.PlaneTurnMin, PlaneTurnMax = p.PlaneTurnMax,
-                PadRoll = p.PadRoll,
+                PadRoll = p.PadRoll, PadClearanceM = p.PadClearanceM,
                 Recovery = p.Recovery is { } rc && rc.Stage < stages.Length - 1 ? rc : null,
             };
         }
@@ -128,7 +135,7 @@ internal static class AscentCheck
                 TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed, TargetRadialRate = p.TargetRadialRate,
                 PlaneNormal = p.PlaneNormal, QMax = qMax, QAlphaMax = qaMax,
                 PlaneTurnMin = p.PlaneTurnMin, PlaneTurnMax = p.PlaneTurnMax,
-                PadRoll = p.PadRoll,
+                PadRoll = p.PadRoll, PadClearanceM = p.PadClearanceM,
                 Recovery = p.Recovery,
             };
         // --turn S: free the launch time within S seconds either way, as a plane turn of Omega S (AscentProblem.PlaneTurnMin).
@@ -147,7 +154,7 @@ internal static class AscentCheck
                 Atmosphere = p.Atmosphere, GroundRadius = p.GroundRadius, TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed,
                 TargetRadialRate = p.TargetRadialRate, PlaneNormal = p.PlaneNormal, QMax = p.QMax, QAlphaMax = p.QAlphaMax,
                 PlaneTurnMin = p.PlaneTurnMin, PlaneTurnMax = p.PlaneTurnMax, LiftoffDirection = p.LiftoffDirection, Settings = p.Settings,
-                PadRoll = p.PadRoll,
+                PadRoll = p.PadRoll, PadClearanceM = p.PadClearanceM,
                 Recovery = p.Recovery,
             };
         }
@@ -164,7 +171,7 @@ internal static class AscentCheck
                 Atmosphere = p.Atmosphere, GroundRadius = p.GroundRadius, TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed,
                 TargetRadialRate = p.TargetRadialRate, PlaneNormal = p.PlaneNormal, QMax = p.QMax, QAlphaMax = p.QAlphaMax,
                 PlaneTurnMin = p.PlaneTurnMin, PlaneTurnMax = p.PlaneTurnMax, LiftoffDirection = p.LiftoffDirection, Settings = p.Settings,
-                PadRoll = p.PadRoll,
+                PadRoll = p.PadRoll, PadClearanceM = p.PadClearanceM,
                 Recovery = p.Recovery,
             };
         }
@@ -209,13 +216,35 @@ internal static class AscentCheck
         Console.WriteLine($"{sol.Message}: kick {sol.KickDeg:F3} deg, seed {sol.SeedSeconds:F1} s, total {sol.SolveSeconds:F1} s, "
             + $"seeds' least max q {sol.SeedLeastMaxQ / 1000.0:F1} kPa");
         if (sol.Nodes > 0)
-            Console.WriteLine($"to orbit {sol.FinalMass / 1000.0:F2} t, burns {string.Join(" / ", sol.BurnTime.Select(b => b.ToString("F1")))} s, "
+            Console.WriteLine($"to orbit {sol.FinalMass / 1000.0:F3} t, burns {string.Join(" / ", sol.BurnTime.Select(b => b.ToString("F1")))} s, "
                 + $"max q {sol.DynamicPressure.Max() / 1000.0:F1} kPa, max q-alpha {sol.QAlpha.Max():F0}, miss {sol.TerminalResidual[0]:F0} m / {sol.TerminalResidual[1]:F2} m/s");
         if (double.IsFinite(sol.RecoveryReserveKg))
             Console.WriteLine($"booster keeps {sol.RecoveryReserveKg:F0} kg against a need of {sol.RecoveryRequiredKg:F0} kg: {sol.BoostbackDv:F0} m/s boostback, {sol.LandingDv:F0} m/s landing, separates at {sol.SeparationTime:F1} s");
         if (p.PlaneTurnMin != p.PlaneTurnMax)
             Console.WriteLine($"plane turned {sol.PlaneTurn * 180.0 / Math.PI:F3} deg: a lift-off {(p.Omega != 0.0 ? -sol.PlaneTurn / p.Omega : double.NaN):F1} s later, or that much more LAN");
         Console.WriteLine($"{(sol.Usable ? "usable" : "not usable")}: {sol.Status}, gates {(sol.GatesMet ? "met" : "not met")}, last predicted gain {sol.RemainingGainKg:F2} kg");
+        // --measure-clear M: how the plan rises through M metres, pinned or not.
+        int mci = Array.IndexOf(args, "--measure-clear");
+        double measureAt = double.IsFinite(p.PadClearanceM) ? p.PadClearanceM : double.NaN;
+        if (mci >= 0 && mci + 1 < args.Length)
+            measureAt = double.Parse(args[mci + 1], System.Globalization.CultureInfo.InvariantCulture);
+        if (sol.Nodes > 0 && double.IsFinite(measureAt))
+        {
+            AscentPadClearanceCheck.Rise rise = AscentPadClearanceCheck.Measure(p, sol, measureAt);
+            Console.WriteLine($"rise through {measureAt:F1} m ({(double.IsFinite(p.PadClearanceM) ? "pinned" : "not pinned")}): {rise.VerticalNodes} nodes straight up; {rise.MaxOffBelowDeg:F3} deg off vertical at most below it, {rise.OffAtClearanceDeg:F3} deg at the first node above it ({rise.ClearanceNodeHeightM:F0} m)");
+            // The plan's tilt off the pad's zenith node by node, and its turn rate and the rate's change between nodes: what the flight's command tracker (1 deg/s^2) has to follow once its pad hold lets go.
+            double prevOff = 0.0, prevRate = 0.0, prevT = 0.0;
+            for (int nd = 0; nd < sol.Nodes && sol.NodeStage[nd] == 0 && nd < 16; nd++)
+            {
+                double off = AscentPadClearanceCheck.OffZenithDeg(p, sol, nd);
+                double h = Math.Sqrt(sol.Position[3 * nd] * sol.Position[3 * nd] + sol.Position[3 * nd + 1] * sol.Position[3 * nd + 1] + sol.Position[3 * nd + 2] * sol.Position[3 * nd + 2]) - Math.Sqrt(p.R0.Sum(x => x * x));
+                double dt = sol.Time[nd] - prevT;
+                double rate = nd > 0 && dt > 0.0 ? (off - prevOff) / dt : 0.0;
+                double accel = nd > 1 && dt > 0.0 ? (rate - prevRate) / dt : 0.0;
+                Console.WriteLine($"  node {nd,2} T+{sol.Time[nd],5:F2} s {h,6:F1} m  tilt {off,6:F3} deg  rate {rate,6:F3} deg/s  accel {accel,6:F3} deg/s2");
+                prevOff = off; prevRate = rate; prevT = sol.Time[nd];
+            }
+        }
         // --throttle: the plan's throttle node by node, where it is below full - what UPFG would have to inherit after the hand-over.
         if (args.Contains("--throttle"))
             for (int n = 0; n < sol.Nodes; n++)
@@ -360,6 +389,11 @@ internal static class AscentCheck
             Check("pinned turn: the same run", pinned.Iterations == plain.Iterations && Math.Abs(pinned.FinalMass - plain.FinalMass) < 1e-6,
                   $"{pinned.Iterations} against {plain.Iterations} iterations, {pinned.FinalMass - plain.FinalMass:E1} kg");
         }
+
+        // THE PAD CLEARANCE PINNED (2026-12-07): the Saturn V, a liquid first stage with a free burn time, climbs straight up through 1.25 times its 110.6 m before it turns, as the game now plans every pad ascent; the script's own run pins node 0 alone.
+        Console.WriteLine();
+        Console.WriteLine("the pad clearance pinned straight up, a liquid first stage");
+        AscentPadClearanceCheck.Compare("Saturn V", SaturnV(), 1.25 * 110.6, 0.005, Check);
 
         Console.WriteLine();
         Console.WriteLine(fails == 0 ? "ALL PASS" : $"{fails} FAILED");

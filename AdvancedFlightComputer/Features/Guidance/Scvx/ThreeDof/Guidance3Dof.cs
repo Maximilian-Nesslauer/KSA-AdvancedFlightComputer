@@ -208,6 +208,23 @@ public sealed class Guidance3Dof : IDisposable
         SetAdmmCaps(_set.WarmAdmmCap);
     }
 
+    /// <summary>
+    /// Moves the plans' end to <paramref name="xf"/> (position and velocity, in the frame of the site as it now is) and the CoM's floor to its height, for the next
+    /// re-solve, glide and burn alike, without a cold start. The floor is the end's height (Ksa3DofSetup.Config's comFloorM, the vehicle height), which the
+    /// subproblem reads at every assembly (Scvx3DofSubproblemScs), as it reads the end.
+    ///  WHY (review, 2026-12-07). A catch waved off in the glide (StepRetroCatchNoPlanBackstop) moves the site to the divert and gives the craft its own heights
+    ///  back, but the guidance kept the end it was begun with, the catch's CoM a fitting's height BELOW its site (about -30 m for a Super Heavy), and its floor
+    ///  there: every re-solve after the wave-off aimed the glide and its burn about 30 m under the divert's ground.
+    /// </summary>
+    public void Retarget(double[] xf)
+    {
+        if (xf == null || xf.Length != 6)
+            throw new ArgumentException("xf is terminal position and velocity, 6 long");
+        _two.Config.StateMin[PointMass3Dof.IR + 2] = xf[2];
+        _burn.Config.StateMin[PointMass3Dof.IR + 2] = xf[2];
+        _xf = (double[])xf.Clone();
+    }
+
     // ------------------------------------------------------------------- cold
 
     /// <summary>
