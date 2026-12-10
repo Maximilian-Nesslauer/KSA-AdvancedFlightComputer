@@ -315,9 +315,12 @@ public static partial class GuidanceWindow
         {
             double k = Math.Clamp(dt / 5.0, 0.0, 1.0);
             st.DensityScale += k * (Math.Clamp(drag / modelDrag, 0.5, 2.0) - st.DensityScale);
-            double ldModel = st.Trim.LiftToDragAt(mach);
-            if (Math.Abs(ldModel) > 0.05)
-                st.LiftToDragScale += k * (Math.Clamp(ld / ldModel, 0.5, 1.5) - st.LiftToDragScale);
+            // The L/D scale against the model at the angle FLOWN (last step's), not the one asked: a passing attitude error is absorbed by the tracker's measured L/D and must not plan the rest of the entry short (2026-12-10). EntryTrim.StepLiftToDragScale.
+            var rows = st.TrimRows;
+            st.LiftToDragModelFlown = rows != null
+                ? EntryTrim.LiftToDragAt(rows.MachGrid, rows.AlphaDeg, rows.Cd, rows.Cl, mach, st.AlphaFlownDeg)
+                : st.Trim.LiftToDragAt(mach);
+            st.LiftToDragScale = EntryTrim.StepLiftToDragScale(st.LiftToDragScale, ld, st.LiftToDragModelFlown, st.AlphaFlownDeg - st.AlphaDeg, dt);
         }
 
         EntryConfig cfg = OrbitalEntryConfig();
@@ -568,7 +571,7 @@ public static partial class GuidanceWindow
         v.Add(ps.HasValue ? ps.Value.S * R0 / 1000 : double.NaN); v.Add(st.Reach);
         v.Add(st.DragMs2); v.Add(o.DragRefMs2); v.Add(ps.HasValue ? ps.Value.DragMaxMs2 : double.NaN); v.Add(ps.HasValue ? ps.Value.DragMinMs2 : double.NaN); v.Add(st.DragModelMs2);
         v.Add(st.HdotMs); v.Add(o.HdotRefMs);
-        v.Add(st.LiftToDrag); v.Add(st.Trim.LiftToDragAt(mach)); v.Add(st.LiftToDragScale); v.Add(st.DensityScale);
+        v.Add(st.LiftToDrag); v.Add(st.Trim.LiftToDragAt(mach)); v.Add(st.LiftToDragModelFlown); v.Add(st.LiftToDragScale); v.Add(st.DensityScale);
         v.Add(ps.HasValue ? ps.Value.U : double.NaN); v.Add(o.UCmd); v.Add(o.BankRefDeg); v.Add(o.BankTargetDeg); v.Add(o.BankDeg); v.Add(st.BankFlownDeg);
         v.Add(o.Side); v.Add(o.Reversing ? 1 : 0); v.Add(o.Overbanked ? 1 : 0); v.Add(o.LiftUpLimit ? 1 : 0); v.Add(o.LiftDownLimit ? 1 : 0);
         v.Add(st.AlphaDeg); v.Add(st.AlphaFlownDeg); v.Add(a.ErrorDeg); v.Add(a.RateErrorDegS); v.Add(st.AttitudeOwn ? 1 : 0); v.Add(a.AirKnown ? 1 : 0);

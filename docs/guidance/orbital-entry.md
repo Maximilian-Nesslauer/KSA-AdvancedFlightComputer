@@ -167,7 +167,7 @@ $$
 * The feedback is clamped to `FeedbackShare` (35 %) of the craft's measured L/D either way. The plan, re-solved every few seconds, does the work; the feedback only trims it.
 * The command is held to what the craft can give, $(L/D)\cos\sigma_{\text{over}} \le u \le L/D$, then low-passed by COMMAND SMOOTHING (`CommandSmoothS`, 0 s, off).
 
-The measured drag and L/D come from the game's own aero force on the craft (`KsaAeroSweep.TryLiveAero`). The entry also learns a density scale and an L/D scale from them against its model: a 5 s low-pass, clamped to 0.5-2 and 0.5-1.5, and only above 0.3 m/s² of drag. Both stand still once bellyflop flies, because the entry's model does not describe a belly-first craft.
+The measured drag and L/D come from the game's own aero force on the craft (`KsaAeroSweep.TryLiveAero`). The entry also learns a density scale and an L/D scale from them against its model: a 5 s low-pass, clamped to 0.5-2 and 0.5-1.5, and only above 0.3 m/s² of drag. The L/D scale is taken against the model's L/D at the angle of attack FLOWN (the belly-first rows read at it, `EntryTrim.StepLiftToDragScale`), not the one asked, and stands still while the two are more than 10 deg apart: a passing attitude error is the tracker's to absorb through the measured L/D, not a loss of glide for the rest of the plan, which stays on the asked angle's L/D times the scale. Both stand still once bellyflop flies, because the entry's model does not describe a belly-first craft.
 
 **Over the plan's bank.** The tracker may bank to TRACKER MAX BANK (`OverbankDeg`, 120 deg), further than the plan's 100 deg, to absorb what the plan did not foresee. Past the plan's limit is ordinary tracking, only flagged in the log.
 

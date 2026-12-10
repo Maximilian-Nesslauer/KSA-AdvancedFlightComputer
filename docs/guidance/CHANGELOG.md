@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- **Orbital entry: the L/D scale ignores a passing attitude error** (2026-12-10): the planner's L/D scale is now measured against the model's L/D at the angle of attack flown, not the one asked, and holds while they are more than 10 deg apart, so the RCS holding pitch 2-3 deg high in thin air no longer drags the scale to 0.86 and the corridor 800 km short (replayed on the 10:43 flight, `--entry-ld-scale`: 0.955-0.97 through both RCS stretches, where it fell to 0.86); new log column `ldModelFlown`.
 - **LAUNCH retries a stalled plan once** (2026-12-07): a Super Heavy + Starship stack's convex solve stalled with its gates not met on the first press and converged on the second, from a request identical but for 0.03 deg of LAN. A plan that does not converge is now asked for once more, its aero collected afresh, as a converged plan that no longer fits already was; a second miss still fails the launch and offers the backup.
 - **Gradual pitch-over** (2026-12-07, the user: "sudden pitch over at pitch over altitude, especially with high TWR vehicles").
   - **Why it was sudden**: the ascent's command was a rate-only slew (5 deg/s). At the end of the pad hold its rate stepped from 0 to 5 deg/s in one frame and back when it caught the plan, and the attitude controller flies that rate as its feed-forward. On Test Vehicle 1 (TWR 2.07) the command's rate changed at 100 deg/s^2 and the craft's at 12.8 deg/s^2. The pitch-over also started 897 m up: the roll program held the pitch until the roll was done (9 s) after the 50 m clearance.

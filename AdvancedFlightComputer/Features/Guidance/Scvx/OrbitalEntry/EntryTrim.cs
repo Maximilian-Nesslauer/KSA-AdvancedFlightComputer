@@ -123,6 +123,37 @@ public sealed class EntryTrim
         return values[i] + (values[i + 1] - values[i]) * f;
     }
 
+    /// <summary>
+    /// Lift over drag at any angle of attack (degrees from nose-first) and Mach, read from the belly-first rows the schedule came from: each row's L/D at that angle, then across Mach as <see cref="LiftToDragAt(double)"/> reads the schedule's, so at the schedule's own angle the two agree.
+    /// </summary>
+    public static double LiftToDragAt(double[] machGrid, double[] alphaGrid, double[] cd, double[] cl, double mach, double alphaDeg)
+    {
+        int nm = machGrid.Length, na = alphaGrid.Length;
+        double Ld(int i) => Row(alphaGrid, cl, i, na, alphaDeg) / Math.Max(Row(alphaGrid, cd, i, na, alphaDeg), 1e-4);
+        if (mach <= machGrid[0]) return Ld(0);
+        if (mach >= machGrid[nm - 1]) return Ld(nm - 1);
+        int j = 0;
+        while (j < nm - 2 && machGrid[j + 1] < mach) j++;
+        double f = (mach - machGrid[j]) / (machGrid[j + 1] - machGrid[j]);
+        double lo = Ld(j);
+        return lo + (Ld(j + 1) - lo) * f;
+    }
+
+    /// <summary>The angle of attack flown off the asked one, degrees, past which the L/D scale stands still (<see cref="StepLiftToDragScale"/>): the attitude is not held (OrbitalEntry's ATTITUDE NOT HELD), and the force read is a transient, not the craft.</summary>
+    public const double ScaleHoldAlphaOffDeg = 10.0;
+
+    /// <summary>
+    /// THE L/D SCALE the planner extrapolates: measured L/D over the model's at the angle FLOWN, low-passed over <paramref name="smoothS"/>. It is the model's own error only, so a passing attitude error does not plan the rest of the entry short: on 2026-12-10 the RCS held pitch 2-3 deg high below 1 kPa, the L/D fell 10 % with it, and a scale taken against the ASKED angle followed it to 0.86 and threw the corridor's long edge 800 km short of the site. The tracker absorbs such a shortfall in the moment through the measured L/D, and the flaps hold the asked angle once the air is thick, so the plan stays on the asked angle's L/D times this scale.
+    /// It stands still where the model's L/D is near zero, the measurement is not finite, or the angle flown is more than <see cref="ScaleHoldAlphaOffDeg"/> off the asked one.
+    /// </summary>
+    public static double StepLiftToDragScale(double scale, double ldMeasured, double ldModelFlown, double alphaOffDeg, double dt, double smoothS = 5.0)
+    {
+        if (!(Math.Abs(ldModelFlown) > 0.05) || !double.IsFinite(ldMeasured) || !(Math.Abs(alphaOffDeg) <= ScaleHoldAlphaOffDeg))
+            return scale;
+        double k = Math.Clamp(dt / smoothS, 0.0, 1.0);
+        return scale + k * (Math.Clamp(ldMeasured / ldModelFlown, 0.5, 1.5) - scale);
+    }
+
     public double AlphaAt(double mach) => ByMach(AlphaDeg, mach);
     public double CdAt(double mach) => ByMach(Cd, mach);
     public double LiftToDragAt(double mach) => ByMach(LiftToDrag, mach);

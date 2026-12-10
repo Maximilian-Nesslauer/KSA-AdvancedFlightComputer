@@ -38,7 +38,7 @@ internal static class OrbitalEntryLog
         "energy", "energyF", "rangeKm", "downKm", "crossKm", "headingErrDeg", "reversalBandDeg",
         "rangeShortKm", "rangeLongKm", "planRangeKm", "reach",
         "drag", "dragRef", "dragMax", "dragMin", "dragModel", "hdot", "hdotRef",
-        "ldMeas", "ldModel", "ldScale", "rhoScale",
+        "ldMeas", "ldModel", "ldModelFlown", "ldScale", "rhoScale",
         "uRef", "uCmd", "bankRef", "bankTarget", "bankCmd", "bankFlown", "side", "reversing", "overbank", "liftUp", "liftDown",
         "alphaCmd", "alphaFlown", "attErrDeg", "attRateErrDegS", "ownAtt", "airKnown",
         "demandX", "demandY", "demandZ", "airX", "airY", "airZ", "surfX", "surfY", "surfZ", "rcsX", "rcsY", "rcsZ", "rcsAskX", "rcsAskY", "rcsAskZ", "rcsFlowKgS", "spareAccXDegS2", "spareAccYDegS2", "spareAccZDegS2", "bankAccDegS2", "saturated", "rcsAxes", "rcsFiring", "bfPitchDeg", "bfBankDeg", "bfYawDeg", "bfPlanMissM", "bfPlanEndS", "bfFallKm", "bfForceScale", "bfCmdPitchDeg", "bfCmdBankDeg", "bfCmdYawDeg",

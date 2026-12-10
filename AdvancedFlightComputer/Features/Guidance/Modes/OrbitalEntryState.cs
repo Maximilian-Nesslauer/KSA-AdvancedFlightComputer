@@ -70,6 +70,8 @@ public sealed class OrbitalEntryState
     public EntryTracker.Output Last;
     public double LastStep = double.NaN;
     public double DensityScale = 1.0, LiftToDragScale = 1.0;
+    /// <summary>The model's L/D at the angle of attack flown, which <see cref="LiftToDragScale"/> is measured against (EntryTrim.StepLiftToDragScale).</summary>
+    public double LiftToDragModelFlown = double.NaN;
     public double DragMs2, LiftToDrag, HdotMs, SpeedMs, AltitudeM, RangeM, CrossrangeM, Mach, AlphaDeg, Energy;
     /// <summary>The game's aero acceleration on the craft this step, CCI, m/s^2, for bellyflop's own force scale; <see cref="AeroAccelKnown"/> false where it could not be read.</summary>
     public double3 AeroAccelCci;
@@ -158,6 +160,7 @@ public sealed class OrbitalEntryState
         Last = default;
         LastStep = double.NaN;
         DensityScale = LiftToDragScale = 1.0;
+        LiftToDragModelFlown = double.NaN;
         Reversals = 0;
         Reach = 0;
         RangeShortM = RangeLongM = double.NaN;

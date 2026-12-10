@@ -37,7 +37,7 @@ internal static class OrbitalEntryCheck
 
     public static int Run(bool verbose)
     {
-        int fails = TrimCheck() + FrameCheck() + LatchCheck() + RotationCheck() + EdgeCaseCheck();
+        int fails = TrimCheck() + FrameCheck() + LatchCheck() + RotationCheck() + EdgeCaseCheck() + EntryLdScaleCheck.Synthetic();
         foreach (var v in Vehicles)
         {
             fails += CorridorCheck(v);
