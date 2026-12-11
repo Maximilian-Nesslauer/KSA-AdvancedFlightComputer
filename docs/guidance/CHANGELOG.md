@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Comms control rule** (KSA 2026.12.7.6067): AFC follows `Vehicle.Authority`. With signal, with able crew in the command module or with Require Signal off it works fully. Without signal it takes no new command and no edit: the page verbs, guidance settings, landing site picks, node commands, the AUTOSTAGE switch and RCS burn options are disabled with the stock reason ("NO SIGNAL: ..."). A program started with signal (guidance and its chain steps, booster hand-overs, MultiPass passes, the moon chain, RCS burns, AutoStage) flies to its end without signal, as a stock uploaded burn does: a prefix on `Vehicle.HoldWithoutSignal` keeps the stock signal hold from cutting its engine or dropping its track target. A burn such a program adds without signal is marked not uploaded, as stock marks it, and still flies; a burn the player changes without signal follows the stock upload rule. Stop, cancel and delete always work. AFC hand flying works at attitude only, like the stock rotation keys. If the prefix cannot be applied, AFC programs stop at the loss of signal instead.
+
 ## [0.20.2] - 2026-12-12
 
 - The port to KSA 2026.12.7.6067 is complete. A transfer inside one sphere of influence, such as Earth orbit to Luna, is marked as departing from the craft's own orbit, because the game's Lambert solver now selects its branch by that mark: without it the multi-pass Hohmann planner stopped with an error. The unbound-target intercept builds its flight plan from the transfer's own id, because the game's Mission Planner makes transfers with no craft. The mission default of the TRANSFER page reads the renamed vehicle mission.
