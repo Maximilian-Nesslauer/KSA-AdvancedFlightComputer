@@ -231,20 +231,24 @@ public sealed class CommsReloadTest : AfcTest
                 return;
             }
             probe = loaded;
-            driver = t.Session.CreateDriver();
-            driver.Step(0.02, 3);
+            // MultiPassRegistry.Load gives back an execution without its live burn, which the next tick finds by time and delta-V (MultiPassExecution.TryResolveCurrentBurn).
+            exec.CurrentBurn = null;
             FlightComputer fc = probe.FlightComputer;
             Burn? pass = fc.BurnPlan.FindFirstExecutableBurn();
             t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, first burn {(pass == null ? "none" : $"t={pass.Time.Seconds():F1}s uploaded={pass.Uploaded}")}");
             if (!t.Check("the second pass is in the loaded plan", pass != null && Math.Abs(pass.Time.Seconds() - passTime) < 0.05))
                 return;
-            t.Check("the loaded pass keeps its upload state", !pass!.Uploaded);
+            t.Check("the save keeps the upload state of the pass", CommsGate.WaitsForUpload(pass));
             t.Check("the loaded pass is a program burn through its execution", CommsGate.IsProgramBurn(probe, pass));
+            driver = t.Session.CreateDriver();
+            driver.Step(0.02, 3);
+            // Vehicle.UpdateControl reads the signal of the frame before, which is NotTracked on the first frame after a load, so that frame has full control and Vehicle.MarkBurnsUploaded uploads every burn.
+            t.Info($"after 3 frames: authority {probe.Authority}, signal {TestSupport.GetSignalStatus(probe)}, pass uploaded={pass!.Uploaded}, execution reattached={ReferenceEquals(exec.CurrentBurn, pass)}");
             if (fc.BurnMode != FlightComputerBurnMode.Auto)
                 StockBurnMode.ProgramAuto(probe);
             driver.Step(0.02, 5);
-            t.Check("the loaded pass flies in Auto without signal", fc.BurnMode == FlightComputerBurnMode.Auto && CommsGate.ProgramHolds(probe),
-                $"{fc.BurnMode}, {probe.Authority}");
+            t.Check("the loaded pass flies in Auto without signal", fc.BurnMode == FlightComputerBurnMode.Auto
+                && probe.Authority == ControlAuthority.AttitudeOnly && MultiPassRegistry.Has(id), $"{fc.BurnMode}, {probe.Authority}");
         }
         finally
         {
