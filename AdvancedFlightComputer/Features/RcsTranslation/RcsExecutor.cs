@@ -722,15 +722,19 @@ internal static partial class RcsExecutor
 
     // FlightComputer.RemoveBurn loads the first burn again into a new BurnTarget with no delivered delta-V, also when the
     // removed burn was a later one, as the mission planner does when it replaces its burns. The burn is the same, so the
-    // delta-V delivered so far moves to the new target, or the burn would be flown again in full.
+    // delta-V delivered so far moves to the new target, or the burn would be flown again in full. It is added, because
+    // FlightComputer.ReadMeasurements can already have counted a step on the new target. The burn-mode hold follows the
+    // new target, or StockBurnMode.GiveBackAuto would not give Auto back.
     private static void CarryOverReloadedTarget(RcsExecution exec, BurnTarget target)
     {
         BurnTarget? flown = exec.FlownBurnTarget;
         exec.FlownBurnTarget = target;
         if (flown == null || ReferenceEquals(flown, target))
             return;
-        target.DeltaVAccumCci = flown.DeltaVAccumCci;
+        target.DeltaVAccumCci += flown.DeltaVAccumCci;
         target.StartedAt ??= flown.StartedAt;
+        if (ReferenceEquals(exec.HeldBurnTarget, flown))
+            exec.HeldBurnTarget = target;
         DefaultCategory.Log.Info($"[AFC] RCS burn target was loaded again; kept {flown.DeltaVAccumCci.Length():F2} m/s delivered.");
     }
 

@@ -135,7 +135,8 @@ internal static class PlannedBurnPhases
         return burns;
     }
 
-    // ResourceTransfer changes its tank lists only on the main thread, in ResourceTransfer.Apply.
+    // ResourceTransfer changes its tank lists only on the main thread, in ResourceTransfer.Apply and in
+    // ResourceTransfer.PartitionAfterTransfer when the part tree splits.
     private static void AddTransferSide(ref HashCode hash, List<Tank> side, ReadOnlySpan<MoleState> moleStates)
     {
         hash.Add(side.Count);
