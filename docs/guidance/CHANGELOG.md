@@ -22,7 +22,7 @@
     - Lit at 365 to 391 m. The engines passed 40 to 70 m higher over the tower than on the 16:07 catch without the hat, and the burn took 6.6 to 8.7 t (6.5 t without).
     - One of them lost its plan at 890 m and planned again at 857 m: re-solves refused on the place in the coast (`rx` at interval 2 or 3), with the planned ignition down at 180 to 250 m, the glide above.
     - Not counted: a try at 4x time acceleration from 1.4 km down, which lost its plan for good, and one from a save with no landing engine group.
-  - **Since those flights the hat leans 5 deg, not 8** (the user: "reduce the hat slope to 5 degrees for now"). Unflown in the game; offline it caught 21 of 24, all three misses the payload ship.
+  - **At 5 deg** (the same evening, the plain ship): three of three caught, 0.4 to 0.6 m off the axis, no plan lost. The user kept 8 deg ("5 is fine, 8 better").
   - The box applies to every craft caught there; a booster was not tried.
 - **Catch: one thrust ceiling for the standby and its ignition search** (2026-12-11, after the 2026-12-10 23:55 flight, whose standby lost its plan again and again and never lit in time).
   - **Cause**: the standby's re-solves were held to 70 % of thrust, and each search sized its own ceiling, up to 83 %. The standby could not re-solve from the plans the search put in, so it lost them. A search now plans on the ceiling of the guidance its plan is for (`CatchThrustReserve.BuildCeiling`), and a guidance refuses a plan over its ceiling (`AdoptPlan`).
