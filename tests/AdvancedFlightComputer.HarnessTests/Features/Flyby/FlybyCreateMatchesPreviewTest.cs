@@ -103,7 +103,11 @@ public sealed class FlybyCreateMatchesPreviewTest : AfcTest
             {
                 vehicle = Respawn(t, home, moon, vehicle, c);
                 Celestial destination = c.Destination == null ? moon : (Celestial)t.System.Get(c.Destination)!;
-                RunCase(t, t.Session.CreateDriver(), vehicle, destination, c);
+                // CREATE is a command, which AFC refuses without full control (CommsGate). Some saves spawn without it, as Polaris does, and the case checks the planning, so the craft is given control.
+                if (vehicle.Authority != ControlAuthority.Full)
+                    t.Info($"{c.Craft}: authority {vehicle.Authority} at spawn, forced to Full for CREATE.");
+                using (TestSupport.ForceControllable(vehicle))
+                    RunCase(t, t.Session.CreateDriver(), vehicle, destination, c);
             }
             vehicle = Respawn(t, home, moon, vehicle, new Case("Rocket", true, RefusedAltitudeKm));
             RunRefusal(t, t.Session.CreateDriver(), vehicle, moon);
