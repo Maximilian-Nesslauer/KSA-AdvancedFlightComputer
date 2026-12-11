@@ -18,10 +18,10 @@
 
     At 17 deg no plan held (4 starts). With 100 m and 8 deg the engine passes 135-172 m over the tower's top instead of about 65 m, and the burn takes 7-11 t instead of about 5 t.
   - **Why a taller one fails**: the standby's plan glides sideways through a coast that bellyflop flies straight down, so the plan's way round the box is never flown and its ignition has to climb.
-  - **Flown** (2026-12-11, 100 m and 8 deg, a Starship from the belly-down save at 2.2 km): five tries on one engine, **four caught**, cradled 0.2 to 0.6 m off the axis, set down at 0.5 to 1.1 m/s.
+  - **Flown** (2026-12-11, 100 m and 8 deg, a Starship from the belly-down save at 2.2 km): **four of four caught** with the fall flown in real time below 1.8 km, cradled 0.2 to 0.6 m off the axis, set down at 0.5 to 1.1 m/s.
     - Lit at 365 to 391 m. The engines passed 40 to 70 m higher over the tower than on the 16:07 catch without the hat, and the burn took 6.6 to 8.7 t (6.5 t without).
-    - **The fifth lost its plan at 840 m** and never found another. One of the four lost its plan at 890 m and planned again at 857 m. Both were re-solves refused on the place in the coast (`rx` at interval 2 or 3), with the planned ignition down at 180 to 250 m: the glide above.
-    - A sixth try, from a save with no landing engine group, planned on three engines and found no ignition.
+    - One of them lost its plan at 890 m and planned again at 857 m: re-solves refused on the place in the coast (`rx` at interval 2 or 3), with the planned ignition down at 180 to 250 m, the glide above.
+    - Not counted: a try at 4x time acceleration from 1.4 km down, which lost its plan for good, and one from a save with no landing engine group.
   - The box applies to every craft caught there; a booster was not tried.
 - **Catch: one thrust ceiling for the standby and its ignition search** (2026-12-11, after the 2026-12-10 23:55 flight, whose standby lost its plan again and again and never lit in time).
   - **Cause**: the standby's re-solves were held to 70 % of thrust, and each search sized its own ceiling, up to 83 %. The standby could not re-solve from the plans the search put in, so it lost them. A search now plans on the ceiling of the guidance its plan is for (`CatchThrustReserve.BuildCeiling`), and a guidance refuses a plan over its ceiling (`AdoptPlan`).
