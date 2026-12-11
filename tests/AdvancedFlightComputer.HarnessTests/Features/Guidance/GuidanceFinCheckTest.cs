@@ -13,6 +13,8 @@ namespace AdvancedFlightComputer.HarnessTests;
 // model axes the controller allocates in, and the allocator on the flight's mean demand.
 public sealed class GuidanceFinCheckTest : AfcTest
 {
+    private const string FinCraftSave = "2stage_KSAero";
+
     public override string Name => "afc-guidance-fin-check";
 
     protected override void Execute(TestContext t)
@@ -25,12 +27,18 @@ public sealed class GuidanceFinCheckTest : AfcTest
             t.Skip($"KSAero is not loaded ({ksaero.Status}).");
             return;
         }
+        // An instance can load KSAero without the fin craft, so a missing save skips the test like a missing KSAero.
+        if (VehicleSpawner.FindVehicleSave(FinCraftSave) == null)
+        {
+            t.Skip($"the vehicle save '{FinCraftSave}' is not in the bundled vehicles or the game's Vehicles folder.");
+            return;
+        }
         SimDriver driver = t.Session.CreateDriver();
         HashSet<string> preexisting = TestSupport.CollectVehicleIds(t.System);
         bool railsBefore = PhysicsBubble._forceOffRails;
         try
         {
-            Vehicle craft = VehicleSpawner.SpawnFromSave("2stage_KSAero", t.System, home, "HarnessFinCheck",
+            Vehicle craft = VehicleSpawner.SpawnFromSave(FinCraftSave, t.System, home, "HarnessFinCheck",
                 OrbitFixtures.CircularAt(home, 500_000.0, driver.Elapsed));
             PhysicsBubble._forceOffRails = true;
             driver.Step(0.05, 10);
