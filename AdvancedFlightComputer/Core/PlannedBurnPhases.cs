@@ -16,6 +16,8 @@ internal static class PlannedBurnPhases
     private const int MaxPhases = 16;
     // The phases follow the mass of the craft, which changes on every frame of a burn. The list is kept until the mass has moved by this fraction, so a preview that compares the phases is not built again on every frame while the engines fire. The fraction changes the length of a burn by the same fraction, which is far below what a preview shows.
     private const double MassDriftFraction = 0.002;
+    // A resource transfer moves propellant between stages and keeps the total mass, so the masses of the tanks in it are part of the structure, in steps of this size.
+    private const double TransferMassQuantumKg = 100.0;
 
     private sealed class VehicleCache
     {
@@ -115,6 +117,10 @@ internal static class PlannedBurnPhases
         hash.Add(tanks.Length);
         for (int i = 0; i < tanks.Length; i++)
             hash.Add(tanks[i].PropellantUseEnabled);
+        ResourceTransfer transfer = tree.Transfer;
+        hash.Add(transfer.Running);
+        AddTransferSide(ref hash, transfer.FromTanks, moleStates);
+        AddTransferSide(ref hash, transfer.ToTanks, moleStates);
 
         ReadOnlySpan<Sequence> sequences = tree.SequenceList.Sequences;
         hash.Add(sequences.Length);
@@ -127,5 +133,17 @@ internal static class PlannedBurnPhases
         hash.Add(tree.Parts.Length);
         structure = hash.ToHashCode();
         return burns;
+    }
+
+    // ResourceTransfer changes its tank lists only on the main thread, in ResourceTransfer.Apply.
+    private static void AddTransferSide(ref HashCode hash, List<Tank> side, ReadOnlySpan<MoleState> moleStates)
+    {
+        hash.Add(side.Count);
+        foreach (Tank tank in side)
+        {
+            hash.Add(tank);
+            foreach (Mole mole in tank.Moles)
+                hash.Add((long)(moleStates[mole.StatesIdx].Mass / TransferMassQuantumKg));
+        }
     }
 }
