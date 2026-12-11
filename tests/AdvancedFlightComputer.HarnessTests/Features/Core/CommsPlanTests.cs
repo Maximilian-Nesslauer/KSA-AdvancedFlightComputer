@@ -1,5 +1,7 @@
 using AdvancedFlightComputer.Core;
+using System.Reflection;
 using AdvancedFlightComputer.Features.MultiPass;
+using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Ui;
 using AdvancedFlightComputer.HarnessTests.Fixtures;
 using AdvancedFlightComputer.HarnessTests.Framework;
@@ -99,8 +101,12 @@ public sealed class CommsPlanBelowFullTest : AfcTest
                 t.Check($"FLY is refused at {label}", BurnModeInput.FlyNextRefusal(probe).Length > 0, BurnModeInput.FlyNextRefusal(probe));
                 BurnModeInput.FlyWithAuto(probe);
                 driver.Step(0.02, 3);
-                t.Check($"AFC does not fly the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Manual && !CommsGate.ProgramHolds(probe),
-                    fc.BurnMode.ToString());
+                t.Check($"the FLY input does not arm the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
+                // The path an armed program takes, which skips the stock refusal of Vehicle.SetEnum: it must not take a plan made without full control.
+                StockBurnMode.ProgramAuto(probe);
+                driver.Step(0.02, 3);
+                t.Check($"AFC does not fly the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Manual
+                    && !(RcsExecRegistry.TryGet(probe.Id, out RcsExecution? rcs) && rcs.IsActive), fc.BurnMode.ToString());
 
                 // Full control again: stock uploads the burn (Vehicle.MarkBurnsUploaded), and the execute the player presses flies it.
                 foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
@@ -111,6 +117,8 @@ public sealed class CommsPlanBelowFullTest : AfcTest
                 if (!t.Check($"full control returns after {label}", full, probe.Authority.ToString()))
                     continue;
                 t.Check($"the burn created at {label} uploads at the next contact", pass.Uploaded);
+                driver.Step(0.02, 3);
+                t.Check($"the burn created at {label} waits in Manual for the execute", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
                 t.Check($"FLY is offered again after {label}", BurnModeInput.FlyNextRefusal(probe).Length == 0, BurnModeInput.FlyNextRefusal(probe));
                 BurnModeInput.FlyWithAuto(probe);
                 driver.Step(0.02, 3);
@@ -190,42 +198,76 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
     }
 }
 
-// Opt-in, because it loads the whole universe again: a MultiPass execution armed at full control keeps flying its second pass without signal after a save and load. The game keeps the upload state of the burn (BurnData.NotUploaded), and the execution identifies its pass by time and delta-V.
+// Opt-in, because it loads the whole universe again: a MultiPass execution armed at full control keeps flying its second pass without signal after a save and load.
+// The execution goes through the registry's own file (MultiPassRegistry.Save and Load on a scratch multipass.toml) and finds its pass by time and delta-V.
 public sealed class CommsReloadTest : AfcTest
 {
     public override string Name => "afc-comms-reload";
 
     public override bool OptIn => true;
 
+    private const string SaveId = "afc-comms-reload";
+
     protected override void Execute(TestContext t)
     {
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
+        FieldInfo saveIdField = StaticField(typeof(SaveLoadObserver), "<CurrentSaveId>k__BackingField");
+        FieldInfo configPath = StaticField(typeof(MultiPassRegistry), "_configPath");
+        FieldInfo modDir = StaticField(typeof(MultiPassRegistry), "_modDir");
+        object? oldSaveId = saveIdField.GetValue(null);
+        object? oldPath = configPath.GetValue(null);
+        object? oldDir = modDir.GetValue(null);
+        var oldEntries = new List<MultiPassExecution>(MultiPassRegistry.Snapshot.Values);
+        string temp = Path.Combine(Path.GetTempPath(), "afc-comms-reload-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(temp);
+
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         bool multiPassBefore = SharedVehicleHooks.MultiPassEnabled;
         using CommsScope comms = CommsScope.RequireSignal();
         SimDriver driver = t.Session.CreateDriver();
-        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsReload");
-        if (probe == null)
-            return;
-        string id = probe.Id;
+        Vehicle? probe = null;
         try
         {
+            // A saved game, so the execution has a save scope and its file entry is written.
+            saveIdField.SetValue(null, SaveId);
+            modDir.SetValue(null, temp);
+            configPath.SetValue(null, Path.Combine(temp, "multipass.toml"));
+            MultiPassRegistry.Reset();
+            probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsReload");
+            if (probe == null)
+                return;
+            string id = probe.Id;
             SharedVehicleHooks.MultiPassEnabled = true;
             MultiPassExecution? exec = CommsMultiPassNextPassTest.FlyFirstPassThenLoseLink(t, probe, home, driver, comms);
             if (exec == null)
                 return;
             double passTime = exec.CurrentBurn!.Time.Seconds();
+            t.Check("the second pass waits for upload before the save", CommsGate.WaitsForUpload(exec.CurrentBurn));
 
-            string xml = SaveRoundTrip.SerializeUniverse();
-            t.Info($"before the save: pass uploaded={exec.CurrentBurn.Uploaded}, the save names NotUploaded {CountOf(xml, "<NotUploaded>")} time(s)");
-            UniverseData data = SaveRoundTrip.ReadUniverse(xml);
+            MultiPassRegistry.Save();
+            string toml = File.Exists(Path.Combine(temp, "multipass.toml")) ? File.ReadAllText(Path.Combine(temp, "multipass.toml")) : "";
+            t.Check("the registry file holds the execution at its second pass", toml.Contains("pass_index = 1", StringComparison.Ordinal), toml.Length.ToString());
+
+            UniverseData data = SaveRoundTrip.ReadUniverse(SaveRoundTrip.SerializeUniverse());
+            BurnData? saved = data.CelestialSystems[0].Vehicles.Find(v => v.Id == id)?.FlightComputerData.BurnPlanData.Burns
+                .Find(b => Math.Abs(((UniverseTime)b.Time).Seconds() - passTime) < 0.05);
+            t.Check("the save keeps the pass as not uploaded (BurnData.NotUploaded)", saved is { NotUploaded: true });
+
             SaveRoundTrip.LoadUniverse(data);
-            // The load replaced the rules with the saved ones and every vehicle with a new one; a real load also empties the burn table (SaveScopedState).
+            // The load replaced the rules with the saved ones and every vehicle with a new one. The AFC load postfix (SaveScopedState, then MultiPassRegistry.Load) is not reached through Universe.DeserializeSave, so the test runs its two steps.
             TestSupport.RestoreRunRules();
             Universe.Rules.RequireSignal = true;
             comms.Reapply();
             CommsGate.Reset();
+            MultiPassRegistry.Load();
+            if (!MultiPassRegistry.TryGet(id, out MultiPassExecution? loadedExec))
+            {
+                t.Fail("reload", "MultiPassRegistry.Load did not give the execution back");
+                return;
+            }
+            t.Check("the loaded execution is at its second pass without a live burn", loadedExec.PassIndex == 1 && loadedExec.CurrentBurn == null
+                && !ReferenceEquals(loadedExec, exec));
             CelestialSystem system = Universe.CurrentSystem ?? t.System;
             if (!system.All.TryGet(id, out Astronomical? found) || found is not Vehicle loaded)
             {
@@ -233,40 +275,39 @@ public sealed class CommsReloadTest : AfcTest
                 return;
             }
             probe = loaded;
-            // The load disposed the old vehicle, which drops its execution (SharedVehicleHooks.OnDisposed). MultiPassRegistry.Load gives it back from its file without its live burn, which the next tick finds by time and delta-V (MultiPassExecution.TryResolveCurrentBurn).
-            exec.CurrentBurn = null;
-            MultiPassRegistry.Add(exec);
             FlightComputer fc = probe.FlightComputer;
             Burn? pass = fc.BurnPlan.FindFirstExecutableBurn();
-            t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, first burn {(pass == null ? "none" : $"t={pass.Time.Seconds():F1}s uploaded={pass.Uploaded}")}");
             if (!t.Check("the second pass is in the loaded plan", pass != null && Math.Abs(pass.Time.Seconds() - passTime) < 0.05))
                 return;
-            // The save names NotUploaded (BurnPlan.SerializeSave) and BurnPlan.DeserializeSave reads it, yet the loaded pass comes back uploaded, so the game uploads every burn on a load. The execution does not depend on it.
-            t.Info($"the loaded pass waits for upload: {CommsGate.WaitsForUpload(pass)}");
-            t.Check("the loaded pass is a program burn through its execution", CommsGate.IsProgramBurn(probe, pass));
+            // Vehicle.DeserializeSave ends with UpdatePerFrameData, whose Vehicle.UpdateControl reads the new vehicle's signal as NotTracked and so gives full control, and Vehicle.MarkBurnsUploaded then uploads every burn.
+            t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, pass waits for upload {CommsGate.WaitsForUpload(pass)} (stock uploads every burn in Vehicle.DeserializeSave)");
+            t.Check("the loaded execution owns the pass", CommsGate.IsProgramBurn(probe, pass));
+
             driver = t.Session.CreateDriver();
-            driver.Step(0.02, 3);
-            // Vehicle.UpdateControl reads the signal of the frame before, which is NotTracked on the first frame after a load, so that frame has full control and Vehicle.MarkBurnsUploaded uploads every burn.
-            t.Info($"after 3 frames: authority {probe.Authority}, signal {TestSupport.GetSignalStatus(probe)}, pass uploaded={pass!.Uploaded}, execution reattached={ReferenceEquals(exec.CurrentBurn, pass)}");
-            if (fc.BurnMode != FlightComputerBurnMode.Auto)
-                StockBurnMode.ProgramAuto(probe);
             driver.Step(0.02, 5);
+            t.Check("the execution reattaches to the loaded pass", ReferenceEquals(loadedExec.CurrentBurn, pass));
             t.Check("the loaded pass flies in Auto without signal", fc.BurnMode == FlightComputerBurnMode.Auto
-                && probe.Authority == ControlAuthority.AttitudeOnly && MultiPassRegistry.Has(id), $"{fc.BurnMode}, {probe.Authority}");
+                && probe.Authority == ControlAuthority.AttitudeOnly && CommsGate.ProgramHolds(probe), $"{fc.BurnMode}, {probe.Authority}");
         }
         finally
         {
             SharedVehicleHooks.MultiPassEnabled = multiPassBefore;
-            CommsPlanSupport.End(probe);
-            VehicleSpawner.Despawn(probe);
+            if (probe != null)
+            {
+                CommsPlanSupport.End(probe);
+                VehicleSpawner.Despawn(probe);
+            }
+            MultiPassRegistry.Reset();
+            foreach (MultiPassExecution entry in oldEntries)
+                MultiPassRegistry.Add(entry);
+            saveIdField.SetValue(null, oldSaveId);
+            configPath.SetValue(null, oldPath);
+            modDir.SetValue(null, oldDir);
+            try { Directory.Delete(temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 
-    private static int CountOf(string text, string part)
-    {
-        int count = 0;
-        for (int at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
-            count++;
-        return count;
-    }
+    private static FieldInfo StaticField(Type type, string name)
+        => type.GetField(name, BindingFlags.Static | BindingFlags.NonPublic)
+           ?? throw new MissingFieldException(type.FullName, name);
 }

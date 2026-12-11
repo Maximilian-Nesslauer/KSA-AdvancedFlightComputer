@@ -9,7 +9,8 @@ namespace AdvancedFlightComputer.Core;
 
 /// <summary>
 /// The control rule of the game for AFC. <c>Vehicle.ComputeAuthority</c> gives Full with signal, with an able crew in the command pod, or with Require Signal off.
-/// Below Full AFC takes no new command and no edit, as the stock flight computer does (<c>ControlsLockout</c>, <c>Vehicle.SetEnum</c>).
+/// Below Full AFC takes no new command and no edit of a guidance setting or a running program, as the stock flight computer does (<c>ControlsLockout</c>, <c>Vehicle.SetEnum</c>).
+/// Planning works at every authority, as stock planning does (<c>InputEvents.BurnUpdateData.Apply</c>): a burn added or changed below Full is kept but not uploaded, and it flies only after the next contact.
 /// A program that a command started at Full flies to its end below Full, as a stock uploaded burn does in <c>Vehicle.HoldWithoutSignal</c>.
 /// Abort, stop, release, cancel and delete always work.
 /// </summary>
@@ -142,7 +143,7 @@ internal static class CommsGate
 
     /// <summary>
     /// The burn was added or changed without full control and waits for the next contact (<c>Burn.Uploaded</c> false), so neither stock Auto nor AFC flies it below full control unless an armed program owns it (<see cref="IsProgramBurn"/>).
-    /// Planners that add burns use it to tell a plan from a burn that may fly.
+    /// <see cref="StockBurnMode"/> reads it before it selects or gives back Auto below full control.
     /// </summary>
     public static bool WaitsForUpload(Burn? burn) => burn != null && !burn.Uploaded;
 
