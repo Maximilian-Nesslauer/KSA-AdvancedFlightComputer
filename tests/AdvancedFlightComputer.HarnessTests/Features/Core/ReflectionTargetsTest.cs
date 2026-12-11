@@ -56,8 +56,20 @@ public sealed class ReflectionTargetsTest : AfcTest
         MethodInfo? hold = GameReflection.Vehicle_HoldWithoutSignal;
         t.Check("Vehicle.HoldWithoutSignal(bool) anchor", hold != null && hold.IsPrivate && hold.ReturnType == typeof(void)
             && hold.GetParameters() is [{ Name: "quiet" }]);
-        t.Check("the signal hold prefix is applied", hold != null && !CommsGate.SafeMode
-            && Harmony.GetPatchInfo(hold)?.Prefixes.Any(p => p.PatchMethod.DeclaringType == typeof(SharedVehicleHooks)) == true);
+        // The harness never runs Mod.OnFullyLoaded, so the shared hooks are applied here on an owner of their own.
+        bool safeModeBefore = CommsGate.SafeMode;
+        Harmony hooks = new("com.maxi.afc.harnesstests.reflection.signal-hold");
+        try
+        {
+            SharedVehicleHooks.ApplyPatches(hooks);
+            t.Check("the signal hold prefix is applied", hold != null && !CommsGate.SafeMode
+                && Harmony.GetPatchInfo(hold)?.Prefixes.Any(p => p.owner == hooks.Id && p.PatchMethod.DeclaringType == typeof(SharedVehicleHooks)) == true);
+        }
+        finally
+        {
+            hooks.UnpatchAll(hooks.Id);
+            CommsGate.SafeMode = safeModeBefore;
+        }
 
         // Stock fills _timeUnits in its field initialiser, so a null list means the accessor did not
         // read through.

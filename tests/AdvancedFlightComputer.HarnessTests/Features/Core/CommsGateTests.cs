@@ -68,6 +68,8 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
     {
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
+        // The harness never runs Mod.OnFullyLoaded, so the test applies the shared hooks with the signal hold prefix and the RCS burn mode patch itself.
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         t.Check("the signal hold patch is applied", !CommsGate.SafeMode);
         VehicleAutopilotState previousAmbient = AmbientState();
         bool previousModActive = GuidanceWindow.ModActive;
@@ -165,6 +167,7 @@ public sealed class CommsRcsLinkLossTest : AfcTest
                      (SignalLossControl.NoControl, ControlAuthority.UploadedBurnsOnly),
                  })
         {
+            using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
             using CommsScope comms = CommsScope.RequireSignal();
             comms.LossLeaves(leaves);
             SimDriver driver = t.Session.CreateDriver();
@@ -242,6 +245,8 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
     {
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
+        using AutoStageTestPatches.Scope stagePatches = AutoStageTestPatches.Apply();
         using CommsScope comms = CommsScope.RequireSignal();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsNoLink");
@@ -299,6 +304,7 @@ public sealed class CommsProgramBurnTest : AfcTest
     {
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         using CommsScope comms = CommsScope.RequireSignal();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsProgramBurn");
