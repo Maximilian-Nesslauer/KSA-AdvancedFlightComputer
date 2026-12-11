@@ -52,6 +52,13 @@ public sealed class ReflectionTargetsTest : AfcTest
             AccessTools.Method(typeof(Universe), nameof(Universe.AutoWarpTo),
                 [typeof(UniverseTime), typeof(double), typeof(bool)]) != null);
 
+        // The prefix binds only __instance, so a renamed parameter would not break it, but a changed signature means the stock hold may have changed too.
+        MethodInfo? hold = GameReflection.Vehicle_HoldWithoutSignal;
+        t.Check("Vehicle.HoldWithoutSignal(bool) anchor", hold != null && hold.IsPrivate && hold.ReturnType == typeof(void)
+            && hold.GetParameters() is [{ Name: "quiet" }]);
+        t.Check("the signal hold prefix is applied", hold != null && !CommsGate.SafeMode
+            && Harmony.GetPatchInfo(hold)?.Prefixes.Any(p => p.PatchMethod.DeclaringType == typeof(SharedVehicleHooks)) == true);
+
         // Stock fills _timeUnits in its field initialiser, so a null list means the accessor did not
         // read through.
         t.Check("StockPlanner reads _timeUnits", StockPlanner.TimeUnits != null);

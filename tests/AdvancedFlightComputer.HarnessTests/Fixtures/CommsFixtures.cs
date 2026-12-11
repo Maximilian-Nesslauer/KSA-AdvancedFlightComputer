@@ -1,0 +1,75 @@
+using AdvancedFlightComputer.HarnessTests.Framework;
+using HeadlessHarness.Harness;
+using KSA;
+
+namespace AdvancedFlightComputer.HarnessTests.Fixtures;
+
+// The comms rules of the game set for one test and put back after it. Require Signal goes through TestSupport.UseRules,
+// the comms knobs through Universe.Rules.Comms, which UseRules does not cover.
+//
+// The link is switched by range only: LineOfSight off and RangeScale 1 connect a probe in low orbit to a ground station
+// whatever its position (CommsRules.VehiclePower and StationPower scale by RangeScale), and a tiny positive RangeScale
+// leaves it out of range on the next CommsNetwork.Update. Vehicle.UpdateControl reads the signal of the frame before,
+// so the authority follows one frame later; StepUntil waits for it.
+internal sealed class CommsScope : IDisposable
+{
+    private const float NoRange = 1e-9f;
+
+    private readonly IDisposable _rules;
+    private readonly float _rangeScale;
+    private readonly bool _lineOfSight;
+    private readonly SignalLossControl _lossLeaves;
+    private bool _disposed;
+
+    private CommsScope(bool requireSignal)
+    {
+        _rules = TestSupport.UseRules(requireSignal: requireSignal);
+        CommsRules comms = Universe.Rules.Comms;
+        _rangeScale = comms.RangeScale;
+        _lineOfSight = comms.LineOfSight;
+        _lossLeaves = comms.LossLeaves;
+        comms.LineOfSight = false;
+        comms.RangeScale = 1f;
+        comms.LossLeaves = SignalLossControl.AttitudeOnly;
+    }
+
+    internal static CommsScope RequireSignal() => new(requireSignal: true);
+
+    internal static CommsScope SignalOff() => new(requireSignal: false);
+
+    internal void LinkUp() => Universe.Rules.Comms.RangeScale = 1f;
+
+    internal void LinkDown() => Universe.Rules.Comms.RangeScale = NoRange;
+
+    internal void LossLeaves(SignalLossControl leaves) => Universe.Rules.Comms.LossLeaves = leaves;
+
+    // Steps until the vehicle reaches the authority, at most maxSteps frames. Returns whether it did.
+    internal static bool StepUntil(SimDriver driver, Vehicle vehicle, ControlAuthority authority, double stepS = 0.02, int maxSteps = 10)
+    {
+        for (int i = 0; i < maxSteps && vehicle.Authority != authority; i++)
+            driver.Step(stepS);
+        return vehicle.Authority == authority;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+            return;
+        _disposed = true;
+        CommsRules comms = Universe.Rules.Comms;
+        comms.RangeScale = _rangeScale;
+        comms.LineOfSight = _lineOfSight;
+        comms.LossLeaves = _lossLeaves;
+        _rules.Dispose();
+    }
+}
+
+internal static class CommsProbe
+{
+    // The light probe has a stock probe core (CoreCommandC_Prefab_ProbeCoreSmallA, which the stock patches give an Antenna), no seat, an engine and RCS.
+    internal static Vehicle Spawn(TestContext t, IParentBody home, string id, double altitudeM = 400_000)
+    {
+        Orbit orbit = OrbitFixtures.CircularAt(home, altitudeM, Universe.GetElapsedTime());
+        return VehicleFixtures.SpawnFromSaveData(t.System, home, LightProbeFixture.Design(LightProbeFixture.FullRcs), id, orbit);
+    }
+}
