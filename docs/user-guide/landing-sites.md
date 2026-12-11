@@ -120,6 +120,24 @@ halfAlongM = 7.0             # half sizes, m
 halfAcrossM = 7.0
 halfUpM = 72.0
 marginM = 5.0                # clearance kept on top of the craft's own size (default 3)
+
+[[approachKeepOut]]          # optional: air to stay out of on the way in, not structure (the same keys as [[keepOut]])
+part = "SomeMod_Tower"       # here a block over the tower's top, turned 8 deg so that it leans out over the catch
+catch = "Tower A"
+name = "over the tower"
+centerX = 200.0
+centerY = -60.0
+centerZ = 0.0
+upX = 0.9903
+upY = 0.1392
+alongX = -0.1392
+alongY = 0.9903
+halfAlongM = 75.0
+halfAcrossM = 75.0
+halfUpM = 75.0
+marginM = 5.0
 ```
 
 A bad group of approach keys is left out with one line in the game log and the rest of the catch kept. Leave the gap the craft is caught in out of every box: AFC grows the boxes by the craft's size, but never into the funnel. SET refuses a catch point whose plan end would sit inside a grown box ("THE CATCH POINT IS TOO LOW FOR THIS CRAFT").
+
+An `[[approachKeepOut]]` may close the catch's vertical from 40 m above the plan's end up: the craft then comes in from outside it and back onto the vertical under it. A wave-off does not climb over it. The more it leans and the taller it is, the more propellant the approach takes.

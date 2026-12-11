@@ -20,6 +20,53 @@ internal static partial class Program
         CatchAimOffsetRules();
         CatchWaveOffRules();
         KsaStarshipCatchFileRules();
+        ApproachKeepOutRules();
+    }
+
+    // [[approachKeepOut]]: air over a tower's top to stay out of on the way in. It keeps its strict growth though it closes the catch's vertical higher up, and wave-offs do not count it.
+    private static void ApproachKeepOutRules()
+    {
+        string[] lines =
+        [
+            "[[keepOut]]", "part = \"Mod_Tower\"", "name = \"lattice\"", "centerX = 60", "centerY = 0", "centerZ = 0", "halfAlongM = 7", "halfAcrossM = 7", "halfUpM = 72",
+            "[[approachKeepOut]]", "part = \"Mod_Tower\"", "name = \"hat\"", "centerX = 200", "centerY = 0", "centerZ = 0", "upX = 0.9903", "upY = 0.1392", "alongX = -0.1392", "alongY = 0.9903",
+            "halfAlongM = 75", "halfAcrossM = 75", "halfUpM = 75",
+            "[[approachKeepOut]]", "part = \"Mod_Bad\"", "centerX = 0", "centerY = 0", "centerZ = 0", "halfAlongM = 0", "halfAcrossM = 1", "halfUpM = 1",
+        ];
+        var keepOuts = new List<KeepOutSpec>();
+        var notes = new List<string>();
+        CatchPointFile.Parse(lines, "Mod/AfcCatchPoints.toml", new List<CatchPointSpec>(), new List<CatchFittingSpec>(), keepOuts, notes);
+        Check("an [[approachKeepOut]] reads with a [[keepOut]]'s keys and is marked, a [[keepOut]] is not, and a bad one is left out with a note",
+            keepOuts.Count == 2 && !keepOuts[0].ApproachOnly && keepOuts[1].ApproachOnly && keepOuts[1].Name == "hat" && Math.Abs(keepOuts[1].UpY - 0.1392) < 1e-4
+            && notes.Exists(n => n.Contains("Mod_Bad", StringComparison.Ordinal)), string.Join(" | ", notes));
+
+        // A block 150 m tall over a tower 19 m west of the catch, its catch-side face leaning out 8 deg over the catch from 24 m above it.
+        var hull = new CatchHull(23.0, 28.0, 7.5, 12.83);
+        const double zf = -12.53;
+        double t = 8.0 * Math.PI / 180.0;
+        double[] up = [Math.Sin(t), 0, Math.Cos(t)], along = [Math.Cos(t), 0, -Math.Sin(t)];
+        var hat = new CatchSiteBox("hat", [-19 + 75 * up[0] - 75 * along[0], 0, 24 + 75 * up[2] - 75 * along[2]], along, up, 75, 75, 75, 5) { ApproachOnly = true };
+        var air = new List<string>();
+        CatchCorridorValues v = CatchCorridorBuilder.Build(new CatchCorridorSpec { Boxes = [hat] }, hull, zf, 120.0, 0.0, 0.0, air);
+        bool openLow = true, closedHigh = false;
+        for (double z = zf; z <= zf + 300.0; z += 0.5)
+            foreach (KeepOutBox b in v.Boxes)
+            {
+                bool inside = b.Clearance(0.0, 0.0, z + b.AxisOffsetM) < 0.0;
+                openLow &= !inside || z > zf + CatchCorridorBuilder.ApproachCheckAboveM;
+                closedHigh |= inside;
+            }
+        Check("a box leaning over the catch high up is kept out at the hull points when it is approach-only", !air.Exists(n => n.Contains("NOT KEPT OUT", StringComparison.Ordinal))
+            && v.Boxes.Any(b => b.AxisOffsetM != 0.0), string.Join(" | ", air));
+        Check("it leaves the catch's vertical open over the arms and closes it higher up", openLow && closedHigh, $"open low {openLow}, closed high {closedHigh}");
+        var solid = new List<string>();
+        CatchCorridorBuilder.Build(new CatchCorridorSpec { Boxes = [hat with { ApproachOnly = false }] }, hull, zf, 120.0, 0.0, 0.0, solid);
+        Check("the same box declared as structure falls back to the centre-of-mass growth, and says so", solid.Exists(n => n.Contains("KEPT THE COM-ONLY GROWTH", StringComparison.Ordinal)), string.Join(" | ", solid));
+
+        CatchSiteBox tower = Box("tower", -30, 0, -48, 9, 9, 72, 5);
+        Check("a wave-off's climb clears the structure, not the air over it", CatchApproachRules.TailClearHeightM([tower, hat], 23) == CatchApproachRules.TailClearHeightM([tower], 23));
+        Check("nor does that air block a wave-off's ground point", CatchApproachRules.FirstClearCandidate([(-100.0, 0.0, 20.0)], [hat], 7.5, 51, 5) == 0
+            && CatchApproachRules.FirstClearCandidate([(-100.0, 0.0, 20.0)], [hat with { ApproachOnly = false }], 7.5, 51, 5) == -1);
     }
 
     // The catch point file KSAStarship's Bundle writes (a copy in tests/fixtures/ksastarship) read by AFC's parser: every key and table read, no notes, and the
@@ -28,7 +75,8 @@ internal static partial class Program
     {
         KsaStarshipCatchFixture.Loaded f = KsaStarshipCatchFixture.Load();
         string all = string.Join(" | ", f.Notes);
-        Check("KSAStarship's catch file reads with no notes: one catch, one fitting, eight keep-out boxes", f.Notes.Count == 0 && f.Catches.Count == 1 && f.Fittings.Count == 1 && f.KeepOuts.Count == 8,
+        Check("KSAStarship's catch file reads with no notes: one catch, one fitting, eight keep-out boxes and the tower hat", f.Notes.Count == 0 && f.Catches.Count == 1 && f.Fittings.Count == 1
+            && f.KeepOuts.Count == 9 && f.KeepOuts.Count(k => k.ApproachOnly) == 1,
             $"{f.Catches.Count} catch(es), {f.Fittings.Count} fitting(s), {f.KeepOuts.Count} box(es): {all}");
         if (f.Catches.Count != 1)
             return;
@@ -43,7 +91,7 @@ internal static partial class Program
         Check("the carriage's frame puts the catch point at the tower's catch axis at rest (120, 32, 0), its up up, its open side east (tower +Y), its pins along north",
             atRest && Math.Abs(p.UpSite[2] - 1.0) < 1e-4 && Math.Abs(p.Open[0] - 1.0) < 1e-4 && Math.Abs(Math.Abs(p.LineSite[1]) - 1.0) < 1e-4,
             $"catch {string.Join(" ", p.CatchTower.Select(v => v.ToString("F3")))}, up {string.Join(" ", p.UpSite.Select(v => v.ToString("F3")))}, open {string.Join(" ", p.Open.Select(v => v.ToString("F3")))}, line {string.Join(" ", p.LineSite.Select(v => v.ToString("F3")))}");
-        Check("every KSAStarship keep-out box is on a placed part", p.Unplaced.Count == 0 && p.Spec.Boxes.Length == 8, string.Join(", ", p.Unplaced));
+        Check("every KSAStarship keep-out box is on a placed part", p.Unplaced.Count == 0 && p.Spec.Boxes.Length == 9, string.Join(", ", p.Unplaced));
         // The craft the 2026-11-28 flights flew: the Starship hull AFC measured (23 m under the CoM, 28 above, 7.5 m round with the flaps, pins 12.83 m above the CoM).
         var hull = new CatchHull(23.0, 28.0, 7.5, 12.83);
         const double zf = -12.53;
@@ -51,17 +99,19 @@ internal static partial class Program
         CatchCorridorValues v = CatchCorridorBuilder.Build(p.Spec, hull, zf, 120.0, 0.0, 0.0, notes);
         string endInside = CatchCorridorBuilder.EndInside(v, zf)?.Name ?? "";
         Check("SET takes KSAStarship's catch for the Starship: the plan's end is in no grown box", endInside.Length == 0, endInside + " | " + string.Join(" | ", notes));
-        // Straight down the axis, upright, from 300 m to the plan's end: the CoM clear of every grown box (so the funnel's centre is always open).
+        // Straight down the axis, upright, from 300 m to the plan's end: the CoM clear of every grown box (so the funnel's centre is always open). The tower hat leans out
+        // over the axis by design, so it is held to the last ApproachCheckAboveM only.
         double worst = double.PositiveInfinity;
         string worstBox = "";
         for (double z = zf; z <= 300.0; z += 0.5)
             foreach (KeepOutBox b in v.Boxes)
-                if (b.Clearance(0.0, 0.0, z) < worst)
+                if ((b.Name != "tower hat" || z <= zf + CatchCorridorBuilder.ApproachCheckAboveM) && b.Clearance(0.0, 0.0, z) < worst)
                 {
                     worst = b.Clearance(0.0, 0.0, z);
                     worstBox = $"{b.Name} at {z:F1} m";
                 }
         Check("down the catch's axis the CoM clears every grown KSAStarship box", worst > 0.0, $"{worst:F2} m ({worstBox})");
+        Check("the tower hat is kept out at the Starship's hull points, not by the centre of mass alone", notes.Exists(n => n.StartsWith("TOWER HAT: KEPT OUT AT 4 HULL POINTS", StringComparison.Ordinal)), string.Join(" | ", notes));
         // The funnel as declared, and AFC's late tilt price in place of an upright window of the file's own (as CatchApproach builds it: the fixture's placed spec).
         FunnelWall? wall = v.FunnelLoose;
         Check("KSAStarship's funnel is built as declared, with AFC's soft late tilt price",

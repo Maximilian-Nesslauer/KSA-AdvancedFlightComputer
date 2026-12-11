@@ -470,7 +470,7 @@ internal static class CatchApproachRules
             if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(g))
                 continue;
             bool clear = true;
-            foreach (CatchSiteBox b in boxes)
+            foreach (CatchSiteBox b in Structure(boxes))
             {
                 for (double h = 0.0; h <= Math.Max(heightM, 0.0) + 1e-9 && clear; h += Math.Max(heightM / 8.0, 0.5))
                     if (BoxDistance(b, x, y, g + h) < radiusM + clearM)
@@ -483,6 +483,12 @@ internal static class CatchApproachRules
         }
         return -1;
     }
+
+    /// <summary>
+    /// The boxes that are structure, without the air to keep out of on the approach (CatchSiteBox.ApproachOnly): what a wave-off's legs keep clear of. Counted there, a box
+    /// 150 m tall over a tower's top would have a late wave-off climb over it, 150 m higher than the structure asks.
+    /// </summary>
+    public static CatchSiteBox[] Structure(IReadOnlyList<CatchSiteBox> boxes) => [.. boxes.Where(b => !b.ApproachOnly)];
 
     /// <summary>The distance from a point to a raw oriented box, m (0 inside).</summary>
     public static double BoxDistance(CatchSiteBox b, double x, double y, double z)
@@ -499,7 +505,7 @@ internal static class CatchApproachRules
     public static double TailClearHeightM(IReadOnlyList<CatchSiteBox> boxes, double belowComM)
     {
         double top = double.NegativeInfinity;
-        foreach (CatchSiteBox b in boxes)
+        foreach (CatchSiteBox b in Structure(boxes))
         {
             double z = b.Center[2] + Math.Abs(b.Along[2]) * b.HalfAlong + Math.Abs(b.Across[2]) * b.HalfAcross + Math.Abs(b.Up[2]) * b.HalfUp + b.MarginM;
             top = Math.Max(top, z);

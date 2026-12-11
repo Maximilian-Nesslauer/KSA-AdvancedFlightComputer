@@ -416,6 +416,13 @@ Boxes from the catch file: the tower lattice and crown (5 m margin), the carriag
 - **Fallback:** a box whose hull points would close the catch's vertical (the centre of mass on the vertical, upright, from the plan's end to 300 m above it, puts a point inside the box) keeps the old centre-of-mass-only, capped growth below, and the log says so ("NOT KEPT OUT AT THE HULL POINTS … KEPT THE COM-ONLY GROWTH").
 - A plan with any hull point inside a box is refused by the warm gate and by the ignition search.
 
+**Air to stay out of, `[[approachKeepOut]]` (since 2026-12-11).** A box with a `[[keepOut]]`'s keys that is not structure: the block over the tower's top ("tower hat"), which has the ship flip further out and come back in under it.
+
+- It is kept out at the same four hull points, and may be turned to any lean. Its catch-side face can so lean out over the catch.
+- The fallback check above looks at the last **40 m** over the plan's end (`ApproachCheckAboveM`), not 300 m: higher up the box may close the catch's vertical.
+- A wave-off does not count it (`CatchApproachRules.Structure`). Counted, a late wave-off would climb over it.
+- An AFC from before it skips the table.
+
 **Why.** As flown the box kept out the centre of mass alone, so a hull 9 m across and 50 m tall could pass through the tower. A first version grew every point by the craft's farthest reach anywhere, its bounds' corner diagonal with the flaps included (7.1 to 7.5 m), which grew the tower 8.1 to 8.5 m at the engine base. The warm re-solves of the 2026-11-30 12:38 to 16:07 catches were refused through the flip with the engine base 0.06 to 3.5 m inside that box.
 
 **As flown (now the fallback):**

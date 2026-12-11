@@ -39,7 +39,11 @@ internal sealed record CatchTarget(
 
 /// <summary>A keep-out box where it stands now: its centre and three unit axes (up, along, across = up x along) in CCF, its raw half sizes and its margin, m.</summary>
 internal sealed record LocatedBox(string Name, double3 CenterCcf, double3 UpCcf, double3 AlongCcf, double3 AcrossCcf,
-                                  double HalfAlongM, double HalfAcrossM, double HalfUpM, double MarginM);
+                                  double HalfAlongM, double HalfAcrossM, double HalfUpM, double MarginM)
+{
+    /// <summary>Air to keep out of on the approach, not structure (KeepOutSpec.ApproachOnly).</summary>
+    public bool ApproachOnly { get; init; }
+}
 
 /// <summary>
 /// The catch points that enabled mods declare in their <see cref="CatchPointFile.FileName"/>, read once at load, and the
@@ -203,7 +207,7 @@ internal static class CatchPointRegistry
                     double3 across = double3.Cross(up, along);
                     if (!double.IsFinite(center.X) || !double.IsFinite(up.X) || !double.IsFinite(along.X) || across.Length() < 0.5)
                         continue;
-                    found.Add(new LocatedBox(k.Label, center, up, along, double3.Normalize(across), k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM));
+                    found.Add(new LocatedBox(k.Label, center, up, along, double3.Normalize(across), k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM) { ApproachOnly = k.ApproachOnly });
                 }
             }
         }

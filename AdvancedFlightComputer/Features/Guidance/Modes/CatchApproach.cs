@@ -124,7 +124,7 @@ public static partial class GuidanceWindow
             double3 c = frame.PosToLocal(b.CenterCcf.Transform(toCci));
             double3 a = frame.VecToLocal(b.AlongCcf.Transform(toCci));
             double3 u = frame.VecToLocal(b.UpCcf.Transform(toCci));
-            result[i] = new CatchSiteBox(b.Name, [c.X, c.Y, c.Z], [a.X, a.Y, a.Z], [u.X, u.Y, u.Z], b.HalfAlongM, b.HalfAcrossM, b.HalfUpM, b.MarginM);
+            result[i] = new CatchSiteBox(b.Name, [c.X, c.Y, c.Z], [a.X, a.Y, a.Z], [u.X, u.Y, u.Z], b.HalfAlongM, b.HalfAcrossM, b.HalfUpM, b.MarginM) { ApproachOnly = b.ApproachOnly };
         }
         return result;
     }
@@ -169,7 +169,7 @@ public static partial class GuidanceWindow
         if (_s.CatchWaveOff is { } w && ReferenceEquals(parent, w.Body) && w.Boxes.Count > 0)
         {
             hull = w.Hull;
-            return new CatchCorridorSpec { Boxes = SiteBoxes(parent, frame, w.Boxes) };
+            return new CatchCorridorSpec { Boxes = CatchApproachRules.Structure(SiteBoxes(parent, frame, w.Boxes)) };
         }
         return null;
     }

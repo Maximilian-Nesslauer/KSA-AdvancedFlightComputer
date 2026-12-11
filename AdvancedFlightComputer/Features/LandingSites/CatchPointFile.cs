@@ -120,6 +120,12 @@ internal sealed record KeepOutSpec(
     double MarginM,
     string Source)
 {
+    /// <summary>
+    /// Declared as [[approachKeepOut]]: air the craft stays out of on the way in (over a tower's top), not structure. The approach's plans keep out of it; a wave-off,
+    /// which climbs clear of the structure, does not count it.
+    /// </summary>
+    public bool ApproachOnly { get; init; }
+
     /// <summary>The name the logs show.</summary>
     public string Label => Name.Length > 0 ? Name : PartId;
 }
@@ -186,6 +192,9 @@ internal sealed record KeepOutSpec(
 /// halfUpM = 72.0
 /// marginM = 5.0               # the clearance AFC keeps on top of the craft's own size (3 by default)
 ///
+/// [[approachKeepOut]]         # the same keys as [[keepOut]]: air to stay out of on the approach, not structure. It may lean out
+/// part = "SomeMod_Tower"      # over the catch well above it, so a craft comes in from outside it; a wave-off does not climb over it
+///
 /// [[fitting]]
 /// part = "SomeMod_Nose"       # part template id on the caught craft
 /// pointX = 2.9                # the point that arrives at the catch point, part frame, m
@@ -243,8 +252,8 @@ internal static class CatchPointFile
         {
             if (table == "fitting")
                 FlushFitting(entry, entryLine, source, fittings, notes);
-            else if (table == "keepOut")
-                FlushKeepOut(entry, entryLine, source, keepOuts, notes);
+            else if (IsBox(table))
+                FlushKeepOut(entry, entryLine, source, keepOuts, notes, approachOnly: table == "approachKeepOut");
             else
                 Flush(entry, entryLine, source, into, notes);
         }
@@ -255,7 +264,7 @@ internal static class CatchPointFile
             if (line.Length == 0)
                 continue;
             string bare = line.Replace(" ", "").Replace("\t", "");
-            if (bare is "[[catch]]" or "[[fitting]]" or "[[keepOut]]")
+            if (bare is "[[catch]]" or "[[fitting]]" or "[[keepOut]]" or "[[approachKeepOut]]")
             {
                 FlushEntry();
                 entry = new Dictionary<string, (string, bool)>(StringComparer.Ordinal);
@@ -280,7 +289,7 @@ internal static class CatchPointFile
             {
                 if (!anyTable && LandingSiteFile.TrySplit(line, out string topKey, out _, out _) && topKey == "format")
                     continue;
-                notes.Add($"{source}:{lineNumber}: a key outside any [[catch]], [[fitting]] or [[keepOut]] table is ignored.");
+                notes.Add($"{source}:{lineNumber}: a key outside any [[catch]], [[fitting]], [[keepOut]] or [[approachKeepOut]] table is ignored.");
                 continue;
             }
             if (!LandingSiteFile.TrySplit(line, out string key, out string value, out bool quoted))
@@ -289,11 +298,13 @@ internal static class CatchPointFile
                 continue;
             }
             if (entry.ContainsKey(key))
-                notes.Add($"{source}:{lineNumber}: '{key}' is given twice in one {(table == "fitting" ? "fitting" : table == "keepOut" ? "keep-out box" : "catch point")}, the last value counts.");
+                notes.Add($"{source}:{lineNumber}: '{key}' is given twice in one {(table == "fitting" ? "fitting" : IsBox(table) ? "keep-out box" : "catch point")}, the last value counts.");
             entry[key] = (value, quoted);
         }
         FlushEntry();
     }
+
+    private static bool IsBox(string table) => table is "keepOut" or "approachKeepOut";
 
     private static void Flush(Dictionary<string, (string Value, bool Quoted)>? entry, int line, string source, List<CatchPointSpec> into, List<string> notes)
     {
@@ -461,7 +472,7 @@ internal static class CatchPointFile
         return spec;
     }
 
-    private static void FlushKeepOut(Dictionary<string, (string Value, bool Quoted)>? entry, int line, string source, List<KeepOutSpec> into, List<string> notes)
+    private static void FlushKeepOut(Dictionary<string, (string Value, bool Quoted)>? entry, int line, string source, List<KeepOutSpec> into, List<string> notes, bool approachOnly)
     {
         if (entry == null)
             return;
@@ -509,7 +520,7 @@ internal static class CatchPointFile
             notes.Add($"{where}: {label} has keys that AFC does not read: {string.Join(", ", unknown)}.");
         string catchName = entry.TryGetValue("catch", out var c) ? c.Value.Trim() : "";
         string name = entry.TryGetValue("name", out var n) ? n.Value.Trim() : "";
-        into.Add(new KeepOutSpec(part, catchName, name, cx, cy, cz, ux, uy, uz, px / across, py / across, pz / across, ha, hc, hu, margin, source));
+        into.Add(new KeepOutSpec(part, catchName, name, cx, cy, cz, ux, uy, uz, px / across, py / across, pz / across, ha, hc, hu, margin, source) { ApproachOnly = approachOnly });
     }
 
     private static void FlushFitting(Dictionary<string, (string Value, bool Quoted)>? entry, int line, string source, List<CatchFittingSpec> into, List<string> notes)

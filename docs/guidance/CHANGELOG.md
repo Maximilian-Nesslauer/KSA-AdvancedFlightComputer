@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+- **Catch: air to keep out of over a tower's top, `[[approachKeepOut]]`** (2026-12-11, the user: "add a cube around the top of the tower, like a hat. the real ship flips earlier and moves further out, before moving back in for catch", its corner cut to a slant on the catch side).
+  - **A box with a `[[keepOut]]`'s keys that is not structure.** It may lean out over the catch from 40 m above the plan's end up (`CatchCorridorBuilder.ApproachCheckAboveM`) and keeps its strict growth at the hull points. A wave-off does not count it. An AFC from before this skips the table.
+  - **Offline**, standby to the pins, no wind, 24 starts with both ships, the box 150 m wide on OLIT-1's top. Caught is within 3 m of the catch point (the tower's tolerance along the arms):
+
+    | Height, lean | Caught | Within 1.5 m |
+    |---|---|---|
+    | none | 24 | 24 |
+    | 100 m, 8 deg | 24 | 24 |
+    | 100 m, 5 deg | 21 | 20 |
+    | 125 m, 8 deg | 20 | 18 |
+    | 150 m, 8 deg | 21 | 17 |
+    | 150 m, 4 deg | 18 | 15 |
+    | 150 m, upright | 16 | 11 |
+
+    At 17 deg no plan held (4 starts). With 100 m and 8 deg the engine passes 135-172 m over the tower's top instead of about 65 m, and the burn takes 7-11 t instead of about 5 t.
+  - **Why a taller one fails**: the standby's plan glides sideways through a coast that bellyflop flies straight down, so the plan's way round the box is never flown and its ignition has to climb.
+  - **Flown** (2026-12-11, 100 m and 8 deg, a Starship from the belly-down save at 2.2 km): five tries on one engine, **four caught**, cradled 0.2 to 0.6 m off the axis, set down at 0.5 to 1.1 m/s.
+    - Lit at 365 to 391 m. The engines passed 40 to 70 m higher over the tower than on the 16:07 catch without the hat, and the burn took 6.6 to 8.7 t (6.5 t without).
+    - **The fifth lost its plan at 840 m** and never found another. One of the four lost its plan at 890 m and planned again at 857 m. Both were re-solves refused on the place in the coast (`rx` at interval 2 or 3), with the planned ignition down at 180 to 250 m: the glide above.
+    - A sixth try, from a save with no landing engine group, planned on three engines and found no ignition.
+  - The box applies to every craft caught there; a booster was not tried.
 - **Catch: one thrust ceiling for the standby and its ignition search** (2026-12-11, after the 2026-12-10 23:55 flight, whose standby lost its plan again and again and never lit in time).
   - **Cause**: the standby's re-solves were held to 70 % of thrust, and each search sized its own ceiling, up to 83 %. The standby could not re-solve from the plans the search put in, so it lost them. A search now plans on the ceiling of the guidance its plan is for (`CatchThrustReserve.BuildCeiling`), and a guidance refuses a plan over its ceiling (`AdoptPlan`).
   - **A search's answer goes in whole or not at all** (`IgnitionSearchRules.Answer`): refused, ignition too, when it was asked before a restart, is over the ceiling or is over 2.5 s old. Searches stop in time for that.
