@@ -265,8 +265,12 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
             t.Check("the page verb is disabled with the reason", !gated.Enabled && gated.Refusal == refusal, gated.Refusal);
             t.Check("FLY BURN is refused", BurnModeInput.FlyRefusal(probe) == refusal, BurnModeInput.FlyRefusal(probe));
 
+            // Planning follows the stock rule: the node is added, not uploaded, and is no program burn.
             string added = CourseCorrector.TryAddNode(probe, Universe.GetElapsedTime() + 600.0, new double3(1, 0, 0), armed: false, out Burn? node);
-            t.Check("an unarmed node is refused", added.Length > 0 && node == null && fc.BurnPlan.FindFirstExecutableBurn() == null, added);
+            t.Check("a planned node is added without signal", added.Length == 0 && node != null, added);
+            t.Check("the planned node is not uploaded and no program burn", node != null && !node.Uploaded && !CommsGate.IsProgramBurn(probe, node));
+            t.Check("a plan verb stays enabled", CommsGate.Gate(create with { Plans = true }, probe).Enabled);
+            CommsTestSupport.ClearBurns(probe);
 
             bool armedBefore = StagingDetector.IsArmed(probe);
             probe.ToggleEnum(AfcAutoStageToggle.Enabled);
@@ -337,6 +341,7 @@ public sealed class CommsProgramBurnTest : AfcTest
                 Intent = new ApseIntent { IsSetApoapsis = true, TargetRadiusMeters = 1.0e7, ParentId = home.Id },
                 Mode = SplitMode.EqualDv,
                 PassCountTotal = 2,
+                PassIndex = 1,
                 CurrentBurnTimeSec = node.Time.Seconds(),
                 CurrentBurnDvMagnitudeMs = node.DeltaVVlf.Length(),
             };

@@ -43,6 +43,15 @@ internal sealed class CommsScope : IDisposable
 
     internal void LossLeaves(SignalLossControl leaves) => Universe.Rules.Comms.LossLeaves = leaves;
 
+    // After Universe.DeserializeSave replaced Universe.Rules: the comms knobs of the test again, with the link down.
+    internal void Reapply()
+    {
+        CommsRules comms = Universe.Rules.Comms;
+        comms.LineOfSight = false;
+        comms.LossLeaves = SignalLossControl.AttitudeOnly;
+        comms.RangeScale = NoRange;
+    }
+
     // Steps until the vehicle reaches the authority, at most maxSteps frames. Returns whether it did.
     internal static bool StepUntil(SimDriver driver, Vehicle vehicle, ControlAuthority authority, double stepS = 0.02, int maxSteps = 10)
     {
