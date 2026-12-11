@@ -62,8 +62,8 @@ public static partial class GuidanceWindow
     private static bool EngageOrbitalEntry(Vehicle vehicle, double now)
     {
         var st = _s.OrbitalEntry;
-        if (!vehicle.IsControllable)
-            return RefuseOrbitalEntry(vehicle, vehicle.NoControlTooltip.ToString());
+        if (!AdvancedFlightComputer.Core.CommsGate.MayFly(vehicle, _s.ArmedAtFull))
+            return RefuseOrbitalEntry(vehicle, vehicle.NoFullControlTooltip.ToString());
         IParentBody parent = vehicle.Orbit?.Parent;
         if (parent?.GetPhysicalAtmosphere() == null)
             return RefuseOrbitalEntry(vehicle, "NO ATMOSPHERE.");

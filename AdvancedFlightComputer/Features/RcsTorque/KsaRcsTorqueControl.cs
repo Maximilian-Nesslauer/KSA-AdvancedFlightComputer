@@ -715,7 +715,7 @@ internal static class KsaRcsTorqueControl
         }
         // A craft out of control fires nothing, as with the player's inputs.
         Vehicle? owner = st.Owner;
-        if (owner != null && (!owner.IsControllable || VehicleControlOwnership.KfsOwns(owner)))
+        if (owner != null && (!CommsGate.HasControl(owner) || VehicleControlOwnership.KfsOwns(owner)))
             return;
 
         int n = cmd.Modules.Length;

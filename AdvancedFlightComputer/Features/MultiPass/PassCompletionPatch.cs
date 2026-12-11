@@ -187,7 +187,7 @@ internal static class PassCompletionPatch
                 exec.ReengageAutoOnNextBurn = false;
                 if (IsLoadedPass(fc, exec))
                 {
-                    vehicle.SetEnum(FlightComputerBurnMode.Auto);
+                    StockBurnMode.ProgramAuto(vehicle);
                     // Record the pass only if Auto or RCS accepted the request.
                     if (fc.BurnMode == FlightComputerBurnMode.Auto || RcsIsFlyingPass(vehicle, exec))
                         exec.PassArmed = true;

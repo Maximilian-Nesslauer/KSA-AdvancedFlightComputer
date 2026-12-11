@@ -18,6 +18,8 @@ internal static class MultiPassCommitter
         if (burn == null)
             return $"no flight-plan patch at t={preview.BurnTime.Seconds():F0}s";
 
+        // A later pass may be planned below full control. Stock marks it not uploaded when the queued addition applies (InputEvents.BurnUpdateData.Apply), and the execution, armed at full control, flies it anyway.
+        Core.CommsGate.RegisterProgramBurn(burn);
         exec.AssignCurrentBurn(burn);
         return null;
     }

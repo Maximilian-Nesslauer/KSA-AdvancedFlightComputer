@@ -80,7 +80,7 @@ public static partial class GuidanceWindow
     }
 
     private static bool CanSwitchEnginesManually(Vehicle vehicle)
-        => vehicle.IsControllable && vehicle.FlightComputer?.BurnMode == FlightComputerBurnMode.Manual
+        => CommsGate.MayCommand(vehicle) && vehicle.FlightComputer?.BurnMode == FlightComputerBurnMode.Manual
             && !VehicleControlOwnership.KfsOwns(vehicle)
             && VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.None;
 
@@ -108,7 +108,7 @@ public static partial class GuidanceWindow
             return LandingEnginePreparation.Ready;
 
         if (vehicle.Parts?.Root == null || vehicle.FlightComputer?.BurnMode != FlightComputerBurnMode.Manual
-            || !vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle)
+            || !CommsGate.MayFly(vehicle, _s.ArmedAtFull) || VehicleControlOwnership.KfsOwns(vehicle)
             || VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.RcsTranslation)
         {
             reason = "LANDING GROUP NEEDS MANUAL ENGINE CONTROL.";

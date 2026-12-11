@@ -133,7 +133,7 @@ internal static class HandFlying
         }
         FlightComputer fc = vehicle.FlightComputer;
         bool flies = ReferenceEquals(vehicle, Program.ControlledVehicle)
-                     && vehicle.IsControllable && !VehicleControlOwnership.KfsOwns(vehicle)
+                     && (int)vehicle.Authority > (int)ControlAuthority.UploadedBurnsOnly && !VehicleControlOwnership.KfsOwns(vehicle)
                      && vehicle.Orbit?.Parent != null;
         if (!flies)
         {

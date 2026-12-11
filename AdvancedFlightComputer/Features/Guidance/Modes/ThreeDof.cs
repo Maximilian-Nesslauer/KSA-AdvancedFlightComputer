@@ -75,8 +75,8 @@ public static partial class GuidanceWindow
         _s.LandingGroupWaiting = false;
         _s.LandingGroupRefusal = "";
         _s.ThreeDofAeroWaiting = false;
-        if (!vehicle.IsControllable)
-            return RefuseEntry(vehicle, vehicle.NoControlTooltip.ToString());
+        if (!AdvancedFlightComputer.Core.CommsGate.MayFly(vehicle, _s.ArmedAtFull))
+            return RefuseEntry(vehicle, vehicle.NoFullControlTooltip.ToString());
         IParentBody parent = vehicle.Orbit?.Parent;
         if (parent?.GetPhysicalAtmosphere() == null)
             return RefuseEntry(vehicle, "NO ATMOSPHERE.");

@@ -181,7 +181,7 @@ internal static class FlybyCourse
         string refusal = CourseCorrector.TryPlan(vehicle, moon, moonBody, _altitudeM, now, out MoonInjectionPlanner.MoonInjection plan);
         Burn? node = null;
         if (refusal.Length == 0)
-            refusal = CourseCorrector.TryAddNode(vehicle, plan.BurnTime, plan.DvVlf, out node);
+            refusal = CourseCorrector.TryAddNode(vehicle, plan.BurnTime, plan.DvVlf, armed: true, out node);
         if (refusal.Length > 0 || node == null)
         {
             Finish(vehicle, $"FLYBY OFF COURSE: {course}, {asked}. NO CORRECTION: {refusal}.", warn: true);

@@ -91,7 +91,7 @@ public static partial class GuidanceWindow
     {
         if (retry is ProbeWarpRetry.None or ProbeWarpRetry.Spent)
             return false;
-        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !vehicle.IsControllable
+        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !CommsGate.MayFly(vehicle, _s.ArmedAtFull)
             || Universe.IsAutoWarpActive || Universe.GetSimulationSpeed() != 1.0
             || !double.IsFinite(target) || target <= SimNow() + 1.0)
         {

@@ -94,7 +94,7 @@ public static class KsaGimbalControl
         /// <summary>The rated thrust of the lit gimbals on that pass, N (GimbalController.Data.MaximumThrust): with the rated thrust of every active engine, the gimbals' share of the thrust, which does not lag the way the live thrust does.</summary>
         public double GimbalRatedThrustN;
 
-        /// <summary>The vehicle the demand is for. The worker reads Vehicle.IsControllable through it, which Vehicle.UpdateControl writes on the main thread while no worker runs.</summary>
+        /// <summary>The vehicle the demand is for. The worker reads Vehicle.Authority through it (CommsGate.HasControl), which Vehicle.UpdateControl writes on the main thread while no worker runs.</summary>
         internal volatile Vehicle Owner;
 
         /// <summary>Where the gimbals of the engines a landing burn leaves off are parked (KsaIdleEngineParking), or null outside one. Published whole by the sim thread like the demand, and independent of it: entry guidance's burn steers through stock TVC with the override off.</summary>
@@ -174,7 +174,7 @@ public static class KsaGimbalControl
             Slots.TryGetValue(cfg, out st);
 
         // A craft out of control flies only what stock commands, as with the player's inputs, which ControlsLockout blocks.
-        if (st?.Owner != null && (!st.Owner.IsControllable || VehicleControlOwnership.KfsOwns(st.Owner)))
+        if (st?.Owner != null && (!CommsGate.HasControl(st.Owner) || VehicleControlOwnership.KfsOwns(st.Owner)))
             return;
 
         if (st != null)

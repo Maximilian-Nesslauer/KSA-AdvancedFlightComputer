@@ -27,8 +27,14 @@ internal static class StockBurnMode
     {
         FlightComputer fc = vehicle.FlightComputer;
         if (fc.BurnMode != FlightComputerBurnMode.Manual || heldTarget == null || !ReferenceEquals(fc.Burn, heldTarget)
-            || !vehicle.IsControllable)
+            || !CommsGate.HasControl(vehicle))
             return false;
+        // Below full control stock flies only an uploaded burn (Vehicle.HoldWithoutSignal), and the signal hold lets an armed program fly its own burn. Auto on any other burn would go back to Manual at once.
+        if (!CommsGate.MayCommand(vehicle) && !MayFlyBelowFull(vehicle, fc.BurnPlan.FindFirstExecutableBurn()))
+        {
+            AfcAlerts.Warning(vehicle.Id + ": " + LStrings.FlightComputerTooltipBurnNotUploaded.Format(), vehicle);
+            return false;
+        }
         if (!takesStopBack && WouldStopAtOnce(vehicle, heldTarget))
         {
             AfcAlerts.Warning(ReferenceEquals(vehicle, Program.ControlledVehicle)
@@ -38,6 +44,31 @@ internal static class StockBurnMode
         }
         Write(vehicle, FlightComputerBurnMode.Auto);
         return true;
+    }
+
+    private static bool MayFlyBelowFull(Vehicle vehicle, Burn? burn)
+        => burn != null && (burn.Uploaded || CommsGate.IsProgramBurn(vehicle, burn));
+
+    /// <summary>
+    /// Selects Auto for the loaded burn of an armed program, such as the next MultiPass pass or a burn of the chain to a moon.
+    /// At full control this is the press of the burn mode button (<c>Vehicle.SetEnum</c>), which the RCS executor intercepts for a burn that resolves to RCS.
+    /// Below full control stock refuses Auto on a burn changed without signal and on any burn without attitude control (<c>Vehicle.SetEnum</c>, <c>ControlsLockout.AlertIfNoAttitudeControl</c>), so the program selects it itself, through the RCS executor first as the button would.
+    /// </summary>
+    internal static void ProgramAuto(Vehicle vehicle)
+    {
+        if (CommsGate.MayCommand(vehicle))
+        {
+            vehicle.SetEnum(FlightComputerBurnMode.Auto);
+            return;
+        }
+        if (!CommsGate.HasControl(vehicle) || vehicle.FlightComputer.Burn == null
+            || !MayFlyBelowFull(vehicle, vehicle.FlightComputer.BurnPlan.FindFirstExecutableBurn()))
+            return;
+        bool stockMayContinue;
+        using (CommsGate.ProgramPress())
+            stockMayContinue = Features.RcsTranslation.RcsExecutor.OnBurnModeSetEnum(vehicle, FlightComputerBurnMode.Auto);
+        if (stockMayContinue)
+            Write(vehicle, FlightComputerBurnMode.Auto);
     }
 
     /// <summary>

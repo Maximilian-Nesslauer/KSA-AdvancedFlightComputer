@@ -36,7 +36,7 @@ public static partial class GuidanceWindow
         _s.DeorbitWarpRequested = false;
         if (double.IsFinite(_s.DeorbitWarpTime) || Universe.IsAutoWarpActive)
             return;
-        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !vehicle.IsControllable || !double.IsFinite(target)
+        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !CommsGate.MayFly(vehicle, _s.ArmedAtFull) || !double.IsFinite(target)
             || target <= SimNow() + 1)
         {
             _s.WarnLanding("STOCK AUTO ARMED. WARP NEEDS CRAFT IN FOCUS AND A FUTURE PREPARATION WINDOW.");
@@ -141,6 +141,8 @@ public static partial class GuidanceWindow
         _s.DeorbitNodeTime = _s.DeorbitNode.ImpulseTime.Seconds();
         _s.DeorbitNode.IsGizmoActive = false;
         fc.AddBurn(_s.DeorbitNode);
+        CommsGate.MarkUploadState(vehicle, _s.DeorbitNode);
+        CommsGate.RegisterProgramBurn(_s.DeorbitNode);
         _s.DeorbitTarget = fc.Burn;
         if (!ReferenceEquals(fc.BurnPlan.FindFirstExecutableBurn(), _s.DeorbitNode) || !StockDeorbitTargetUnchanged)
         { StopStockDeorbit(vehicle, "STOCK COULD NOT LOAD DEORBIT BURN", keepNode: false); return; }
@@ -278,7 +280,7 @@ public static partial class GuidanceWindow
         }
         if (!nodeLoaded || fc.BurnMode != FlightComputerBurnMode.Auto)
         { StopStockDeorbit(vehicle, "STOCK AUTO STOPPED BEFORE BURN END. LANDING STOPPED.", keepNode: true); return; }
-        if (!vehicle.IsControllable)
+        if (!CommsGate.MayFly(vehicle, _s.ArmedAtFull))
         { StopStockDeorbit(vehicle, "CONTROL LOST DURING STOCK DEORBIT BURN", keepNode: false, failure: true); return; }
         StepStockDeorbitWarp(vehicle);
         if (SimNow() >= plan.ArrivalTime - PrepLeadTime)
