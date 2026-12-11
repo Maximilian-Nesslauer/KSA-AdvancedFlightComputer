@@ -103,11 +103,11 @@ public sealed class TransferSessionTest : AfcTest
             OrbitalTransfers.TransferInfo info = TransferSession.Info!;
             LogPropagated(t, info);
             int2 best = TransferSession.BestDv;
-            bool bestValid = best.X >= 0 && best.Y >= 0 && info.PorkChopData?[best.X, best.Y]?.TransferData != null;
+            bool bestValid = best.X >= 0 && best.Y >= 0 && TransferSession.CellAt(best.X, best.Y)?.TransferData != null;
             if (!t.Check("a best departure is found", bestValid, $"index {best.X}, {best.Y}"))
                 return;
-            double bestDv = info.PorkChopData![best.X, best.Y].TransferData.TransferDvVlf.Length();
-            int propagated = info.PorkChopData.Cast<OrbitalTransfers.PorkChopEntry?>().Count(entry => entry != null);
+            double bestDv = TransferSession.CellAt(best.X, best.Y)!.TransferData.TransferDvVlf.Length();
+            int propagated = info.PorkChopData.Cast<OrbitalTransfers.TransferData?>().Count(entry => entry != null);
             t.Check("only a short list of selected candidates propagated", propagated is > 0 and <= 8,
                 $"{propagated} trajectories for {TransferSession.Size * TransferSession.Size} grid points");
             t.Check("the selected cell costs agree with the full transfer",
@@ -158,7 +158,7 @@ public sealed class TransferSessionTest : AfcTest
         var alternatives = new List<TransferObject> { choices[mars], choices[other] };
         var rules = Universe.Rules;
         bool originalLifeSupport = rules.LifeSupport;
-        MissionPlan? originalMission = vehicle.Parts.Mission;
+        VehicleMissionPlan? originalMission = vehicle.Parts.VehicleMission;
         IOrbiter? originalTarget = vehicle.Target;
         Part? originalTargetPart = vehicle.TargetPart;
         string Choice() => TransferPage.DefaultDestination(vehicle, alternatives).GetKey();
@@ -167,17 +167,17 @@ public sealed class TransferSessionTest : AfcTest
         {
             rules.LifeSupport = true;
             vehicle.SetTarget(alternatives[1].Body as IOrbiter);
-            vehicle.Parts.Mission = null;
+            vehicle.Parts.VehicleMission = null;
             t.Check("without a mission the craft's target remains the default", Choice() == fallback);
-            vehicle.Parts.Mission = new MissionPlan { Destination = MissionDestination.Body, BodyId = "Mars" };
+            vehicle.Parts.VehicleMission = new VehicleMissionPlan { Destination = VehicleMissionDestination.Body, BodyId = "Mars" };
             t.Check("an active Mars mission takes priority over the craft's target", Choice() == "Mars");
             rules.LifeSupport = false;
             t.Check("with life support disabled the craft's target is used", Choice() == fallback);
             rules.LifeSupport = true;
-            vehicle.Parts.Mission.Custom = true;
+            vehicle.Parts.VehicleMission.Custom = true;
             t.Check("a custom mission leaves the existing default in place", Choice() == fallback);
-            vehicle.Parts.Mission.Custom = false;
-            vehicle.Parts.Mission.BodyId = "AFC-Harness-Unavailable-Mission";
+            vehicle.Parts.VehicleMission.Custom = false;
+            vehicle.Parts.VehicleMission.BodyId = "AFC-Harness-Unavailable-Mission";
             t.Check("an unavailable mission destination falls back to the craft's target", Choice() == fallback);
             vehicle.SetTarget(null);
             t.Check("without a reachable mission or target the first destination is selected", Choice() == "Mars");
@@ -185,7 +185,7 @@ public sealed class TransferSessionTest : AfcTest
         finally
         {
             vehicle.SetTarget(originalTarget, originalTargetPart);
-            vehicle.Parts.Mission = originalMission;
+            vehicle.Parts.VehicleMission = originalMission;
             rules.LifeSupport = originalLifeSupport;
         }
     }
@@ -198,11 +198,14 @@ public sealed class TransferSessionTest : AfcTest
         {
             for (int n = 0; n < TransferSession.Size; n++)
             {
-                if (info.PorkChopData[m, n]?.TransferData is not { } data)
+                if (TransferSession.CellAt(m, n) is not { } cell)
+                    continue;
+                OrbitalTransfers.TransferData data = cell.TransferData;
+                if (data == null)
                     continue;
                 t.Info($"propagated ({m}, {n}): dV {data.TransferDvVlf.Length():F1} m/s, impacts {data.Impacts}, " +
                        $"bad encounter {data.BadEncounter}, departure infeasible {data.DepartureInfeasible}, " +
-                       $"{info.PorkChopData[m, n].FlightPlan.Patches.Count} patches");
+                       $"{cell.FlightPlan.Patches.Count} patches");
             }
         }
         t.Info($"best {TransferSession.BestDv.X}, {TransferSession.BestDv.Y}, preset unavailable {TransferSession.PresetUnavailable}");
@@ -236,7 +239,7 @@ public sealed class TransferSessionTest : AfcTest
         while (TransferSession.Refining && DateTime.UtcNow - start < RefineTimeout)
             Thread.Sleep(50);
         TransferSession.Tick();
-        OrbitalTransfers.TransferData? data = info.PorkChopData?[flagged.X, flagged.Y]?.TransferData;
+        OrbitalTransfers.TransferData? data = TransferSession.CellAt(flagged.X, flagged.Y)?.TransferData;
         t.Check("the cheapest cell scored as a departure impact impacts in its propagated trajectory",
             data is { Impacts: true }, $"index {flagged.X}, {flagged.Y}, {lowest:F1} m/s");
     }

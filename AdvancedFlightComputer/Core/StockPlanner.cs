@@ -9,7 +9,7 @@ namespace AdvancedFlightComputer.Core;
 /// one file. The AFC console plans transfers in its own session and reads none of it.
 ///
 /// A missing handle yields a neutral value rather than throwing. For <see cref="SourceBody"/> the
-/// neutral value is <c>new TransferObject(-1)</c>, stock's own "none" sentinel, whose Body resolves
+/// neutral value is <see cref="TransferObject.None"/>, stock's own "none" sentinel, whose Body resolves
 /// to null and whose key reads "N/A".
 /// </summary>
 internal static class StockPlanner
@@ -24,7 +24,7 @@ internal static class StockPlanner
     }
 
     public static TransferObject SourceBody
-        => GameReflection.TransferPlanner_sourceBodyRef is { } accessor ? accessor() : new TransferObject(-1);
+        => GameReflection.TransferPlanner_sourceBodyRef is { } accessor ? accessor() : TransferObject.None;
 
     /// <summary>The source as a Vehicle, or null. Resolving the <see cref="TransferObject"/> goes
     /// through <see cref="CelestialSystem.GetIndex"/>, which throws for an index past the end of the
