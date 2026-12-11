@@ -92,7 +92,7 @@ internal static partial class OrbitToolsPanel
                     MultiPassController.Start(vehicle, toolKey);
                 else
                     CreateSingleBurn(vehicle, maneuver, basis);
-            }, Owner: Owner.AfcPlansStockFlies, Outcome: Outcome(multi ? passes : 1, maneuver), PlannedBurns: multi ? passes : 1);
+            }, Owner: Owner.AfcPlansStockFlies, Outcome: Outcome(multi ? passes : 1, maneuver), PlannedBurns: multi ? passes : 1, Plans: true);
     }
 
     private static string Outcome(int passes, OrbitManeuvers.ManeuverResult? maneuver)

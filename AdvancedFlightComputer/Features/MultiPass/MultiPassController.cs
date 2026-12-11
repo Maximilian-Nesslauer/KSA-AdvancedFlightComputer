@@ -22,11 +22,6 @@ internal static class MultiPassController
         Vehicle source, IManeuverIntent intent, int passCount, SplitMode mode)
     {
         if (source.Orbit?.Parent == null) return;
-        if (!Core.CommsGate.MayCommand(source, out string refusal))
-        {
-            AfcAlerts.Info("Multi-pass not started: " + refusal, Color.Red, 4.0, source);
-            return;
-        }
 
         var exec = new MultiPassExecution
         {

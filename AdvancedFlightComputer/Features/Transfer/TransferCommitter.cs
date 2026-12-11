@@ -27,8 +27,6 @@ internal static class TransferCommitter
         Vehicle? source = TransferSession.Source;
         if (source == null)
             return "NO CRAFT";
-        if (!CommsGate.MayCommand(source, out string noControl))
-            return noControl;
         if (TransferSession.Calculating)
             return "SOLVING";
         if (!TransferSession.Calculated)

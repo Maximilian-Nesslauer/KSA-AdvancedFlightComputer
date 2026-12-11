@@ -575,8 +575,7 @@ internal static class TransferSession
 
     public static void StartCorrection()
     {
-        if (!CorrectionOffered || CorrectionCalculating || Info?.Target == null || SelectedEntry == null || TransferBurn == null
-            || !CommsGate.MayCommand(Source))
+        if (!CorrectionOffered || CorrectionCalculating || Info?.Target == null || SelectedEntry == null || TransferBurn == null)
             return;
         Info.RequiredPeAltitude = CorrectionPeAltitude;
         _correctionFailed = false;

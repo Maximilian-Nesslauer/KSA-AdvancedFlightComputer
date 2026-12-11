@@ -140,6 +140,12 @@ internal static class CommsGate
         => burn != null && _programBurns.TryGetValue(burn, out ProgramBurn? added)
             && added.Time == burn.Time && added.DeltaVVlf == burn.DeltaVVlf;
 
+    /// <summary>
+    /// The burn was added or changed without full control and waits for the next contact (<c>Burn.Uploaded</c> false), so neither stock Auto nor AFC flies it below full control unless an armed program owns it (<see cref="IsProgramBurn"/>).
+    /// Planners that add burns use it to tell a plan from a burn that may fly.
+    /// </summary>
+    public static bool WaitsForUpload(Burn? burn) => burn != null && !burn.Uploaded;
+
     /// <summary>After a direct <c>FlightComputer.AddBurn</c>, which leaves <c>Burn.Uploaded</c> as it is: the rule <c>InputEvents.BurnUpdateData.Apply</c> applies to a queued burn.</summary>
     internal static void MarkUploadState(Vehicle vehicle, Burn burn)
     {
@@ -177,15 +183,17 @@ internal static class CommsGate
         return RegistryOwns(vehicle, burn);
     }
 
-    // MultiPass and RCS executions are made only by a command at Full and come back from their files after a save load, when the burn table above is empty.
+    // MultiPass and RCS executions come back from their files after a save load, when the burn table above is empty.
     // A MultiPass execution keeps the time and delta-V of its current pass, so a pass the player changed later is not its burn any more.
+    // Its first pass is a plan, which may have been made without signal; only a later pass, planned after an earlier one flew, belongs to an armed program.
+    // An RCS execution is started only by a burn mode request at full control (RcsExecutor.OnBurnModeSetEnum).
     // The tolerances MultiPassExecution.TryResolveCurrentBurn finds the pass with after a save load.
     private const double PassTimeMatchS = 0.05;
     private const double PassDvMatchMs = 0.1;
 
     private static bool RegistryOwns(Vehicle vehicle, Burn burn)
     {
-        if (MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? pass)
+        if (MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? pass) && pass.PassIndex > 0
             && pass.CurrentBurnTimeSec is double time && pass.CurrentBurnDvMagnitudeMs is double dv
             && Math.Abs(burn.Time.Seconds() - time) < PassTimeMatchS && Math.Abs(burn.DeltaVVlf.Length() - dv) < PassDvMatchMs)
             return true;

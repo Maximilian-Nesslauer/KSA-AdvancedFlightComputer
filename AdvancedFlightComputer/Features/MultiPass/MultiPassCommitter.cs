@@ -18,8 +18,10 @@ internal static class MultiPassCommitter
         if (burn == null)
             return $"no flight-plan patch at t={preview.BurnTime.Seconds():F0}s";
 
-        // A later pass may be planned below full control. Stock marks it not uploaded when the queued addition applies (InputEvents.BurnUpdateData.Apply), and the execution, armed at full control, flies it anyway.
-        Core.CommsGate.RegisterProgramBurn(burn);
+        // Any pass may be planned below full control, and stock marks it not uploaded when the queued addition applies (InputEvents.BurnUpdateData.Apply).
+        // The first pass is a plan that the player flies. A later pass comes only after an earlier one flew, so the execution is an armed program and flies it without signal.
+        if (exec.PassIndex > 0)
+            Core.CommsGate.RegisterProgramBurn(burn);
         exec.AssignCurrentBurn(burn);
         return null;
     }

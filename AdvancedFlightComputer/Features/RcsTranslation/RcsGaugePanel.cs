@@ -137,8 +137,7 @@ internal static class RcsGaugePanel
                     RcsStop.RetryCleanup(exec!);
             }
 
-            // The burn option is an edit of the burn, which needs full control as the stock gizmo edit does.
-            if (ButtonRow("BURN WITH".AsSpan(), Fit(ExecutionLabel(mode, resolved)), in button) && CommsGate.MayCommand(vehicle))
+            if (ButtonRow("BURN WITH".AsSpan(), Fit(ExecutionLabel(mode, resolved)), in button))
             {
                 RcsBurnOptions o = RcsExecRegistry.GetOrCreate(vehicle.Id).GetOrCreateOptions(timeSec, dvMs);
                 RcsBurnUi.CycleMode(o);

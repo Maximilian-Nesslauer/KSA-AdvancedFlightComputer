@@ -48,7 +48,7 @@ internal static class StockBurnMode
     }
 
     private static bool MayFlyBelowFull(Vehicle vehicle, Burn? burn)
-        => burn != null && (burn.Uploaded || CommsGate.IsProgramBurn(vehicle, burn));
+        => burn != null && (!CommsGate.WaitsForUpload(burn) || CommsGate.IsProgramBurn(vehicle, burn));
 
     /// <summary>
     /// Selects Auto for the loaded burn of an armed program, such as the next MultiPass pass or a burn of the chain to a moon.

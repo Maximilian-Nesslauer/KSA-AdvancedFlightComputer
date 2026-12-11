@@ -129,15 +129,16 @@ internal static class CourseCorrector
     /// <summary>
     /// Adds the node of a planned burn to an empty burn plan and checks that stock loaded it. FlightComputer.AddBurn loads the first executable burn in Manual, so the node flies only when somebody selects Auto for it.
     /// Call it on the main thread while no vehicle worker runs. Returns the refusal, empty when the node is loaded.
-    /// <paramref name="armed"/> says the node is a step of a program started at full control, which may add it below full control. Such a node is not uploaded below full control (CommsGate.MarkUploadState), and it counts as a program burn, so a program that selects Auto for it flies it.
+    /// Planning follows the stock rule of InputEvents.BurnUpdateData.Apply: a node added below full control is kept but not uploaded (CommsGate.MarkUploadState).
+    /// <paramref name="armed"/> says the node is a step of a program started at full control. It needs a craft with control and counts as a program burn, so the program that selects Auto for it flies it without signal.
     /// </summary>
     public static string TryAddNode(Vehicle vehicle, UniverseTime burnTime, double3 dvVlf, bool armed, out Burn? node)
     {
         node = null;
         if (BurnPlanned(vehicle))
             return "A BURN IS ALREADY PLANNED";
-        if (!CommsGate.MayFly(vehicle, armed))
-            return CommsGate.HasControl(vehicle) ? CommsGate.Refusal(vehicle).TrimEnd('.') : "THE CRAFT HAS NO CONTROL";
+        if (armed && !CommsGate.MayFly(vehicle, armed))
+            return "THE CRAFT HAS NO CONTROL";
         PatchedConic? patch = vehicle.FlightPlan.TryFindPatch(burnTime);
         if (patch == null)
             return "NO FLIGHT-PLAN PATCH AT THE BURN";
