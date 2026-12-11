@@ -720,6 +720,20 @@ internal static partial class RcsExecutor
             $"[AFC] RCS burn reattached after load: vehicle='{vehicle.Id}' t={burn.Time.Seconds():F1}s");
     }
 
+    // FlightComputer.RemoveBurn loads the first burn again into a new BurnTarget with no delivered delta-V, also when the
+    // removed burn was a later one, as the mission planner does when it replaces its burns. The burn is the same, so the
+    // delta-V delivered so far moves to the new target, or the burn would be flown again in full.
+    private static void CarryOverReloadedTarget(RcsExecution exec, BurnTarget target)
+    {
+        BurnTarget? flown = exec.FlownBurnTarget;
+        exec.FlownBurnTarget = target;
+        if (flown == null || ReferenceEquals(flown, target))
+            return;
+        target.DeltaVAccumCci = flown.DeltaVAccumCci;
+        target.StartedAt ??= flown.StartedAt;
+        DefaultCategory.Log.Info($"[AFC] RCS burn target was loaded again; kept {flown.DeltaVAccumCci.Length():F2} m/s delivered.");
+    }
+
     private static void TickActive(Vehicle vehicle, FlightComputer fc, RcsExecution exec, double nowSec)
     {
         BurnTarget? bt = fc.Burn;
@@ -733,6 +747,7 @@ internal static partial class RcsExecutor
             Cancel(vehicle, exec, "burn no longer loaded");
             return;
         }
+        CarryOverReloadedTarget(exec, bt);
 
         // A zero target satisfies the completion dot product without delivering delta-V. Treat it as a withdrawn burn instead of a completed pass.
         if (bt.DeltaVTargetCci.IsExactlyZero())
