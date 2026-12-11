@@ -68,9 +68,14 @@ public static partial class GuidanceWindow
         bool hit = !overUi && RaycastSurface(cam, vp, parent, out hitEcl, out latDeg, out lonDeg);
         DrawRetargetPreview(vp, cam, hit, hitEcl, latDeg, lonDeg);
 
+        // The pick was armed at full control, but the click is the edit, and the signal may have gone since.
         if (hit && ImGui.IsMouseClicked(ImGuiMouseButton.Left))
         {
-            RetargetLandingSite(parent, latDeg, lonDeg);
+            string noControl = AdvancedFlightComputer.Core.CommsGate.Refusal(_consoleVehicle);
+            if (noControl.Length > 0)
+                _s.LandingStatus = "PICK REFUSED: " + noControl;
+            else
+                RetargetLandingSite(parent, latDeg, lonDeg);
             _retargetArmed = false;
         }
     }

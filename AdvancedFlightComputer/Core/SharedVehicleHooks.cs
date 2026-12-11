@@ -51,7 +51,9 @@ internal static class SharedVehicleHooks
         }
         catch (Exception ex)
         {
-            DefaultCategory.Log.Warning($"[AFC] The signal hold patch failed: {ex.Message}");
+            CommsGate.SafeMode = true;
+            DefaultCategory.Log.Warning($"[AFC] The signal hold patch failed, AFC programs stop when the craft loses full control: {ex.Message}");
+            return;
         }
         CommsGate.SafeMode = true;
         DefaultCategory.Log.Warning("[AFC] Vehicle.HoldWithoutSignal was not found on this game version. AFC programs stop when the craft loses full control.");
@@ -63,6 +65,7 @@ internal static class SharedVehicleHooks
     {
         VehicleControlOwnership.Clear();
         CommsGate.Reset();
+        CommsGate.SafeMode = true;
         MultiPassEnabled = false;
         RcsEnabled = false;
         GuidanceEnabled = false;

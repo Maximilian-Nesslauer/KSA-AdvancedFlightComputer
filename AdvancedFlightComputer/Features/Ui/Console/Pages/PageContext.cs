@@ -165,9 +165,10 @@ internal static class PageKit
     public static CommitAction? NextLink(in VerbFit fit, Vehicle? craft = null)
     {
         if (fit.NextPicksSite)
-            return new CommitAction(GuidanceWindow.PickSiteArmed ? PageText.PickArmed : PageText.PickSite, "", GuidanceWindow.PickSiteArmed ? PageText.PickArmedTip : PageText.PickSiteTip, GuidanceWindow.TogglePickSite, Danger: false, Lead: true);
+            // Picking a site and choosing a solver edit the landing, so they need full control; cancelling an armed pick does not.
+            return new CommitAction(GuidanceWindow.PickSiteArmed ? PageText.PickArmed : PageText.PickSite, GuidanceWindow.PickSiteArmed ? "" : CommsGate.Refusal(craft), GuidanceWindow.PickSiteArmed ? PageText.PickArmedTip : PageText.PickSiteTip, GuidanceWindow.TogglePickSite, Danger: false, Lead: true);
         if (fit.NextSolver is LandSolver solver && craft != null)
-            return new CommitAction(LandSolvers.Label(solver) + " >", "", PageText.PickRowTip(solver), () => GuidanceWindow.PickLandSolver(craft, solver), Danger: false, Lead: true);
+            return new CommitAction(LandSolvers.Label(solver) + " >", CommsGate.Refusal(craft), PageText.PickRowTip(solver), () => GuidanceWindow.PickLandSolver(craft, solver), Danger: false, Lead: true);
         if (fit.NextPage is not ConsolePage page)
             return null;
         string cue = ConsolePages.CueTarget(page, fit.NextWay is LandWay way ? ConsolePages.EnumKey(way) : "");

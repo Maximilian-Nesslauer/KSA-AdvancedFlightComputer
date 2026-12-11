@@ -1,7 +1,8 @@
 namespace AdvancedFlightComputer.Features.Ui.Logic;
 
 /// <summary>
-/// The control rule of the game applied to a page commit: without full control a craft takes no new command, but a press that ends a program, removes a burn, cancels, stops a warp or only moves to another page still works.
+/// The control rule of the game applied to a page commit: without full control a craft takes no new command, but a press that removes a burn, cancels, stops a warp or only moves to another page still works.
+/// A primary verb that ends the running mode is refused too, because it ends the mode only by starting another one; the STOP verb of the head ends a mode at any time.
 /// </summary>
 internal static class CommsCommitGate
 {
@@ -11,7 +12,7 @@ internal static class CommsCommitGate
         if (refusal.Length == 0)
             return commit;
         CommitSpec gated = commit;
-        if (commit.Verb.Length > 0 && commit.Act != null && !commit.PressEnds)
+        if (commit.Verb.Length > 0 && commit.Act != null)
             gated = gated with { Refusal = refusal };
         if (commit.Secondary is { } second && Commands(second))
             gated = gated with { Secondary = second with { Refusal = refusal } };

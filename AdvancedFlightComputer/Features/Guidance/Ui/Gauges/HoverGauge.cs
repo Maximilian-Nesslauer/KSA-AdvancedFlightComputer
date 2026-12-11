@@ -81,7 +81,7 @@ public static partial class GuidanceWindow
     internal static void PollHoverNumpad()
     {
         if (_s.LandingPhase != LandingPhase.TerminalHover || !UiConfig.GetBool(UiConfig.KeyHoverNumpad, false)
-            || ImGui.GetIO().WantTextInput || !CommsGate.MayCommand(_consoleVehicle))
+            || ImGui.GetIO().WantTextInput || CommsGate.Refuses(_consoleVehicle))
             return;
         if (ImGui.IsKeyPressed(ImGuiKey.Keypad8)) _s.TermSetN += _s.TermNudgeStep;
         if (ImGui.IsKeyPressed(ImGuiKey.Keypad2)) _s.TermSetN -= _s.TermNudgeStep;

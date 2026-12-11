@@ -579,7 +579,7 @@ public static partial class GuidanceWindow
     private static void DrawPickSiteButton(string label, string armedLabel, string id, float2 size)
     {
         bool armed = PickSiteArmed;
-        bool locked = (DeorbitTargetLocked || !CommsGate.MayCommand(_consoleVehicle)) && !armed;
+        bool locked = (DeorbitTargetLocked || CommsGate.Refuses(_consoleVehicle)) && !armed;
         bool clicked;
         using (ConsoleUi.Dim(_footerPicksSite && !armed))
         using (new ImGuiDisabledScope(locked))

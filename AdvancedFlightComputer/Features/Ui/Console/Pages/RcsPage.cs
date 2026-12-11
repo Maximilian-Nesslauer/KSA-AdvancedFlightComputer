@@ -518,6 +518,8 @@ internal static class RcsPage
         double timeSec = node.Time.Seconds();
         double dvMs = node.DeltaVVlf.Length();
         RcsExecRegistry.TryGet(vehicle.Id, out RcsExecution? exec);
+        // The options are an edit of the burn, which needs full control.
+        disabled |= CommsGate.Refuses(vehicle);
         using (new ImGuiDisabledScope(disabled))
         {
             int picked = ConsoleUi.ChoiceRow(label, id, labels, current(exec?.FindOptions(timeSec, dvMs)), default, cards, note, tip);

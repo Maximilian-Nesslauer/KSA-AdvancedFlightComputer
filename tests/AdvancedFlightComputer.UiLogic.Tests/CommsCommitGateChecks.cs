@@ -2,7 +2,7 @@ using AdvancedFlightComputer.Features.Ui.Logic;
 
 internal static partial class Program
 {
-    // The control rule on a page commit: without full control no verb commands the craft, but ending a program, deleting, cancelling, warping and page links still work.
+    // The control rule on a page commit: without full control no verb commands the craft, but deleting, cancelling, warping and page links still work.
     private static void CommsCommitGateRules()
     {
         const string why = "NO SIGNAL: OUT OF RANGE OF EVERY GROUND STATION AND RELAY.";
@@ -14,7 +14,7 @@ internal static partial class Program
         Check("the refusal is on the verb card", refused.VerbCard.StartsWith(why, StringComparison.Ordinal));
 
         var ends = new CommitSpec("G-FOLD", FlownBy.Afc, PressEnds: true, EndsLabel: "END ASCENT", Act: () => { });
-        Check("a press that ends a program stays enabled", CommsCommitGate.Apply(ends, why).Enabled);
+        Check("a press that ends a mode by starting another is refused", !CommsCommitGate.Apply(ends, why).Enabled);
 
         var statusOnly = CommitSpec.StatusOnly("STOCK AUTO: BURN", true, FlownBy.StockAuto);
         Check("a status without a verb gets no refusal", CommsCommitGate.Apply(statusOnly, why).Refusal.Length == 0);

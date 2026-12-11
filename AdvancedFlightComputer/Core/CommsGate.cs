@@ -16,9 +16,9 @@ namespace AdvancedFlightComputer.Core;
 internal static class CommsGate
 {
     /// <summary>
-    /// Set when the prefix on <c>Vehicle.HoldWithoutSignal</c> could not be applied. Stock then cuts the engine and drops the track target of every craft below Full on each frame, so an armed program could not fly and stops at once instead of fighting stock.
+    /// Set until the prefix on <c>Vehicle.HoldWithoutSignal</c> is applied, and when it could not be. Stock then cuts the engine and drops the track target of every craft below Full on each frame, so an armed program could not fly and stops at once instead of fighting stock.
     /// </summary>
-    internal static bool SafeMode { get; set; }
+    internal static bool SafeMode { get; set; } = true;
 
     /// <summary>The command gate: the craft has full control. Main thread only, because the refusal reads <c>CommsNetwork.Explain</c>.</summary>
     internal static bool MayCommand(Vehicle vehicle, out string refusal)
@@ -33,6 +33,9 @@ internal static class CommsGate
     }
 
     internal static bool MayCommand(Vehicle? vehicle) => vehicle != null && vehicle.Authority == ControlAuthority.Full;
+
+    /// <summary>Whether a widget of the craft is locked, which is the same answer as <see cref="Lock"/>: no craft locks nothing.</summary>
+    internal static bool Refuses(Vehicle? vehicle) => Refusal(vehicle).Length > 0;
 
     /// <summary>The fly gate of a running program on the main thread: the craft has full control, or it has any control and the program was armed at Full.</summary>
     internal static bool MayFly(Vehicle vehicle, bool armed)
@@ -162,8 +165,17 @@ internal static class CommsGate
     }
 
     /// <summary>Whether <paramref name="burn"/> belongs to an armed program and nobody changed it since: a registered program burn, the current pass of a MultiPass execution, or the burn of an RCS execution.</summary>
+    /// <remarks>
+    /// The MultiPass registry answers only for a burn the table has no record of, as after a save load, because its match by time and delta-V magnitude is looser than the record.
+    /// </remarks>
     internal static bool IsProgramBurn(Vehicle vehicle, Burn? burn)
-        => burn != null && (IsUnchangedProgramBurn(burn) || RegistryOwns(vehicle, burn));
+    {
+        if (burn == null)
+            return false;
+        if (_programBurns.TryGetValue(burn, out _))
+            return IsUnchangedProgramBurn(burn);
+        return RegistryOwns(vehicle, burn);
+    }
 
     // MultiPass and RCS executions are made only by a command at Full and come back from their files after a save load, when the burn table above is empty.
     // A MultiPass execution keeps the time and delta-V of its current pass, so a pass the player changed later is not its burn any more.

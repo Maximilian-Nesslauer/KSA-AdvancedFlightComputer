@@ -129,7 +129,7 @@ internal static class CourseCorrector
     /// <summary>
     /// Adds the node of a planned burn to an empty burn plan and checks that stock loaded it. FlightComputer.AddBurn loads the first executable burn in Manual, so the node flies only when somebody selects Auto for it.
     /// Call it on the main thread while no vehicle worker runs. Returns the refusal, empty when the node is loaded.
-    /// <paramref name="armed"/> says the node is a step of a program started at full control, which may add it below full control. Such a node is not uploaded below full control (CommsGate.MarkUploadState), and the program flies it.
+    /// <paramref name="armed"/> says the node is a step of a program started at full control, which may add it below full control. Such a node is not uploaded below full control (CommsGate.MarkUploadState), and it counts as a program burn, so a program that selects Auto for it flies it.
     /// </summary>
     public static string TryAddNode(Vehicle vehicle, UniverseTime burnTime, double3 dvVlf, bool armed, out Burn? node)
     {

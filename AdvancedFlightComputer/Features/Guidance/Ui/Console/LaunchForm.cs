@@ -227,7 +227,7 @@ public static partial class GuidanceWindow
             bool pressed;
             using (CommsGate.Lock(_consoleVehicle, "CLEAR RETURN"))
                 pressed = ConsoleWidgets.Button("CLEAR RETURN".AsSpan(), $"AfcUnavailableStageClear{rootId}".AsSpan(), default);
-            if (pressed && CommsGate.MayCommand(_consoleVehicle))
+            if (pressed && !CommsGate.Refuses(_consoleVehicle))
                 clear = rootId;
         }
     }

@@ -88,7 +88,7 @@ public static partial class GuidanceWindow
             using (CommsGate.Lock(_consoleVehicle, FromPositionVerb))
             using (new ImGuiDisabledScope(AscentPlanBusy))
                 fromPosition = ConsoleWidgets.Button(FromPositionVerb.AsSpan(), "AfcLanFromPosition".AsSpan(), new float2(buttonW, ConsoleStyle.FrameHeightPx));
-            if (fromPosition && !AscentPlanBusy && CommsGate.MayCommand(_consoleVehicle))
+            if (fromPosition && !AscentPlanBusy && !CommsGate.Refuses(_consoleVehicle))
                 _s.LanDeg = LanOverhead(orbit.StateVectors.PositionCci, _s.IncDeg, parent);
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ConsoleUi.Tooltip(PageText.LanFromPositionTip.AsSpan());
@@ -508,9 +508,12 @@ public static partial class GuidanceWindow
             ConsoleUi.BeginRow(ReturnableStageIdText(list, i) + " " + stage.Name.ToUpperInvariant() + (stage.IsNext ? "  NEXT" : ""), buttonsW,
                 labelInk: home ? Palette.Good.U32 : Palette.Warn.U32, leadSwatch: home ? ColorRules.Good : ColorRules.Warn);
             ConsoleUi.RowRight(buttonsW);
-            // The return of a stage is a setting of the ascent, so it is locked without full control.
-            using var stageLock = CommsGate.Lock(_consoleVehicle);
-            if (ConsoleWidgets.Button(pick.AsSpan(), $"AfcStageSet{stage.RootId}".AsSpan(), default))
+            // The return of a stage is a setting of the ascent, so its buttons are locked without full control; an armed pick can still be cancelled.
+            bool locked = CommsGate.Refuses(_consoleVehicle);
+            bool pickPressed;
+            using (new ImGuiDisabledScope(!arming && locked))
+                pickPressed = ConsoleWidgets.Button(pick.AsSpan(), $"AfcStageSet{stage.RootId}".AsSpan(), default);
+            if (pickPressed && (arming || !locked))
             {
                 // Arms the world click for THIS stage. Same click handler the landing retarget uses; the binding is what sends the answer somewhere else.
                 _retargetStageId = arming ? 0u : stage.RootId;
@@ -519,7 +522,10 @@ public static partial class GuidanceWindow
             if (!stage.OptimalReturn)
             {
                 ImGui.SameLine();
-                if (ConsoleWidgets.Button(Optimal.AsSpan(), $"AfcStageOptimal{stage.RootId}".AsSpan(), default))
+                bool optimalPressed;
+                using (new ImGuiDisabledScope(locked))
+                    optimalPressed = ConsoleWidgets.Button(Optimal.AsSpan(), $"AfcStageOptimal{stage.RootId}".AsSpan(), default);
+                if (optimalPressed && !locked)
                 {
                     _s.StageTargets.Remove(stage.RootId);
                     _s.StageOptimalReturn.Add(stage.RootId);
@@ -529,7 +535,10 @@ public static partial class GuidanceWindow
             if (stage.ComesHome)
             {
                 ImGui.SameLine();
-                if (ConsoleWidgets.Button("X".AsSpan(), $"AfcStageClear{stage.RootId}".AsSpan(), default))
+                bool clearPressed;
+                using (new ImGuiDisabledScope(locked))
+                    clearPressed = ConsoleWidgets.Button("X".AsSpan(), $"AfcStageClear{stage.RootId}".AsSpan(), default);
+                if (clearPressed && !locked)
                     ClearStageReturn(_s, stage.RootId);
             }
             ConsoleUi.EndRow();

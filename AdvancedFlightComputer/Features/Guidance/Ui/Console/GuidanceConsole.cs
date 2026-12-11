@@ -53,6 +53,7 @@ public static partial class GuidanceWindow
 
     internal static void ResetConsoleState()
     {
+        _consoleVehicle = null;
         GuidanceUiVisible = false;
         PendingNavigation = "";
         PendingCommitNote = "";
@@ -728,14 +729,17 @@ public static partial class GuidanceWindow
         IParentBody parent = orbit?.Parent;
         if (parent == null)
             return;
-        // The footer refuses the verb already. The confirmed take-over runs on a later frame, when the signal may have gone.
-        if (!CommsGate.MayCommand(vehicle, out string noControl))
+        // The footer refuses the verb already, but a confirmed take-over runs on a later frame, when the signal may have gone.
+        // The second pass after the landing engines are ready continues a press accepted at full control, so it needs only the fly gate.
+        if (enginesPrepared ? !CommsGate.MayFly(vehicle, _s.ArmedAtFull) : !CommsGate.MayCommand(vehicle))
         {
+            string noControl = CommsGate.Refusal(vehicle);
             PendingCommitNote = noControl;
             GuidanceLog.Info(vehicle, $"commit for {mode} refused: {noControl}");
             return;
         }
-        _s.ArmedAtFull = true;
+        if (CommsGate.MayCommand(vehicle))
+            _s.ArmedAtFull = true;
 
         _s.ClearStatusLines();
 

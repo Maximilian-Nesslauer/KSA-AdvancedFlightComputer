@@ -4,7 +4,8 @@ namespace AdvancedFlightComputer.Core;
 
 /// <summary>
 /// Where AFC's controllers take stock's burn mode and give it back. A controller that flies a craft holds the mode in Manual, because stock Auto takes the attitude near ignition and <c>Vehicle.PrepareWorker</c> clears the engine switch on every step while it is set. An Auto the hold replaced is given back when the controller lets go.
-/// The writes mirror what <c>Vehicle.SetEnum</c> does for the burn mode, the navball frame and the refusal on a craft without control included, but they do not go through it, because AFC intercepts that path to start and cancel RCS burns.
+/// The writes mirror what <c>Vehicle.SetEnum</c> does for the burn mode and the navball frame, but they do not go through it, because AFC intercepts that path to start and cancel RCS burns.
+/// Below full control they also skip its refusals, on purpose and only for a burn of an armed program (<see cref="ProgramAuto"/>, <see cref="GiveBackAuto"/>).
 /// </summary>
 internal static class StockBurnMode
 {
