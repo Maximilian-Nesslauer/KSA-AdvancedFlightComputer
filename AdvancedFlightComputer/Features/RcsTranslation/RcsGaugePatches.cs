@@ -47,7 +47,8 @@ internal static class RcsGaugePatches
         if (vehicle == null)
             return false;
         active = RcsExecutor.IsActive(vehicle);
-        return active || RcsExecutor.WouldExecuteRcsCached(vehicle);
+        // A running RCS burn can always be cancelled, but a new one needs full control.
+        return active || (CommsGate.MayCommand(vehicle) && RcsExecutor.WouldExecuteRcsCached(vehicle));
     }
 
     [HarmonyPatch(typeof(GaugeButtonFlightComputer), nameof(GaugeButtonFlightComputer.IsDisabled),

@@ -339,7 +339,8 @@ internal static partial class AfcConsole
                     _inputsTopPending = _paneMode == PaneMode.Two;
                     ImGui.SetScrollY(0f);
                 }
-                commit = TakeOverAsk.Apply(DrawPage(flying, pictureBasis), DateTime.UtcNow);
+                // Without full control the craft takes no new command, so every page verb that commands it is refused with the stock reason.
+                commit = CommsGate.Gate(TakeOverAsk.Apply(DrawPage(flying, pictureBasis), DateTime.UtcNow), Frame.Subject);
                 FinishPanes();
             }, hideBar: !_pageScrolls || (DrawerOpen && !drawerBeside), rows: true);
             ConsoleUi.CardsLeftEdge(windowLeft);

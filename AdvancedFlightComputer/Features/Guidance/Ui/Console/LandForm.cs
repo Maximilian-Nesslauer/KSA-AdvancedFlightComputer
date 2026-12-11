@@ -221,6 +221,7 @@ public static partial class GuidanceWindow
         ConsoleUi.RowDetail(SiteSlopeText.LimitDetail(_s.SiteTipDeg), findW);
         ConsoleUi.RowRight(findW);
         bool find;
+        using (CommsGate.Lock(_consoleVehicle, findVerb))
         using (new ImGuiDisabledScope(searching || searchedWidest || DeorbitTargetLocked))
             find = ConsoleWidgets.Button(findVerb.AsSpan(), "AfcFindFlat".AsSpan(), new float2(findW, h));
         ConsoleUi.NoteItem("AfcFindFlat");
@@ -252,6 +253,7 @@ public static partial class GuidanceWindow
         ConsoleUi.BeginRow(text, moveW);
         ConsoleUi.RowRight(moveW);
         bool move;
+        using (CommsGate.Lock(_consoleVehicle, SiteSlopeText.MoveVerb))
         using (new ImGuiDisabledScope(DeorbitTargetLocked))
             move = ConsoleWidgets.Button(SiteSlopeText.MoveVerb.AsSpan(), "AfcMoveFlat".AsSpan(), new float2(moveW, h));
         ConsoleUi.NoteItem("AfcMoveFlat");
@@ -577,7 +579,7 @@ public static partial class GuidanceWindow
     private static void DrawPickSiteButton(string label, string armedLabel, string id, float2 size)
     {
         bool armed = PickSiteArmed;
-        bool locked = DeorbitTargetLocked && !armed;
+        bool locked = (DeorbitTargetLocked || !CommsGate.MayCommand(_consoleVehicle)) && !armed;
         bool clicked;
         using (ConsoleUi.Dim(_footerPicksSite && !armed))
         using (new ImGuiDisabledScope(locked))

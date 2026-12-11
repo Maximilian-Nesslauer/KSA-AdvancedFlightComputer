@@ -81,7 +81,7 @@ public static partial class GuidanceWindow
     internal static void PollHoverNumpad()
     {
         if (_s.LandingPhase != LandingPhase.TerminalHover || !UiConfig.GetBool(UiConfig.KeyHoverNumpad, false)
-            || ImGui.GetIO().WantTextInput)
+            || ImGui.GetIO().WantTextInput || !CommsGate.MayCommand(_consoleVehicle))
             return;
         if (ImGui.IsKeyPressed(ImGuiKey.Keypad8)) _s.TermSetN += _s.TermNudgeStep;
         if (ImGui.IsKeyPressed(ImGuiKey.Keypad2)) _s.TermSetN -= _s.TermNudgeStep;
@@ -121,7 +121,9 @@ public static partial class GuidanceWindow
 
         bool Nudge(string label, string key, string id, string tip)
         {
-            bool hit = ConsoleWidgets.Button((numpad ? label + " (" + key + ")" : label).AsSpan(), id.AsSpan(), pad);
+            bool hit;
+            using (CommsGate.Lock(_consoleVehicle, label))
+                hit = ConsoleWidgets.Button((numpad ? label + " (" + key + ")" : label).AsSpan(), id.AsSpan(), pad);
             if (ImGui.IsItemHovered())
                 ConsoleUi.Tooltip(tip.AsSpan());
             return hit;

@@ -99,7 +99,9 @@ public static partial class GuidanceWindow
         string preview = on != null ? on.Name : stage.HasTarget ? PageText.SiteListPickedPoint : PageText.SiteListChoose;
         BeginKitRow(PageText.ReturnTo);
         bool rowHovered = ConsoleWidgets.RowHovered;
-        bool open = ConsoleUi.BeginCombo($"AfcStageSites{stage.RootId}".AsSpan(), preview);
+        bool open;
+        using (CommsGate.Lock(_consoleVehicle, PageText.ReturnTo))
+            open = ConsoleUi.BeginCombo($"AfcStageSites{stage.RootId}".AsSpan(), preview);
         if (!open && rowHovered)
             ConsoleUi.Card(PageText.ReturnTo, PageText.ReturnToTip);
         if (open)
@@ -123,7 +125,9 @@ public static partial class GuidanceWindow
         bool rowHovered = ConsoleWidgets.RowHovered;
         using (new ImGuiDisabledScope(DeorbitTargetLocked))
         {
-            bool open = ConsoleUi.BeginCombo("AfcLandSites".AsSpan(), on != null ? on.Name : PageText.SiteListChoose);
+            bool open;
+            using (CommsGate.Lock(_consoleVehicle, PageText.LandAt))
+                open = ConsoleUi.BeginCombo("AfcLandSites".AsSpan(), on != null ? on.Name : PageText.SiteListChoose);
             if (!open && rowHovered)
                 ConsoleUi.Card(PageText.LandAt, DeorbitTargetLocked ? PageText.SiteLockedByDeorbit : PageText.LandAtTip);
             if (open)

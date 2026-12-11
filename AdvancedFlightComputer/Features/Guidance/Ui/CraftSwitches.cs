@@ -65,7 +65,7 @@ public static partial class GuidanceWindow
     {
         string note = AutoStageGuidanceNote(vehicle, guidanceLive);
         bool armed = StagingDetector.IsArmed(vehicle);
-        string held = armed ? "" : refusal;
+        string held = armed ? "" : refusal.Length > 0 ? refusal : CommsGate.Refusal(vehicle);
         ConsoleUi.BeginRow(label.AsSpan());
         float2 control = ImGui.GetCursorScreenPos();
         bool go = false;

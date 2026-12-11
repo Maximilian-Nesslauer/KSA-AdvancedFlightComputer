@@ -122,7 +122,8 @@ public static partial class GuidanceWindow
             }
 
             bool craft = scope == LandingEngineGroups.CraftScope;
-            bool editable = !LandFlies && !_s.Running && !_s.LaunchArmed && !_s.LandingEngineCommitPending.HasValue;
+            bool editable = !LandFlies && !_s.Running && !_s.LaunchArmed && !_s.LandingEngineCommitPending.HasValue
+                && CommsGate.MayCommand(vehicle);
             bool manual = craft && editable && CanSwitchEnginesManually(vehicle);
 
             if (onPicture > 0 && DrawEngineMap(vehicle, layout, chosen, craft, editable) is { } clicked)

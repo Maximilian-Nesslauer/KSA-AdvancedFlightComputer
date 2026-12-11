@@ -134,7 +134,7 @@ public static partial class GuidanceWindow
     {
         if (vehicle == null || !ThreeDofLive || _s.ThreeDofPlan != null || !EntryNoPlanLasts(_s))
             return null;
-        return new CommitAction(PageText.TakeOverTouchdown, "", PageText.TakeOverTouchdownTip, () =>
+        return new CommitAction(PageText.TakeOverTouchdown, AdvancedFlightComputer.Core.CommsGate.Refusal(vehicle), PageText.TakeOverTouchdownTip, () =>
         {
             Use(vehicle);
             RunCommit(vehicle, GuidanceModeId.SixDofHere);

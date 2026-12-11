@@ -26,7 +26,8 @@ internal static class BurnModeInput
     /// is refused instead of stopping the running mode without a word.
     /// </summary>
     public static string FlyRefusal(Vehicle vehicle)
-        => VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.Guidance ? "AFC: GUIDANCE" : "";
+        => !CommsGate.MayCommand(vehicle, out string refusal) ? refusal
+            : VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.Guidance ? "AFC: GUIDANCE" : "";
 
     /// <summary>
     /// Why flying the next node is refused, or empty. Every place that offers the verb for the next node
@@ -34,6 +35,8 @@ internal static class BurnModeInput
     /// </summary>
     public static string FlyNextRefusal(Vehicle vehicle)
     {
+        if (!CommsGate.MayCommand(vehicle, out string refusal))
+            return refusal;
         if (SharedVehicleHooks.RcsEnabled && NextNode(vehicle) is Burn node
             && RcsExecutor.ResolveMode(vehicle, OptionsOf(vehicle, node)) == RcsExecutionMode.Rcs)
         {

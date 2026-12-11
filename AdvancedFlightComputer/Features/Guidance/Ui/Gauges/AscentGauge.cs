@@ -85,9 +85,10 @@ public static partial class GuidanceWindow
             float buttonW = ConsoleWidgets.ButtonWidth(FromPositionVerb.AsSpan());
             ImGui.SetCursorScreenPos(new float2(x - CellGap - buttonW, control.Y));
             bool fromPosition;
+            using (CommsGate.Lock(_consoleVehicle, FromPositionVerb))
             using (new ImGuiDisabledScope(AscentPlanBusy))
                 fromPosition = ConsoleWidgets.Button(FromPositionVerb.AsSpan(), "AfcLanFromPosition".AsSpan(), new float2(buttonW, ConsoleStyle.FrameHeightPx));
-            if (fromPosition && !AscentPlanBusy)
+            if (fromPosition && !AscentPlanBusy && CommsGate.MayCommand(_consoleVehicle))
                 _s.LanDeg = LanOverhead(orbit.StateVectors.PositionCci, _s.IncDeg, parent);
             if (ImGui.IsItemHovered(ImGuiHoveredFlags.AllowWhenDisabled))
                 ConsoleUi.Tooltip(PageText.LanFromPositionTip.AsSpan());
@@ -352,7 +353,9 @@ public static partial class GuidanceWindow
         BeginKitRow("TARGET");
         bool rowHovered = ConsoleWidgets.RowHovered;
         ConsoleUi.RowChip("TARGET", Owner.Stock, "STOCK");
-        bool open = ConsoleUi.BeginCombo("AfcAscentTarget".AsSpan(), _s.TargetId.Length > 0 ? _s.TargetId : "None");
+        bool open;
+        using (CommsGate.Lock(_consoleVehicle, "TARGET"))
+            open = ConsoleUi.BeginCombo("AfcAscentTarget".AsSpan(), _s.TargetId.Length > 0 ? _s.TargetId : "None");
         if (!open && rowHovered)
             ConsoleUi.Card("TARGET", "Craft whose orbit LAUNCH targets. LAUNCH waits for its window. " + PageText.CraftTargetChipTip);
         if (open)
@@ -396,8 +399,10 @@ public static partial class GuidanceWindow
         bool chainRuns = _s.MoonChain != MoonChainStage.Idle;
         BeginKitRow("THEN");
         bool rowHovered = ConsoleWidgets.RowHovered;
-        bool open = ConsoleUi.BeginCombo("AfcAscentThen".AsSpan(), _s.MoonTransferId.Length == 0 ? "Stay in orbit"
-            : _s.MoonTransferId + (_s.MoonTransferCapture ? " orbit" : " flyby"));
+        bool open;
+        using (CommsGate.Lock(_consoleVehicle, "THEN"))
+            open = ConsoleUi.BeginCombo("AfcAscentThen".AsSpan(), _s.MoonTransferId.Length == 0 ? "Stay in orbit"
+                : _s.MoonTransferId + (_s.MoonTransferCapture ? " orbit" : " flyby"));
         if (!open && rowHovered)
             ConsoleUi.Card("THEN", "After the ascent: stay in the parking orbit, fly by a moon, or go into an orbit of it. "
                 + "For a moon, LAUNCH waits for the window of a plane that meets it, unless TARGET sets the plane. After the ascent AFC plans the injection burn, "
@@ -503,6 +508,8 @@ public static partial class GuidanceWindow
             ConsoleUi.BeginRow(ReturnableStageIdText(list, i) + " " + stage.Name.ToUpperInvariant() + (stage.IsNext ? "  NEXT" : ""), buttonsW,
                 labelInk: home ? Palette.Good.U32 : Palette.Warn.U32, leadSwatch: home ? ColorRules.Good : ColorRules.Warn);
             ConsoleUi.RowRight(buttonsW);
+            // The return of a stage is a setting of the ascent, so it is locked without full control.
+            using var stageLock = CommsGate.Lock(_consoleVehicle);
             if (ConsoleWidgets.Button(pick.AsSpan(), $"AfcStageSet{stage.RootId}".AsSpan(), default))
             {
                 // Arms the world click for THIS stage. Same click handler the landing retarget uses; the binding is what sends the answer somewhere else.
