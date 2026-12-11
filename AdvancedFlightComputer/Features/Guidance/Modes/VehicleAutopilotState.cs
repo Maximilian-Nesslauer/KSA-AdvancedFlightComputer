@@ -57,6 +57,9 @@ public sealed class VehicleAutopilotState
     public int BackedOffTo = -1;
     internal bool GateRungsClarabel = true;
 
+    /// <summary>When a touchdown build last planned from a flip (Ksa6DofSetup.FlipStart), sim s: the angle-of-attack limit is held off for a while after (SixDof's AoaLimitDegNow).</summary>
+    public double SixDofAoaFlipSeenAt = double.NegativeInfinity;
+
     // Actuation values used by the telemetry and bias estimator.
     public double LastThrottle;
     public double CapabilityN;
@@ -189,12 +192,18 @@ public sealed class VehicleAutopilotState
     public bool RollLatched;
 
     /// <summary>
-    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed GuidanceWindow.PadClearM above it, the ascent commands straight up and no roll.
+    /// The radius the ascent engaged at, CCI m, when it engaged on the pad; NaN when it engaged already moving (see GuidanceWindow.PadHold). Until the vehicle has climbed PadClearM above it, the ascent commands straight up, and until RollStartM, no roll.
     /// </summary>
     public double LiftoffRadius = double.NaN;
 
+    /// <summary>The pad clearance of this ascent, m: 1.25 times the vehicle's height, measured when it engaged on the pad (GuidanceWindow.PadClearanceM).</summary>
+    public double PadClearM = GuidanceWindow.PadClearFallbackM;
+
+    /// <summary>The roll start of this ascent, m: one times the vehicle's height, measured when it engaged on the pad (GuidanceWindow.RollStartM). A forced roll is flown from here (GuidanceWindow.RollHold), below the pitch-over's PadClearM.</summary>
+    public double RollStartM = GuidanceWindow.RollStartFallbackM;
+
     /// <summary>
-    /// The roll program (GuidanceWindow.RollProgramHolds): once clear of the pad, an ascent with a forced roll rolls first and pitches after. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
+    /// The roll program (GuidanceWindow.WatchRollProgram): from its roll start, an ascent with a forced roll rolls, on into the pitch-over. When the roll began, sim time, NaN until it has; and whether it is over, by reaching the roll or by running out of time.
     /// </summary>
     public double RollProgramStart = double.NaN;
     public bool RollProgramDone;
@@ -238,7 +247,8 @@ public sealed class VehicleAutopilotState
     public double AscentRollBandwidthRadS = 1.0;
 
     /// <summary>The craft's nose-first aero sweep the ascent's controller reads its feedforward from (KsaAeroSweep.Result.NoseBodyMoment): the plan's, then one swept again whenever the craft's aero mesh changes (staging), on its own thread (AscentFlightAeroJob). Used only while its mesh hash is the craft's.</summary>
-    internal KsaAeroSweep.Result AscentFlightAero;
+    internal KsaAeroSweep.Result AscentFlightAero { get => KsaAeroSweep.Latest(_ascentFlightAero); set => _ascentFlightAero = value; }
+    private KsaAeroSweep.Result _ascentFlightAero; // Read through KsaAeroSweep.Latest: a sweep hands its coarse table over first and the fine one after (KsaAeroSweepPasses), so what was set from the coarse one reads the fine one as soon as it is fitted.
     internal KsaAeroSweep.Job AscentFlightAeroJob;
     internal double AscentFlightAeroRetryAt = double.NegativeInfinity;
     internal double AscentAttitudeLogAt = double.NegativeInfinity;
@@ -531,8 +541,8 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public long LaunchWindowTick;
 
-    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps.</summary>
-    public double TurnStartAltKm = 0.5;
+    /// <summary>Gravity-turn shaping: when the pitchover starts and how fast it ramps. The turn starts at the pad clearance at the earliest (GuidanceWindow.PadHold), and not below TurnStartAltKm above the mean radius: 0 by default, which is no altitude gate at all, so at the pad clearance even from a pad below the datum.</summary>
+    public double TurnStartAltKm = 0.0;
     public double TurnRateDegS = 1.0;
 
     // Convex ascent: the minimum-propellant ascent solved offline by SCvx and flown open loop to the UPFG hand-over. See Modes/ConvexAscent.cs.
@@ -564,7 +574,7 @@ public sealed class VehicleAutopilotState
     public bool ConvexLaunchPending;
     public bool ConvexLaunchAtWindow;
 
-    /// <summary>The plan came back converged but not flyable - solved under time warp, say - and was asked for once more. A second miss fails the launch.</summary>
+    /// <summary>The plan came back stalled, or converged but not flyable (solved under time warp, say), and was asked for once more. A second miss fails the launch.</summary>
     public bool ConvexLaunchRetried;
 
     /// <summary>Why the launch commit's plan could not be calculated or did not converge, so nothing launched; empty otherwise. The console shows it and offers the backup gravity turn until the next launch commit or ABORT.</summary>
@@ -977,6 +987,8 @@ public sealed class VehicleAutopilotState
     public double SixDofLastSecondsSmooth = 0.3;
     // The sideways-speed cone, 1/s per metre of height (0 = off). OFF BY DEFAULT since 2026-11-27 evening: at the ground it allows only its 0.3 m/s floor, so a plan with a metre still to go hovered at the contact height to creep it (a lunar lander, 17:16, landed 6 deg over leaning in that pretend hover), and the tip-over line (Scvx6DofConfig.TipLimit) now says how much sideways speed a touchdown can carry.
     public double SixDofSideSpeedPerM = 0.0;
+    /// <summary>Touchdown's angle-of-attack limit, deg (Scvx6DofConfig.AoaMaxDeg, Ksa6DofSetup.AoaLimitApplies and FlipStart): soft, the thrust axis at most this off the air the craft meets, priced in full from 60 m/s; in air only, never for a belly-flopper. Built 2026-12-07 after a Super Heavy on three engines flew its hull as an airbrake at 50-60 deg, overshot the pad by 100 m and spiralled in on its throttle floor. 15 BY DEFAULT (2026-12-07 review): headless, the same Super Heavy taken over by touchdown from entry guidance at 2.6 km and 208 m/s turned its course 735 deg round the pad without the limit (tilt to 120 deg, angle of attack to 144 deg, 37 m/s sideways under 300 m, landed 1.3 m/s sideways: FAIL) and 276 deg with it (tilt at most 35 deg, 14 deg off the air over 60 m/s, 21 m/s sideways under 300 m, landed 0.1 m off at 0.14 m/s sideways: PASS); from 2.4 km at 227 m/s both flew straight in. That is the flight's spiral: fast, on the hull. What it does not cure is a craft engaged slow and high on a floor it cannot hover on (thrust-to-weight over 1 at minimum throttle): it must throw thrust away below 30 m/s, where the limit is not priced, and a smaller circle is all any price buys there; an earlier ignition is the cure. An earlier harness campaign (lit at engage at 2.6 km, 164 m/s) circled 190-540 deg with and without it and had it off by default; that scenario is the slow one. 0 for none.</summary>
+    public double SixDofAoaLimitDeg = 15.0;
     public bool SixDofVzEnabled = true;
     public double SixDofVzMaxMs;
 
@@ -1274,6 +1286,12 @@ public sealed class VehicleAutopilotState
     /// <summary>A hand-over in the glide, waiting for the next step's claim (CheckPendingEntryTouchdownHandoff), or null.</summary>
     internal string ThreeDofGlideHandoff;
 
+    /// <summary>The glide's hand-over is the no-plan backstop's, for a catch (StepRetroCatchNoPlanBackstop): taken with the standby's cold solve still running, as bellyflop's forced one.</summary>
+    internal bool ThreeDofGlideHandoffForced;
+
+    /// <summary>A catch from a retro glide: when touchdown guidance's standby started in the glide, and when it last had a plan the hand-over could take, for the no-plan backstop (CatchApproachRules.NoPlanBackstop); NaN for none.</summary>
+    internal double RetroCatchStandbyAt = double.NaN, RetroCatchReadyAt = double.NaN;
+
     /// <summary>When the standby's forecast was last renewed in the glide.</summary>
     internal double ThreeDofPrepareForecastAt = double.NegativeInfinity;
 
@@ -1314,7 +1332,9 @@ public sealed class VehicleAutopilotState
     /// switch - resampling on every draw would re-fit a spline sixty times a second
     /// to answer a question whose inputs only change when the part tree does.
     /// </summary>
-    public KsaAeroSweep.Result Aero;
+    public KsaAeroSweep.Result Aero { get => KsaAeroSweep.Latest(_aero); set => _aero = value; }
+    // Read through KsaAeroSweep.Latest: a sweep hands its coarse table over first and the fine one after (KsaAeroSweepPasses), so what was set from the coarse one reads the fine one as soon as it is fitted.
+    private KsaAeroSweep.Result _aero;
     /// <summary>The craft's belly side for its sweep (KsaAeroSweep.BellyAxes index), or -1 for none yet: kept between modes, so a belly-flopper's table is always swept with its belly-first and whole-sphere tables (BoostbackGauge.ResampleBoostbackAero).</summary>
     public int AeroBellySide = -1;
 
@@ -1701,7 +1721,8 @@ public sealed class VehicleAutopilotState
     // Separating a drone-ship booster on its live impact (DroneShipSeparation).
     /// <summary>The drone-ship booster next to separate, by root InstanceId, and its own aero, swept once when its reserve arms.</summary>
     public uint DroneShipAeroRoot;
-    public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Result DroneShipAero;
+    public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Result DroneShipAero { get => KsaAeroSweep.Latest(_droneShipAero); set => _droneShipAero = value; }
+    private KsaAeroSweep.Result _droneShipAero; // Read through KsaAeroSweep.Latest, as Aero.
     /// <summary>The drone-ship booster's sweep while it runs on its own thread, or null; and whether one was started for DroneShipAeroRoot, so a failed one is not started again every step.</summary>
     public bool DroneShipAeroTried;
     public AdvancedFlightComputer.Features.Guidance.KsaAeroSweep.Job DroneShipAeroJob;
@@ -2133,7 +2154,7 @@ public sealed class VehicleAutopilotState
     /// <summary>Where in the corridor the site is aimed: 0 at its short end (most drag), 1 at its long end (the glide).</summary>
     public double OrbitalEntryAimFraction = 0.5;
     /// <summary>The farthest the site may sit off the pass's ground track, km.</summary>
-    public double OrbitalEntryAimMaxCrossKm = 200.0;
+    public double OrbitalEntryAimMaxCrossKm = 500.0;
     /// <summary>How far ahead the aimed burn is searched for, h.</summary>
     public double OrbitalEntryAimHorizonH = 24.0;
     /// <summary>Fly the entry attitude with AFC's own attitude controller; off steers through the stock flight computer.</summary>

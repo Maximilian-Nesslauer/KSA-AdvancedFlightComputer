@@ -556,6 +556,34 @@ public static class Ksa6DofSetup
     /// <summary>AFC_X_FLOOR_RAW=1: the plan floor's hover line on raw gravity and the heaviest end mass (before 2026-11-28), for comparison flights.</summary>
     internal static readonly bool FloorRaw = Environment.GetEnvironmentVariable("AFC_X_FLOOR_RAW") == "1";
 
+    /// <summary>
+    /// Whether touchdown's angle-of-attack limit (Scvx6DofConfig.AoaMaxDeg) is for this air: only with an aero table, in an atmosphere (in vacuum there is no air to
+    /// meet). Whether it is for the flight - not a belly-flopper's flip - is the caller's (FlipStart, held by SixDof's AoaLimitDegNow), passed as TryBuild's
+    /// aoaLimitDeg. Not the belly tables: every sweep has them since 2026-11-25 (KsaAeroSweep.TryStart, "EVERY TABLE, every time"), a booster's too, and keyed on
+    /// them the limit was off for every craft (harness, launchpad_entry, 2026-12-07).
+    /// </summary>
+    public static bool AoaLimitApplies(KsaAeroSweep.Result aero)
+        => aero?.Table != null && aero.Atmosphere != null;
+
+    /// <summary>The thrust axis more than this off the air, fast, is a flip: a belly-flopper's start (FlipStart).</summary>
+    public const double AoaFlipDeg = 60.0;
+
+    /// <summary>
+    /// Whether the craft in state <paramref name="x"/> (Dynamics6Dof's, site frame) is in a flip landing's flip: its thrust axis more than AoaFlipDeg off the air it
+    /// meets while faster than where the angle-of-attack limit starts to be priced (half of AoaFullFromMs). A belly-flopper is handed to touchdown belly first, 90
+    /// deg off its air at 80-100 m/s, and turns upright on its engines: under the limit that turn would be priced at every node until it is done, and the plan would
+    /// trade the miss for a faster flip, which the gimbals cannot give. A booster's glide hands over engine first, its angle of attack under 10 deg.
+    /// </summary>
+    public static bool FlipStart(ReadOnlySpan<double> x)
+    {
+        double speed = Math.Sqrt(x[Dynamics6Dof.IV] * x[Dynamics6Dof.IV] + x[Dynamics6Dof.IV + 1] * x[Dynamics6Dof.IV + 1] + x[Dynamics6Dof.IV + 2] * x[Dynamics6Dof.IV + 2]);
+        if (!(speed > 0.5 * new AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig().AoaFullFromMs))
+            return false;
+        Span<double> u = stackalloc double[3];
+        AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.AoaDirection(x.Slice(Dynamics6Dof.IV, 3), 0.0, u);
+        return AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.AoaDeg(x.Slice(Dynamics6Dof.IQ, 4), u) > AoaFlipDeg;
+    }
+
     public static bool TryBuild(Vehicle vehicle, IParentBody parent, double3 siteCci,
                                 int nodes, double tiltMaxDeg, double throttleFloor,
                                 double sigmaSeed,
@@ -576,7 +604,7 @@ public static class Ksa6DofSetup
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
                                 bool descentFloor = true, double[] xScale = null,
                                 double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN,
-                                bool ignitionSearched = false, bool engineLit = false)
+                                bool ignitionSearched = false, bool engineLit = false, double aoaLimitDeg = 0.0)
     {
         cfg = null!;
         dyn = null!;
@@ -890,7 +918,10 @@ public static class Ksa6DofSetup
                 VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs, VirtualControlVelocityScaleMs,
                 VirtualControlAttitudeScale, VirtualControlAttitudeScale, VirtualControlAttitudeScale, VirtualControlAttitudeScale,
                 VirtualControlRateScaleRadS, VirtualControlRateScaleRadS, VirtualControlRateScaleRadS,
-                catchLayout is { MassFloor: true } ? AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.CatchMassVirtualControlShare * Math.Max(mass, 1.0) : 0,
+                // Mass's own share with the catch's mass floor and with the angle-of-attack limit: on the whole mass, phantom propellant at the first interval is all but
+                // free, and offline (--booster-spiral) the Super Heavy's plans from 172 m short booked it, over the gate's 0.1 %, rather than pay for the limit or the air.
+                catchLayout is { MassFloor: true } || (AoaLimitApplies(aero) && aoaLimitDeg > 0.0)
+                    ? AdvancedFlightComputer.Guidance.Scvx.SixDof.Scvx6DofConfig.CatchMassVirtualControlShare * Math.Max(mass, 1.0) : 0,
             ],
 
             // Generous bounds. These only need to BRACKET the answer - sigma is a free variable and the solver picks it - but a bound that binds silently dictates the trajectory instead of the physics: sigma pinned at the max forces the vehicle to spend that long in the air, and if it cannot hover it loops to burn the time. Widening costs nothing, because conditioning comes from SigmaScale (the seed), not from the bounds.
@@ -908,6 +939,11 @@ public static class Ksa6DofSetup
             GlideFunnelHalfAngleDeg = funnelHalfAngleDeg,
             // The sideways-speed cone (Scvx6DofConfig.SideSpeedPerM).
             SideSpeedPerM = Math.Max(sideSpeedPerM, 0.0),
+            // THE ANGLE-OF-ATTACK LIMIT (AOA LIMIT, VehicleAutopilotState.SixDofAoaLimitDeg; Scvx6DofConfig.AoaMaxDeg): soft, priced in full from 60 m/s, so the plan
+            // brakes on its engines and steers by the air only within it. Built 2026-12-07 after a Super Heavy on three engines flew its hull as an airbrake at 50-60
+            // deg, overshot the pad by 100 m and spiralled in on its throttle floor; 15 deg by default (VehicleAutopilotState.SixDofAoaLimitDeg has the harness numbers). Only in air (an aero table), and never for a belly-flopper, which
+            // lights belly first, 90 deg off its air, and turns upright on the engines (AoaLimitApplies; the caller passes 0 through a flip, SixDof.AoaLimitDegNow).
+            AoaMaxDeg = AoaLimitApplies(aero) ? Math.Max(aoaLimitDeg, 0.0) : 0.0,
             VzMax = vzMaxMs,
             // Terminal position and speed are SOFT, heavily penalised. A hard terminal says "arrive exactly there, exactly at rest", and when that is not achievable the honest answer is a plan that misses rather than no plan at all - a descending booster cannot decline to land. The weights are high enough that both slacks sit at zero whenever the target is genuinely reachable, so this changes nothing on a normal descent.
             //  POSITION ABOVE SPEED. Both are normalised by the problem's scales (here ~250 m and ~100 m/s at a hand-over), so the weights alone do not say what trades for what. With speed at 1e5 and the miss at 1e3, 1 m/s cost as much as ~270 m of miss, and a squeezed plan stopped at rest 20-30 m over the pad - where a booster that cannot throttle below its weight floats and then climbs (2026-10-08, 17:42 and 17:53). At 1e5 and 1e4, 1 m of miss costs about as much as 4 m/s: a squeezed plan arrives a little fast rather than high, as Falcon 9 lands at ~2 m/s rather than stopping short.

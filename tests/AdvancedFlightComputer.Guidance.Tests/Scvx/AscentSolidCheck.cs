@@ -220,6 +220,34 @@ internal static class AscentSolidCheck
                 + $"altitude at booster burnout {(Radius(before, 0) - Re) / 1000.0:F1} km against {(Radius(after, 0) - Re) / 1000.0:F1} km, "
                 + $"speed {Speed(before, 0):F0} against {Speed(after, 0):F0} m/s");
         PadRoll(plan.Stages, m0, grain, burn, after);
+        PadClearanceOnly(plan.Stages, m0, after);
+        // Without FORCE ROLL there is no roll program, and since 2026-12-07 the plan is still pinned straight up through the pad clearance (AscentProblem.PadClearanceM), as every pad ascent's is: on a solid burn, at its fixed node times.
+        AscentPadClearanceCheck.Compare("2stage, boosters first, no FORCE ROLL", Problem(plan.Stages, m0, qMax: 115000.0), 30.0, 0.01, Check);
+    }
+
+    // The pad hold as the flight plans it since 2026-12-07 (the user: "current pitch altitude is too high, should be set to 1.25 x vehicle height"): straight up only until the clearance, the roll flown alongside the pitch-over rather than before it, so the roll program has no timeout (MaxSeconds 0). The plan must take that and still hold vertical below the clearance.
+    private static void PadClearanceOnly(AscentStage[] stages, double m0, AscentSolution unrolled)
+    {
+        var hold = new AscentProblem.RollProgram(30.0, 0.0);
+        AscentProblem p = Problem(stages, m0, hold, qMax: 115000.0);
+        AscentSolution s = AscentScvx.Solve(p, start: unrolled);
+        Check("a pad hold to the clearance alone, no roll timeout, is accepted and usable", s.Usable, s.Message);
+        if (s.Nodes == 0)
+            return;
+        double startRadius = Math.Sqrt(p.R0.Sum(x => x * x));
+        double worst = 0.0;
+        for (int k = 0; k < s.Nodes && s.NodeStage[k] == 0; k++)
+        {
+            int j = k * 3;
+            double rx = s.Position[j], ry = s.Position[j + 1], rz = s.Position[j + 2];
+            double ux = s.Throttle[j], uy = s.Throttle[j + 1], uz = s.Throttle[j + 2];
+            double radius = Math.Sqrt(rx * rx + ry * ry + rz * rz);
+            if (radius - startRadius >= hold.ClearanceM)
+                break;
+            double dot = (rx * ux + ry * uy + rz * uz) / (radius * Math.Sqrt(ux * ux + uy * uy + uz * uz));
+            worst = Math.Max(worst, Math.Acos(Math.Clamp(dot, -1.0, 1.0)) * 180.0 / Math.PI);
+        }
+        Check("and holds vertical below the clearance", worst < 0.25, $"{worst:F3} deg off vertical");
     }
 
     private static void PadRoll(AscentStage[] stages, double m0, double grain, double burn, AscentSolution unrolled)
@@ -228,6 +256,21 @@ internal static class AscentSolidCheck
         AscentProblem p = Problem(stages, m0, roll, qMax: 115000.0);
         AscentProblem replay = AscentProblemFile.FromJson(AscentProblemFile.ToJson(p));
         Check("pad roll parameters survive the problem file", replay.PadRoll == roll);
+        // The game pins every pad ascent's first node to the local vertical (LiftoffDirection, 2026-12-07); a replay that lost it would pin node 0 to the air-relative velocity instead.
+        double r0 = Math.Sqrt(p.R0.Sum(x => x * x));
+        double[] upDir = [p.R0[0] / r0, p.R0[1] / r0, p.R0[2] / r0];
+        AscentProblem pinned = new()
+        {
+            Mu = p.Mu, BodyRadius = p.BodyRadius, Omega = p.Omega, R0 = p.R0, V0 = p.V0, M0 = p.M0, Stages = p.Stages,
+            Atmosphere = p.Atmosphere, GroundRadius = p.GroundRadius, TargetRadius = p.TargetRadius, TargetSpeed = p.TargetSpeed,
+            PlaneNormal = p.PlaneNormal, QMax = p.QMax, QAlphaMax = p.QAlphaMax, LiftoffDirection = upDir,
+        };
+        double[]? back = AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned)).LiftoffDirection;
+        Check("the lift-off direction survives the problem file", back != null && back.SequenceEqual(upDir)
+            && AscentProblemFile.FromJson(AscentProblemFile.ToJson(p)).LiftoffDirection == null);
+        Check("the pad clearance survives the problem file",
+            AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned.WithPadClearance(31.7))).PadClearanceM == 31.7
+            && double.IsNaN(AscentProblemFile.FromJson(AscentProblemFile.ToJson(pinned)).PadClearanceM));
         AscentProblem shortBurn = Problem(stages, m0, roll with { MaxSeconds = burn }, qMax: 115000.0);
         AscentSolution refused = AscentScvx.Solve(shortBurn);
         Check("the plan refuses a solid phase too short for clearance and roll",
@@ -235,7 +278,7 @@ internal static class AscentSolidCheck
         var phases = new List<string>();
         AscentSolution s = AscentScvx.Solve(replay, onPhase: phases.Add, start: unrolled);
         Check("a warm start that skips the vertical hold is rejected",
-            phases.Contains("the warm start does not meet the pad roll constraints"));
+            phases.Contains("the warm start is not straight up where the pad roll or the pad clearance pins it"));
         Check("the pad roll plan is usable", s.Usable, s.Message);
         if (s.Nodes == 0)
             return;

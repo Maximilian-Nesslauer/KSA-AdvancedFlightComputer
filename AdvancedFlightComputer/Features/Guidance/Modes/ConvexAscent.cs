@@ -246,7 +246,8 @@ public static partial class GuidanceWindow
         private readonly Dictionary<uint, (KsaAeroSweep.Result Aero, string Error)> _boosters = new();
 
         /// <summary>The stack's table, or null with the reason in <see cref="StackError"/>, once collected.</summary>
-        public KsaAeroSweep.Result Stack { get; private set; }
+        public KsaAeroSweep.Result Stack { get => KsaAeroSweep.Latest(_stack); private set => _stack = value; }
+        private KsaAeroSweep.Result _stack; // Taken at its first table (TryCollect), and read through KsaAeroSweep.Latest, as every result kept in a field is.
         public string StackError { get; private set; } = "";
 
         /// <summary>The sweeps started for this craft now, or null with the reason the stack's could not start.</summary>
@@ -276,7 +277,7 @@ public static partial class GuidanceWindow
             return sweeps;
         }
 
-        /// <summary>Takes every sweep that has finished; true once none runs. Main thread: the sweeps write their logs here.</summary>
+        /// <summary>Takes every sweep that has a table, the coarse one included; true once none is still without one. The plan is solved on the coarse grids when that is what there is (the user, 2026-12-07: coarse is for planning, so the player can get on with the launch, and the refinement is for control): the flight's own readers follow each result to its fine table through KsaAeroSweep.Latest. Main thread: the sweeps write their logs here.</summary>
         public bool TryCollect()
         {
             if (_stackJob != null && _stackJob.TryTake(out KsaAeroSweep.Result stack, out string stackError))
@@ -301,7 +302,7 @@ public static partial class GuidanceWindow
         {
             if (_boosters.TryGetValue(rootId, out var swept) && swept.Aero != null)
             {
-                aero = swept.Aero;
+                aero = KsaAeroSweep.Latest(swept.Aero);
                 error = "";
                 return true;
             }
@@ -361,36 +362,45 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// The plan the commit waited on has landed. Launch on it if it converged and still fits; a converged plan that no longer fits - solved under time warp, or across a change of target - is asked for once more; anything else fails the launch, and the console offers the backup.
+    /// The plan the commit waited on has landed. Launch on it if it is usable and still fits. A plan that stalled, or a converged one that no longer fits (solved under time warp, or across a change of target), is asked for once more; a second miss fails the launch, and the console offers the backup.
     /// </summary>
     private static void ContinueConvexLaunch(Vehicle vehicle, Orbit orbit, IParentBody parent, AscentPlan plan, string failure)
     {
         if (!ControlAvailable(vehicle))
             return;
         _s.ConvexLaunchPending = false;
+        // A solve that stalled is asked for once more too, not only a converged plan that no longer fits. The SCvx stall is that sensitive to its inputs: on 2026-12-07 a Super Heavy + Starship stack stalled with its gates not met on the first press and converged on the second, a request identical in every logged line but for 0.03 deg of LAN, with its aero tables collected afresh - so the player had to press LAUNCH twice. Once only: a problem that stalls twice is not this.
         if (plan == null || !plan.Usable)
         {
+            if (RetryConvexLaunch(vehicle, "the convex plan did not converge", failure))
+                return;
             FailConvexLaunch(vehicle, failure);
             return;
         }
         double launchAt = _s.ConvexLaunchAtWindow ? ExecuteLaunchInstant() : SimNow();
         if (!ConvexPlanFlyable(vehicle, orbit, parent, launchAt, out string why))
         {
-            if (!_s.ConvexLaunchRetried)
-            {
-                _s.ConvexLaunchRetried = true;
-                _s.ConvexLaunchPending = true;
-                RequestAscentPlan(_s.ConvexLaunchAtWindow ? WindowInstant() : double.NaN);
-                GuidanceLog.Info(vehicle, "launch: the convex plan does not fit the launch, calculating again.");
-                if (GuidanceLog.Enabled)
-                    GuidanceLog.DebugWrapped(vehicle, "launch plan misfit: ", why);
+            if (RetryConvexLaunch(vehicle, "the convex plan does not fit the launch", why))
                 return;
-            }
             FailConvexLaunch(vehicle, $"SOLVED PLAN DOES NOT FIT LAUNCH: {why}.");
             return;
         }
         GuidanceLog.Info(vehicle, $"launch: convex plan ready, {(_s.ConvexLaunchAtWindow ? "arming for the launch window" : "launching")}.");
         LaunchAscent(vehicle, orbit, parent, _s.ConvexLaunchAtWindow);
+    }
+
+    /// <summary>The launch's one retry: the plan asked for again, its sweeps collected afresh, unless it has had its retry already. True when it asked.</summary>
+    private static bool RetryConvexLaunch(Vehicle vehicle, string what, string why)
+    {
+        if (_s.ConvexLaunchRetried)
+            return false;
+        _s.ConvexLaunchRetried = true;
+        _s.ConvexLaunchPending = true;
+        RequestAscentPlan(_s.ConvexLaunchAtWindow ? WindowInstant() : double.NaN);
+        GuidanceLog.Info(vehicle, $"launch: {what}, calculating again.");
+        if (GuidanceLog.Enabled)
+            GuidanceLog.DebugWrapped(vehicle, "launch retry: ", why);
+        return true;
     }
 
     /// <summary>Nothing launches: the console says why and offers the backup gravity turn, which is the player's call and never taken for them.</summary>
@@ -567,7 +577,10 @@ public static partial class GuidanceWindow
         double3 spin = new double3(0, 0, omega);
         double3 up = double3.Normalize(r);
         bool startsWithSolid = allStages[0] is { IsPinned: true, Solid: not null };
-        bool plansPadRoll = startsWithSolid && _s.ForceRoll && IsPadAscent(r, v, parent);
+        bool padAscent = IsPadAscent(r, v, parent);
+        bool plansPadRoll = startsWithSolid && _s.ForceRoll && padAscent;
+        // The pad clearance the flight will hold straight up to (PadHold), measured here on the main thread: every pad ascent's plan climbs straight up through it (AscentProblem.PadClearanceM), and a solid launch's roll program plans its hold to it.
+        double padClearM = padAscent ? PadClearanceM(vehicle, out _) : double.NaN;
         bool atRest = (v - double3.Cross(spin, r)).Length() < 10.0;
         if (atRest)
             v = double3.Cross(spin, r) + 10.0 * up;
@@ -619,6 +632,8 @@ public static partial class GuidanceWindow
         double qAlphaMax = ConvexQAlphaMaxUsed();
         double throttleRequestedPct = _s.ConvexThrottleMinPct;
         double[] r0 = [r.X, r.Y, r.Z], v0 = [v.X, v.Y, v.Z], n0 = [normal.X, normal.Y, normal.Z];
+        // THE PLAN LIFTS OFF STRAIGHT UP WHERE THE FLIGHT DOES. A pad ascent is held straight up until it clears the pad (PadHold), so its plan's first thrust is pinned to the local vertical, not to the air-relative velocity the problem takes by default: a stack that had begun to settle back at 10-30 m/s when the plan was asked for (the harness's mid-air pads) had its first node pinned pointing at the ground, and the plan's attitude swung through the horizontal on its way to the second node, which the flight met when the hold let go. At rest on a real pad the two are the same (the lift-off velocity is set to 10 m/s straight up above).
+        double[] liftoffDir = padAscent ? [r.X / r.Length(), r.Y / r.Length(), r.Z / r.Length()] : null;
         // The roll the flight will hold about the thrust axis (AscentRollRef), which the body-axis force is read at.
         double rollAngle = AscentRollAngle(vehicle, normal);
 
@@ -775,7 +790,11 @@ public static partial class GuidanceWindow
                 PlaneNormal = n0,
                 QMax = qLimit,
                 QAlphaMax = qAlphaMax,
-                PadRoll = plansPadRoll ? new AscentProblem.RollProgram(PadClearM, RollProgramMaxS, MaxSlewDegS) : null,
+                // The solid launch plans the pad hold (2026-12-07: to the pad clearance alone, with no time added for the roll, since the flight no longer waits for the roll before it pitches over; WatchRollProgram).
+                PadRoll = plansPadRoll ? new AscentProblem.RollProgram(padClearM, 0.0, MaxSlewDegS) : null,
+                LiftoffDirection = liftoffDir,
+                // THE PLAN IS PINNED STRAIGHT UP THROUGH THE PAD CLEARANCE, liquid first stage or solid (2026-12-07, the user's call): the flight holds the command straight up to it whatever the plan says (PadHold), and a plan already turning by then left the command to catch it up on release - 4.7 deg behind and 2.6 deg/s on Test Vehicle 1. Pinned directions only, no rate rows (#171).
+                PadClearanceM = padClearM,
                 RollAngleRad = rollAngle,
                 PlaneTurnMin = turnMin,
                 PlaneTurnMax = turnMax,

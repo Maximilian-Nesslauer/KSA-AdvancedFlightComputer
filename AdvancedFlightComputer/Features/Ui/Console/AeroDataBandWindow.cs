@@ -10,7 +10,7 @@ using KSA;
 namespace AdvancedFlightComputer.Features.Ui.Console;
 
 /// <summary>
-/// The amber band while the craft's aero data is being made: GENERATING AERO DATA with an estimate of the time left (KsaAeroSweep.AeroDataRemaining), or LOADING AERO DATA while a cached or saved sweep is handed over. A mode that starts on the body table flies without its fins or flaps until it is done, so it says so where the separation band stands, under the stock altitude counter, with the console closed too (2026-11-25, the user's ask). Amber: a wait, not a fault. Under the failure and separation bands when they show.
+/// The amber band while the craft's aero data is being made (KsaAeroSweep.AeroDataStatus, AeroSweepEta.BandText): GENERATING AERO DATA with an estimate of the time to the first usable (coarse) table, REFINING AERO DATA while the craft flies the coarse table and the fine one is swept, SWEEPING CONTROL SURFACES after, or LOADING AERO DATA while a cached or saved sweep is handed over. A mode that starts on the body table flies without its fins or flaps until it is done, so it says so where the separation band stands, under the stock altitude counter, with the console closed too (2026-11-25, the user's ask). Amber: a wait, not a fault. Under the failure and separation bands when they show.
 /// </summary>
 internal static class AeroDataBandWindow
 {
@@ -22,12 +22,10 @@ internal static class AeroDataBandWindow
     {
         if (f.Subject == null)
             return;
-        (double seconds, bool loading) = KsaAeroSweep.AeroDataRemaining(f.Subject.Id);
-        if (!(seconds > 0.0))
+        (double seconds, AeroSweepEta.Phase phase) = KsaAeroSweep.AeroDataStatus(f.Subject);
+        if (phase == AeroSweepEta.Phase.None)
             return;
-        string text = loading
-            ? "LOADING AERO DATA"
-            : "GENERATING AERO DATA: READY IN ~" + Fmt.Time(Math.Ceiling(seconds)) + " (ESTIMATE)";
+        string text = AeroSweepEta.BandText(phase, seconds);
 
         ConsoleStyle.EnsureInitialized();
         float scale = ImGuiHelper.InterfaceScale;

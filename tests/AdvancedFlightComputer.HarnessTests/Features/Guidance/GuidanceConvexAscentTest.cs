@@ -64,6 +64,11 @@ public abstract class ConvexAscentFlightTest : AfcTest
     private const double TerminalStepDt = 0.02;
     private const double MaxFlightSeconds = 1500.0;
     private const double SampleIntervalS = 5.0;
+    // THE PITCH-OVER WATCH: through the first PitchOverWatchS the flight steps at PitchOverStepDt, near a game frame, and the command's and the craft's turning rate and angular acceleration are logged and their peaks reported, so a pitch-over that snaps (a step in the commanded rate) shows as a number.
+    private const double PitchOverWatchS = 60.0;
+    private const double PitchOverStepDt = 0.05;
+    // The craft's own angular acceleration is differenced over this span, s: shorter reads the gimbal loop's chatter, not the turn.
+    private const double BodyAccelSpanS = 0.25;
 
     // How far the flown climb may sit off the plan's altitude, at the flight's place on the plan, before the hand-over, km. On 2stage_new it stays within 4.5 km. Kept at twice that: the plan's drag is the whole stack's all the way up. Solids fly their own thrust curves in the plan since #73; the solids test reports how far each staging lands off the plan's.
     private const double ProfileAltitudeTolKm = 10.0;
@@ -81,6 +86,18 @@ public abstract class ConvexAscentFlightTest : AfcTest
 
     private static readonly double ConvexBlendSeconds =
         (double)AccessTools.Field(typeof(GuidanceWindow), "ConvexBlendSeconds").GetRawConstantValue()!;
+
+    // The command tracker's acceleration limit (GuidanceWindow.CommandAccelMaxDegS2, AttitudeCommandShaper), deg/s^2: the most the commanded turning rate may change by, at the start of the pitch-over and at its end. Before it the pad hold's release stepped the rate to 5 deg/s in one frame, 100 deg/s^2 on the 20 ms step (2026-12-07).
+    private static readonly double CommandAccelMaxDegS2 =
+        (double)AccessTools.Field(typeof(GuidanceWindow), "CommandAccelMaxDegS2").GetRawConstantValue()!;
+    // Room over that limit for the watch's own differencing: the direction flown step to step is differenced twice, and a guidance step does not land exactly on each test step.
+    private const double CommandAccelTolFactor = 1.5;
+    // How far past the pad clearance the command may still be vertical, as a share of the clearance plus a fixed allowance, m: at 1 deg/s^2 the command is 0.05 deg off vertical a third of a second after the release, a few metres of climb; the roll-first hold it replaces let go 850 m late.
+    private const double ReleaseLateShare = 0.5;
+    private const double ReleaseLateM = 20.0;
+
+    // How far off the pad's zenith the plan may point below the pad clearance, deg: it is pinned straight up there (AscentProblem.PadClearanceM, 2026-12-07), to the solver's tolerance; before the pin Test Vehicle 1's plan was 1.8 deg off at 15 m and 3.2 deg at 38 m.
+    private const double PlanBelowClearanceTolDeg = 0.05;
 
     // A throttled plan is one that goes below this anywhere.
     private const double ThrottledBelow = 0.9;
@@ -314,6 +331,18 @@ public abstract class ConvexAscentFlightTest : AfcTest
         if (!t.Check("EXECUTE flies the convex profile", state.Running && state.Phase == GuidanceWindow.AscentPhase.Profile,
                 $"running {state.Running}, phase {state.Phase}, status '{state.Status}'"))
             return;
+        // THE PLAN'S RISE THROUGH THE PAD CLEARANCE: pinned straight up to it, so the command the pad hold lets go of is already where the plan is.
+        if (double.IsFinite(state.LiftoffRadius))
+        {
+            (double below, double atClear, double clearHeight, int pinned) = PlanRise(sol, home.GetAngularVelocity(), state.PadClearM);
+            // Where the plan's own turn starts: its last pinned node (AscentSolution.PadClearanceNode), at the clearance on the re-spaced mesh rather than up to a node interval past it.
+            double turnHeight = sol.PadClearanceNode > 0
+                ? new double3(sol.Position[3 * sol.PadClearanceNode], sol.Position[3 * sol.PadClearanceNode + 1], sol.Position[3 * sol.PadClearanceNode + 2]).Length() - new double3(sol.Position[0], sol.Position[1], sol.Position[2]).Length()
+                : double.NaN;
+            t.Info(FormattableString.Invariant($"PLAN RISE: pad clearance {state.PadClearM:F1} m, roll start {state.RollStartM:F1} m; the plan {below:F3} deg off vertical at most below the clearance, {atClear:F3} deg at its first node above it ({clearHeight:F0} m), {pinned} nodes straight up; pinned to node {sol.PadClearanceNode} at {turnHeight:F1} m, T+{(sol.PadClearanceNode > 0 ? sol.Time[sol.PadClearanceNode] : double.NaN):F2} s"));
+            t.Check("the plan is straight up below the pad clearance", below <= PlanBelowClearanceTolDeg,
+                FormattableString.Invariant($"{below:F3} deg at most, {pinned} nodes straight up to {clearHeight:F0} m"));
+        }
 
         double time = 1.0, nextSample = 0.0;
         double handoverAltKm = double.NaN, handoverTime = double.NaN, handoverSpeed = double.NaN;
@@ -342,16 +371,17 @@ public abstract class ConvexAscentFlightTest : AfcTest
         bool pitchOverObserved = false;
         // The roll program: when it starts and ends, and how far the roll is off its reference, logged each second through the first minute and at worst after.
         double rollStart = double.NaN, rollEnd = double.NaN, rollEndErr = double.NaN, nextRollLog = 0.0, worstHeldRoll = 0.0, worstHeldRollTime = double.NaN;
-        double peakRollRate = 0.0;
+        double peakRollRate = 0.0, rollStartAbove = double.NaN;
         double3 lastR = vehicle.Orbit.StateVectors.PositionCci, lastV = vehicle.Orbit.StateVectors.VelocityCci;
         double nextThrustLog = 0.0;
+        PitchOverWatch watch = new(vehicle, home);
         // The solves before the hand-over are only known to be before it once it happens, so they wait here and are logged then.
         var solvesBeforeHandover = new Queue<(double Time, string Line)>();
         double lastSolveTime = state.LastSolveTime;
         while (time < MaxFlightSeconds && state.Running)
         {
             // Fine steps through the terminal count: the cutoff lands on a step, and at four g a quarter second is 10 m/s, which is 35 km of apoapsis.
-            double dt = state.Phase == GuidanceWindow.AscentPhase.Terminal ? TerminalStepDt : StepDt;
+            double dt = state.Phase == GuidanceWindow.AscentPhase.Terminal ? TerminalStepDt : time < PitchOverWatchS ? PitchOverStepDt : StepDt;
             driver.Step(dt);
             time += dt;
             // A spent stage falls back to the ground minutes later, and the game's ground-impact effect throws in the headless runtime. The flight under test does not need them, so they go as soon as they separate.
@@ -372,10 +402,15 @@ public abstract class ConvexAscentFlightTest : AfcTest
             double altKm = (r.Length() - home.MeanRadius) / 1000.0;
             double air = (v - double3.Cross(new double3(0, 0, home.GetAngularVelocity()), r)).Length();
             upfgConverged |= state.Upfg.Converged;
+            if (time <= PitchOverWatchS)
+                watch.Step(t, vehicle, state, r, time, dt);
             {
                 double rollErr = RollErrorDeg(vehicle, state);
                 if (double.IsNaN(rollStart) && double.IsFinite(state.RollProgramStart))
+                {
                     rollStart = time;
+                    rollStartAbove = double.IsFinite(state.LiftoffRadius) ? r.Length() - state.LiftoffRadius : double.NaN;
+                }
                 if (double.IsNaN(rollEnd) && state.RollProgramDone)
                 {
                     rollEnd = time;
@@ -398,8 +433,9 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 && AngleDeg(r, state.CommandDir) > 1.0)
             {
                 pitchOverObserved = true;
-                t.Check("the solid burn advances while the roll program holds pitch",
-                    plan.PlansPadRoll && double.IsFinite(state.RollProgramStart) && state.RollProgramDone
+                // The roll program no longer holds the pitch (GuidanceWindow.WatchRollProgram): the pitch-over comes once the pad is cleared, with the roll begun.
+                t.Check("the solid burn advances through the pad hold, and the roll has begun at the pitch-over",
+                    plan.PlansPadRoll && double.IsFinite(state.RollProgramStart)
                     && state.ConvexPlanTime > 0.0 && vehicle.TotalMass < plan.Mass0,
                     $"pitch-over at t={time:F2} s, plan t={state.ConvexPlanTime:F2} s, "
                     + $"{(plan.Mass0 - vehicle.TotalMass) / 1000.0:F2} t burned");
@@ -606,7 +642,14 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 firstSplitBurnTime, sol.Time[firstPlannedSplit], 2 * StepDt);
         }
         t.Info($"worst altitude deviation {worstDevKm:F2} km at {worstDevSpeed:F0} m/s air speed; worst at a staging {worstStagingAltKm:F2} km");
-        t.Info(FormattableString.Invariant($"ROLL PROGRAM: began t={rollStart:F1} s, ended t={rollEnd:F1} s ({rollEnd - rollStart:F1} s) {rollEndErr:F1} deg off; peak roll rate {peakRollRate:F2} deg/s; worst off the roll from 5 s after to the hand-over {worstHeldRoll:F1} deg at t={worstHeldRollTime:F1} s"));
+        watch.Report(t);
+        t.Info(FormattableString.Invariant($"ROLL PROGRAM: began t={rollStart:F1} s, {rollStartAbove:F1} m above lift-off (roll start {state.RollStartM:F1} m, pad clearance {state.PadClearM:F1} m), ended t={rollEnd:F1} s ({rollEnd - rollStart:F1} s) {rollEndErr:F1} deg off; peak roll rate {peakRollRate:F2} deg/s; worst off the roll from 5 s after to the hand-over {worstHeldRoll:F1} deg at t={worstHeldRollTime:F1} s"));
+        // The forced roll starts at one vehicle height (GuidanceWindow.RollStartHeights), a quarter of a height under the pitch-over, with the same allowance for the step it is seen on as the pitch-over's start.
+        if (state.ForceRoll && double.IsFinite(state.LiftoffRadius))
+            t.Check("the roll starts at one vehicle height",
+                rollStartAbove >= state.RollStartM - 1.0 && rollStartAbove <= (1.0 + ReleaseLateShare) * state.RollStartM + ReleaseLateM
+                && rollStartAbove < state.PadClearM,
+                FormattableString.Invariant($"roll began {rollStartAbove:F1} m above lift-off, roll start {state.RollStartM:F1} m, pitch-over {state.PadClearM:F1} m"));
         t.Check("the hand-over blends onto UPFG's steering", blended);
         t.Info($"the plan's attitude and UPFG's steering are {handoverApartDeg:F1} deg apart at the hand-over and {blendApartDeg:F1} deg at most through the blend"
              + (keptThrottledPlan ? "; the planner kept a plan that throttles a stage UPFG flies at full thrust" : ""));
@@ -710,6 +753,147 @@ public abstract class ConvexAscentFlightTest : AfcTest
             text += FormattableString.Invariant($"  ctrl |demand| {a.DemandNm.Length() / 1000.0:F0} gimbals {a.GimbalsNm.Length() / 1000.0:F0} rcs {a.RcsNm.Length() / 1000.0:F1} air {(a.AirKnown ? (a.AirNm.Length() / 1000.0).ToString("F0") : "-")} kN m");
         }
         return text;
+    }
+
+    /// <summary>
+    /// The pitch-over as numbers: how fast the command turns and how fast that rate changes (its angular acceleration), from the direction flown step to step and from the rate published with it (VehicleAutopilotState.CommandRate), and the craft's own pitch and yaw rate and acceleration from its body rates, roll left out. Logged every half second while the command is off vertical or turning, and the peaks reported at the end.
+    /// </summary>
+    private sealed class PitchOverWatch
+    {
+        private readonly double _startRadius;
+        private double3 _lastCmd, _lastCmdRate, _lastPublished;
+        private bool _haveCmdRate;
+        private readonly Queue<(double Time, double3 Rates)> _body = new();
+        private double _nextLog;
+        private double _peakCmdRate, _peakCmdAccel, _peakCmdAccelT, _peakCmdAccelAlt, _peakPubAccel, _peakPubAccelT;
+        private double _peakBodyRate, _peakBodyAccel, _peakBodyAccelT, _peakBodyAccelAlt;
+        private double _releaseT = double.NaN, _releaseAlt = double.NaN, _tilt10T = double.NaN;
+        // Where the command left vertical above the radius the ascent latched as its lift-off (VehicleAutopilotState.LiftoffRadius), and the pad clearance it held to; NaN with no pad hold.
+        private double _releaseAboveLiftoff = double.NaN, _padClearM = double.NaN;
+
+        public PitchOverWatch(Vehicle vehicle, IParentBody home)
+        {
+            _startRadius = vehicle.Orbit.StateVectors.PositionCci.Length();
+            double weight = vehicle.TotalMass * home.Mu / (_startRadius * _startRadius);
+            double altM = _startRadius - home.MeanRadius;
+            double thrust = KsaEnginePerf.ActiveThrustCapability(vehicle, KsaEnginePerf.AmbientPressureAt(home, altM));
+            Started = FormattableString.Invariant($"lift-off thrust {thrust / 1000.0:F0} kN on {vehicle.TotalMass / 1000.0:F1} t, TWR {thrust / weight:F2}");
+        }
+
+        public string Started { get; }
+
+        public void Step(TestContext t, Vehicle vehicle, VehicleAutopilotState state, double3 r, double time, double dt)
+        {
+            double above = r.Length() - _startRadius;
+            double3 cmd = state.CommandDir;
+            double3 published = state.CommandRate;
+            if (cmd.Length() < 0.5)
+                return;
+            cmd = double3.Normalize(cmd);
+            double tilt = AngleDeg(r, cmd);
+            if (double.IsNaN(_releaseT) && tilt > 0.05)
+            {
+                _releaseT = time;
+                _releaseAlt = above;
+                if (double.IsFinite(state.LiftoffRadius))
+                {
+                    _releaseAboveLiftoff = r.Length() - state.LiftoffRadius;
+                    _padClearM = state.PadClearM;
+                }
+            }
+            if (double.IsNaN(_tilt10T) && tilt > 10.0)
+                _tilt10T = time;
+            double cmdRate = 0.0, cmdAccel = 0.0, pubAccel = 0.0;
+            if (_lastCmd.Length() > 0.5 && dt > 1e-9)
+            {
+                double3 axis = double3.Cross(_lastCmd, cmd);
+                double angle = Math.Atan2(axis.Length(), double3.Dot(_lastCmd, cmd));
+                double3 w = axis.Length() > 1e-12 ? double3.Normalize(axis) * (angle / dt) : default;
+                cmdRate = w.Length() * 180.0 / Math.PI;
+                if (_haveCmdRate)
+                    cmdAccel = (w - _lastCmdRate).Length() / dt * 180.0 / Math.PI;
+                _lastCmdRate = w;
+                _haveCmdRate = true;
+                pubAccel = (published - _lastPublished).Length() / dt * 180.0 / Math.PI;
+            }
+            _lastCmd = cmd;
+            _lastPublished = published;
+            if (cmdRate > _peakCmdRate) _peakCmdRate = cmdRate;
+            if (cmdAccel > _peakCmdAccel) { _peakCmdAccel = cmdAccel; _peakCmdAccelT = time; _peakCmdAccelAlt = above; }
+            if (pubAccel > _peakPubAccel) { _peakPubAccel = pubAccel; _peakPubAccelT = time; }
+
+            // Pitch and yaw only: KSA's body X is the long axis, so its rate is the roll.
+            double3 rates = vehicle.BodyRates;
+            rates = new double3(0.0, rates.Y, rates.Z);
+            double bodyRate = rates.Length() * 180.0 / Math.PI;
+            if (double.IsFinite(bodyRate) && bodyRate > _peakBodyRate) _peakBodyRate = bodyRate;
+            _body.Enqueue((time, rates));
+            while (_body.Count > 1 && time - _body.Peek().Time > BodyAccelSpanS + 1e-6)
+                _body.Dequeue();
+            double bodyAccel = 0.0;
+            (double t0, double3 w0) = _body.Peek();
+            if (time - t0 > 0.5 * BodyAccelSpanS)
+                bodyAccel = (rates - w0).Length() / (time - t0) * 180.0 / Math.PI;
+            if (double.IsFinite(bodyAccel) && bodyAccel > _peakBodyAccel) { _peakBodyAccel = bodyAccel; _peakBodyAccelT = time; _peakBodyAccelAlt = above; }
+
+            if (time >= _nextLog && (tilt > 0.01 || cmdRate > 0.01 || bodyRate > 0.05))
+            {
+                _nextLog = time + 0.5;
+                t.Info(FormattableString.Invariant($"pitch-over t={time,5:F2}s {above,6:F0} m up  cmd tilt {tilt,5:F2} deg  cmd {cmdRate,5:F2} deg/s {cmdAccel,6:F2} deg/s2  published {published.Length() * 180.0 / Math.PI,5:F2} deg/s {pubAccel,6:F2} deg/s2  craft {bodyRate,5:F2} deg/s {bodyAccel,6:F2} deg/s2  {state.Phase}"));
+            }
+        }
+
+        public void Report(TestContext t)
+        {
+            t.Info(Started);
+            t.Info(FormattableString.Invariant($"PITCH-OVER: command leaves vertical at t={_releaseT:F2} s, {_releaseAlt:F0} m above the start, 10 deg off vertical at t={_tilt10T:F2} s; ")
+                + FormattableString.Invariant($"command peak {_peakCmdRate:F2} deg/s, peak {_peakCmdAccel:F2} deg/s2 at t={_peakCmdAccelT:F2} s ({_peakCmdAccelAlt:F0} m up); published rate's peak change {_peakPubAccel:F2} deg/s2 at t={_peakPubAccelT:F2} s; ")
+                + FormattableString.Invariant($"craft pitch/yaw peak {_peakBodyRate:F2} deg/s, peak {_peakBodyAccel:F2} deg/s2 over {BodyAccelSpanS:F2} s at t={_peakBodyAccelT:F2} s ({_peakBodyAccelAlt:F0} m up)."));
+            // The shaped pitch-over, held as checks so a rate step cannot come back unnoticed (a path that writes the command's rate around the tracker, say).
+            double accelTol = CommandAccelTolFactor * CommandAccelMaxDegS2;
+            t.Check("the commanded rate changes no faster than the tracker's acceleration limit",
+                _peakPubAccel <= accelTol && _peakCmdAccel <= accelTol,
+                FormattableString.Invariant($"published {_peakPubAccel:F2}, flown {_peakCmdAccel:F2} deg/s2 at most, limit {CommandAccelMaxDegS2:F2} deg/s2 (x{CommandAccelTolFactor:F1} allowed)"));
+            if (double.IsFinite(_padClearM))
+                t.Check("the pitch-over starts at the pad clearance",
+                    _releaseAboveLiftoff >= _padClearM - 1.0 && _releaseAboveLiftoff <= (1.0 + ReleaseLateShare) * _padClearM + ReleaseLateM,
+                    FormattableString.Invariant($"command left vertical {_releaseAboveLiftoff:F1} m above lift-off, clearance {_padClearM:F1} m"));
+            else
+                t.Info("no pad hold (engaged in flight): the pitch-over's start is not checked.");
+        }
+    }
+
+    /// <summary>How the plan rises through <paramref name="clearanceM"/>: its thrust's largest angle off the pad's zenith (turned with the body at <paramref name="omega"/>) at any first-stage node below it, deg; at the first node at or above it, deg, and that node's height, m; and how many nodes from lift-off are within 0.01 deg of straight up.</summary>
+    private static (double Below, double AtClear, double ClearHeight, int Pinned) PlanRise(AscentSolution sol, double omega, double clearanceM)
+    {
+        double3 r0 = new(sol.Position[0], sol.Position[1], sol.Position[2]);
+        double3 up0 = double3.Normalize(r0);
+        double below = 0.0, atClear = double.NaN, clearHeight = double.NaN;
+        int pinned = 0;
+        bool still = true;
+        for (int k = 0; k < sol.Nodes && sol.NodeStage[k] == 0; k++)
+        {
+            double3 rk = new(sol.Position[3 * k], sol.Position[3 * k + 1], sol.Position[3 * k + 2]);
+            double3 u = new(sol.Throttle[3 * k], sol.Throttle[3 * k + 1], sol.Throttle[3 * k + 2]);
+            if (!(u.Length() > 0.0))
+                break;
+            (double sn, double cs) = Math.SinCos(omega * sol.Time[k]);
+            double3 zenith = new(cs * up0.X - sn * up0.Y, sn * up0.X + cs * up0.Y, up0.Z);
+            double off = AngleDeg(zenith, u);
+            if (still && off < 0.01)
+                pinned++;
+            else
+                still = false;
+            double height = rk.Length() - r0.Length();
+            if (height < clearanceM)
+                below = Math.Max(below, off);
+            else if (double.IsNaN(atClear))
+            {
+                atClear = off;
+                clearHeight = height;
+            }
+        }
+        return (below, atClear, clearHeight, pinned);
     }
 
     private static void CheckStageBoundary(TestContext t, AscentSolution sol, IParentBody home)

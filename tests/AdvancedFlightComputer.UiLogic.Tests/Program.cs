@@ -68,8 +68,10 @@ internal static partial class Program
         UpfgGuidanceRules();
         So3AxisAngleRules();
         AttitudeControllerRules();
+        AttitudeCommandShaperRules();
         GuidanceModeGuardsRules();
         CutSupervisorRules();
+        AeroSweepEtaRules();
         BurnTurnChecks();
         PrintfTexts();
         LandingSiteParseRules();
@@ -81,6 +83,7 @@ internal static partial class Program
         ExternalContactRules();
         CatchAimRuleChecks();
         CatchApproachChecks();
+        CatchRetroChecks();
         RcsPulseSchedulerChecks();
         CatchBudgetChecks();
         IgnitionSearchChecks();

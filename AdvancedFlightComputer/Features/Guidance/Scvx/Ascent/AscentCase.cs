@@ -4,6 +4,7 @@ namespace AdvancedFlightComputer.Guidance.Scvx.Ascent;
 /// One ascent problem turned into what the solver works with: canonical units, the per-stage node mesh, and every constant the subproblem, the merit and the seed share. Built once per solve and read-only afterwards.
 ///
 /// THE MESH IS THE SCRIPT'S. Each stage gets its own block of nodes evenly spaced in its own tau in [0, 1], stretched by that stage's free burn time sigma_i. The last node of one stage and the first of the next are the same instant, joined by the separation jump rather than by an integrated interval.
+/// One exception: a first stage pinned straight up through a pad clearance has its first nodes packed into the climb to it and the rest spread evenly over what is left (<see cref="PadClearanceNodes"/>), so the last pinned node is at the clearance and not up to a whole interval past it.
 /// </summary>
 internal sealed class AscentCase
 {
@@ -19,6 +20,8 @@ internal sealed class AscentCase
     public readonly bool[] IsCoast;
     public readonly int[] NodeStage, Starts, Ends;
     public readonly double[] Dtau;       // per interval; zero across a staging link
+    /// <summary>Each node's place in its own stage, tau in [0, 1]: j / (cnt - 1) on the even mesh, and <see cref="Dtau"/> its differences within a stage.</summary>
+    public readonly double[] NodeTau;
     public readonly int[] Coll;          // collocation intervals, in order
     public readonly int[] CollRow;       // interval -> virtual-control row, -1 for a staging link
 
@@ -27,6 +30,8 @@ internal sealed class AscentCase
     public readonly double[] LiftoffDir = new double[3];
     public readonly double[][] VerticalDirections;
     public readonly double PadVerticalTime;
+    /// <summary>The time to climb the problem's pad clearance straight up, s (AscentProblem.PadClearanceM, <see cref="PadClearanceNodes"/>); NaN when there is none, or it is never climbed.</summary>
+    public readonly double PadClearanceSeconds = double.NaN;
     public readonly bool PadRollFits = true;
     public readonly double PadTurnStep;
     /// <summary>The target plane's normal at <see cref="PlaneTurn0"/>, the turn the solve starts from: what the seed flies into and kicks along.</summary>
@@ -78,7 +83,8 @@ internal sealed class AscentCase
     public readonly double[] DScale = new double[NX];
     public readonly double QMax, QAlphaMax;
 
-    public AscentCase(AscentProblem p)
+    /// <summary>The problem made ready to solve. <paramref name="padClearanceBurnS"/>, s, lays a pad clearance's pinned climb at that first-stage burn time instead of the shortest the stage could burn (<see cref="PadClearanceNodes"/>): AscentScvx.Solve's second pass, at the burn its first plan chose. NaN for the first pass.</summary>
+    public AscentCase(AscentProblem p, double padClearanceBurnS = double.NaN)
     {
         Problem = p;
         Settings = p.Settings;
@@ -105,6 +111,13 @@ internal sealed class AscentCase
         for (int i = 0; i < S; i++)
             for (int k = Starts[i]; k <= Ends[i]; k++) NodeStage[k] = i;
 
+        NodeTau = new double[N];
+        for (int i = 0; i < S; i++)
+        {
+            int cnt = Ends[i] - Starts[i] + 1;
+            for (int j = 0; j < cnt; j++)
+                NodeTau[Starts[i] + j] = (double)j / (cnt - 1);
+        }
         Dtau = new double[N - 1];
         CollRow = new int[N - 1];
         var coll = new List<int>();
@@ -112,11 +125,8 @@ internal sealed class AscentCase
         {
             if (NodeStage[k] == NodeStage[k + 1])
             {
-                // linspace(0, 1, cnt) differenced, matching the uniform per-stage mesh.
-                int stIdx = NodeStage[k];
-                int cnt = Ends[stIdx] - Starts[stIdx] + 1;
-                int j = k - Starts[stIdx];
-                Dtau[k] = (double)(j + 1) / (cnt - 1) - (double)j / (cnt - 1);
+                // linspace(0, 1, cnt) differenced, matching the uniform per-stage mesh (a pad clearance re-spaces the first stage's later: PadClearanceNodes).
+                Dtau[k] = NodeTau[k + 1] - NodeTau[k];
                 CollRow[k] = coll.Count;
                 coll.Add(k);
             }
@@ -143,8 +153,8 @@ internal sealed class AscentCase
         PlaneTurn0 = Math.Clamp(0.0, PlaneTurnMin, PlaneTurnMax);
         PlaneNormal(PlaneTurn0).CopyTo(Nhat, 0);
 
-        // The pad roll follows the local vertical, which is also the usual direction of air-relative lift-off velocity.
-        double[] up = p.PadRoll != null ? X0[..3] : p.LiftoffDirection ?? AirVelocity(X0);
+        // The pad roll follows the local vertical, which is also the usual direction of air-relative lift-off velocity; so does a pad clearance given no lift-off direction of its own.
+        double[] up = p.PadRoll != null ? X0[..3] : p.LiftoffDirection ?? (double.IsFinite(p.PadClearanceM) ? X0[..3] : AirVelocity(X0));
         double un = Norm3(up);
         for (int i = 0; i < 3; i++) LiftoffDir[i] = up[i] / un;
 
@@ -301,6 +311,16 @@ internal sealed class AscentCase
             Needs = p.Recoveries.Select(rec => new Need(reserves.FindIndex(r => r.Stage == rec.Stage), new BoostbackOracle(p, rec))).ToArray();
         }
 
+        // The pad clearance before the solids are read off their table: it re-spaces the first stage's nodes, and a solid's node reads its table at its own second.
+        int clearanceNodes = 0;
+        double clearanceVerticalTime = 0.0, clearanceDirectionTime = double.NaN;
+        bool respaced = false;
+        if (p.PadRoll == null && double.IsFinite(p.PadClearanceM) && p.PadClearanceM > 0.0 && !IsCoast[0])
+        {
+            clearanceNodes = PadClearanceNodes(p.PadClearanceM, padClearanceBurnS, out clearanceVerticalTime, out clearanceDirectionTime, out PadClearanceSeconds);
+            respaced = clearanceNodes > 0;
+        }
+
         NodeSolid = new SolidPoint[N];
         for (int i = 0; i < S; i++)
         {
@@ -317,13 +337,15 @@ internal sealed class AscentCase
             var flow = new double[cnt];
             var rows = new double[cnt][];
             double trap = 0.0;
+            // The even mesh's seconds as they always were, and a first stage re-spaced for the pad clearance at its own nodes' seconds.
+            bool even = !(respaced && i == 0);
             for (int j = 0; j < cnt; j++)
             {
-                double t = seconds * j / (cnt - 1);
+                double t = even ? seconds * j / (cnt - 1) : seconds * NodeTau[Starts[i] + j];
                 flow[j] = table.MassFlowAt(t);
                 rows[j] = new double[np];
                 table.ThrustRow(t, rows[j]);
-                if (j > 0) trap += 0.5 * (flow[j - 1] + flow[j]) * seconds / (cnt - 1);
+                if (j > 0) trap += 0.5 * (flow[j - 1] + flow[j]) * (even ? seconds / (cnt - 1) : seconds * Dtau[Starts[i] + j - 1]);
             }
             double burned = table.Propellant(0.0, seconds);
             double scale = trap > 0.0 ? burned / trap : 1.0;
@@ -346,10 +368,11 @@ internal sealed class AscentCase
         QAlphaMax = p.QAlphaMax;
 
         int lastVertical = 0;
+        double directionTime = double.NaN;
         if (p.PadRoll is { } roll)
         {
             double dt = p.Stages[0].FixedBurnTime / (Ends[0] - Starts[0]);
-            double clear = AscentSeed.TimeToClearPad(this, roll.ClearanceM);
+            double clear = AscentSeed.TimeToClearPad(this, roll.ClearanceM, ThrottleMin[0]);
             double deadline = clear + roll.MaxSeconds;
             PadRollFits = deadline <= p.Stages[0].FixedBurnTime;
             if (PadRollFits)
@@ -362,14 +385,107 @@ internal sealed class AscentCase
                 PadTurnStep = 2.0 * ThrottleMin[0] * Math.Sin(0.5 * turn);
             }
         }
+        else if (clearanceNodes > 0)
+        {
+            lastVertical = clearanceNodes;
+            PadVerticalTime = clearanceVerticalTime;
+            directionTime = clearanceDirectionTime;
+        }
+        if (!double.IsFinite(directionTime))
+            directionTime = PadVerticalTime;
         VerticalDirections = new double[lastVertical + 1][];
         VerticalDirections[0] = LiftoffDir;
         for (int k = 1; k <= lastVertical; k++)
         {
             VerticalDirections[k] = new double[3];
-            PadVertical(k * PadVerticalTime / lastVertical, VerticalDirections[k]);
+            PadVertical(k * directionTime / lastVertical, VerticalDirections[k]);
         }
     }
+
+    /// <summary>
+    /// THE PAD CLEARANCE PINNED (AscentProblem.PadClearanceM): how many first-stage nodes after node 0 are pinned straight up, so the plan climbs vertically through the clearance; 0 when it cannot be (the stage ends first, or the floor throttle never lifts it). It re-spaces the first stage's nodes so the last of them is at the clearance (<see cref="RespaceFirstStage"/>). <paramref name="verticalTime"/> is the canonical time the seed flies straight up, on the seed's own burn time; <paramref name="directionTime"/> the canonical time the last pinned node's zenith is laid at, the others' in proportion; <paramref name="clearSeconds"/> the time to climb the clearance, s, NaN when it is never climbed.
+    ///
+    /// THE TIME TO THE CLEARANCE is flown straight up (AscentSeed.TimeToClearPad). A pinned solid burn's: from rest at the floor throttle, as the solid roll program's, since the flight follows that plan by the time since ignition and the craft starts from rest. A liquid one's: at the stage's seed throttle - full thrust, or what holds its acceleration limit, which is what a minimum-propellant plan lifts off at; a liquid floor would often never leave the pad - from the problem's own lift-off velocity (10 m/s up), the plan's own climb. The flight follows a liquid plan by air speed (ConvexAscentProfile.Advance), and the plan, given those 10 m/s, is faster at any height than the craft that started from rest; so the plan's node at the clearance is past the speed the craft has there, and the plan is still straight up where the flight lets its pad hold go. From rest it took a node more on Test Vehicle 1 (pinned to 70 m for a 32 m clearance), which only delayed the plan's own turn.
+    ///
+    /// THE LAST PINNED NODE IS PUT AT THE CLEARANCE, NOT FOUND PAST IT. On the even mesh the pin had to run to the first node at or after the clearance, and on a coarse first stage that is a whole interval past it: Escaton (TWR 4.6, 1.2 s a node) was held straight up to 105 m for a 40 m clearance, Luna 2's lander (4 s a node) to 120 m for 15 m - in flight the pitch-over then came at the plan's node, at several times the 1.25 vehicle heights the user asked for (review, 2026-12-07). So the first stage's mesh is re-spaced instead: its first nodes share the climb to the clearance, no wider apart than the even mesh's, and the rest spread evenly over the burn after it. The count of nodes, and everything indexed by node, is unchanged; only Dtau and NodeTau move, and everything that integrates or times a node reads those.
+    ///
+    /// THE NODES STILL MOVE WITH A FREE BURN TIME. A pinned burn's nodes are at fixed seconds, so its last pinned node is at the clearance exactly. A liquid first stage's burn time sigma_0 is the solve's to choose, and its node k is at tau_k sigma_0, so the climb's share of the burn is laid at the shortest the stage could burn - its full load at full thrust, when it must burn it all (an exact load, no booster reserve in it); for a single stage to orbit, what the rocket equation burns for the speed the orbit lacks; half the seed's burn time otherwise, or half its own load's at full thrust if that is shorter (a booster reserve, a carry-over), where the burn is the solve's to cut - and the stage's least burn time (SigMin) is raised to it, which keeps the last pinned node at or past the clearance. Where the shortest is physical that bound can never bind; elsewhere it binds only a burn cut to under half the seed's. The price is that a burn longer than the shortest stays straight up past the clearance by the share it runs over: nothing on a booster that burns its load at full thrust, a few percent of the time on a lander, up to twice the time where the shortest is only half the seed's. So where it ran on more than a little, AscentScvx.Solve lays the climb again at the burn its plan chose (<paramref name="burnS"/>), the least burn time raised only to just under it, and solves once more from that plan.
+    ///
+    /// THE DIRECTIONS are the pad's zenith at the nodes' times at that least burn time, the last pinned node at the clearance itself: the earliest each can be, and with a physical shortest about where it will be. A burn time that runs longer puts each node later than its zenith by the difference, which the body's spin turns at 7e-5 rad/s: thousandths of a degree over the seconds a pin lasts. Not the seed's burn time: an acceleration-limited seed can burn twenty times longer than the solve does (the interstellar mk1's: its first pinned node laid 39 s of spin, 0.16 deg, off the zenith it reached in 1.4 s).
+    /// </summary>
+    private int PadClearanceNodes(double clearanceM, double burnS, out double verticalTime, out double directionTime, out double clearSeconds)
+    {
+        verticalTime = 0.0;
+        directionTime = double.NaN;
+        int intervals = Ends[0] - Starts[0];
+        bool pinned = double.IsFinite(SigFixed[0]);
+        double tu = Dyn.TU;
+        clearSeconds = AscentSeed.TimeToClearPad(this, clearanceM, pinned ? ThrottleMin[0] : null, fromRest: pinned);
+        double clear = clearSeconds / tu;
+        if (!double.IsFinite(clear) || intervals < 2)
+        {
+            clearSeconds = double.NaN;
+            return 0;
+        }
+        double least, seedBurn;
+        if (pinned)
+        {
+            least = seedBurn = SigFixed[0];
+        }
+        else
+        {
+            double seed = Math.Clamp(SeedBurnTime(0, X0[AscentDynamics.IM]), SigMin[0], SigMax[0]);
+            bool burnsItsLoad = Problem.Stages[0].HasLiquid && Problem.Stages[0].Solid == null
+                && Loads.Any(l => l.First == 0 && l.Last == 0 && l.Exact) && !Reserves.Any(r => r.Stage == 0);
+            // Half the seed's burn, or of the stage's own load at full thrust where that is shorter: an acceleration-limited seed burns its load at a few percent throttle, twenty times longer than any plan cuts it to.
+            double fullLoad = PropC[0] / Dyn.MassFlowC(0);
+            double shortest = burnsItsLoad ? fullLoad : PadClearShortShare * Math.Min(seed, fullLoad);
+            if (S == 1 && Problem.Stages[0].HasLiquid)
+            {
+                // A single stage to orbit (a lander's ascent) burns only what the orbit needs, often far under half its load; at the least that is the speed it lacks, at full thrust and its best exhaust velocity - no gravity or drag loss - from the rocket equation.
+                double flow = Dyn.MassFlowC(0);
+                double ve = PeakLiquidThrustC(Problem.Stages[0]) / flow;
+                double lacking = Math.Max(0.0, VTarget - Math.Sqrt(X0[3] * X0[3] + X0[4] * X0[4] + X0[5] * X0[5]));
+                double m0 = X0[AscentDynamics.IM];
+                shortest = m0 / flow * (1.0 - Math.Exp(-lacking / ve));
+            }
+            least = Math.Min(shortest, seed);
+            // A second pass: the burn the first plan chose, already given just under it (AscentScvx.PadClearanceRelayShare).
+            if (double.IsFinite(burnS) && burnS > 0.0)
+                least = burnS / tu;
+            if (!(least > 0.0) || least > SigMax[0] || !(clear / least < 1.0 - 1.0 / intervals))
+                return 0;
+            SigMin[0] = Math.Max(SigMin[0], least);
+            seedBurn = Math.Max(seed, SigMin[0]);
+        }
+        // The climb must leave the burn at least one interval after it.
+        double share = clear / least;
+        if (!(share < 1.0 - 1.0 / intervals))
+            return 0;
+        int nodes = RespaceFirstStage(share);
+        verticalTime = share * seedBurn;
+        directionTime = clear;
+        return nodes;
+    }
+
+    /// <summary>
+    /// The first stage's mesh re-spaced for a pad clearance taking <paramref name="share"/> of its burn (<see cref="PadClearanceNodes"/>): as many nodes after node 0 as keep the climb's intervals no wider than the even mesh's, evenly over [0, share], the rest evenly over [share, 1]. Returns the node at the clearance. NodeTau and Dtau are rewritten for the stage; nothing else moves.
+    /// </summary>
+    private int RespaceFirstStage(double share)
+    {
+        int intervals = Ends[0] - Starts[0];
+        int k = (int)Math.Clamp(Math.Ceiling(share * intervals - 1e-9), 1.0, intervals - 1.0);
+        int o = Starts[0];
+        for (int j = 0; j <= intervals; j++)
+            NodeTau[o + j] = j <= k ? share * j / k : share + (1.0 - share) * (j - k) / (intervals - k);
+        NodeTau[o + intervals] = 1.0;
+        for (int j = 0; j < intervals; j++)
+            Dtau[o + j] = NodeTau[o + j + 1] - NodeTau[o + j];
+        return k;
+    }
+
+    /// <summary>The share of the seed's burn time a first stage that may cut its burn is assumed to burn at the least, for the pad clearance's node count (<see cref="PadClearanceNodes"/>).</summary>
+    private const double PadClearShortShare = 0.5;
 
     // The pad's zenith rotates in the inertial frame during the hold.
     public void PadVertical(double t, Span<double> direction)
@@ -380,9 +496,10 @@ internal sealed class AscentCase
         direction[2] = LiftoffDir[2];
     }
 
+    /// <summary>Whether the controls hold the pad's pins: straight up at every pinned node (the solid roll program's, or the pad clearance's), and, for the roll program, within its node-to-node turn. True with nothing pinned past node 0.</summary>
     public bool PadRollControlsMet(ReadOnlySpan<double> u)
     {
-        if (Problem.PadRoll == null)
+        if (Problem.PadRoll == null && VerticalDirections.Length <= 1)
             return true;
         if (!PadRollFits || u.Length < N * NU)
             return false;
@@ -400,6 +517,8 @@ internal sealed class AscentCase
             if (!(x * x + y * y + z * z <= tolerance * tolerance * parallel * parallel))
                 return false;
         }
+        if (!(PadTurnStep > 0.0))
+            return Problem.PadRoll == null;
         double stepLimit = PadTurnStep + tolerance;
         for (int k = 0; k < Ends[0]; k++)
         {

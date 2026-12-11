@@ -98,6 +98,9 @@ if (args.Contains("--3dof-far"))
 if (args.Contains("--6dof-lift"))
     return SixDofLiftCheck.Run(verbose);
 
+if (args.Contains("--booster-spiral"))
+    return BoosterSpiralCheck.Run(verbose);
+
 if (args.Contains("--6dof-coast"))
     return SixDofCoastCheck.Run(verbose);
 
@@ -131,6 +134,12 @@ if (args.Contains("--phase-plane"))
 if (args.Contains("--aero-com-move"))
     return AeroComMoveCheck.Run();
 
+if (args.Contains("--aero-sweep-grids"))
+    return AeroSweepGridsCheck.Run();
+
+if (args.Contains("--orbital-entry-cross"))
+    return OrbitalEntryCrossCheck.Run(verbose);
+
 if (args.Contains("--orbital-entry-gains"))
     return OrbitalEntryCheck.SweepGains();
 
@@ -161,6 +170,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         CORRECTNESS - these should always pass
           --fd            forward-mode AD Jacobians against the JAX reference
           --aero-com-move aero moments moved to a new centre of mass (the sweep cache) against moments taken there
+          --aero-sweep-grids the aero sweep's coarse grids against its fine ones, the Mach-row test, coarse interpolation
           --sub-scs       one subproblem against the reference solution
           --loop          the full SCvx loop against the reference trajectory
           --scs-layout    P/Invoke struct layouts against the native SCS build

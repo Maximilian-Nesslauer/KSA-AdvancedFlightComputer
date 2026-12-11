@@ -10,7 +10,7 @@ When convex ascent is disabled or unavailable, UPFG flies the entire closed-loop
 stateDiagram-v2
     [*] --> Profile: convex plan flyable
     [*] --> Vertical: backup / UPFG-only
-    Vertical --> Turn: alt >= TurnStartAltKm
+    Vertical --> Turn: pad hold over & (TurnStartAltKm = 0 or alt >= TurnStartAltKm)
     Turn --> ClosedLoop: UPFG converged & pitch match<br/>or failsafe alt
     Profile --> ClosedLoop: alt >= HandoverAltKm & UPFG converged<br/>(15 s smoothstep blend)
     ClosedLoop --> Terminal: UPFG converged & tgo <= 10 s
@@ -19,8 +19,11 @@ stateDiagram-v2
 
 Overlaying the early climb on any phase, `IsPadAscent` (air speed `< 30 m/s`) enforces two pad guards:
 
-- **Pad hold (`PadHold`):** commands straight up with decoupled roll until `r - LiftoffRadius >= 50 m` (`PadClearM`).
-- **Roll program (`RollProgramHolds`):** when `ForceRoll` is set, holds vertical until `RollErrorDeg <= 3 deg` (`RollProgramDoneDeg`) or `10 s` (`RollProgramMaxS`) have elapsed.
+- **Pad hold (`PadHold`):** commands straight up until `r - LiftoffRadius >= PadClearM`: 1.25 times the stack's height (`PadClearanceM`, the collider-measured CoM-to-legs plus CoM-to-top height, `PadClearHeights`), 50 m when the height cannot be measured (`PadClearFallbackM`). The convex plan is pinned straight up through the same clearance (see [the ascent planner](scvx/ascent.md#pad-clearance)), so the command the hold lets go of is already where the plan is.
+- **Roll start (`RollHold`):** the roll stays decoupled until `r - LiftoffRadius >= RollStartM`: one stack height (`RollStartHeights`), 40 m when the height cannot be measured (`RollStartFallbackM`). With `ForceRoll` set, the forced roll is flown from there, while still vertical, and on through the pitch-over, which starts a quarter of a height later (the user's call, 2026-12-07). The engage log line gives both heights.
+- **Roll program (`WatchRollProgram`):** only logs when the forced roll began and when it is done; it does not hold the pitch. Until 2026-12-07 it held vertical until `RollErrorDeg <= 3 deg` or `10 s`: a 112 deg roll on Test Vehicle 1 took 9 s, so the pitch-over started 900 m up.
+
+`TurnStartAltKm` (default 0) is the backup gravity turn's lowest start altitude above the mean radius; from a pad it never starts before the pad hold is over. 0 is no altitude gate at all, so by default the turn starts at the clearance, also from a pad below the datum.
 
 ### Convex-ascent hand-over
 
@@ -30,7 +33,13 @@ Overlaying the early climb on any phase, `IsPadAscent` (air speed `< 30 m/s`) en
 - `alt >= HandoverAltKm` and `Upfg.Converged` (and not finishing a solid-only launch), where `HandoverAltKm = AscentHandover.AltitudeKm(80 km, Pe, Ap)` caps hand-over at 75 % of the target periapsis.
 
 On hand-over, `ClosedLoop` blends the steering direction from the convex profile to UPFG over `ConvexBlendSeconds = 15.0 s` using a smoothstep $x^2(3 - 2x)$.
-Between guidance updates, commanded direction is slew-limited at `MaxSlewDegS = 5.0 deg/s`, publishing the matching turning rate via `KsaAttitudeRate.Set`.
+Between guidance updates, the commanded direction is a rate- and acceleration-limited tracker of the direction the phase wants (`AttitudeCommandShaper`), publishing its own turning rate via `KsaAttitudeRate.Set` as the attitude controller's feed-forward:
+
+- the rate is held to `MaxSlewDegS = 5.0 deg/s`;
+- the rate's change is held to `min(1 deg/s^2, 0.5 x TVC torque authority)`, at least `0.25 deg/s^2` (`CommandAccelLimitRadS2`), so a pitch-over ramps in and out at its start and its end; the authority is KSA's `TvcTorqueAuthority` (gimbal torque over inertia, at the current thrust);
+- the wanted direction's own rate (the plan's, the turn's or UPFG's) is fed forward, and the error is closed at `k theta` near the target and on the square-root stop law past `a / k^2` (`k = 1/s`), so a target that moves smoothly within the limits is flown as it is and a step (the pad hold let go, the blend) is shaped.
+
+Before 2026-12-07 this was a rate-only slew: at the end of the pad hold the command's rate stepped from 0 to 5 deg/s in one frame (100 deg/s^2 at 50 Hz), and the attitude controller flew that step.
 
 ## Vehicle stage model (`KsaVehicleAdapter`)
 
