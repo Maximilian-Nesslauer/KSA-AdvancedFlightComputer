@@ -135,7 +135,8 @@ internal sealed record CommitSpec(
         => new("", flownBy, Status: status, StatusPending: pending);
 }
 
-internal sealed record CommitAction(string Verb, string Refusal, string Tooltip, Action? Act, bool Danger = true, bool Lead = false, bool Quiet = false)
+/// <param name="Ungated">The press removes a burn, cancels, stops or warps, which the game allows without full control (CommsCommitGate).</param>
+internal sealed record CommitAction(string Verb, string Refusal, string Tooltip, Action? Act, bool Danger = true, bool Lead = false, bool Quiet = false, bool Ungated = false)
 {
     public bool Enabled => Verb.Length > 0 && Refusal.Length == 0 && Act != null;
 }

@@ -427,7 +427,7 @@ internal static class RcsPage
         if (p.Active)
             return CommitSpec.StatusOnly("AFC: RCS BURN", true, FlownBy.Afc);
         (string deleteVerb, string deleteCard, string deleteLine) = PageKit.DeleteOf(craft, node, in activity);
-        var delete = new CommitAction(deleteVerb, "", deleteCard, () => BurnModeInput.DeleteNode(craft, node));
+        var delete = new CommitAction(deleteVerb, "", deleteCard, () => BurnModeInput.DeleteNode(craft, node), Ungated: true);
         if (BurnModeInput.StockAutoOnNode(craft))
             return p.IsNext ? PageKit.StockAutoFlies(craft) : CommitSpec.StatusOnly("STOCK AUTO: NEXT BURN", true, FlownBy.StockAuto) with { Secondary = delete };
 

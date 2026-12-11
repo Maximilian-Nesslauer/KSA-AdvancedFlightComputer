@@ -76,7 +76,7 @@ internal static class PageKit
         bool rcs = BurnModeInput.ResolvesToRcs(craft);
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next))
+            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         PointingCheck pointing = rcs ? PointingCheck.None : BurnPointing.CheckNextNode(craft);
         return new CommitSpec(PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, BurnModeInput.FlyNextRefusal(craft), status, false,
@@ -95,9 +95,9 @@ internal static class PageKit
     public static CommitAction? TurnWarpOr(Vehicle craft, CommitAction? fallback)
     {
         if (TurnWarp.RunningFor(craft))
-            return new CommitAction(BurnTurnRules.StopWarpVerb, "", BurnTurnRules.StopWarpTip, TurnWarp.Cancel, Danger: false);
+            return new CommitAction(BurnTurnRules.StopWarpVerb, "", BurnTurnRules.StopWarpTip, TurnWarp.Cancel, Danger: false, Ungated: true);
         return TurnWarp.OfferedEnd(craft) != null
-            ? new CommitAction(BurnTurnRules.WarpVerb, "", BurnTurnRules.WarpTip, () => TurnWarp.Start(craft), Danger: false)
+            ? new CommitAction(BurnTurnRules.WarpVerb, "", BurnTurnRules.WarpTip, () => TurnWarp.Start(craft), Danger: false, Ungated: true)
             : fallback;
     }
 
@@ -138,7 +138,7 @@ internal static class PageKit
     {
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next))
+            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         return CommitSpec.StatusOnly("STOCK AUTO: BURN", true, FlownBy.StockAuto) with { Secondary = TurnWarpOr(craft, delete) };
     }

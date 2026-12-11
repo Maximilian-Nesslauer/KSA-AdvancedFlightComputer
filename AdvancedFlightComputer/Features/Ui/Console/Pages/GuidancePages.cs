@@ -63,7 +63,7 @@ internal static class LaunchPage
         {
             Vehicle subject = ctx.Subject;
             return new CommitSpec(PageText.LaunchWaitVerb(atWindow), FlownBy.Afc, Tooltip: PageText.LaunchWaitTip(atWindow), Owner: Owner.Settings, HoldsFooter: true,
-                Secondary: new CommitAction(PageText.CancelVerb, "", PageText.CancelWaitTip, () => GuidanceWindow.CancelLaunchPlan(subject), Danger: false));
+                Secondary: new CommitAction(PageText.CancelVerb, "", PageText.CancelWaitTip, () => GuidanceWindow.CancelLaunchPlan(subject), Danger: false, Ungated: true));
         }
         bool arms = CommitResolver.LaunchVerbArms(commit.Verb);
         if (pending && commit.Verb.Length > 0 && !commit.NeedsTakeOver)

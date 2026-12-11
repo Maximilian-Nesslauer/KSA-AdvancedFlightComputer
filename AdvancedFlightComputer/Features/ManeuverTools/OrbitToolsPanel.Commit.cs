@@ -60,7 +60,7 @@ internal static partial class OrbitToolsPanel
                     return Ui.Console.Pages.PageKit.StockAutoFlies(source);
                 CommitSpec fly = Ui.Console.Pages.PageKit.FlyNextNode(source, status);
                 return fly.Verb.Length > 0
-                    ? fly with { Secondary = new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteCreatedTip, () => BurnModeInput.DeleteNode(source, made)) }
+                    ? fly with { Secondary = new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteCreatedTip, () => BurnModeInput.DeleteNode(source, made), Ungated: true) }
                     : fly;
             }
             case CommitState.Blocked:
