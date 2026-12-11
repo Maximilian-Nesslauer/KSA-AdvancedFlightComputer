@@ -217,7 +217,9 @@ public sealed class CommsReloadTest : AfcTest
                 return;
             double passTime = exec.CurrentBurn!.Time.Seconds();
 
-            UniverseData data = SaveRoundTrip.ReadUniverse(SaveRoundTrip.SerializeUniverse());
+            string xml = SaveRoundTrip.SerializeUniverse();
+            t.Info($"before the save: pass uploaded={exec.CurrentBurn.Uploaded}, the save names NotUploaded {CountOf(xml, "<NotUploaded>")} time(s)");
+            UniverseData data = SaveRoundTrip.ReadUniverse(xml);
             SaveRoundTrip.LoadUniverse(data);
             // The load replaced the rules with the saved ones and every vehicle with a new one; a real load also empties the burn table (SaveScopedState).
             TestSupport.RestoreRunRules();
@@ -231,8 +233,9 @@ public sealed class CommsReloadTest : AfcTest
                 return;
             }
             probe = loaded;
-            // MultiPassRegistry.Load gives back an execution without its live burn, which the next tick finds by time and delta-V (MultiPassExecution.TryResolveCurrentBurn).
+            // The load disposed the old vehicle, which drops its execution (SharedVehicleHooks.OnDisposed). MultiPassRegistry.Load gives it back from its file without its live burn, which the next tick finds by time and delta-V (MultiPassExecution.TryResolveCurrentBurn).
             exec.CurrentBurn = null;
+            MultiPassRegistry.Add(exec);
             FlightComputer fc = probe.FlightComputer;
             Burn? pass = fc.BurnPlan.FindFirstExecutableBurn();
             t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, first burn {(pass == null ? "none" : $"t={pass.Time.Seconds():F1}s uploaded={pass.Uploaded}")}");
@@ -256,5 +259,13 @@ public sealed class CommsReloadTest : AfcTest
             CommsPlanSupport.End(probe);
             VehicleSpawner.Despawn(probe);
         }
+    }
+
+    private static int CountOf(string text, string part)
+    {
+        int count = 0;
+        for (int at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
+            count++;
+        return count;
     }
 }
