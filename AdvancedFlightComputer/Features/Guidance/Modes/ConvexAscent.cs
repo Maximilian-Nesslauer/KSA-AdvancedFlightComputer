@@ -1322,7 +1322,9 @@ public static partial class GuidanceWindow
         }
         else
         {
-            _s.ConvexPlanTime = profile.Advance(_s.ConvexPlanTime, AirSpeed(r, v, parent), mass, dt,
+            // Uncapped, as the plan's full thrust is: the plan holds the acceleration limit itself.
+            double thrust = KsaEnginePerf.UncappedAtPressure(vehicle, KsaEnginePerf.AmbientPressureAt(parent, r.Length() - parent.MeanRadius)).thrust;
+            _s.ConvexPlanTime = profile.Advance(_s.ConvexPlanTime, AirSpeed(r, v, parent), mass, thrust, dt,
                 ref _s.ConvexStage, ref _s.ConvexStageSpeed, ref _s.ConvexFastest);
         }
         return profile.Direction(r, _s.ConvexPlanTime, _s.ConvexStage);
