@@ -136,12 +136,11 @@ internal static class TransferSession
     public static void StartCalculation()
     {
         RefreshOrigin();
-        if (CalculateRefusal().Length > 0 || Info == null)
+        if (CalculateRefusal().Length > 0 || Info is not { Vehicle: { } vehicle } info)
             return;
         ResetCalculation();
 
-        OrbitalTransfers.TransferInfo info = Info;
-        info.Starting = info.Vehicle.Orbit;
+        info.Starting = vehicle.Orbit;
         info.MinTransferTimeOfFlight = new UniverseTime(Math.Max(1.0, MinTofSec));
         info.MaxTransferTimeOfFlight = new UniverseTime(Math.Max(MinTofSec + 1.0, MaxTofSec));
         UniverseTime now = Universe.GetElapsedTime();
@@ -259,8 +258,13 @@ internal static class TransferSession
 
     internal static void PrepareCalculationOrigin(OrbitalTransfers.TransferInfo info, UniverseTime now)
     {
-        if (OrbitalTransfers.SameSoiTransfer(info))
-            info.Source = info.Vehicle;
+        // A same-sphere transfer departs from the craft's own orbit. OrbitalTransfers.FinalizeLambert
+        // selects that branch by FromStartOrbit, and takes the escape branch, which throws, without it.
+        if (OrbitalTransfers.SameSoiTransfer(info) && info.Vehicle is { } vehicle)
+        {
+            info.Source = vehicle;
+            info.FromStartOrbit = true;
+        }
         // OrbitalTransfers.AlignmentTime casts info.Source to Celestial and dereferences it on the same-SOI branch, so skip non-Celestial sources such as OrbitingStar and Vehicle.
         if (info.Source is Celestial)
             info.OptimalPhaseAngleTime = OrbitalTransfers.AlignmentTime(info, now);
@@ -386,15 +390,15 @@ internal static class TransferSession
     private static bool TrySelect(int2 index, bool automatic)
     {
         OrbitalTransfers.TransferInfo? info = Info;
-        if (info?.PorkChopData == null || info.Target is not { } target || InterceptPending
+        if (info?.PorkChopData == null || info.Target is not { } target || info.Vehicle is not { } vehicle || InterceptPending
             || !BasisCurrent() || ScoreAt(index.X, index.Y) == null)
             return false;
         OrbitalTransfers.PorkChopEntry? cell = CellAt(index.X, index.Y);
-        if (cell != null && !HasDepartureBasis(info.Vehicle, cell.TransferData.Start))
+        if (cell != null && !HasDepartureBasis(vehicle, cell.TransferData.Start))
             cell.TransferData.DepartureInfeasible = true;
         if (cell == null && _scores?.SolveForSelection(index.X, index.Y) is { } data)
         {
-            cell = BuildSelection(info, target, data);
+            cell = BuildSelection(info, vehicle, target, data);
             if (_cells != null && ReferenceEquals(_cellsInfo, info))
                 _cells[index.X, index.Y] = cell;
             info.PorkChopData[index.X, index.Y] = cell.TransferData;
@@ -415,23 +419,23 @@ internal static class TransferSession
                 encounter = true;
         }
         if (!encounter && !selectedCopy.TransferData.Impacts && !selectedCopy.TransferData.BadEncounter && !selectedCopy.TransferData.DepartureInfeasible)
-            StartRefine(info, target, cell);
+            StartRefine(vehicle, target, cell);
         return true;
     }
 
-    private static void StartRefine(OrbitalTransfers.TransferInfo info, IOrbiter target, OrbitalTransfers.PorkChopEntry cell)
+    private static void StartRefine(Vehicle vehicle, IOrbiter target, OrbitalTransfers.PorkChopEntry cell)
     {
         UniverseTime startTime = cell.TransferData.Start;
-        PatchedConic? foundPatch = info.Vehicle.FlightPlan.TryFindPatch(startTime);
+        PatchedConic? foundPatch = vehicle.FlightPlan.TryFindPatch(startTime);
         if (foundPatch == null)
-            info.Vehicle.FlightComputer.BurnPlan.FindPatchAt(startTime, out foundPatch);
+            vehicle.FlightComputer.BurnPlan.FindPatchAt(startTime, out foundPatch);
         if (foundPatch == null)
             return;
         // Snapshot the departure patch and entry on the main thread so the worker never reads live Vehicle state or mutates SelectedEntry.
         var departureSnapshot = new PatchedConic(foundPatch);
-        OrbitPointCce departurePoint = info.Vehicle.Orbit.GetPointAt(startTime);
+        OrbitPointCce departurePoint = vehicle.Orbit.GetPointAt(startTime);
         var workEntry = CopyEntry(cell);
-        _refine = new TransferRefineTask(workEntry, departureSnapshot, departurePoint, info.Vehicle.Hash, target);
+        _refine = new TransferRefineTask(workEntry, departureSnapshot, departurePoint, vehicle.Hash, target);
     }
 
     internal static void StartRefineForTest(
@@ -467,12 +471,12 @@ internal static class TransferSession
         _refine = null;
     }
 
-    private static OrbitalTransfers.PorkChopEntry BuildSelection(OrbitalTransfers.TransferInfo info, IOrbiter target,
-                                                                 OrbitalTransfers.TransferData data)
+    private static OrbitalTransfers.PorkChopEntry BuildSelection(OrbitalTransfers.TransferInfo info, Vehicle vehicle,
+                                                                 IOrbiter target, OrbitalTransfers.TransferData data)
     {
-        FlightPlan flight = FlightPlan.CreateUninitialized(info.Vehicle.Hash);
-        data.Point = info.Vehicle.Orbit.GetPointAt(data.Start);
-        if (HasDepartureBasis(info.Vehicle, data.Start)
+        FlightPlan flight = FlightPlan.CreateUninitialized(vehicle.Hash);
+        data.Point = vehicle.Orbit.GetPointAt(data.Start);
+        if (HasDepartureBasis(vehicle, data.Start)
             && OrbitalTransfers.BuildFlightPlan(ref flight, info, data.Start, data.TransferDvVlf, out var point, out var closest))
         {
             data.ClosestApproachDistance = closest;
