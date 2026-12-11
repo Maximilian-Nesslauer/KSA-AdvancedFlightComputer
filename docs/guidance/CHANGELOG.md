@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+## [0.20.1] - 2026-12-11
+
+AFC runs on KSA 2026.12.7.6067.
+
+- AFC works on KSA 2026.12.7.6067. The TRANSFER page keeps its own grid of propagated transfers, because the game's transfer grid now holds only the transfer data. A transfer inside one sphere of influence, such as Earth orbit to Luna, is marked as departing from the craft's own orbit, because the game's Lambert solver now selects its branch by that mark: without it the multi-pass Hohmann planner stopped with an error. The unbound-target intercept builds its flight plan from the transfer's own id, because the game's Mission Planner makes transfers with no craft. The mission default of the TRANSFER page reads the renamed vehicle mission.
+- An RCS burn keeps the delta-V it has delivered when the game loads the same burn again into a new burn target. The game does that when it removes a later burn, which its Mission Planner does each time it replaces its burns, and the RCS burn then started over from zero.
+- The planned burn phases are computed again while a resource transfer moves propellant between stages, and the multi-pass preview sees a transfer start and stop.
+
 - **Catch: air to keep out of over a tower's top, `[[approachKeepOut]]`** (2026-12-11, the user: "add a cube around the top of the tower, like a hat. the real ship flips earlier and moves further out, before moving back in for catch", its corner cut to a slant on the catch side).
   - **A box with a `[[keepOut]]`'s keys that is not structure.** It may lean out over the catch from 40 m above the plan's end up (`CatchCorridorBuilder.ApproachCheckAboveM`) and keeps its strict growth at the hull points. A wave-off does not count it. An AFC from before this skips the table.
   - **Offline**, standby to the pins, no wind, 24 starts with both ships, the box 150 m wide on OLIT-1's top. Caught is within 3 m of the catch point (the tower's tolerance along the arms):
@@ -125,6 +133,10 @@
   - **Solver**: the engine-first tables fade over 12-20 deg where band or sphere tables exist (they were extrapolated to 28 deg), 20-28 deg otherwise as before; `ColdReferenceShift` keepEnd takes out a dynamically consistent velocity; one thrust ceiling (`Scvx6DofConfig.PlanThrustCeiling`) for the subproblem and the reserve test; the fallback keep-out box once; the true keep-out gap priced in the merit test (`KeepOutModelGap`). Attitude columns on the keep-out rows were tried and left out: they let the plan tilt to dodge boxes.
   - **Docs**: `model-gaps.md`, the dynamics and game effects the models leave out, with a force and moment ledger; stale statements in `bellyflop-design.md`, the Reynolds-number claims and `PARKED.md` fixed.
   - Offline: UiLogic 5893 pass; Scvx `--catch` passes (one WARN more and case A's tilt over the upright window 3.7 deg, was 6.8, both from the fade), the fast checks and the new `--bellyflop-axes` pass, and the checks failing on main fail the same. The mod was not built here (no game assemblies) and nothing was flown.
+
+## [0.20.0] - 2026-12-01
+
+A Starship-style flight chain from orbit to the pad, tower catches, and a touchdown rework.
 
 - **Catch optimisation: the ignition search looks later, keep-outs grown by the hull's own reach, a 0.8 m funnel** (2026-11-30, after the 12:38-16:07 catches: high lights on 16-20 s burns, and warm re-solves refused through the flip with the engine base 0.06-3.5 m inside the tower's grown box).
   - **Later coasts, seeded cold** (`IgnitionSearch.Run`, `Ksa6DofGuidance.SearchIgnition`): when the start and every step down are not physical, the steps up are tried too, each seeded cold (a ballistic coast, then a burn at the plan's thrust ceiling), and from the first physical one the search goes on up and halves. Before, every search after the first started at the flown plan's coast and stepped only down; every warm candidate came back PrimalInfeasible to the least lead, so the first ~500 m find stood. The search's time budget still bounds every test.
