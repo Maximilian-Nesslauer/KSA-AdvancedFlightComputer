@@ -254,6 +254,11 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 System.Globalization.CultureInfo.InvariantCulture, out double epoch))
             return;
         double from = Universe.GetElapsedSeconds();
+        if (!(epoch - from > 1e-6))
+        {
+            t.Info(FormattableString.Invariant($"epoch {epoch:F3} s asked by AFC_CONVEX_ASCENT_EPOCH_S is not ahead of the clock at {from:F3} s; flying from the clock"));
+            return;
+        }
         while (epoch - Universe.GetElapsedSeconds() > 1e-6)
             driver.Step(Math.Min(1.0, epoch - Universe.GetElapsedSeconds()));
         t.Info(FormattableString.Invariant($"epoch moved from {from:F3} s to {Universe.GetElapsedSeconds():F6} s (AFC_CONVEX_ASCENT_EPOCH_S)"));
@@ -549,7 +554,8 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 }
             }
 
-            if (double.IsFinite(engineChangeEntry) && double.IsNaN(engineChangeLead) && time >= engineChangeEntry + EngineChangeWatchS)
+            if (double.IsFinite(engineChangeEntry) && double.IsNaN(engineChangeLead) && time >= engineChangeEntry + EngineChangeWatchS
+                && state.Phase == GuidanceWindow.AscentPhase.Profile)
                 engineChangeLead = state.ConvexPlanTime - engineChangeStart - (time - engineChangeEntry);
 
             if (state.Phase == GuidanceWindow.AscentPhase.Profile)
@@ -654,6 +660,8 @@ public abstract class ConvexAscentFlightTest : AfcTest
         else
             t.Info($"climb tracking not checked here (#81): {worstDevKm:F2} km off the plan's altitude at worst, against {ProfileAltitudeTolKm:F0} km elsewhere");
         // Not on the solids stack, whose boosters burn on through its engine change and gain speed fast, so a lead there is the speed index doing its job.
+        if (!RequiresSolids && double.IsNaN(engineChangeLead))
+            t.Info("the profile met no engine change with nothing dropped, or handed over within 2 s of it: its clock there is not checked");
         if (double.IsFinite(engineChangeLead) && !RequiresSolids)
             t.Check("the profile crosses an engine change on the plan's clock", engineChangeLead <= EngineChangeLeadTolS,
                 FormattableString.Invariant($"plan time {engineChangeLead:F2} s ahead of the flight {EngineChangeWatchS:F0} s after it entered plan stage at t={engineChangeEntry:F2} s, allowed {EngineChangeLeadTolS:F1} s"));

@@ -16,7 +16,7 @@ using AdvancedFlightComputer.Guidance.Scvx.Ascent;
 ///
 /// EXCEPT WHERE SPEED CANNOT BE AN INDEX. A KSA stack drags hard, and an upper stage lit in the thick air behind a short first stage can lose speed for a minute before it gains it back - while the plan pitches it over by thirty degrees. No table in speed can say that. So the profile is really a table in the PLAN'S TIME, and speed only says where on it the vehicle is: while the vehicle is accelerating to speeds it has never had, the plan time is the time the plan reached that speed; while it is not, the plan time runs on with the clock. Where speed rises monotonically that is exactly pitch against speed, and where it does not the plan is flown on its own schedule until speed catches up with it again.
 ///
-/// AND STAGE BY STAGE. The plan's stages each own a stretch of plan time, and speed is only ever looked up within the stage the vehicle is actually burning, which its mass says (see <see cref="StageOfMass"/>). A vehicle that stages a little slower than planned would otherwise be sent, by the speeds its upper stage then reaches, to the moments the plan had those speeds - at the end of the plan's FIRST stage, accelerating four times as hard - and fly its upper stage on first-stage attitudes. And after the first stage the index is the speed GAINED since the stage lit, not the speed itself: a vehicle that stages slower than the plan never reaches the plan's upper-stage speeds until long after the plan has pitched on, while the speed gained starts from zero for both. From the pad the two are the same thing, so the first stage is pitch against speed exactly. Staging is where the plan and the vehicle are put back in step. See <see cref="Advance"/>.
+/// AND STAGE BY STAGE. The plan's stages each own a stretch of plan time, and speed is only ever looked up within the stage the vehicle is actually burning, which its mass says, and at an engine change with nothing dropped its thrust too (see <see cref="StageOf"/>). A vehicle that stages a little slower than planned would otherwise be sent, by the speeds its upper stage then reaches, to the moments the plan had those speeds - at the end of the plan's FIRST stage, accelerating four times as hard - and fly its upper stage on first-stage attitudes. And after the first stage the index is the speed GAINED since the stage lit, not the speed itself: a vehicle that stages slower than the plan never reaches the plan's upper-stage speeds until long after the plan has pitched on, while the speed gained starts from zero for both. From the pad the two are the same thing, so the first stage is pitch against speed exactly. Staging is where the plan and the vehicle are put back in step. See <see cref="Advance"/>.
 /// </summary>
 public sealed class ConvexAscentProfile
 {
@@ -148,17 +148,16 @@ public sealed class ConvexAscentProfile
     }
 
     /// <summary>
-    /// The planned stage a vehicle of this mass is burning. Mass falls monotonically through the ascent and each stage burns through its own band of it, so a separation drops the vehicle into the next band: it is in stage i once it weighs no more than stage i starts at, give or take a quarter of the structure the previous stage drops. A stage boundary with nothing dropped - an engine set changing - is crossed when the vehicle has burnt the planned propellant, which can be a moment before or after its own burn changes there (see <see cref="StageOf"/>).
+    /// The planned stage a vehicle of this mass and full thrust, N, is burning. Mass falls monotonically through the ascent and each stage burns through its own band of it, so a separation drops the vehicle into the next band: it is in stage i once it weighs no more than stage i starts at, give or take a quarter of the structure the previous stage drops.
+    ///
+    /// A boundary with nothing dropped where the planned thrust changes, an engine set burning out, is crossed only once the vehicle's full thrust is also nearer the next stage's than the burnt-out one's. The real tanks hold a little more or less than the planned mass band, so by mass alone the profile can enter the next stage while the old engines still burn. The speed they add then counts as speed gained in the next stage, and where that stage gains only a few tenths of a m/s each second, as a weak upper stage does in thick air, 2 m/s from a tenth of a second of the old burn moves the plan time six seconds ahead, to the attitude of a flatter flight path than the vehicle's. NaN thrust uses the mass alone.
+    ///
+    /// Only the boundaries after <paramref name="crossed"/>, the stage the vehicle is known to be in, are tested: its thrust in a later stage can lie nearer the old side of a boundary it has left, and testing that boundary again would stop it at every boundary after it.
     /// </summary>
-    public int StageOfMass(double mass) => StageOf(mass, double.NaN);
-
-    /// <summary>
-    /// The planned stage a vehicle of this mass and full thrust, N, is burning: <see cref="StageOfMass"/>, except that a boundary with nothing dropped where the planned thrust changes is crossed only once the vehicle's full thrust is nearer the next stage's than the burnt-out one's. The real tanks hold a little more or less than the planned mass band, so by mass alone the profile can enter the next stage while the old engines still burn. The speed they add then counts as speed gained in the next stage, and where that stage gains only a few tenths of a m/s each second, as a weak upper stage does in thick air, 2 m/s from a tenth of a second of the old burn moves the plan time six seconds ahead, to the attitude of a flatter flight path than the vehicle's. NaN thrust uses the mass alone.
-    /// </summary>
-    public int StageOf(double mass, double thrust)
+    public int StageOf(double mass, double thrust, int crossed)
     {
-        int stage = 0;
-        for (int i = 1; i < _stageStart.Length; i++)
+        int stage = Math.Max(crossed, 0);
+        for (int i = stage + 1; i < _stageStart.Length; i++)
         {
             double dropped = Math.Max(_stageEndMass[i - 1] - _stageStartMass[i], 0.0);
             if (!(mass <= _stageStartMass[i] + 0.25 * dropped))
@@ -196,7 +195,7 @@ public sealed class ConvexAscentProfile
     public double Advance(double planTime, double speed, double mass, double thrust, double dt, ref int stage, ref double stageSpeed,
                           ref double fastest)
     {
-        int now = Math.Max(stage, StageOf(mass, thrust));
+        int now = StageOf(mass, thrust, stage);
         if (now != stage)
         {
             stage = now;
