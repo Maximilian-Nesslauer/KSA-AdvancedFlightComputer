@@ -67,7 +67,9 @@ public static class ColdSeed6Dof
                 mass = Math.Max(mass - dt * flow, massFloor);
             }
             xSeed[o + Dynamics6Dof.IM] = mass;
-            double force = Math.Clamp(thrust * mass, cfg.Tmin, cfg.Tmax);
+            // Under the plan's own ceiling (Scvx6DofConfig.PlanThrustCeiling), not full thrust: a catch with no plan yet plans on 70 %, and a seed at 80-83 % had no first
+            // step at all, the trust region moving the thrust 10 % a step (2026-12-10 20:30: 40 solves refused, the first plan at 1.5 km). The whole thrust for a landing.
+            double force = Math.Clamp(thrust * mass, cfg.Tmin, cfg.PlanThrustCeiling);
             uSeed[k * NU + Dynamics6Dof.IT] = force;
             Trim(uSeed, k * NU, dyn);
             previousThrust = force;
@@ -192,7 +194,7 @@ public static class ColdSeed6Dof
             time[k] = burn ? coastSigma + f * sigma : f * coastSigma;
             if (!path(burn ? 1 : 0, f, rv.AsSpan(k * 6, 6), axes.AsSpan(k * 3, 3), out double t) || !double.IsFinite(t))
                 throw new ArgumentException("The seed path has no sample at node " + k + ".");
-            thrust[k] = burn ? Math.Clamp(t, cfg.Tmin, cfg.Tmax) : 0.0;
+            thrust[k] = burn ? Math.Clamp(t, cfg.Tmin, cfg.PlanThrustCeiling) : 0.0;
         }
 
         // The corrections: the start's out over the coast, the end's in over the burn.
@@ -239,7 +241,7 @@ public static class ColdSeed6Dof
             }
             double magnitude = burn ? Math.Sqrt(force[0] * force[0] + force[1] * force[1] + force[2] * force[2]) : 0.0;
 
-            uSeed[k * NU + Dynamics6Dof.IT] = burn ? Math.Clamp(magnitude, cfg.Tmin, cfg.Tmax) : 0.0;
+            uSeed[k * NU + Dynamics6Dof.IT] = burn ? Math.Clamp(magnitude, cfg.Tmin, cfg.PlanThrustCeiling) : 0.0;
             Trim(uSeed, k * NU, dyn);
 
             // Body z on the path's axis (the thrust's, with the end's correction, in the burn), the shortest turn from the node before.

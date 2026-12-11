@@ -190,6 +190,20 @@ The gate is the stall cut's: the pins **within 0.8 m** of the catch's vertical a
 
 **Why.** As flown, the arrival rule and the drop rule had no sideways test, and at 15:01 they cut the engine 7.3 m off the axis. A harness run that night (20:50, p4) lost a ship to the climb cut 4.3 m across the arms. The stall cut's own gates had already held its cut in both.
 
+## Guidance's own wave-offs are off
+
+**Since 2026-12-10** (`GuidanceModeGuards.CatchWavesOff`, the user: "disable wave offs, they cause more trouble than good") AFC never gives a catch up by itself. `AFC_CATCH_WAVE_OFF=1` puts back every rule this page describes. With them off:
+
+- **The arms' gate** solves again toward the axis as often as it takes while the pins are above the rails (`CatchOffArmsActionNoWaveOff`). After the first re-solve, pins inside the catcher's reach and not twisted are set down instead. Pins at or under the rails are left to the post-plan rules of a landing.
+- **The budget** is not read: no re-solve is refused for it, and a live plan is never dropped for it.
+- **A lost plan, or none in the burn,** goes on solving to the catch.
+- **No plan before the hand-over:** bellyflop and the retro glide still force the hand-over before the ground, with the cold solve running.
+- **Entry guidance's own burn** keeps the catch set and hands over to touchdown guidance as a landing does.
+
+A **WaveOff** asked for from outside still diverts: the catcher's report (the tower's ABORT), a catch point that is gone, a craft that lost its fitting.
+
+The cost: a catch that cannot be made ends at the tower, or runs dry hovering beside it, instead of landing off it.
+
 ## The wave-off's budget
 
 **Since 2026-11-29** (`GuidanceModeGuards.CatchWaveOffBudgetS`, `CatchReSolveAffordable`, `CatchWaveOffDue`; `CatchApproach.cs`: `CatchWaveOffBudget`). For a catch whose file declares an open side, so that a late wave-off climbs.

@@ -122,6 +122,7 @@ public static partial class GuidanceWindow
     private static void DrawOrbitalEntryBankRows()
     {
         GaugeRow(Specs.OrbitalEntryBankMinDeg, ref _s.OrbitalEntryBankMinDeg);
+        GaugeRow(Specs.OrbitalEntryCrossMargin, ref _s.OrbitalEntryCrossMargin);
         GaugeRow(Specs.OrbitalEntryBankMaxDeg, ref _s.OrbitalEntryBankMaxDeg);
         GaugeRow(Specs.OrbitalEntryOverbankDeg, ref _s.OrbitalEntryOverbankDeg);
         GaugeRow(Specs.OrbitalEntryReversalBandDeg, ref _s.OrbitalEntryReversalBandDeg);
@@ -138,7 +139,7 @@ public static partial class GuidanceWindow
         using (new ImGuiDisabledScope(!_s.OrbitalEntryAimDeorbit))
         {
             GaugeRow(Specs.OrbitalEntryAimFraction, ref _s.OrbitalEntryAimFraction);
-            GaugeRow(Specs.OrbitalEntryAimMaxCrossKm, ref _s.OrbitalEntryAimMaxCrossKm);
+            GaugeRow(Specs.OrbitalEntryAimCrossMargin, ref _s.OrbitalEntryAimCrossMargin);
             GaugeRow(Specs.OrbitalEntryAimHorizonH, ref _s.OrbitalEntryAimHorizonH);
         }
     }

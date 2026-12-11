@@ -253,7 +253,8 @@ internal static partial class CatchCorridorCheck
         pr.Stage = stageKeep;
         // The answer as flight puts it in, the search's wall time on (--ffi-budget): what it found, from the plan in hand then.
         double found = res.Found ? now + res.Coast : double.NaN;
-        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, now + o.FfiBudgetS, cur.T + cur.Coast, AltLockS);
+        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, now, now + o.FfiBudgetS, cur.T + cur.Coast, AltLockS,
+            samePlan: true, underCeiling: true, lockEngaged: false);
         bool adopt = action == IgnitionSearchRules.Action.LockAndAdopt && best != null;
         if (adopt)
         {

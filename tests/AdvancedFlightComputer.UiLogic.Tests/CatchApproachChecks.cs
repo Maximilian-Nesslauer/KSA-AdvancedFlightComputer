@@ -511,25 +511,129 @@ internal static partial class Program
 
     private static void CatchAimOffsetRules()
     {
-        (double lx, double ly) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, false, 150, 1, 0);
+        // The aim point is the site LESS the offset. Landings and catches with no open side: short of the site along the approach.
+        (double lx, double ly) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, 0, 0, 0, false);
         Check("a landing aims BELLYFLOP AIM SHORT short along the bearing", Math.Abs(lx - 120) < 1e-12 && Math.Abs(ly - 160) < 1e-12);
-        (double cx, double cy) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, true, 150, 0.0, 1.0);
-        Check("a catch aims its overfly past the catch point on the open side, AIM SHORT not read", cx == 0.0 && cy == -150.0);
-        (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, false, 150, 1, 0);
-        (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, false, 0, 0.0, 1.0, catchOpen: true);
-        Check("bellyflop aim: a catch with an open side and no overfly aims short along the open side, off the bearing (out on the open side: the aim point is the site less the offset)", Math.Abs(ox) < 1e-9 && Math.Abs(oy + 50) < 1e-9, FormattableString.Invariant($"({ox:F1}, {oy:F1})"));
-        Check("AIM SHORT 0 is today's zero offset", zx == 0.0 && zy == 0.0);
-        Check("the open side's AIM SHORT points the same way as the overfly", Math.Sign(oy) == Math.Sign(cy));
-        Check("approaching from the open side, the open side's AIM SHORT is short along the track as a landing's is",
-            CatchApproachRules.AlongTrack(CatchApproachRules.BellyflopAimOffset(50, 0.0, -1.0, false, 0, 0.0, 1.0, catchOpen: true), 0.0, -1.0) > 0);
-        Check("the along-track part of a catch's overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
-        // The flip heading: turned toward the catch (-open) in the window only, at most the rate.
-        (double hx, double hy) = CatchApproachRules.CatchFlipBearing(1, 0, 1, 0, 20, 15, 10, 0.5);
-        Check("the yaw reference is held outside the flip window", hx == 1 && hy == 0);
-        (hx, hy) = CatchApproachRules.CatchFlipBearing(1, 0, 1, 0, 10, 15, 10, 0.5);
-        Check("in the window it turns toward the catch at the rate", Math.Abs(Math.Atan2(hy, hx) - 5 * Math.PI / 180) < 1e-9 || Math.Abs(Math.Atan2(hy, hx) + 5 * Math.PI / 180) < 1e-9, $"{Math.Atan2(hy, hx) * 180 / Math.PI}");
-        (hx, hy) = CatchApproachRules.CatchFlipBearing(0, 1, 1, 0, 1, 15, 1000, 1);
-        Check("it ends on the bearing back to the catch", Math.Abs(hx + 1) < 1e-9 && Math.Abs(hy) < 1e-9, $"{hx} {hy}");
+        (double nx, double ny) = CatchApproachRules.BellyflopAimOffset(200, 0.6, 0.8, double.NaN, double.NaN, 150, true);
+        Check("so does a catch with no open side, whichever side falls are aimed on", nx == lx && ny == ly);
+        (double zx, double zy) = CatchApproachRules.BellyflopAimOffset(0, 0.6, 0.8, 1, 0, 0, false);
+        Check("AIM SHORT 0 aims at the catch point", zx == 0.0 && zy == 0.0);
+        // The switch put back (AFC_CATCH_OPEN_SIDE=1): out on the open side, as far as the overfly where the file has one.
+        (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, 0.0, 1.0, 0, true);
+        Check("switched to the open side, the fall ends AIM SHORT out on it", Math.Abs(-ox) < 1e-9 && Math.Abs(-oy - 50) < 1e-9, FormattableString.Invariant($"({-ox:F1}, {-oy:F1})"));
+        (double cx, double cy) = CatchApproachRules.BellyflopAimOffset(50, 0.6, 0.8, 0.0, 1.0, 150, true);
+        Check("or the overfly out where the file declares one", Math.Abs(-cx) < 1e-9 && Math.Abs(-cy - 150) < 1e-9);
+        Check("the along-track part of an overfly", Math.Abs(CatchApproachRules.AlongTrack((cx, cy), 0.6, 0.8) - (-120)) < 1e-12);
+        CatchFallSideRules();
+    }
+
+    /// <summary>
+    /// WHERE A CATCH'S FALL ENDS AND WHERE ITS NOSE POINTS, as places on the ground in metres: x east, y north, the catch point at the origin (2026-12-11). OLIT-1: the tower
+    /// stands west of the catch point, its box 19 to 47 m out, and the arms are open to the east; the pins lie along the ship's span, the rails north-south. From EVERY approach the
+    /// fall ends 50 m west, behind the tower, with the nose due east over the tower at the catch. The aim and the nose are checked together: 505b5b7a moved the aim across
+    /// the catch and left the nose, and every check of the one or the other alone passed. Through the rules the mode code flies (CatchFallRules).
+    /// </summary>
+    private static void CatchFallSideRules()
+    {
+        const double deg = Math.PI / 180, aimShort = 50, rate = 5, dt = 1.0 / 60;
+        const double openX = 1, openY = 0, railX = 0, railY = 1, towerFarX = -47;
+        bool openSide = CatchApproachRules.CatchFromOpenSide;
+        Check("falls are aimed on the tower's side, not the open side, unless AFC_CATCH_OPEN_SIDE=1", !openSide);
+        var tower = new CatchFallSite(openX, openY, railX, railY, 0.0, 1.0, openSide);
+        double worstFall = 0, worstNose = 0, leastOver = double.PositiveInfinity, worstPins = 0, worstYaw = 0, worstEnd = 0, mostTurn = 0, worstTurnS = 0, worstLead = 0, worstBearing = 0;
+        bool oneWay = true, overflyOff = true;
+        for (int b = -180; b < 180; b += 3)
+        {
+            double bearing = b * deg;
+            (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(aimShort, Math.Cos(bearing), Math.Sin(bearing), openX, openY, 0, openSide);
+            // The planner flies its state to zero over the ground: the fall ends where that state is zero.
+            double[] atCatch = CatchFallRules.AimState([0, 0, 600, 1, 2, -80], ox, oy);
+            double fallX = -atCatch[0], fallY = -atCatch[1];
+            worstFall = Math.Max(worstFall, Math.Abs(fallX - -50) + Math.Abs(fallY));
+            overflyOff &= CatchApproachRules.BellyflopAimOffset(aimShort, Math.Cos(bearing), Math.Sin(bearing), openX, openY, 150, openSide) == (ox, oy);
+            double nose = CatchFallRules.NoseHeading(tower, bearing, double.NaN);
+            worstNose = Math.Max(worstNose, Math.Abs(Math.Cos(nose) - 1) + Math.Abs(Math.Sin(nose)));
+            // Pushed 60 m along its nose, as the flip and the burn push it at the least, the ship has crossed the tower and come over the catch point.
+            leastOver = Math.Min(leastOver, fallX < towerFarX ? fallX + 60 * Math.Cos(nose) : double.NegativeInfinity);
+            worstPins = Math.Max(worstPins, CatchAimRules.LineTwistDeg(nose - Math.PI / 2, Math.Atan2(railY, railX)));
+            // The turn as the step flies it: the nose toward bearing - yaw reference at the rate, the bearing round with it.
+            double turn = CatchFallRules.NoseOffDeg(nose, bearing, bearing), held = bearing, flown = bearing, t = 0, travelled = 0;
+            mostTurn = Math.Max(mostTurn, turn);
+            while (Math.Abs(CatchAimRules.Wrap(nose - flown)) > 0.1 * deg && t < 60)
+            {
+                held = CatchFallRules.BearingHeld(tower, held, flown, nose, true);
+                worstLead = Math.Max(worstLead, Math.Abs(CatchAimRules.Wrap(held - flown)) / deg);
+                double want = held - CatchFallRules.YawRefDeg(nose, held, true, 90) * deg;
+                double step = Math.Clamp(CatchAimRules.Wrap(want - flown), -rate * deg * dt, rate * deg * dt);
+                flown = CatchAimRules.Wrap(flown + step);
+                travelled += Math.Abs(step) / deg;
+                worstYaw = Math.Max(worstYaw, Math.Abs(CatchAimRules.Wrap(held - flown)) / deg);
+                t += dt;
+            }
+            held = CatchFallRules.BearingHeld(tower, held, flown, nose, true);
+            worstBearing = Math.Max(worstBearing, Math.Abs(CatchAimRules.Wrap(nose - held)) / deg);
+            oneWay &= travelled <= turn + 0.2;
+            worstEnd = Math.Max(worstEnd, Math.Abs(CatchAimRules.Wrap(nose - flown)) / deg);
+            worstTurnS = Math.Max(worstTurnS, t - turn / rate);
+        }
+        Check("from every approach the fall ends 50 m WEST of the catch point, on the tower's side", worstFall < 1e-9, $"{worstFall}");
+        Check("the same with an overfly in the file, which is not flown", overflyOff);
+        Check("from every approach the nose points due EAST, toward the tower and the catch", worstNose < 1e-9, $"{worstNose}");
+        Check("from behind the tower, pushed 60 m along its nose, the ship passes over the tower to the catch point", leastOver >= 0, $"{leastOver}");
+        Check("with the pins along the rails", worstPins < 1e-6, $"{worstPins}");
+        Check("the nose gets there from any approach, up to half a turn round", worstEnd < 0.2 && mostTurn > 170, FormattableString.Invariant($"{worstEnd:F2} deg left, {mostTurn:F0} deg turned at most"));
+        Check("the bearing comes round with the nose and ends along it", worstLead < 0.2 && worstBearing < 0.2, FormattableString.Invariant($"{worstLead:F2} deg apart, {worstBearing:F2} deg left"));
+        Check("inside bellyflop's 90 deg of yaw all the way, in the turn's own time, and never the long way round", worstYaw <= 90 && oneWay && worstTurnS < 1, FormattableString.Invariant($"{worstYaw:F0} deg, {worstTurnS:F2} s over"));
+
+        // The entry's range target: coming from the west the fall ends 50 m before the catch point and the entry leaves 50 m more; from the east, 50 m beyond it and 50 m less.
+        (double ex, double ey) = CatchApproachRules.BellyflopAimOffset(aimShort, 1, 0, openX, openY, 0, openSide);
+        Check("flying east the fall ends 50 m before the catch point, flying west 50 m beyond it, flying north abreast of it", CatchApproachRules.AlongTrack((ex, ey), 1, 0) == 50
+            && CatchApproachRules.AlongTrack((ex, ey), -1, 0) == -50 && CatchApproachRules.AlongTrack((ex, ey), 0, 1) == 0);
+        // Switched back, both change sides: the nose points at the catch from the open side too.
+        (double wx, double wy) = CatchApproachRules.BellyflopAimOffset(aimShort, 1, 0, openX, openY, 0, true);
+        Check("the switch moves the aim and the nose together: 50 m east of the catch point, the nose due west", wx == -50 && wy == 0
+            && CatchApproachRules.TowardCatch(openX, openY, true, out double bx, out double by) && bx == -1 && by == 0);
+        Check("and the nose's heading with it", Math.Abs(Math.Abs(CatchFallRules.NoseHeading(tower with { FromOpenSide = true }, 0.3, double.NaN)) - Math.PI) < 1e-9);
+        CatchFallBearingRules(tower);
+        Check("no open side, no side to aim on", !CatchApproachRules.TowardCatch(0, 0, false, out _, out _) && !CatchApproachRules.TowardCatch(double.NaN, double.NaN, false, out _, out _));
+    }
+
+    // The bearing, the heading and the turn one step at a time (CatchFallRules).
+    private static void CatchFallBearingRules(CatchFallSite tower)
+    {
+        const double deg = Math.PI / 180;
+        double At(double a) => Math.Round(a / deg, 6);
+        CatchFallSite landing = default, noLine = tower with { LineX = 0, LineY = 0 }, noSide = new(0, 0, Math.Cos(-20 * deg), Math.Sin(-20 * deg), 0, 1, false);
+        Check("a landing has no heading to turn to, and no yaw reference", double.IsNaN(CatchFallRules.NoseHeading(landing, 1, double.NaN)) && CatchFallRules.YawRefDeg(double.NaN, 1, true, 90) == 0
+            && CatchFallRules.NoseOffDeg(double.NaN, 1, 2) == 0);
+        Check("with no line the nose points straight at the catch, or stays on the heading kept", At(CatchFallRules.NoseHeading(noLine, 1, double.NaN)) == 0 && CatchFallRules.NoseHeading(noLine, 1, 0.2) == 0.2);
+        Check("with no open side it takes the line's heading nearest the bearing, and keeps it", At(CatchFallRules.NoseHeading(noSide, 10 * deg, double.NaN)) == 70
+            && At(CatchFallRules.NoseHeading(noSide, 200 * deg, double.NaN)) == -110 && At(CatchFallRules.NoseHeading(noSide, 200 * deg, 60 * deg)) == 70);
+
+        Check("the bearing is the direction to the site", At(CatchFallRules.BearingToSite(tower, [0, -300, 4000], 0, 2, double.NaN)) == 90 && At(CatchFallRules.BearingToSite(landing, [0, -3, 2000], 0, 2, double.NaN)) == 90);
+        Check("over a catch it is the nose as flown, whatever the direction to the site", At(CatchFallRules.BearingToSite(tower, [0, -3, 2350], 0, 0, double.NaN)) == 0
+            && At(CatchFallRules.BearingToSite(tower, [3, 0, 2350], 0, -40 * deg, double.NaN)) == -40);
+        Check("held inside the yaw limit of the heading wanted", At(CatchFallRules.BearingToSite(tower, [3, 0, 2350], 0, 130 * deg, double.NaN)) == CatchFallRules.BearingFromNoseMaxDeg
+            && CatchFallRules.BearingFromNoseMaxDeg < 90);
+        Check("on the distance, not the height", At(CatchFallRules.BearingToSite(tower, [-99, 0, 16_000], 0, 0.5, double.NaN)) == At(0.5) && At(CatchFallRules.BearingToSite(tower, [-101, 0, 500], 1, 0.5, double.NaN)) == 0);
+        Check("with no nose heading to read, the direction to the site; on the site itself, the one held", At(CatchFallRules.BearingToSite(tower, [0, -3, 2350], 0, double.NaN, double.NaN)) == 90
+            && CatchFallRules.BearingToSite(landing, [0, 0, 2350], 0.7, 0, double.NaN) == 0.7);
+
+        Check("held until the nose turns, and for a landing or a catch with no open side after it", CatchFallRules.BearingHeld(tower, 1, 0.5, double.NaN, false) == 1
+            && CatchFallRules.BearingHeld(landing, 1, 0.5, double.NaN, true) == 1 && CatchFallRules.BearingHeld(noSide, 1, 1.1, double.NaN, true) == 1);
+        Check("then it comes as far as the nose has", At(CatchFallRules.BearingHeld(tower, 90 * deg, 80 * deg, double.NaN, true)) == 80);
+        Check("never back with it, and never past the heading wanted", CatchFallRules.BearingHeld(tower, 1, 1.2, double.NaN, true) == 1 && At(CatchFallRules.BearingHeld(tower, 10 * deg, -5 * deg, double.NaN, true)) == 0);
+        double half = CatchFallRules.YawRefDeg(0, Math.PI, true, 90);
+        Check("a turn of exactly half a circle: the bearing follows the side the yaw reference turns the nose to", Math.Abs(half) == 90
+            && At(CatchFallRules.BearingHeld(tower, Math.PI, Math.PI - Math.Sign(half) * 10 * deg, double.NaN, true)) == 180 - Math.Sign(half) * 10, $"{half}");
+        Check("the yaw reference is 0 until the nose turns, then bearing less heading within the limit", CatchFallRules.YawRefDeg(0, 1, false, 90) == 0
+            && Math.Abs(CatchFallRules.YawRefDeg(0, 60 * deg, true, 90) - 60) < 1e-9 && Math.Abs(CatchFallRules.YawRefDeg(0, -120 * deg, true, 90) + 90) < 1e-9);
+        Check("the turn is counted from where the nose points, not from the bearing", Math.Abs(CatchFallRules.NoseOffDeg(0, 118 * deg, 2 * deg) - 2) < 1e-9 && Math.Abs(CatchFallRules.NoseOffDeg(0, 118 * deg, double.NaN) - 118) < 1e-9);
+
+        (double ox, double oy) = CatchApproachRules.BellyflopAimOffset(50, 0, 1, 1, 0, 0, false);
+        string aim = CatchFallRules.AimText(tower with { FromOpenSide = false }, (ox, oy)), place = CatchFallRules.PlaceText([-52.4, 4.6, 2300], 0, 1, 20 * deg);
+        Check("the log says which side the fall is aimed on, and where", aim == "the fall is aimed 50 m out on the tower's side, x -50, y 0 m from the catch point (x east, y north)", aim);
+        Check("and where the craft is and how far its nose is off", place == "x -52, y 5 m from the catch point (x east, y north) at 2300 m, the nose 20 deg off the 0 deg it is to point", place);
     }
 
     private static void CatchWaveOffRules()

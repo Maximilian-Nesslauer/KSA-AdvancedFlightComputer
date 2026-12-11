@@ -90,6 +90,7 @@ public static partial class GuidanceWindow
     private static bool StartSixDofStandby(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now,
                                            double sigmaSeed, int nodes = 0)
     {
+        DropIgnitionLock(now);
         StopSixDofStandby();
         // A new plan from here: an ignition search out from before is not put in as its plan (ApplyIgnitionSearch).
         _s.SixDofRestartGeneration++;

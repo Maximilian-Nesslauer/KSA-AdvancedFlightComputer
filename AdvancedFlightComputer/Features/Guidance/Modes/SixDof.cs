@@ -571,7 +571,8 @@ public static partial class GuidanceWindow
     /// with it the burn-time bounds and the rate damping, and its state scales (XScale, the loose price on virtual control). Null for a rebuild of the plan's own.
     ///  WHY (2026-11-29 review of a0369ef8). Sized on the probe's 8 or 10 s seed and the hand-over state, the probe's problem was not the one the craft had been flying
     ///  (sized on a 15 s seed from 2 km), and it flew the rest of the coast: offline (--catch-flown, flown on the probe's own problem as the flight flies it) its warm
-    ///  re-solves slid to 18-19 s burns lit at 450-480 m. The A/B that had shown 14 s flew the probe's plan on the standby's solver, whose re-solves never moved it.</param>
+    ///  re-solves slid to 18-19 s burns lit at 450-480 m. The A/B that had shown 14 s flew the probe's plan on the standby's solver, whose re-solves never moved it.
+    ///  AND ITS THRUST CEILING (2026-12-10 23:55): an ignition search's plan is put in on this guidance, whose re-solves have to hold it (CatchThrustReserve.BuildCeiling).</param>
     private static RebuildRequest PrepareRebuild(Vehicle vehicle, IParentBody parent,
                                                  double3 siteCci, double[] x, double now, int nodes, Ksa6DofGuidance sizedOn = null,
                                                  string purpose = null)
@@ -601,6 +602,7 @@ public static partial class GuidanceWindow
                                    glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
                                    xScale: sizedOn?.StateScale, reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
+                                   sharedThrustShare: sizedOn?.PlanThrustShare ?? double.NaN,
                                    ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn)))
         {
             SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
@@ -1738,6 +1740,7 @@ public static partial class GuidanceWindow
     ///    law with the engine held lit (FlyWithoutPlan); no post-plan cut rule runs until that plan lands;
     ///  - after that, or when that solve gives no plan in SixDofGfoldAfterS, the catch is waved off (DivertFromCatch: a late wave-off climbs off the structure on the
     ///    open side first).
+    /// With guidance's wave-offs off (GuidanceModeGuards.CatchWavesOff) it solves again as often as it takes while the pins are above the rails (CatchOffArmsActionNoWaveOff).
     /// False when nothing is held: the caller's rule runs as before. <paramref name="what"/> names that rule for the log.
     /// </summary>
     private static bool CatchOffTheArms(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, string what)
@@ -1749,7 +1752,10 @@ public static partial class GuidanceWindow
         bool lit = manual.EngineOn && manual.EngineThrottle > 0f;
         CatchPinsAt(aim, x, out double pinsAbove, out double offAxis, out double twist);
         bool held = GuidanceModeGuards.CatchHoldsPostPlanCut(true, Api.ExternalContact.IsHeld(vehicle), _s.CatchWaveOff != null, lit, offAxis, twist);
-        GuidanceModeGuards.CatchOffArms action = GuidanceModeGuards.CatchOffArmsAction(held, _s.CatchOffArmsSolving, aim.OffArmsReSolves, pinsAbove);
+        GuidanceModeGuards.CatchOffArms action = GuidanceModeGuards.CatchWavesOff
+            ? GuidanceModeGuards.CatchOffArmsAction(held, _s.CatchOffArmsSolving, aim.OffArmsReSolves, pinsAbove)
+            : GuidanceModeGuards.CatchOffArmsActionNoWaveOff(held, _s.CatchOffArmsSolving, aim.OffArmsReSolves, pinsAbove,
+                offAxis <= CatchReachAtRails(aim) && GuidanceModeGuards.CatchPinsState(offAxis, twist) != GuidanceModeGuards.CatchPins.Twisted);
         if (action is GuidanceModeGuards.CatchOffArms.None or GuidanceModeGuards.CatchOffArms.Solving)
             return false;
         string gate = GuidanceModeGuards.CatchPinsState(offAxis, twist) == GuidanceModeGuards.CatchPins.Twisted
@@ -1866,6 +1872,12 @@ public static partial class GuidanceWindow
     private static void CatchOffArmsWaveOff(Vehicle vehicle, IParentBody parent, CatchAim aim, double now, string what, string where, string reason = "PINS OFF THE ARMS")
     {
         _s.CatchOffArmsSolving = _s.CatchOffArmsFlying = _s.CatchOffArmsColdPending = false;
+        // Guidance's wave-offs are off (GuidanceModeGuards.CatchWavesOff): the catch stays the aim, and the next step's rules carry on from here.
+        if (!GuidanceModeGuards.CatchWavesOff)
+        {
+            SixDofLog.Event(_s, now, $"CATCH: {what}. WAVE-OFFS ARE OFF, FLYING ON: {where}.");
+            return;
+        }
         string why = $"CATCH: {what}. NOT CUT: WAVING OFF";
         SixDofLog.Event(_s, now, why + ": " + where + ".");
         GuidanceLog.Info(vehicle, "Touchdown guidance: " + why + " (" + where + ").");
@@ -1918,7 +1930,8 @@ public static partial class GuidanceWindow
     private static bool CatchReSolvePaid(Vehicle vehicle, IParentBody parent, CatchAim aim, double offAxisM, out string text)
     {
         text = "";
-        if (!CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
+        // No wave-off to keep propellant for (GuidanceModeGuards.CatchWavesOff).
+        if (!GuidanceModeGuards.CatchWavesOff || !CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
             return true;
         double back = CatchBackS(vehicle, parent, floorThrust, offAxisM, out _);
         double solve = CatchSolveAllowanceS();
@@ -1932,7 +1945,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool CatchBudgetSpent(Vehicle vehicle, IParentBody parent, CatchAim aim, double[] x, double now)
     {
-        if (!CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
+        if (!GuidanceModeGuards.CatchWavesOff || !CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
             return false;
         CatchPinsAt(aim, x, out double pinsAbove, out double offAxis, out double twist);
         double back = CatchBackS(vehicle, parent, floorThrust, offAxis, out _);
@@ -1953,6 +1966,8 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool CatchMissWithoutBudget(Vehicle vehicle, IParentBody parent, CatchAim aim, double[] x, double now)
     {
+        if (!GuidanceModeGuards.CatchWavesOff)
+            return false;
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
         if (!(manual.EngineOn && manual.EngineThrottle > 0f) || Api.ExternalContact.IsHeld(vehicle))
             return false;
@@ -1995,7 +2010,7 @@ public static partial class GuidanceWindow
     /// <summary>
     /// A catch with no plan near its end (NoPlanNearGround: the plan lost, or the burn taken with none), never handed to terminal hover: solved again to the catch's end
     /// with the engine held lit, as the off-arms rule's re-solve (CatchReSolveToAxis), while that is paid for (CatchReSolvePaid) and the pins are above the rails with a
-    /// re-solve left (CatchOffArmsReSolves); otherwise waved off. Always takes the step.
+    /// re-solve left (CatchOffArmsReSolves); otherwise waved off. Takes the step, except with wave-offs off and the pins under the rails.
     /// </summary>
     private static bool CatchLostPlan(Vehicle vehicle, IParentBody parent, double3 siteCci, CatchAim aim, double[] x, double now, string what)
     {
@@ -2003,7 +2018,11 @@ public static partial class GuidanceWindow
         string where = FormattableString.Invariant($"pins {pinsAbove:F2} m over the rails, {offAxis:F2} m off the axis, {twist:F1} deg off the line, {x[5]:F2} m/s");
         _s.CatchStalledSince = double.NaN;
         bool lit = ManualInputs(vehicle).EngineOn && ManualInputs(vehicle).EngineThrottle > 0f;
-        if (!lit || !(pinsAbove > 0.0) || aim.OffArmsReSolves >= GuidanceModeGuards.CatchOffArmsReSolves)
+        // Wave-offs off (GuidanceModeGuards.CatchWavesOff): solved again however often while the pins are above the rails, lit or not (the no-plan law lights it when the
+        // stop needs it); under them the step goes on as without this rule.
+        if (!GuidanceModeGuards.CatchWavesOff && !(pinsAbove > 0.0))
+            return false;
+        if (GuidanceModeGuards.CatchWavesOff && (!lit || !(pinsAbove > 0.0) || aim.OffArmsReSolves >= GuidanceModeGuards.CatchOffArmsReSolves))
         {
             CatchOffArmsWaveOff(vehicle, parent, aim, now, $"TOUCHDOWN {what}", where, "NO PLAN");
             return true;
@@ -2025,7 +2044,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool CatchNoPlanInBurn(Vehicle vehicle, IParentBody parent, CatchAim aim, double[] x, double now)
     {
-        if (!CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
+        if (!GuidanceModeGuards.CatchWavesOff || !CatchWaveOffBudget(vehicle, parent, aim, out double budget, out double floorThrust))
             return false;
         CatchPinsAt(aim, x, out double pinsAbove, out double offAxis, out double twist);
         // The way back from where the centre of mass is off the axis: in the burn the craft is tilted, and its pins swing far off the axis with the tilt alone (r4 p3,
@@ -2386,7 +2405,8 @@ public static partial class GuidanceWindow
                     return;
                 // A catch solving again toward the axis (CatchOffTheArms) that has no plan by now cannot get there: waved off, not dropped beside the arms. So is one
                 // whose re-solve's plan was flying when a drift or refusal restart began converging again (FallBackToGfold refuses a catch, so this clock only resets).
-                if (_s.Catch is { } offArms && (_s.CatchOffArmsSolving || _s.CatchOffArmsFlying))
+                // With guidance's wave-offs off (GuidanceModeGuards.CatchWavesOff) it goes on solving.
+                if (GuidanceModeGuards.CatchWavesOff && _s.Catch is { } offArms && (_s.CatchOffArmsSolving || _s.CatchOffArmsFlying))
                 {
                     CatchPinsAt(offArms, x, out double pinsAbove, out double offAxis, out double twist);
                     CatchOffArmsWaveOff(vehicle, parent, offArms, now, FormattableString.Invariant($"NO PLAN BACK TO THE AXIS AFTER {SixDofGfoldAfterS:F0} s"),

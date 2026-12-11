@@ -85,7 +85,7 @@ public static partial class GuidanceWindow
 
     private static readonly ConditionalWeakTable<VehicleAutopilotState, OrbitalEntryEnd> _orbitalEntryEnds = new();
 
-    /// <summary>The head lines of orbital entry: its status while it flies, and a warning it left (a refusal) for a while after, until another landing mode flies.</summary>
+    /// <summary>The head lines of orbital entry: none while it flies, because its picture and rows say it already (a roll reversal flashes on the picture), and a warning it left (a refusal) for a while after, until another landing mode flies.</summary>
     internal static void AddOrbitalEntryStatusLines(List<StatusLine> lines)
     {
         var st = _s.OrbitalEntry;
@@ -93,8 +93,6 @@ public static partial class GuidanceWindow
         if (OrbitalEntryLiveFor(_s))
         {
             end.Text = null;
-            if (st.Status.Length > 0)
-                lines.Add(new StatusLine(st.StatusWarn ? Severity.Warning : Severity.Info, OrbitalEntryText(st.Status), ""));
             return;
         }
         if (st.EngagePending || !st.StatusWarn || st.Status.Length == 0)

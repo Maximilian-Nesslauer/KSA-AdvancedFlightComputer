@@ -39,7 +39,7 @@ internal static class OrbitalEntryLog
         "rangeShortKm", "rangeLongKm", "planRangeKm", "reach",
         "drag", "dragRef", "dragMax", "dragMin", "dragModel", "hdot", "hdotRef",
         "ldMeas", "ldModel", "ldModelFlown", "ldScale", "rhoScale",
-        "uRef", "uCmd", "bankRef", "bankTarget", "bankCmd", "bankFlown", "side", "reversing", "overbank", "liftUp", "liftDown",
+        "uRef", "uCmd", "bankRef", "bankFloor", "bankTarget", "bankCmd", "bankFlown", "side", "reversing", "overbank", "liftUp", "liftDown",
         "alphaCmd", "alphaFlown", "attErrDeg", "attRateErrDegS", "ownAtt", "airKnown",
         "demandX", "demandY", "demandZ", "airX", "airY", "airZ", "surfX", "surfY", "surfZ", "rcsX", "rcsY", "rcsZ", "rcsAskX", "rcsAskY", "rcsAskZ", "rcsFlowKgS", "spareAccXDegS2", "spareAccYDegS2", "spareAccZDegS2", "bankAccDegS2", "saturated", "rcsAxes", "rcsFiring", "bfPitchDeg", "bfBankDeg", "bfYawDeg", "bfPlanMissM", "bfPlanEndS", "bfFallKm", "bfForceScale", "bfCmdPitchDeg", "bfCmdBankDeg", "bfCmdYawDeg",
         "fins", "fin1Cmd", "fin2Cmd", "fin3Cmd", "fin4Cmd", "fin1Deg", "fin2Deg", "fin3Deg", "fin4Deg",
@@ -75,6 +75,7 @@ internal static class OrbitalEntryLog
             _rows.AppendLine("# " + setup);
             _rows.AppendLine("# SI unless named; angles deg. range = great circle to the site, down/cross its split along and across the ground track (cross + = site to the left), rangeShort/Long = the corridor at this energy: the range left flying the most drag the limits allow / the least the craft can hold (the TRAJ lines). reach: 0 inside, +1 site too close (high energy), -1 too far (low energy)");
             _rows.AppendLine("# drag measured from the game's own aero force; dragModel = the planner's model at this state (air x1); bank + = lift to the right; *Flown read off the craft's body axes; demand/air/surf/rcs = AFC's attitude controller, body axes, N m; fins: commanded and present deflections, the first four");
+            _rows.AppendLine("# bankFloor = the least bank the crossrange needs, deg (EntryCrossrange): the plan keeps at least it and PLAN MIN BANK, the tracker at least it; 0 for none");
             _rows.AppendLine("# rcsFlowKgS = the attitude controller's own count of the RCS flow (what it commanded or credited); massDropKg = the craft's mass lost since the first row, kg, measured: with the engines off, the propellant the RCS burned");
             StartMassKg = double.NaN;
             _rows.AppendLine(string.Join(",", Columns));

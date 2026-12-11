@@ -20,14 +20,21 @@ using KSA;
 /// </summary>
 public static partial class GuidanceWindow
 {
-    private static BellyflopConfig BellyflopConfigNow() => BellyflopExperiment.Apply(new()
+    private static BellyflopConfig BellyflopConfigNow()
+    {
+        BellyflopConfig cfg = BellyflopSettings();
+        // A catch comes down strictly overhead (CatchDescent); a landing keeps its wider cone.
+        return BellyflopExperiment.Apply(_s.Catch != null ? CatchDescent.Apply(cfg) : cfg);
+    }
+
+    private static BellyflopConfig BellyflopSettings() => new()
     {
         AngleMaxDeg = _s.OrbitalEntryBellyflopAngleMaxDeg,
         PitchUpMaxDeg = _s.OrbitalEntryBellyflopPitchUpDeg,
         BankMaxDeg = _s.OrbitalEntryBellyflopBankMaxDeg,
         AngleRateDegS = Math.Max(_s.OrbitalEntryRollRateDegS, 1.0),
         YawRateDegS = Math.Max(_s.OrbitalEntryRollRateDegS, 1.0),
-    });
+    };
 
     /// <summary>The landing-site frame at the site's ground, and the site's distance from the body's centre.</summary>
     private static KsaFrameBridge.SiteFrame BellyflopSiteFrame(IParentBody parent, out double siteRadius)
@@ -60,30 +67,35 @@ public static partial class GuidanceWindow
         double altitude = p.AltitudeM[last] - (siteRadius - parent.MeanRadius);
         // Holding BellyflopAimPitchDeg rather than falling flat: bellyflop can glide far beyond its flat fall and go only a little short of it, so the site is aimed inside its reach, not at the short edge.
         BellyflopConfig bcfg = BellyflopConfigNow();
-        double range = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, BellyflopAimPitchDeg * Math.PI / 180.0);
-        // The fall ends BELLYFLOP AIM SHORT before the site, so the entry leaves that much more.
-        double aimShort = BellyflopAimAlongM(parent, frame);
+        List<(double CoveredM, double Mach)> aimTrack = [], shortTrack = [], longTrack = [];
+        double range = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, BellyflopAimPitchDeg * Math.PI / 180.0, aimTrack);
+        // The fall ends BELLYFLOP AIM SHORT before the site, so the entry leaves that much more; a catch's aim on the tower's side, its share along the approach.
+        double aimShort = BellyflopAimAlongM(parent, frame, new double3(-xNow[0], -xNow[1], 0).NormalizeOrZero());
         if (double.IsFinite(range) && range > 0)
             bf.TerminalRangeM = range + aimShort;
         // The reach band: the fall held at the reserve's share of the pitch limits each way, nose down (short) and nose up (long). Turns and sideslip reach a little shorter still, so the short edge is a safe one.
         double share = Math.Clamp(bcfg.LimitMargin, 0.1, 1.0);
-        double shortM = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, -share * bcfg.AngleMaxDeg * Math.PI / 180.0);
-        double longM = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, share * bcfg.PitchUpMaxDeg * Math.PI / 180.0);
+        double shortM = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, -share * bcfg.AngleMaxDeg * Math.PI / 180.0, shortTrack);
+        double longM = BellyflopPlanner.FallRange(model, bcfg, altitude, p.SpeedMs[last], p.Gamma[last], alphaBelly, share * bcfg.PitchUpMaxDeg * Math.PI / 180.0, longTrack);
         if (double.IsFinite(shortM) && double.IsFinite(longM) && longM > shortM && shortM > 0)
+        {
             (bf.TerminalShortM, bf.TerminalLongM) = (Math.Min(shortM + aimShort, bf.TerminalRangeM), Math.Max(longM + aimShort, bf.TerminalRangeM));
+            if (double.IsFinite(range) && range > 0)
+                bf.Falls = new(ToGo(shortTrack, shortM + aimShort), ToGo(longTrack, longM + aimShort), ToGo(aimTrack, range + aimShort));
+        }
+
+        // Range to go from the ground covered, never under zero: a fall held nose down passes the site and glides back to it, so from there down no range is too short.
+        static (double RangeM, double Mach)[] ToGo(List<(double CoveredM, double Mach)> track, double totalM)
+        {
+            var curve = new (double RangeM, double Mach)[track.Count];
+            for (int i = 0; i < curve.Length; i++)
+                curve[i] = (Math.Max(totalM - track[i].CoveredM, 0.0), track[i].Mach);
+            return curve;
+        }
     }
 
     /// <summary>BELLYFLOP AIM SHORT, m, never negative.</summary>
     private static double BellyflopAimShortM() => Math.Max(_s.OrbitalEntryBellyflopAimUprangeM, 0.0);
-
-    /// <summary>
-    /// The state as the planner sees it: from the aim point (BellyflopAimOffset: BELLYFLOP AIM SHORT short of the site along the bearing, or a catch's overfly past the catch point on its open side), rather than from the site. The plan's miss, cone and crossrange are all about the aim point; the status still reads the distance to the site.
-    /// </summary>
-    private static double[] BellyflopAimState(double[] x, double3 offset)
-    {
-        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
-        return [x[0] + offset.X, x[1] + offset.Y, x[2], x[3], x[4], x[5]];
-    }
 
     /// <summary>The pitch the entry's aim assumes bellyflop holds after the hand-over, deg: a fall a little longer than flat, so the site sits inside bellyflop's reach with room to go short.</summary>
     private const double BellyflopAimPitchDeg = 20.0;
@@ -140,29 +152,39 @@ public static partial class GuidanceWindow
         var frame = BellyflopSiteFrame(parent, out double siteRadius);
         double[] x14 = KsaFrameBridge.ToModelState(vehicle, frame);
         double[] x = [x14[0], x14[1], x14[2], x14[3], x14[4], x14[5]];
-        // The yaw reference: the bearing to the site, followed until the take-over and held from then.
+        // The yaw reference: the bearing to the site, followed until the take-over and held from then; a catch's comes round with its nose (CatchFallRules.BearingToSite,
+        // BearingHeld).
         // A SITE MOVED UNDER A FLYING BELLYFLOP (a catch diverted or waved off, a LAND AT pick: BellyflopSiteMoved): the bearing is followed to the new site again,
         // as before the take-over, until a plan solved for it is flown, and the solves start cold. Held, the old bearing went on setting the cone, the crossrange
         // axis, the yaw limit and BELLYFLOP AIM SHORT about the old site (review, 2026-12-06).
         bool siteMoved = flying && BellyflopSiteMoved(parent, bf.Model);
-        if (!flying || siteMoved)
-        {
-            var toSite = new double3(-x[0], -x[1], 0).NormalizeOrZero();
-            if (toSite.Length() > 0.5)
-                bf.BearingLocal = toSite;
-        }
-        else
-            StepCatchFlipBearing(parent, frame, bf, now, dt);
+        double3 bellyBody = KsaBellyflopSetup.BellyAxisBody(st.Aero.BellyBodyAero);
+        CatchFallSite fall = CatchFallSiteNow(vehicle, parent, frame, bellyBody);
+        double noseNow = BellyflopNoseNow(vehicle, frame), keptNose = flying && _s.Catch != null ? _s.Catch.BellyflopNose : double.NaN;
+        double bearing = Math.Atan2(bf.BearingLocal.Y, bf.BearingLocal.X);
+        double heldBearing = bearing;
+        bearing = !flying || siteMoved ? CatchFallRules.BearingToSite(fall, x, bearing, noseNow, keptNose) : CatchFallRules.BearingHeld(fall, bearing, noseNow, keptNose, bf.CatchNoseTurned);
+        // A bearing held keeps its vector to the last bit: BellyflopModel.SameYawReference compares it exactly.
+        if (bearing != heldBearing || bf.BearingLocal.Length() < 0.5)
+            bf.BearingLocal = new double3(Math.Cos(bearing), Math.Sin(bearing), 0.0);
         BellyflopModel model = KsaBellyflopSetup.Build(vehicle, parent, frame, siteRadius, st.Aero, bf.BearingLocal, 1.0, out string why);
         if (model == null)
             return;
-        double3 bellyBody = KsaBellyflopSetup.BellyAxisBody(st.Aero.BellyBodyAero);
         var (aNow, bNow, pNow) = KsaBellyflopSetup.AnglesNow(vehicle, frame, model, bellyBody, x);
         bf.PitchDeg = aNow * 180.0 / Math.PI; bf.BankDeg = bNow * 180.0 / Math.PI; bf.YawDeg = pNow * 180.0 / Math.PI;
         MeasureBellyflopForceScale(st, model, x, aNow, bNow, pNow, dt);
         model = model with { ForceScale = BellyflopForceScale(st), SiteLatDeg = _s.SiteLatDeg, SiteLonDeg = _s.SiteLonDeg };
-        // A catch: the yaw the plan's yaw prices pull to, so the fitting line lies along the catch's line before the flip (BellyflopCatchYawRefDeg); 0 for a landing.
-        double catchYawRefDeg = BellyflopCatchYawRefDeg(vehicle, parent, frame, bf, bellyBody, x14, flying, DefaultBellyflopConfig.YawMaxDeg);
+        // A catch: the yaw the plan's yaw prices pull to, so the fitting line lies along the catch's line before the flip (CatchFallRules.YawRefDeg); 0 for a landing, and until
+        // the nose turns (StepCatchNoseTurn).
+        double noseTo = CatchFallRules.NoseHeading(fall, bearing, keptNose);
+        if (flying && _s.Catch != null && double.IsFinite(noseTo))
+            KeepCatchNose(vehicle, parent, frame, bf, fall, x14, noseTo, noseNow);
+        // A catch point moved under it is closed nose first again, but not from where the nose has to be round anyway: there it stays turned.
+        if (_s.Catch == null || (siteMoved && x[2] > CatchDescent.TurnByHeightM))
+            bf.CatchNoseTurned = false;
+        else if (flying)
+            StepCatchNoseTurn(vehicle, parent, frame, bf, x, noseTo, noseNow, now);
+        double catchYawRefDeg = CatchFallRules.YawRefDeg(noseTo, bearing, bf.CatchNoseTurned, DefaultBellyflopConfig.YawMaxDeg);
 
         // ---- plans: take what the worker published, ask for the next ----
         // A STALE RESULT IS DROPPED: one from a worker since disposed (BellyflopState.Reset: a stop, a re-engage, a vehicle switch) whose solve was still running
@@ -215,7 +237,7 @@ public static partial class GuidanceWindow
             if (siteMoved)
                 GuidanceLog.Debug(vehicle, "Bellyflop: the site moved under the plan flown; the bearing follows the new site and the solve starts cold.");
             // THE PLAN FLOWN IN THIS SOLVE'S YAW REFERENCE (BellyflopPlan.YawIn): its yaw is measured from the bearing of the model it was solved with, which a catch's
-            // flip bearing (StepCatchFlipBearing) or a moved site turns since; re-measured at its nodes, it seeds and is shot (ShotMiss) as the attitudes it flies.
+            // nose turn (CatchFallRules.BearingHeld) or a moved site turns since; re-measured at its nodes, it seeds and is shot (ShotMiss) as the attitudes it flies.
             BellyflopModel flownModel = bf.Model;
             BellyflopPlan planNow = bf.Plan != null && flownModel != null ? bf.Plan.YawIn(flownModel, model) : bf.Plan;
             BellyflopPlan warm = cold ? null : planNow ?? bf.Warm;
@@ -226,7 +248,7 @@ public static partial class GuidanceWindow
             }
             BellyflopModel solveModel = model;
             bf.AimOffsetLocal = BellyflopAimOffset(parent, frame, bf.BearingLocal);
-            double[] xAim = BellyflopAimState(x, bf.AimOffsetLocal);
+            double[] xAim = CatchFallRules.AimState(x, bf.AimOffsetLocal.X, bf.AimOffsetLocal.Y);
             BellyflopPlan flownPlan = flying ? planNow : null;
             double a0 = aNow, b0 = bNow, p0 = pNow;
             bf.NextSolveAt = now + Math.Max(_s.OrbitalEntryBellyflopResolveS, 0.25);
@@ -253,6 +275,14 @@ public static partial class GuidanceWindow
                 GuidanceLog.Info(vehicle, "Bellyflop experiment: " + BellyflopExperiment.Text + ".");
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"BELLYFLOP TAKES OVER at Mach {mach:F2}, {st.AltitudeM / 1000:F1} km: {Math.Sqrt(x[0] * x[0] + x[1] * x[1]) / 1000:F1} km from the site, the plan landing {bf.Plan.MissM:F0} m from it after {bf.Plan.EndTime - now:F0} s; pitch {bf.PitchDeg:F0}, bank {bf.BankDeg:F0}, yaw {bf.YawDeg:F0} deg."));
+            // The nose's heading is chosen here, not on the next step: the standby below may start in this one and says how far the nose is off it. A heading kept from an
+            // earlier engage on the same catch goes first (this step chose its own, with nothing kept).
+            if (_s.Catch != null)
+            {
+                _s.Catch.BellyflopNose = double.NaN;
+                if (double.IsFinite(noseTo))
+                    KeepCatchNose(vehicle, parent, frame, bf, fall, x14, noseTo, noseNow);
+            }
         }
         if (st.Phase == OrbitalEntryPhase.Bellyflop)
         {
@@ -269,10 +299,9 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// The model a newly flown plan was solved with, taken as bf.Model; RE-BASING THE YAW COMMAND on it. The command filter's yaw (BellyflopAttitude) is measured from
-    /// the bearing of the model flown, and a catch's flip bearing (StepCatchFlipBearing) or a moved site turns that bearing between plans: kept as a number, the
-    /// commanded nose stepped by the turn since the last plan at every new one, about 5 deg a second at the flip bearing's rate, the step the filter is there to
-    /// prevent (review, 2026-12-06). So the command's attitude at the craft's state is re-measured in the new model's reference (BellyflopModel.PsiIn): the same nose
-    /// and belly, the filter's rate kept. Unchanged where the bearing is (a landing, held from the take-over) or before the filter has started.
+    /// the bearing of the model flown, and a catch's nose turn (CatchFallRules.BearingHeld) or a moved site turns that bearing between plans: kept as a number, the
+    /// commanded nose stepped by the turn since the last plan at every new one, the step the filter is there to prevent (review, 2026-12-06). So the command's attitude
+    /// at the craft's state is re-measured in the new model's reference (BellyflopModel.PsiIn): the same nose and belly, the filter's rate kept. Unchanged where the bearing is (a landing, held from the take-over) or before the filter has started.
     /// </summary>
     private static void AdoptBellyflopModel(BellyflopState bf, BellyflopModel next, double[] x)
     {
@@ -364,7 +393,7 @@ public static partial class GuidanceWindow
     /// <summary>
     /// The oldest standby plan the hand-over from bellyflop takes, s: under the 3 s after which the standby starts again (SixDofStandbyStaleRestartS), over the 0.5 s the glide's takes. While bellyflop flies the craft, touchdown's standby re-solves are refused now and then on small rate and attitude errors at their first node (1.1 to 8 times the gate), so its plan is seldom under 0.5 s old: in the 2026-11-24 15:48 flight it converged three times and was never handed the craft. Once it flies, touchdown re-solves from the craft's state at once.
     /// </summary>
-    private const double BellyflopHandoverPlanAgeS = 2.5;
+    private const double BellyflopHandoverPlanAgeS = IgnitionSearchRules.HandoverPlanAgeS;
 
     /// <summary>The flip's share of touchdown's burn-time seed, s: 90 deg at the gimbal's few deg/s^2 at the landing burn's throttle, rest to rest (a Starship's 8 deg/s^2 takes 6.7 s). Only a seed; the plan chooses its own.</summary>
     private const double BellyflopFlipSeedS = 6.0;
@@ -382,7 +411,7 @@ public static partial class GuidanceWindow
             return null;
         double coast = Math.Max(_s.SixDofCoastSeedS, 0.0);
         double burn = Math.Max(_s.SixDofEntrySigmaSeed, SixDofStandbyMinSeedS);
-        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or a catch's overfly.
+        // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or on the tower's side of a catch.
         double3 offset = bf.AimOffsetLocal;
         double ignitionTime = Math.Min(now + coast, plan.EndTime);
         // The plan's states are about its aim point (BellyflopAimOffset): back to the site.
@@ -521,6 +550,7 @@ public static partial class GuidanceWindow
         {
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Touchdown guidance preparing for the flip {plan.EndTime - now:F0} s before bellyflop's ground: planning the coast and the burn from {x14[2]:F0} m at {speed:F0} m/s, a {coast:F0} s coast and a {burn:F1} s burn to seed."));
+            SayCatchFallPlace(vehicle, parent, "touchdown guidance starts to plan", warn: true);
             StopSixDofStandby();
             _s.SixDofStandbyRetryAt = now;
             _s.SixDofStandbyPredicted = false;
@@ -607,7 +637,8 @@ public static partial class GuidanceWindow
     /// A CATCH WITH NO TOUCHDOWN PLAN, outside the published plan's rules above, which a standby that never publishes never reaches (CatchApproachRules.NoPlanBackstop):
     /// NoPlanWaveOffLeadS before bellyflop's ground the catch is waved off (DivertFromCatch, "NO TOUCHDOWN PLAN"), and its standby starts again for the ground off the
     /// structure; THREE-DOF TAKEOVER BEFORE IMPACT before it, still with no plan, touchdown guidance takes the craft with its cold solve running (PromoteSixDofStandby),
-    /// so the solve flies on as a cold engage's would. A landing that is not a catch is unchanged: it never comes here with neither a catch nor a catch's wave-off.
+    /// so the solve flies on as a cold engage's would. The wave-off only where guidance may wave a catch off (GuidanceModeGuards.CatchWavesOff, off); the forced
+    /// hand-over always. A landing that is not a catch is unchanged: it never comes here with neither a catch nor a catch's wave-off.
     ///  WHY: harness 2026-11-29 03:58 p6 and 04:08 p2, where no standby plan ever published and bellyflop flew the ship into the tower belly first at 41 m/s.
     /// </summary>
     private static void StepBellyflopNoPlanBackstop(Vehicle vehicle, IParentBody parent, BellyflopState bf, BellyflopPlan plan, double[] x14, double now)
@@ -622,7 +653,7 @@ public static partial class GuidanceWindow
         // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on (2026-11-29 review).
         bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
         NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, plan.EndTime, ready, noPlanFor, _s.SixDofStandby && _s.Guidance != null,
-            bf.NoPlanWavedOff || _s.Catch == null, waveOffLead, beforeImpact, worthWaiting);
+            bf.NoPlanWavedOff || _s.Catch == null || !Ui.Logic.GuidanceModeGuards.CatchWavesOff, waveOffLead, beforeImpact, worthWaiting);
         if (action == NoPlanAction.WaveOff && _s.Catch is { } aim)
         {
             bf.NoPlanWavedOff = true;
@@ -674,6 +705,8 @@ public static partial class GuidanceWindow
         if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow(), BellyflopHandoverPlanAgeS))
             return;
         GuidanceLog.Info(vehicle, handoff);
+        if (vehicle.Parent is { } body)
+            SayCatchFallPlace(vehicle, body, "handed over", warn: false);
         Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);
         // The forced hand-over takes no burn: bellyflop's engines are off and the craft belly first, so touchdown guidance flies nothing until its first plan (the
         // attitude bellyflop held stays held), not the no-plan law's stopping burn below 100 m (FlyLastPlanWhileConverging), which lights for an upright craft.

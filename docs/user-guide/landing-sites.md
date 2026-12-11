@@ -86,7 +86,7 @@ All of these are optional; a catch without them flies as before. Funnel heights 
 openX = 0.0                  # the open side, part frame: from the structure toward where a craft comes in and leaves
 openY = 1.0                  #   (projected normal to up; needed by overflyM and waveOff*)
 openZ = 0.0
-overflyM = 150               # bellyflop aims a fall this far past the catch point on the open side
+overflyM = 150               # read but ignored for now: a fall aimed this far past the catch point on the open side
 waveOffM = 38                # a waved-off craft lands this far out on the open side...
 waveOffAcrossM = 0           # ...and this far across it (up x open), from the catch point as it stands
 waveOffLateM = 80            # a wave-off with the burn lit or the CoM under this (above the catch point) climbs first...

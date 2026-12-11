@@ -43,7 +43,7 @@ internal sealed record CatchPointSpec(
     /// <summary>Whether the catch declares its open side.</summary>
     public bool HasOpen => double.IsFinite(OpenX) && double.IsFinite(OpenY) && double.IsFinite(OpenZ);
 
-    /// <summary>How far past the catch point, along the open side, bellyflop aims a craft's fall, m; 0 at the point.</summary>
+    /// <summary>How far past the catch point, along the open side, bellyflop aims a craft's fall, m; 0 for BELLYFLOP AIM SHORT. Not flown while falls are aimed on the tower's side (CatchApproachRules.CatchFromOpenSide).</summary>
     public double OverflyM { get; init; }
 
     /// <summary>Where a waved-off craft lands: this far from the catch point along the open side and across it (up x open), m, on the ground; NaN when not given (the divert site or the nearest pad then).</summary>
@@ -150,7 +150,7 @@ internal sealed record KeepOutSpec(
 /// openX = 0.0                 # the open side: part frame, from the structure toward where a craft comes in and leaves
 /// openY = 1.0
 /// openZ = 0.0
-/// overflyM = 150              # bellyflop aims a fall this far past the catch point along the open side
+/// overflyM = 150              # bellyflop aims a fall this far past the catch point along the open side (read, but off: CatchApproachRules.CatchFromOpenSide)
 /// waveOffM = 38               # a waved-off craft lands this far out along the open side...
 /// waveOffAcrossM = 0          # ...and this far across it, from the catch point as it stands
 /// waveOffLateM = 80           # a wave-off with the burn lit or the CoM under this (m above the catch point) climbs first...

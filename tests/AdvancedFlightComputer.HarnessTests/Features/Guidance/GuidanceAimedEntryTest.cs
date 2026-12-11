@@ -20,7 +20,7 @@ namespace AdvancedFlightComputer.HarnessTests;
 //
 // RUN WITH THE CRAFT'S CONTENT: run-headless.ps1 -ContentMods 'KSAero,KSAStarship' -Tests afc-guidance-aimed-entry -Vehicle '' -EnvVars 'AFC_AIMED_CROSS_M=300000'. AFC_AIMED_VEHICLE picks the craft (starship by default, any belly-flop craft on the player's Vehicles: flopper), KSAero's parts are needed for either.
 //
-// THE CASE: a circular AFC_AIMED_ALT_M (200 km) orbit at AFC_AIMED_INCL_DEG (30 deg). The site is where the orbit's ground track is AFC_AIMED_SITE_AHEAD_S (6000 s) from the start, moved AFC_AIMED_CROSS_M to the left of the track (negative: right). AIM MAX CROSSRANGE is AFC_AIMED_MAX_CROSS_KM (500), so the pass is not refused for its crossrange.
+// THE CASE: a circular AFC_AIMED_ALT_M (200 km) orbit at AFC_AIMED_INCL_DEG (30 deg). The site is where the orbit's ground track is AFC_AIMED_SITE_AHEAD_S (6000 s) from the start, moved AFC_AIMED_CROSS_M to the left of the track (negative: right). AIM CROSSRANGE MARGIN is AFC_AIMED_CROSS_MARGIN (1.1): the pass is taken if the craft can turn its crossrange out with that margin.
 //
 // THE FLIGHT: the aim runs as the console runs it (TryCaptureDeorbitRequest, PlanEntryBurn); the burn is then taken as impulsive: the craft is respawned on the burn's own orbit AFC_AIMED_LEAD_S (600 s) before the top of the air and ORBITAL ENTRY engaged from there. It flies at AFC_AIMED_COAST_PACE (10) times real time until the drag reaches 0.2 m/s^2, then at AFC_AIMED_PACE (2): the entry solves on its own thread against the wall clock. It ends when the entry hands the craft on (bellyflop or hold). The checks: the burn is planned, the site lies inside the corridor where the plan takes hold, and the hand-over is within AFC_AIMED_MISS_M (25 km) of where the entry aims it.
 public sealed class GuidanceAimedEntryTest : AfcTest
@@ -65,7 +65,7 @@ public sealed class GuidanceAimedEntryTest : AfcTest
         double inclinationDeg = Env("AFC_AIMED_INCL_DEG", 30.0);
         double siteAheadS = Env("AFC_AIMED_SITE_AHEAD_S", 6000.0);
         double crossM = Env("AFC_AIMED_CROSS_M", 300_000.0);
-        double maxCrossKm = Env("AFC_AIMED_MAX_CROSS_KM", 500.0);
+        double crossMargin = Env("AFC_AIMED_CROSS_MARGIN", 1.1);
         double leadS = Env("AFC_AIMED_LEAD_S", 600.0);
         double coastPace = Math.Max(Env("AFC_AIMED_COAST_PACE", 10.0), 0.05);
         double pace = Math.Max(Env("AFC_AIMED_PACE", 2.0), 0.05);
@@ -137,10 +137,10 @@ public sealed class GuidanceAimedEntryTest : AfcTest
             Program.ControlledVehicle = parked;
             driver.Step(StepS, 2);
             VehicleAutopilotState aimed = VehicleAutopilotState.For(parked);
-            CopySettings(aimState, aimed, maxCrossKm);
+            CopySettings(aimState, aimed, crossMargin);
             aimed.LandingPhase = GuidanceWindow.LandingPhase.DeorbitPlanning;
             t.Info(FormattableString.Invariant(
-                $"'{parked.Id}': {parked.TotalMass:F0} kg; DEORBIT ONLY to a {aimed.DeorbitEntryPeriapsisKm:F0} km periapsis, AIM AT SITE, AIM MAX CROSSRANGE {aimed.OrbitalEntryAimMaxCrossKm:F0} km"));
+                $"'{parked.Id}': {parked.TotalMass:F0} kg; DEORBIT ONLY to a {aimed.DeorbitEntryPeriapsisKm:F0} km periapsis, AIM AT SITE, AIM CROSSRANGE MARGIN {aimed.OrbitalEntryAimCrossMargin:F2}"));
 
             var wall = Stopwatch.StartNew();
             bool planned = false;
@@ -202,7 +202,7 @@ public sealed class GuidanceAimedEntryTest : AfcTest
             Program.ControlledVehicle = craft;
             driver.Step(StepS, 2);
             VehicleAutopilotState state = VehicleAutopilotState.For(craft);
-            CopySettings(aimState, state, maxCrossKm);
+            CopySettings(aimState, state, crossMargin);
             state.OrbitalEntryBellyflopTouchdown = false;
             state.AutoStage = false;
             state.OrbitalEntry.StopPending = false;
@@ -377,13 +377,13 @@ public sealed class GuidanceAimedEntryTest : AfcTest
         return Math.Acos(Math.Clamp(double3.Dot(Site(), want), -1.0, 1.0));
     }
 
-    private static void CopySettings(VehicleAutopilotState from, VehicleAutopilotState to, double maxCrossKm)
+    private static void CopySettings(VehicleAutopilotState from, VehicleAutopilotState to, double crossMargin)
     {
         to.SiteLatDeg = from.SiteLatDeg;
         to.SiteLonDeg = from.SiteLonDeg;
         to.DeorbitOnly = true;
         to.OrbitalEntryAimDeorbit = true;
-        to.OrbitalEntryAimMaxCrossKm = maxCrossKm;
+        to.OrbitalEntryAimCrossMargin = crossMargin;
         to.OrbitalEntryBellyflop = true;
         to.OrbitalEntryFlip = true;
         to.EntryLogging = true;

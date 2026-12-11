@@ -36,7 +36,7 @@ internal sealed class CatchAim
     /// <summary>The heading the plan ends at, once one was chosen, so the plans of a descent keep the same one of the two (CatchAimRules.NearestLineYaw).</summary>
     public double YawTarget = double.NaN;
 
-    /// <summary>The nose heading bellyflop flies so the fitting line lies along the catch's line (CatchAimRules.BellyflopNoseHeading), chosen when bellyflop takes the craft and kept; NaN until then.</summary>
+    /// <summary>The nose heading bellyflop flies so the fitting line lies along the catch's line (CatchFallRules.NoseHeading), chosen when bellyflop takes the craft and kept; NaN until then.</summary>
     public double BellyflopNose = double.NaN;
 
     /// <summary>The heading (as YawTarget's) the craft will have once bellyflop's turn to BellyflopNose is done (CatchAimRules.TurnedHeading), refreshed every bellyflop step: the touchdown plan's end heading is chosen nearest it, so both choose the same of the two directions. NaN without one.</summary>
@@ -238,6 +238,9 @@ public static partial class GuidanceWindow
             return;
         }
         RefreshCatchHull(vehicle, aim);
+        if (aim.Spec.OverflyM > 0.0 && !CatchApproachRules.CatchFromOpenSide && aim.NotesSaid.Add("overflyM"))
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Catch: the file's overflyM {aim.Spec.OverflyM:F0} is ignored: falls are aimed on the tower's side (AFC_CATCH_OPEN_SIDE=1 flies it)."));
 
         // The catch's line in the landing frame, against the fitting's in the craft's model axes: the heading the plan ends at.
         aim.YawBase = double.NaN;

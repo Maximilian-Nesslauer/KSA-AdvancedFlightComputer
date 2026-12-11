@@ -63,9 +63,42 @@ The yaw prices (`BellyflopConfig.cs:48-61`):
 
 For a landing $\psi_\text{ref} = 0$: the nose along the bearing to the site.
 
-**As flown**, bellyflop aimed a catch straight down the catch point's vertical. The tower's file had overfly 0 and BELLYFLOP AIM SHORT defaulted to 0 m (`CatchApproachRules.cs:59-62`, `Guidance/Modes/VehicleAutopilotState.cs:1916`). The plan ends at the site's height, the catch point. The overfly's flip-bearing turn only runs with an overfly above 0, so it is idle (`CatchApproach.cs:228-235`).
+**As flown**, bellyflop aimed a catch straight down the catch point's vertical. The tower's file had overfly 0 and BELLYFLOP AIM SHORT defaulted to 0 m (`CatchApproachRules.cs:59-62`, `Guidance/Modes/VehicleAutopilotState.cs:1916`). The plan ends at the site's height, the catch point. The overfly's flip-bearing turn only ran with an overfly above 0, so it was idle.
 
-**Since 2026-11-29:** BELLYFLOP AIM SHORT defaults to **50 m** (`OrbitalEntryBellyflopAimUprangeM`), so touchdown guidance takes over a ship drifting back toward its target rather than one still moving past it. A catch whose file declares an open side and no overfly takes the 50 m **along the open side**, out from the catch point away from the tower, not along the bearing (`CatchApproachRules.BellyflopAimOffset`). Along the bearing the short point sat off the arms' centreline by the aim short times the sine of the approach's angle to the arms. On the open side every approach ends on the arms' centreline, short of the arms. A catch with an overfly still aims past the catch point on the open side, and a ground landing keeps the bearing.
+**Since 2026-11-29:** BELLYFLOP AIM SHORT defaults to **50 m** (`OrbitalEntryBellyflopAimUprangeM`), so touchdown guidance takes over a ship drifting back toward its target rather than one still moving past it. A catch whose file declares an open side takes the 50 m along that side's line, not along the bearing, where the short point sat off the arms' centreline by the aim short times the sine of the approach's angle to the arms. A ground landing keeps the bearing.
+
+### The tower's side, whatever the approach (2026-12-11)
+
+**Every catch falls on the tower's side, its nose over the tower toward the catch.** On OLIT-1 that is $x = -50$ m with the nose due east, whichever direction the ship came from. So the flip starts from one state, and passes over the tower.
+
+- **The aim and the nose come from one vector** (`CatchApproachRules.TowardCatch`), from the aim to the catch point, so one cannot be moved without the other. The aim state, the heading, the bearing, the turn and the yaw reference are one set of rules (`CatchFallRules`), which the mode and the offline falls both call.
+- **Why this side.** The flip and the burn push the ship 60 to 90 m the way its nose pointed. The catches of 2026-11-30 17:57 to 12-06 19:46 all fell 46 to 58 m out on the tower's side with the nose east, and the push brought them onto the catch. Commit 505b5b7a read that as a sign error and moved the aim to the open side, but left the nose east: the push then went away from the catch, and the hand-over had to come about 120 m higher.
+- **The price.** With no ignition the ship comes down on the tower: falling at $x = -50$ m the belly-first hull covers about $x = -73$ to $-22$ m, and the tower stands at $-47$ to $-19$ m.
+- **The open side is off**, and the overfly with it (`CatchApproachRules.CatchFromOpenSide`). `AFC_CATCH_OPEN_SIDE=1` puts both back, the nose then pointing back at the tower. A file's `overflyM` is still read; the log says once that it is ignored.
+- **A catch that declares no open side** aims along the bearing, as before.
+
+**The turn.** Bellyflop holds its yaw within 90° of its bearing, and the heading over the tower can be up to 180° off the approach. So once the nose turns (below), the bearing comes round with it (`CatchFallRules.BearingHeld`): as far as the nose has come, never back, and never past the heading wanted.
+
+**Why all the way.** The plans price what lies across the bearing at every node and what lies along it only at the end. With the nose round and the bearing left at the approach's, a miss north or south of the tower lay along the bearing and across the nose, where only bank closes it. Each plan put it off and landed 0 m off, at about twice the sideways force the craft's bank has once the flaps hold it. Offline the plain ship came to 600 m up to 28 m off the line; with the bearing brought round, 6 m. The last 30° of a turn take longer this way: one that starts at its latest had 6° left when the standby started.
+
+**Along the line** the aim is priced only at the end, as on a ground landing: the ship comes to 600 m about 8 m nearer the catch than its aim and is back on it at the ground.
+
+**Taken over low.** Within 100 m of the catch point the direction to it is any direction, so the bearing is taken from the nose as flown, held within 75° of the heading wanted (`CatchFallRules.BearingToSite`). Taken over 2350 m up and 3 m out with the nose east, it stays within 3° of east on every bearing; before, it swung up to 180° off with under a minute to go. Between there and about 5 km, coming from the open side, the half turn may not be done in time: the bearing only follows the nose, so the turn is asked for 90° at a time. From 4 km up and 600 m out the nose was 32° off 23 s before the ground, and from 3 km 120°.
+
+**The log** says at the take-over where the fall is aimed and where the nose will point, and says the place from the catch point and how far the nose is off when touchdown guidance starts to plan and when it takes the craft. More than 15° off at the start of that planning, the LAND status warns. Nothing is held back for it.
+
+**Offline** (72 falls: both ships, twelve directions, errors as large as flown): at 600 m, 39 to 44 m out on the tower's side, at most 6 m to either side of the line, the nose within 0.1° of east. When the standby starts the nose is within 2° of east in 71 and 6° off in one. **Flown** once (2026-12-11, the payload ship from orbit): 42 m out, 1 m off the line and the nose on the line at 580 m, and caught.
+
+### Overhead first, then the nose round (2026-12-10)
+
+`CatchDescent` (`Scvx/Bellyflop/CatchDescent.cs`) sets how bellyflop comes down on any catch. A ground landing is unchanged.
+
+- **A strict overhead path.** The approach cone is $\tan 1^\circ\,z + 25$ m from 16 km, in place of $\tan 15^\circ\,z + 300$ m from 12 km. It is still soft: a craft outside it is brought in as it can be.
+- **The nose turns once overhead.** Until then the yaw reference below is 0 and the nose stays on the bearing, where pitch closes the approach. It turns to the catch's line within 25 m of the aim at 2 m/s or less over the ground, and at the latest at 5 km, or the turn's own time (at 3°/s) and 12 s before touchdown's standby starts. It does not turn back, unless the catch point moves while the craft is above 5 km. The log says "Bellyflop: the nose turns … deg to the catch's line at…".
+
+**Why.** On the 17:47 and 20:30 payload-ship flights the nose was turned about 70° across the approach from the take-over. That left the closing to bank, at about 0.23 % of the drag per degree against pitch's 1.5 %, and half that again with the flaps that hold the bank, which the planner's belly table leaves out. Every plan landed 0 m off and the craft fell short. It sat 235 to 325 m out, inside the old cone, until the plan swung the nose back at about 6 km, overshot by 50 to 80 m and turned round.
+
+**Offline.** Both falls replayed from 26 km against a model with the flaps: within 25 m of the aim by 8.9 to 11.8 km, about 1 m off at 900 m, the nose on the line, no solve refused. That holds with plans 1.5 s late, a craft that answers half as fast, and a planner that knows the flaps. `--catch-descent` covers the rules. Unflown.
 
 ### The catch yaw reference (new)
 
@@ -86,7 +119,7 @@ $$
 \psi_\text{ref} = \operatorname{clamp}\big(\operatorname{wrap}(\psi_\text{bearing} - \psi_\text{nose}),\, \pm 90^\circ\big)
 $$
 
-(`CatchAimRules.BellyflopYawRef`, `CatchAimRules.cs:113-118`). It is passed in as `BellyflopConfig.YawRefDeg` (`Guidance/Modes/Bellyflop.cs:157`, `:200`).
+(`CatchFallRules.YawRefDeg`, `CatchAimRules.BellyflopYawRef`). It is passed in as `BellyflopConfig.YawRefDeg` (`Guidance/Modes/Bellyflop.cs:157`, `:200`).
 
 **What it changes in the planner** (`BellyflopPlanner.cs`, working-tree diff):
 
@@ -95,7 +128,7 @@ $$
 - The yaw *limit* is unchanged, ±90° off the bearing. The reference is clamped inside it.
 - With no aimed catch, or no catch line, the reference is 0 and bellyflop is exactly what it was.
 
-**When it freezes.** The nose heading follows the bearing until bellyflop takes the craft, then it is kept (`CatchAim.BellyflopNose`; `CatchApproach.cs:272-277`). The log says once: "Bellyflop: the catch's line is held from here…".
+**When it freezes.** The nose heading follows the bearing until bellyflop takes the craft, then it is kept (`CatchAim.BellyflopNose`). The log says once: "Bellyflop, the catch: the fall is aimed…". The craft turns there only once it is overhead (above).
 AFC also records the heading the craft will have once that turn is done, read off the model body $+x$ axis so the belly-first bank does not enter it (`CatchAimRules.TurnedHeading`, `BodyXHeading`). The touchdown plan's end heading is chosen nearest it, so bellyflop and the plan agree on which of the two pin directions to use, and the flip never needs a half-turn of roll.
 
 **What it costs.** Range along the bearing is now made by a mix of pitch and bank rather than by pitch alone: with the nose 44° off the bearing, pitch lift along the bearing is $\cos 44^\circ \approx 0.72$ of what it was. On 13:20 and 15:01 the plans still missed by millimetres. Offline, the pins came within 5° of the line by 13.5 km.
@@ -138,7 +171,7 @@ For a catch, the two hand-over rules that follow the standby plan, the ignition 
 
 What "committed" means depends on the ignition search:
 
-- **With the [ignition search](#the-ignition-search) on (the default):** a search has found the ignition and locked it there (`IgnitionSearchRules.Committed`). Until then the log says "CATCH HAND-OVER HELD AT … m: … held by ITS IGNITION NOT FOUND BY THE SEARCH YET (n SEARCHES, THE LAST: …); bellyflop flies on", at most once a second.
+- **With the [ignition search](#the-ignition-search) on (the default):** a search's ignition is locked on the plan (`IgnitionSearchRules.Committed`). A standby that starts again drops the lock, so its new plan is not committed until a search of that plan has locked one. Until then the log says "CATCH HAND-OVER HELD AT … m: … held by ITS IGNITION NOT FOUND BY THE SEARCH YET (n SEARCHES, THE LAST: …); bellyflop flies on", at most once a second.
 - **With `AFC_X_FFI=0`:** the standby plans' own history decides (`CatchIgnitionCommit`). Each published plan's ignition time is noted against its plan time over a window of **twice the hand-over lead** (`CommitWindowLeads` = 2, so 10 s at the 5 s lead). The ignition's drift is fitted by least squares. The ignition is committed when:
     - the window is filled;
     - the drift is within **0.5 s/s** of zero by **two uncertainties** (`CommitRateTolerance`, `CommitSigmas`): $\lvert\text{drift}\rvert + 2\sigma \le 0.5$. The uncertainty $\sigma$ is the larger of the fit's standard error and one re-solve spacing over the window;
@@ -167,7 +200,7 @@ The guard (`CatchApproachRules.cs:81-130`, `Bellyflop.cs:481-506`):
 
 If the standby has had no usable plan for 3 s, a backstop acts (`CatchApproachRules.NoPlanBackstop`, `:190-219`):
 
-- from bellyflop's ground − 20 s, it **waves the catch off** ("NO TOUCHDOWN PLAN"), unless the cold solve's gate is still falling or near, and the standby restarts for a ground landing off the structure;
+- from bellyflop's ground − 20 s, only with [guidance's wave-offs on](contact.md#guidances-own-wave-offs-are-off) (off since 2026-12-10), it **waves the catch off** ("NO TOUCHDOWN PLAN"), unless the cold solve's gate is still falling or near, and the standby restarts for a ground landing off the structure;
 - from bellyflop's ground − 12 s, with a standby running, it **forces the hand-over** and touchdown guidance flies on with its cold solve.
 
 Before this, standbys that never published flew the ship belly first into the tower at 41 m/s. The wave-off path after a long hold has not been flown.
@@ -204,7 +237,7 @@ Each test is **8 SCvx iterations** (`IterationsPerTest`). Each coast is tested o
 ### Cadence and time
 
 - A search is dispatched **about once a second** of game time (`PeriodS`; `AFC_X_FFI_PERIOD` sets it), on a **worker of its own** at the lowest thread priority. It never takes the place of a re-solve of the plan flown.
-- **Its time is measured.** It expects its tests (5 before any is measured, then a running average) at the measured wall time of an SCvx iteration. Its **wall budget** is twice that (`WallBudgetS`). Past the budget no further candidate is started.
+- **Its time is measured.** It expects its tests (5 before any is measured, then a running average) at the measured wall time of an SCvx iteration. Its **wall budget** is twice that, but no more than lands 0.3 s before its answer is too old to put in, at the game's speed (`WallBudgetS`). Past the budget no further candidate is started, and the latest ignition found so far is the answer.
 - **The earliest allowed candidate** lights no sooner than the wall budget at the game's speed plus the 1 s ignition lock (`MinCandidateCoastS`), so whatever the search finds can still be locked when it lands. Once the plan flown lights sooner than that, the searches end.
 
 ### The lock
@@ -213,7 +246,12 @@ A landed answer is put in while the plan flown's worker is idle (`IgnitionSearch
 
 - The ignition is **locked in both directions** until the next search moves it (`Ksa6DofGuidance.SetSearchedIgnition`): the re-solves between searches can move it neither earlier nor later.
 - The search's plan is **put in as the plan flown every time** (`AdoptPlan`), wherever the plan flown lights. Putting it in only when its ignition had moved more than 0.25 s left the plans in between carrying up to 2.2 m/s of phantom offline. If the search's plan does not fit the guidance flying, the lock alone goes in.
-- An answer that lights within the 1 s lock by the time it lands, or after the plan flown's own ignition lock has engaged, is not put in. The lock in force stands.
+- An answer is **refused**, plan and ignition, and the lock in force stands, when:
+    - it was asked before a restart;
+    - its plan is over the [thrust ceiling](#the-thrust-reserve) of the guidance flying, which could not re-solve from it;
+    - it is over **2.5 s** old, the oldest plan bellyflop's hand-over takes (`HandoverPlanAgeS`);
+    - it lights within the 1 s lock by the time it lands, or the plan flown's own ignition lock has engaged.
+- **A standby that starts again drops the lock** (`DropIgnitionLock`): its new plan lights where its own seed leads. A flying restart keeps it.
 
 ### What it replaces
 
@@ -233,7 +271,9 @@ The 6-DOF events log has:
 
 - **"IGNITION SEARCH ON THE STANDBY"** or **"IGNITION SEARCH FLYING"** once per search: the height, the wall time, the SCvx iterations, the budget, the earliest candidate, the plan flown's coast and burn, then every candidate's coast, the height it lights at, its burn, gate, whole-plan defect, phantom, corridor, hull inside a box, reserve, mass over the floor, end miss, and why it failed;
 - **"IGNITION LOCKED … s from now"** when an answer goes in, with how far it moved and whether the search's plan was put in;
-- **"IGNITION SEARCH ANSWER NOT PUT IN"** when an answer is kept out;
+- **"IGNITION SEARCH ANSWER NOT PUT IN"** when an answer is kept out, with why;
+- **"IGNITION LOCK DROPPED"** when a standby starts again;
+- **"THRUST CEILINGS"** once per standby, and once more after a flying restart: the plan's ceiling and its search's, which are the same, and what the search's own would have been;
 - **"IGNITION SEARCHES END"** when the coast is too short for another.
 
 The game log has the lock when it is first found or moves by more than 0.25 s. `AFC_X_DEFECT_LOG=1` adds every interval's defect to plan.csv.
@@ -321,6 +361,7 @@ where $a$ is full-thrust acceleration (thrust over the mass where the final brak
 - $r$ is clamped to **0.10 to 0.45**, and is **0.30** with no plan to read $v_b$ from.
 - On the 11:27 catch's numbers ($a$ = 23.5 m/s², $v_b$ = 37 m/s) $r$ = **0.31**.
 - **Once the engine is lit**, the share is `LitShare` = **0.90**: the re-solves may plan up to 90 % of the lit group's thrust, and the last 10 % is kept for the feedback. The reserve shapes the ignition only.
+- **One ceiling for a plan and its searches** (`BuildCeiling`, since 2026-12-11). A search is built on the ceiling of the guidance its plan is for, not on one sized off the last plan's braking. Sized on its own, it rose to 0.83 on the 2026-12-10 23:55 flight against the standby's 0.70, and no re-solve could start from the plan it put in.
 - MAX BURN ACCEL is held to what the lit ceiling gives at the lightest mass the plan reaches, so the user's limit binds when it is lower.
 
 **Why.** The 2026-11-30 11:27 catch had one engine, about 2.4 g, under a soft 3 g limit. Its plan ran the throttle floor through the flip and 100 % for the last 50 m. The ship lagged about 0.5 s and arrived at 25 m at 40 m/s. A first version with $\tau$ = 0.5 s ($r$ = 0.16) still lit low at 12:01; $\tau$ became 1.5 s the same day. Held at $1 - r$ after ignition too, the 12:15 and 12:17 catches never passed about 0.77 throttle and reached the rails at 8 m/s; hence `LitShare`.
@@ -395,7 +436,7 @@ The last node's mass must be at least the dry mass plus 1 % of the propellant (`
 - **Upright window:** not written to the tower's file (`tools/Bundle/StarbaseCatchCorridor.cs:44`). A hard 3° window with a 0.5 m funnel made late plans carry phantom velocity and slide the ship at the tower.
 - **The late tilt price (since 2026-11-29)** takes its place (`CatchAimRules.WithLateTilt`). A catch whose file declares no upright window pays $10^4$ per unit of the half-angle sine per node (about 87 per degree per node) for leaning more than **1°** with its centre of mass under **30 m** above the plan's end, the allowance opening over 20 m above that. It is soft: it does not shrink the boxes' growth, the standby does not tighten it, and the hand-over's margin reading leaves it out (`CatchCorridorSpec.UprightSoft`). A file that declares its own upright window keeps it.
 - **Speed envelope:** `approachDecelMs2 = 0`.
-- **Overfly:** 0. At 150 m it doubled the burn and ran the tank dry.
+- **Overfly:** off with the [open side](#the-towers-side-whatever-the-approach-2026-12-11), and 0 in the tower's file. At 150 m it doubled the burn and ran the tank dry.
 
 ## The landing burn: limits every landing has
 
@@ -447,7 +488,7 @@ It forbade the fuel-optimal hard final brake: at most about 20 m/s could come of
     | Arm boxes | posed at 8.6 m | posed at 20.2° (display), the pad face 12 m (test fixture) |
     | Late tilt | none | a soft L1 price over 1° with the CoM under 30 m above the end (`WithLateTilt`) |
     | Final braking cap | $g + 5$ m/s² over 4 s | not flown |
-    | BELLYFLOP AIM SHORT | 0 m | 50 m, along the open side for a catch with one and no overfly |
+    | BELLYFLOP AIM SHORT | 0 m | 50 m, on the tower's side for a catch that declares its open side |
     | Defect gate | 0.5 m/s per interval | unchanged; no terminal defect gate built |
     | Cradled | — | on the tower's first Cradled report the plan's end latches to where the fitting is (`CatchAimRules.FittingAt`); see [The last metres](contact.md#since-2026-11-29) |
     | After the plan | no sideways gate on any cut | the arms' gate on every post-plan cut; see [The last metres](contact.md#since-2026-11-29) |
@@ -464,7 +505,7 @@ It forbade the fuel-optimal hard final brake: at most about 20 m/s could come of
 | --- | --- |
 | `Guidance/Scvx/Bellyflop/BellyflopConfig.cs`, `BellyflopPlanner.cs` | bellyflop's prices, limits and the yaw reference |
 | `Guidance/Modes/Bellyflop.cs` | the standby, the hand-over and its committed ignition, the no-plan backstop |
-| `Guidance/Modes/CatchApproach.cs` | bellyflop's aim (BELLYFLOP AIM SHORT along the open side), the catch yaw reference, the corridor's set-up, the wave-off and its budget |
+| `Guidance/Modes/CatchApproach.cs` | bellyflop's aim (BELLYFLOP AIM SHORT on the tower's side) and nose, the catch yaw reference, the corridor's set-up, the wave-off and its budget |
 | `LandingSites/CatchAimRules.cs` | zero/zero end, twist price, the late tilt price, the braking cap (not flown), nose heading and yaw reference maths |
 | `LandingSites/CatchApproachRules.cs` | the hand-over rules, the committed ignition (`CatchIgnitionCommit`), the aim offset, the no-plan backstop |
 | `LandingSites/IgnitionSearchRules.cs` | the ignition search's cadence, budget, earliest candidate, answer and commitment |

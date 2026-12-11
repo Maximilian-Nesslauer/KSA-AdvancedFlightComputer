@@ -65,7 +65,7 @@ public sealed class EntryPlanner
         double rfMin = 1.0 + (cfg.HandoverAltitude - cfg.HandoverAltitudeTol) / r0m;
         double rfMax = 1.0 + (cfg.HandoverAltitude + cfg.HandoverAltitudeTol) / r0m;
         double cosMax = Math.Cos(cfg.BankMaxDeg * Math.PI / 180.0);
-        double cosMin = Math.Cos(cfg.BankMinDeg * Math.PI / 180.0);
+        double cosMin = Math.Cos(cfg.PlanBankMinDeg * Math.PI / 180.0);
         double rollRate = cfg.RollRateDegS * Math.PI / 180.0 * model.TimeUnit * cfg.PlanRollRateShare;
 
         // ---- Seed ----
@@ -175,7 +175,7 @@ public sealed class EntryPlanner
     // ---------------------------------------------------------------- grid and seed
 
     /// <summary>Nodes evenly spaced in speed at a mean radius, so the low-speed end is not starved.</summary>
-    static double[] Grid(double e0, double ef, double r0, EntryConfig cfg, double bodyR, int n)
+    internal static double[] Grid(double e0, double ef, double r0, EntryConfig cfg, double bodyR, int n)
     {
         double rBar = 0.5 * (r0 + 1.0 + cfg.HandoverAltitude / bodyR);
         var e = new double[n];
@@ -435,7 +435,7 @@ public sealed class EntryPlanner
 
     /// <summary>
     /// THE CORRIDOR: the range the craft can still fly from each node of a trajectory to the hand-over, rad (the range left, the terminal range not added), flown with the planner's own dynamics from that node's state - its altitude and flight path angle, not an assumed glide.
-    ///  LONG: full lift up (the lateral-reserve bank, BankMinDeg) all the way.
+    ///  LONG: full lift up (the lateral-reserve bank, BankMinDeg, or the crossrange's if more: PlanBankMinDeg) all the way.
     ///  SHORT: full lift down (BankMaxDeg) until the craft is down at the floor it can hold, then along that floor (range per energy 1/D there).
     ///  THE FLOOR IT CAN HOLD (HeldFloor): each path limit's own floor where the glide at full lift lies below it; a limit the craft cannot hold at an energy - its floor above even that glide, as a heating limit under the craft's least peak - does not bound it there, since every flight breaks it.
     /// WHY (2026-11-25): the quadrature this replaces put a 450 t Starship at L/D 0.29 already on the floor and already on the glide at the start of the air, and took the heating floor it cannot hold as its most drag: a 50 km corridor, 2034-2086 km, that a converged plan from 1983 km and the aim's check from 2192 km both flew outside.
@@ -838,6 +838,7 @@ public sealed class EntryPlanner
             RangeShortM = shortM, RangeLongM = longM,
             BodyRadius = r0, Converged = ok, Iterations = iter, MaxDefect = maxDefect,
             TerminalRangeErrorM = rangeErr, SolveMs = ms, Cold = cold,
+            CrossrangeBankDeg = cfg.CrossrangeBankDeg,
         };
     }
 
@@ -862,7 +863,7 @@ public sealed class EntryPlanner
             double[] grid = Grid(e0, eEnd, x0[IR], cfg, model.BodyRadius, nn);
             var start = new double[1, NX];
             for (int j = 0; j < NX; j++) start[0, j] = x0[j];
-            ReachBand(d, cfg, grid, start, Math.Cos(cfg.BankMinDeg * Math.PI / 180.0), Math.Cos(cfg.BankMaxDeg * Math.PI / 180.0), out double[] sS, out double[] sL, firstOnly: true);
+            ReachBand(d, cfg, grid, start, Math.Cos(cfg.PlanBankMinDeg * Math.PI / 180.0), Math.Cos(cfg.BankMaxDeg * Math.PI / 180.0), out double[] sS, out double[] sL, firstOnly: true);
             return (sS[0] * model.BodyRadius, sL[0] * model.BodyRadius);
         }
         var dyn = new EntryDynamics(model);
@@ -871,7 +872,7 @@ public sealed class EntryPlanner
             return (0.0, 0.0);
         int n = Math.Max(nodes, 8);
         double[] e = Grid(e0, ef, 1.0 + 80_000.0 / model.BodyRadius, cfg, model.BodyRadius, n);
-        double cosMin = Math.Cos(cfg.BankMinDeg * Math.PI / 180.0);
+        double cosMin = Math.Cos(cfg.PlanBankMinDeg * Math.PI / 180.0);
         double shortR = 0, longR = 0, prevS = 0, prevL = 0;
         for (int k = 0; k < n; k++)
         {

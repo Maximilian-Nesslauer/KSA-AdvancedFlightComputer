@@ -173,6 +173,28 @@ public static class GuidanceModeGuards
     public const int CatchOffArmsReSolves = 1;
 
     /// <summary>
+    /// WHETHER GUIDANCE WAVES A CATCH OFF BY ITSELF. Off since 2026-12-10 (the user: "disable wave offs, they cause more trouble than good"); AFC_CATCH_WAVE_OFF=1
+    /// puts every rule back. Off, a catch is flown to the arms whatever its plan, budget or propellant: with no plan touchdown still takes the craft before the ground
+    /// (NoPlanBackstop's forced hand-over), a cold solve goes on until it lands, and pins beside the arms solve again toward the axis for as long as they are above the
+    /// rails. The wave-offs asked for from outside stay: the catcher's report (Api.ExternalContact.WaveOff, the ABORT button), and a catch point or fitting that is gone.
+    /// </summary>
+    public static readonly bool CatchWavesOff = Environment.GetEnvironmentVariable("AFC_CATCH_WAVE_OFF") == "1";
+
+    /// <summary>
+    /// CatchOffArmsAction with guidance's wave-offs off (CatchWavesOff): solve again toward the axis while the pins are above the rails, however often and whatever it
+    /// costs. Past the first re-solve, pins the arms can still take (<paramref name="inReach"/>: off the axis by no more than the catcher's reach, and not twisted) are
+    /// set down rather than solved again and again at the hover. Nothing with the pins at or below the rails: the post-plan rule that asked runs as for a landing.
+    /// </summary>
+    public static CatchOffArms CatchOffArmsActionNoWaveOff(bool cutHeld, bool reSolving, int reSolvesTried, double pinsAboveCatchM, bool inReach)
+    {
+        if (reSolving)
+            return CatchOffArms.Solving;
+        if (!cutHeld || !(pinsAboveCatchM > 0.0) || (inReach && reSolvesTried >= CatchOffArmsReSolves))
+            return CatchOffArms.None;
+        return CatchOffArms.ReSolve;
+    }
+
+    /// <summary>
     /// The off-arms rule's choice (CatchHoldsPostPlanCut, CatchOffArmsReSolves): nothing when the cut is not held; while a re-solve toward the axis is under way
     /// (<paramref name="reSolving"/>), keep flying it; otherwise solve again toward the axis while <paramref name="reSolvesTried"/> is under CatchOffArmsReSolves
     /// and the pins are above the rails (<paramref name="pinsAboveCatchM"/> over the catch point, the rails' top), and wave off after that, or at once with the pins

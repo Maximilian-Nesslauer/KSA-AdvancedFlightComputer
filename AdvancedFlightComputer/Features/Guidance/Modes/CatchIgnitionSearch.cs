@@ -13,7 +13,7 @@ using KSA;
 // a re-solve of the plan flown), a search over the coast on the plan's own problem for the LATEST ignition whose plan is physical (IgnitionSearch: through the gate,
 // every interval within it, its integrated phantom velocity within what the catcher takes at the end, inside the corridor, over the mass floor, at the catch). The
 // ignition it finds is LOCKED in both directions until the next search moves it (Ksa6DofGuidance.SetSearchedIgnition), and its plan is put in where the plan flown
-// lights elsewhere (AdoptPlan). A plan is COMMITTED, for the hand-over's own rules, once a search has found its ignition (IgnitionSearchRules.Committed).
+// lights elsewhere (AdoptPlan). A plan is COMMITTED, for the hand-over's own rules, while a search's ignition is locked on it (IgnitionSearchRules.Committed).
 //
 // It replaces, for a catch (IgnitionSearchRules.On; AFC_X_FFI=0 gives back the old rules for an A/B): the standby catch probe (TryDispatchStandbyCatchProbe), NO LATER
 // IGNITION (Ksa6DofSetup: no CoastGrowthCapS for a catch), NO LATER TOUCHDOWN (the probe's), NO LIGHT ON A POOR PLAN (StepCatchIgnitionHold) and the probe's
@@ -25,7 +25,7 @@ using KSA;
 // 0 of 9; the coast fix with this search 9 of 9, lit 200-218 m on 10.6-13.2 s burns, 3.6-4.0 t left.
 //
 // THE SEARCH'S TIME IS MEASURED: a search is expected to take its tests (measured, TestsPrior before the first) at the wall time an SCvx iteration took (measured on
-// the searches, the plan flown's own re-solves before the first); it may take twice that (IgnitionSearchRules.WallBudgetS) and its candidates light no sooner than that
+// the searches, the plan flown's own re-solves before the first); it may take twice that, no longer than its answer stays fresh (IgnitionSearchRules.WallBudgetS), and its candidates light no sooner than that
 // budget at the game's speed and one ignition lock (MinCandidateCoastS), so whatever it finds can still be locked when it lands.
 public static partial class GuidanceWindow
 {
@@ -52,8 +52,8 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// Each standby and flying step of a catch: a landed search collected and said; its answer put in while the plan flown's worker is idle (ApplyIgnitionSearch); the
-    /// lock pushed into whatever guidance flies (a restart's, a rebuild's); the next search dispatched when it is due (DispatchIgnitionSearch). For anything that is
-    /// not a catch in its coast, nothing, and no lock left on the guidance.
+    /// lock pushed into whatever guidance flies (a rebuild's); the next search dispatched when it is due (DispatchIgnitionSearch). For anything that is not a catch in its
+    /// coast, nothing, and no lock left on the guidance. A standby started again starts without the lock (DropIgnitionLock).
     /// </summary>
     private static void StepIgnitionSearch(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now)
     {
@@ -74,6 +74,24 @@ public static partial class GuidanceWindow
         if (GuidanceIdle && !_s.Converging && !SameTime(g.SearchedIgnitionAt, _s.IgnitionSearchLockedAt))
             g.SetSearchedIgnition(_s.IgnitionSearchLockedAt);
         DispatchIgnitionSearch(vehicle, parent, siteCci, x, now);
+    }
+
+    /// <summary>
+    /// THE LOCK GOES WITH THE PLAN IT WAS FOUND FOR: dropped when the standby starts again (StartSixDofStandby), whose new guidance solves cold with its ignition free and
+    /// so lights where its own seed leads. The next search locks the new plan's; until then the catch is not committed (IgnitionSearchRules.Committed).
+    ///  WHY (2026-12-10 23:56:05). The standby restarted at 1579 m converged on a plan lit in 14.3 s and was then pinned to the lock it had carried over, 26.6 s out: 18.7 m
+    ///  off at interval 0, 24 re-solves refused and another restart at 1400 m. Since 2026-11-30, 9 of the 15 cold plans a standing lock was put on were refused at once,
+    ///  against 6 of the 53 without one. A flying restart keeps its lock: it solves on the same guidance, with the ignition pinned there from its first iteration.
+    /// </summary>
+    private static void DropIgnitionLock(double now)
+    {
+        // What the last search found was the old plan's: the hand-over's hold does not quote it for the new one.
+        if (_s.IgnitionSearches > 0)
+            _s.IgnitionSearchLast = "before the restart";
+        if (!double.IsFinite(_s.IgnitionSearchLockedAt))
+            return;
+        SixDofLog.Event(_s, now, FormattableString.Invariant($"IGNITION LOCK DROPPED with the standby's plan: it stood {_s.IgnitionSearchLockedAt - now:F2} s from now"));
+        _s.IgnitionSearchLockedAt = double.NaN;
     }
 
     private static bool SameTime(double a, double b) => (double.IsNaN(a) && double.IsNaN(b)) || a == b;
@@ -125,7 +143,7 @@ public static partial class GuidanceWindow
         SixDofLog.Event(_s, now, head + (job.Error != null ? "FAULTED: " + job.Error : job.Result?.Text() ?? "no result"));
     }
 
-    /// <summary>A landed search's answer (IgnitionSearchRules.Answer), with the plan flown's worker idle: locked there, and its plan put in where the plan flown lights elsewhere.</summary>
+    /// <summary>A landed search's answer, with the plan flown's worker idle: its ignition locked and its plan put in, or neither (IgnitionSearchRules.Answer); the ignition alone where the plan's shape does not fit the guidance flying.</summary>
     private static void ApplyIgnitionSearch(Vehicle vehicle, IgnitionSearchJob job, double now)
     {
         _s.IgnitionSearchOut = null;
@@ -134,29 +152,26 @@ public static partial class GuidanceWindow
         IgnitionSearch.Candidate best = job.Result?.Best;
         double found = best != null ? job.DispatchedAt + best.Coast : double.NaN;
         double flownIgnition = flown != null && flown.HasCoast ? flown.IgnitionTime : double.NaN;
-        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, now, flownIgnition, g.IgnitionLockS, IgnitionSearchRules.ToleranceS,
-                                                                                    lockEngaged: double.IsFinite(g.LockedIgnition));
+        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, job.DispatchedAt, now, flownIgnition, g.IgnitionLockS,
+            samePlan: job.Generation == _s.SixDofRestartGeneration, underCeiling: job.Plan == null || g.HoldsThrust(job.Plan), lockEngaged: double.IsFinite(g.LockedIgnition));
         double before = _s.IgnitionSearchLockedAt;
         string lockText = double.IsFinite(before) ? FormattableString.Invariant($"the lock stands at {before - now:F2} s from now") : "the ignition stays free";
         if (action == IgnitionSearchRules.Action.Keep)
         {
             if (double.IsFinite(found))
+            {
+                _s.IgnitionSearchLast += ", not put in: " + why;
                 SixDofLog.Event(_s, now, $"IGNITION SEARCH ANSWER NOT PUT IN: {why}; {lockText}");
+            }
             return;
         }
-        // A SEARCH FROM BEFORE A RESTART (2026-12-06 review, F20): its plan is not put in over the restart's. Due holds no search back while one is out, so a search
-        //  out when a drift or refusal restart fired (or a standby's) landed meanwhile, and was adopted the moment the new cold solve converged: AdoptPlan checks the
-        //  plan's shape only, so a plan anchored seconds earlier replaced the fresher converged one. Its ignition, found from the craft's measured state, is an
-        //  absolute time, and the lock carries across a restart by design (StepIgnitionSearch), so the lock still goes in.
-        bool stale = job.Generation != _s.SixDofRestartGeneration;
-        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && !stale && g.AdoptPlan(job.Plan);
+        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && g.AdoptPlan(job.Plan);
         _s.IgnitionSearchLockedAt = found;
         g.SetSearchedIgnition(found);
         string moved = double.IsFinite(before) ? FormattableString.Invariant($"moved {found - before:+0.00;-0.00} s") : "the first found";
         string text = FormattableString.Invariant(
             $"IGNITION LOCKED {found - now:F2} s from now at {job.HeightM:F0} m's search (lit at {best.IgnitionHeightM:F0} m on a {best.Burn:F1} s burn, phantom {best.Phantom.VelMs:F2} m/s, whole {best.Whole:F2}x), {moved}; ")
             + (adopted ? "the search's plan put in (" + why + ")"
-               : stale && action == IgnitionSearchRules.Action.LockAndAdopt ? "its plan was solved before a restart, so the lock alone (" + why + ")"
                : "its plan does not fit the guidance flying, so the lock alone (" + why + ")");
         SixDofLog.Event(_s, now, text);
         if (adopted)
@@ -180,7 +195,7 @@ public static partial class GuidanceWindow
             ? _s.IgnitionSearchMsPerIteration
             : g.LastSolveMs / Math.Max(g.LastIterations, 1);
         double tests = double.IsFinite(_s.IgnitionSearchTests) ? _s.IgnitionSearchTests : IgnitionSearchRules.TestsPrior;
-        double budget = IgnitionSearchRules.WallBudgetS(IgnitionSearchRules.ExpectedWallS(msPerIteration, tests));
+        double budget = IgnitionSearchRules.WallBudgetS(IgnitionSearchRules.ExpectedWallS(msPerIteration, tests), simPerWall);
         double minCoast = IgnitionSearchRules.MinCandidateCoastS(budget, simPerWall, g.IgnitionLockS);
         double coastLeft = plan != null && plan.HasCoast ? plan.IgnitionTime - now : double.NaN;
         IgnitionSearchRules.Skip skip = IgnitionSearchRules.Due(IgnitionSearchRules.On,
@@ -203,6 +218,14 @@ public static partial class GuidanceWindow
         {
             _s.IgnitionSearchDispatchedAt = now;
             return;
+        }
+        // Once a standby (and once more after a flying restart): the ceiling the plan's re-solves are held to and the one its searches plan on, as built.
+        if (_s.IgnitionSearchCeilingsSaidFor != _s.SixDofRestartGeneration)
+        {
+            _s.IgnitionSearchCeilingsSaidFor = _s.SixDofRestartGeneration;
+            string ceilings = IgnitionSearchRules.CeilingsText(g.PlanThrustShare, req.Cfg.PlanThrustShare, Ksa6DofSetup.LastThrustReserve);
+            SixDofLog.Event(_s, now, ceilings);
+            GuidanceLog.Info(vehicle, "Touchdown guidance: " + ceilings.ToLowerInvariant() + ".");
         }
         var job = new IgnitionSearchJob
         {

@@ -195,7 +195,8 @@ public sealed class BellyflopPlanner
     /// <summary>
     /// How far over the ground a belly-first fall covers to the target altitude, m, from a hand-over at <paramref name="altitude"/> (above the model's datum), <paramref name="speed"/> and flight-path angle <paramref name="gammaRad"/>, the airflow's angle on the belly easing from <paramref name="alphaStart"/> to zero at the angle rate: the range the entry leaves bellyflop to fly (EntryConfig.TerminalRangeM). The fall is flown along the model's bearing.
     /// </summary>
-    public static double FallRange(BellyflopModel model, BellyflopConfig cfg, double altitude, double speed, double gammaRad, double alphaStart, double alphaHold = 0.0)
+    public static double FallRange(BellyflopModel model, BellyflopConfig cfg, double altitude, double speed, double gammaRad, double alphaStart, double alphaHold = 0.0,
+                                   List<(double CoveredM, double Mach)>? track = null)
     {
         double bx = model.BearingX, by = model.BearingY;
         double[] x0 = [0, 0, altitude, speed * Math.Cos(gammaRad) * bx, speed * Math.Cos(gammaRad) * by, speed * Math.Sin(gammaRad)];
@@ -208,6 +209,9 @@ public sealed class BellyflopPlanner
         {
             if (model.Altitude(x) <= cfg.TargetAltitude)
                 break;
+            // The fall for a picture: the ground covered against Mach, a point a second.
+            if (track != null && (int)Math.Round(t / h) % 2 == 0)
+                track.Add((Math.Sqrt(x[0] * x[0] + x[1] * x[1]), model.Mach(x)));
             double aA = alphaHold + Ease(alphaStart - alphaHold, rate * t), aB = alphaHold + Ease(alphaStart - alphaHold, rate * (t + h / 2)), aC = alphaHold + Ease(alphaStart - alphaHold, rate * (t + h));
             model.Derivative(x, aA, 0, 0, k1);
             for (int j = 0; j < NX; j++) xt[j] = x[j] + 0.5 * h * k1[j];

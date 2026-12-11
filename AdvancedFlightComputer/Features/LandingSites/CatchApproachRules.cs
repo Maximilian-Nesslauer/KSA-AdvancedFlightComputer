@@ -44,31 +44,61 @@ internal enum NoPlanAction
 }
 
 /// <summary>
-/// The catch approach's rules that do not need the game (CatchCorridor.cs has the solver's side): where bellyflop aims a catch's fall, when touchdown guidance takes
+/// The catch approach's rules that do not need the game (CatchCorridor.cs has the solver's side): where bellyflop aims a catch's fall and which way its nose points, when touchdown guidance takes
 /// the craft, whether a wave-off climbs first, and where it climbs and lands. NO FIXED GATE: a catch is handed over when the standby's own plan says so, its ignition
 /// (which the corridor moves earlier) less the lead, or when its margin in the corridor runs low.
 /// </summary>
 internal static class CatchApproachRules
 {
     /// <summary>
-    /// The horizontal offset, site frame, added to the craft's position to give bellyflop's planner its state about the aim point. A landing aims BELLYFLOP AIM SHORT
-    /// short of the site along the bearing to it (+aimShort * bearing: the craft is that much farther from the aim point); a catch with an open side and an overfly
-    /// aims that far PAST the catch point along the open side (-overfly * open), so a fall with no ignition lands away from the structure and the flip and burn come
-    /// back into the funnel from the open side. AIM SHORT is not read for such a catch.
+    /// WHICH SIDE OF A CATCH BELLYFLOP AIMS ITS FALL ON: the tower's (false), or out on the open side (true). The tower's since 2026-12-11 (the user: "the ship should fall on
+    /// the tower side, facing towards the tower. it then flips overhead the tower", and "disable approaches from the open side for now"): the fall is aimed BELLYFLOP AIM
+    /// SHORT out on the tower's side with the nose over the tower toward the catch, whatever direction the ship came from. A ship that takes over low may start its flip
+    /// before it is there; the log says where it is. AFC_CATCH_OPEN_SIDE=1 aims on the open side with the nose toward the catch from there, and flies the overfly
+    /// (CatchPointSpec.OverflyM), which is read but not flown otherwise.
+    ///  WHY. The flip and the burn push the ship 60 to 90 m the way its nose pointed. The catches of 2026-11-30 17:57 to 12-06 19:46 all fell 46-58 m out on the tower's side with
+    ///  the nose toward the catch, and the push brought them onto it. 505b5b7a took that for a sign error and moved the aim to the open side, but left the nose:
+    ///  the push then went away from the catch, and the ship needed about 120 m more height at the hand-over.
+    ///  THE PRICE: a fall with no ignition comes down on the tower, not clear of it.
     /// </summary>
-    /// <remarks>The planner flies the craft's position plus this offset to zero, so the aim point is the site MINUS the offset: +aimShort * bearing is short of
-    /// the site, -overfly * open and -aimShort * open are out on the open side.
-    /// A catch that declares an open side but no overfly takes BELLYFLOP AIM SHORT along that open side, out from the catch point away from
-    /// the tower (<paramref name="catchOpen"/>, -aimShort * open; 43866a3a had +, which aimed the fall 50 m into the tower side), not along the bearing: along the bearing the short point sat off the arms' centreline by the aim short
-    /// times the sine of the angle between the approach and the arms (the user, 2026-11-30: "consistently off to the side, but still aligned with the
-    /// target"). On the open side every approach ends on the arms' centreline, short of the arms and drifting back toward them.</remarks>
-    public static (double X, double Y) BellyflopAimOffset(double aimShortM, double bearingX, double bearingY, bool catchOverfly, double overflyM, double openX, double openY,
-        bool catchOpen = false)
-        => catchOverfly && double.IsFinite(openX) && double.IsFinite(openY)
-            ? (-Math.Max(overflyM, 0.0) * openX, -Math.Max(overflyM, 0.0) * openY)
-            : catchOpen && double.IsFinite(openX) && double.IsFinite(openY) && (openX * openX + openY * openY) > 0.25
-                ? (-Math.Max(aimShortM, 0.0) * openX, -Math.Max(aimShortM, 0.0) * openY)
-                : (Math.Max(aimShortM, 0.0) * bearingX, Math.Max(aimShortM, 0.0) * bearingY);
+    public static readonly bool CatchFromOpenSide = Environment.GetEnvironmentVariable("AFC_CATCH_OPEN_SIDE") == "1";
+
+    /// <summary>
+    /// The unit vector over the ground, site frame, from where a catch's fall is aimed to the catch point: the open direction from the tower's side, against it from the open
+    /// side (<paramref name="fromOpenSide"/>, CatchFromOpenSide). The aim (BellyflopAimOffset) lies against it, and the nose (CatchFallRules.NoseHeading) takes the heading
+    /// along the catch's line nearest it, or it itself with no line. False with no open side declared: a landing, or a catch that keeps the landing's aim.
+    /// </summary>
+    public static bool TowardCatch(double openX, double openY, bool fromOpenSide, out double x, out double y)
+    {
+        double length = Math.Sqrt(openX * openX + openY * openY);
+        if (!(length > 0.5))
+        {
+            x = y = double.NaN;
+            return false;
+        }
+        double sign = fromOpenSide ? -1.0 : 1.0;
+        (x, y) = (sign * openX / length, sign * openY / length);
+        return true;
+    }
+
+    /// <summary>
+    /// The horizontal offset, site frame, added to the craft's position to give bellyflop's planner its state about the aim point. The planner flies the position plus this
+    /// offset to zero, so THE AIM POINT IS THE SITE LESS THE OFFSET, and the offset points from the aim to the site. A landing, and a catch with no open side, aim BELLYFLOP
+    /// AIM SHORT short of the site along the bearing to it. A catch with an open side aims it along that side's line instead (TowardCatch), so every approach ends on the arms'
+    /// centreline: along the bearing the point sat off it by the aim short times the sine of the angle between the approach and the arms (the user, 2026-11-30:
+    /// "consistently off to the side, but still aligned with the target").
+    /// </summary>
+    /// <param name="openX">The catch's open side, unit and horizontal, with <paramref name="openY"/>; 0 or NaN for none.</param>
+    /// <param name="overflyM">The catch's overfly, m: from the open side only, the distance in place of AIM SHORT where the catch declares one.</param>
+    public static (double X, double Y) BellyflopAimOffset(double aimShortM, double bearingX, double bearingY, double openX, double openY, double overflyM, bool fromOpenSide)
+    {
+        double distance = Math.Max(aimShortM, 0.0);
+        if (!TowardCatch(openX, openY, fromOpenSide, out double x, out double y))
+            return (distance * bearingX, distance * bearingY);
+        if (fromOpenSide && overflyM > 0.0)
+            distance = overflyM;
+        return (distance * x, distance * y);
+    }
 
     /// <summary>The offset's part along the bearing, m: what the entry's range target adds (bellyflop takes the crossrange).</summary>
     public static double AlongTrack((double X, double Y) offset, double bearingX, double bearingY) => offset.X * bearingX + offset.Y * bearingY;
@@ -476,22 +506,107 @@ internal static class CatchApproachRules
         }
         return double.IsFinite(top) ? top + Math.Max(belowComM, 0.0) : 0.0;
     }
+}
+
+/// <summary>
+/// What a catch's fall is turned by, site frame (x east, y north): the catch's open side and its line, horizontal, and the craft's fitting line along its nose and its span
+/// (bellyflop's, belly x nose). Zero for what is not declared or not found; all zero for a landing.
+/// </summary>
+internal readonly record struct CatchFallSite(double OpenX, double OpenY, double LineX, double LineY, double FittingNose, double FittingSpan, bool FromOpenSide)
+{
+    /// <summary>The heading (radians from east, counterclockwise) from where the fall is aimed to the catch point (CatchApproachRules.TowardCatch); NaN with no open side.</summary>
+    public double Toward => CatchApproachRules.TowardCatch(OpenX, OpenY, FromOpenSide, out double x, out double y) ? Math.Atan2(y, x) : double.NaN;
+}
+
+/// <summary>
+/// HOW A CATCH'S FALL IS AIMED AND TURNED, the one copy: the state from the aim, the nose's heading, the bearing bellyflop's yaw is measured from, the turn's size and the yaw
+/// reference. GuidanceWindow.StepBellyflop flies them and the offline falls (--catch-descent) call the same ones in the same order. Headings are radians from east,
+/// counterclockwise, in the site frame. When the turn starts is CatchDescent.NoseTurnDue.
+/// </summary>
+internal static class CatchFallRules
+{
+    /// <summary>Within this of the catch point, m, the direction to it is not the way the craft is going (BearingToSite).</summary>
+    public const double BearingFromNoseM = 100.0;
+
+    /// <summary>The bearing taken from the nose is held within this of the heading wanted, deg: inside the 90 deg bellyflop's yaw may stand off its bearing (BellyflopConfig.YawMaxDeg).</summary>
+    public const double BearingFromNoseMaxDeg = 75.0;
+
+    /// <summary>The nose this far off its heading when touchdown guidance starts to plan is said to the player, deg.</summary>
+    public const double NoseOffWarnDeg = 15.0;
+
+    /// <summary>The craft's state from the aim point: its position plus the aim's offset (CatchApproachRules.BellyflopAimOffset), so the fall the planner ends at zero ends at the site less the offset.</summary>
+    public static double[] AimState(ReadOnlySpan<double> x, double offsetX, double offsetY) => [x[0] + offsetX, x[1] + offsetY, x[2], x[3], x[4], x[5]];
 
     /// <summary>
-    /// The heading bellyflop's yaw reference takes for a catch it overflies: over its plan's last <paramref name="windowS"/> s it turns from the bearing it holds toward the
-    /// bearing from the aim point back to the catch point (-open), at most <paramref name="rateDegS"/> * <paramref name="dtS"/> a step, so the nose points at the catch when the
-    /// flip comes and the flip's thrust pushes back toward it. Unit horizontal vectors; the held bearing unchanged outside the window or without an open side.
+    /// The heading the nose is to end at: along the catch's line, so the fitting line lies on it (CatchAimRules.BellyflopNoseHeading), of its two directions the one
+    /// nearest <paramref name="kept"/> (the one chosen at the take-over; NaN before), else nearest the catch from the aim, else, with no open side, nearest the bearing.
+    /// With no line, the one kept, else straight at the catch. NaN for a landing, and for a catch with neither a line nor an open side.
     /// </summary>
-    public static (double X, double Y) CatchFlipBearing(double heldX, double heldY, double openX, double openY, double timeToEndS, double windowS, double rateDegS, double dtS)
+    public static double NoseHeading(in CatchFallSite site, double bearing, double kept)
     {
-        if (!double.IsFinite(openX) || !double.IsFinite(openY) || !(windowS > 0.0) || !(timeToEndS <= windowS))
-            return (heldX, heldY);
-        double from = Math.Atan2(heldY, heldX), to = Math.Atan2(-openY, -openX);
-        double turn = CatchAimRules.Wrap(to - from);
-        double step = Math.Max(rateDegS, 0.0) * Math.PI / 180.0 * Math.Max(dtS, 0.0);
-        double a = from + Math.Clamp(turn, -step, step);
-        return (Math.Cos(a), Math.Sin(a));
+        double toward = site.Toward;
+        double prefer = double.IsFinite(kept) ? kept : double.IsFinite(toward) ? toward : bearing;
+        if (CatchAimRules.BellyflopNoseHeading(site.FittingNose, site.FittingSpan, site.LineX, site.LineY, prefer, out double nose))
+            return nose;
+        return double.IsFinite(kept) ? kept : toward;
     }
+
+    /// <summary>
+    /// The bearing while it is followed, before bellyflop flies and after its site has moved: from the craft to the site. Within BearingFromNoseM of a catch with an open
+    /// side, from the nose as flown instead, held to BearingFromNoseMaxDeg of the heading wanted: over the site the direction to it is any direction, and a nose already
+    /// round was pulled up to 70 deg off again by it, with under a minute to go (2350 m up and 3 m out, offline, 2026-12-11).
+    /// </summary>
+    /// <param name="x">The craft from the site, site frame.</param>
+    /// <param name="noseNow">The nose's heading as flown; NaN where it has none.</param>
+    public static double BearingToSite(in CatchFallSite site, ReadOnlySpan<double> x, double held, double noseNow, double kept)
+    {
+        double range = Math.Sqrt(x[0] * x[0] + x[1] * x[1]);
+        if (range <= BearingFromNoseM && double.IsFinite(site.Toward) && double.IsFinite(noseNow))
+        {
+            double want = NoseHeading(site, noseNow, kept), most = BearingFromNoseMaxDeg * Math.PI / 180.0;
+            return CatchAimRules.Wrap(want + Math.Clamp(CatchAimRules.Wrap(noseNow - want), -most, most));
+        }
+        return range > 0.0 ? Math.Atan2(-x[1], -x[0]) : held;
+    }
+
+    /// <summary>
+    /// The bearing once bellyflop flies: held, and for a catch with an open side, once the nose turns (<paramref name="turned"/>), brought round with it, as far as the nose
+    /// has come and never past the heading wanted. Bellyflop's yaw may stand at most 90 deg off it, and the turn can be 180.
+    ///  WHY WITH THE NOSE. The plans price what lies across the bearing at every node and what lies along it only at the end. Left at the approach's bearing with the nose round,
+    ///  the ship's miss along the bearing lay across its nose, where only bank closes it: each plan put it off, at about twice the sideways force the craft's bank has once the
+    ///  flaps hold it, and the ship came down up to 28 m north or south of the aim (offline, 2026-12-11; 6 m at most with the bearing brought round).
+    ///  THE COST. A half turn is asked for at most 90 deg at a time, so from a take-over at 3 to 5 km on the open side the nose comes round later than with a bearing that
+    ///  leads it: from 4 km and 600 m out, 32 deg off 23 s before the ground against 3 (--catch-descent's model). Led at every height, a fall from 20 km missed.
+    /// </summary>
+    public static double BearingHeld(in CatchFallSite site, double held, double noseNow, double kept, bool turned)
+    {
+        if (!turned || !double.IsFinite(site.Toward) || !double.IsFinite(noseNow))
+            return held;
+        // Both measured against the yaw reference's sense (YawRefDeg), so a turn of exactly half a circle goes the way the plans turn the nose.
+        double left = -CatchAimRules.Wrap(held - NoseHeading(site, held, kept)), come = CatchAimRules.Wrap(noseNow - held);
+        return left * come > 0.0 ? CatchAimRules.Wrap(held + Math.Sign(left) * Math.Min(Math.Abs(left), Math.Abs(come))) : held;
+    }
+
+    /// <summary>How far the nose is off <paramref name="heading"/>, deg, from where it points now, or from the bearing where it has no heading; 0 for no heading wanted.</summary>
+    public static double NoseOffDeg(double heading, double bearing, double noseNow)
+        => double.IsFinite(heading) ? Math.Abs(CatchAimRules.Wrap(heading - (double.IsFinite(noseNow) ? noseNow : bearing))) * 180.0 / Math.PI : 0.0;
+
+    /// <summary>The yaw bellyflop's plans pull to, deg off the bearing (BellyflopConfig.YawRefDeg): 0, the nose along the bearing, until the nose turns, then to <paramref name="heading"/>, within the plans' yaw limit.</summary>
+    public static double YawRefDeg(double heading, double bearing, bool turned, double yawMaxDeg)
+        => turned ? CatchAimRules.BellyflopYawRef(bearing, heading, yawMaxDeg * Math.PI / 180.0) * 180.0 / Math.PI : 0.0;
+
+    /// <summary>For the log: where the craft is from the catch point and how far its nose is off the heading wanted.</summary>
+    public static string PlaceText(ReadOnlySpan<double> x, double heading, double bearing, double noseNow)
+        => FormattableString.Invariant($"x {x[0]:F0}, y {x[1]:F0} m from the catch point (x east, y north) at {x[2]:F0} m")
+           + (double.IsFinite(heading) ? FormattableString.Invariant($", the nose {NoseOffDeg(heading, bearing, noseNow):F0} deg off the {Degrees(heading):F0} deg it is to point") : "");
+
+    /// <summary>For the log: which side of the catch the fall is aimed on, and where. The aim is the site less <paramref name="offset"/>.</summary>
+    public static string AimText(in CatchFallSite site, (double X, double Y) offset)
+        => FormattableString.Invariant($"the fall is aimed {Math.Sqrt(offset.X * offset.X + offset.Y * offset.Y):F0} m out ")
+           + (!double.IsFinite(site.Toward) ? "along the approach" : site.FromOpenSide ? "on the open side" : "on the tower's side")
+           + FormattableString.Invariant($", x {0.0 - offset.X:F0}, y {0.0 - offset.Y:F0} m from the catch point (x east, y north)");
+
+    private static double Degrees(double heading) => Math.Round(CatchAimRules.Wrap(heading) * 180.0 / Math.PI) + 0.0;
 }
 
 /// <summary>

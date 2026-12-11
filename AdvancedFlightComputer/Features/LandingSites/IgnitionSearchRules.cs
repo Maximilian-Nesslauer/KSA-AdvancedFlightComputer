@@ -6,8 +6,8 @@ namespace AdvancedFlightComputer.Features.LandingSites;
 /// <para>
 /// For a catch in its coast, with FFI on (the default; AFC_X_FFI=0 gives the old rules back for an A/B), it replaces the standby catch probe, NO LATER IGNITION, NO LATER
 /// TOUCHDOWN, NO LIGHT ON A POOR PLAN (the ignition hold) and the probe's commitment shortcut (Ksa6DofGuidance.IgnitionCapArmed). Between searches the ignition is
-/// LOCKED in both directions (Ksa6DofGuidance.SetSearchedIgnition): only the next search moves it. A plan is committed, for the hand-over's own rules, once a search has
-/// found its ignition.
+/// LOCKED in both directions (Ksa6DofGuidance.SetSearchedIgnition): only the next search moves it. A plan is committed, for the hand-over's own rules, while a search's
+/// ignition is locked on it.
 /// </para>
 /// <para>
 /// CATCH-ONLY AT FIRST: a ground landing with a coast (a booster's, a Starship's flip to the pad) keeps NO LATER IGNITION. The search itself is general - any plan with
@@ -58,8 +58,14 @@ internal static class IgnitionSearchRules
     public static double ExpectedWallS(double msPerIteration, double testsPerSearch, int iterationsPerTest = IterationsPerTest)
         => Math.Max(msPerIteration, 0.0) * Math.Max(testsPerSearch, 1.0) * Math.Max(iterationsPerTest, 1) / 1000.0;
 
-    /// <summary>The wall time a search may take, s: twice what it is expected to, so a slower one still lands; past it, no further candidate is started.</summary>
-    public static double WallBudgetS(double expectedWallS) => 2.0 * Math.Max(expectedWallS, 0.0);
+    /// <summary>
+    /// The wall time a search may take, s: twice what it is expected to, so a slower one still lands, but no more than lands before its answer is too old to put in
+    /// (HandoverPlanAgeS less LandingS, at <paramref name="simPerWall"/>); past it, no further candidate is started and the latest found so far is the answer.
+    ///  WHY THE SECOND: a search takes longest when it has the ignition furthest to move. Offline (2026-12-11, the plain ship, a standby restarted at 1579 and 950 m) two
+    ///  of those ran 2.5-3.2 s, were refused as too old and left the ignition where it had been, and the ship missed by 31 and 14 m; held to the limit, both were caught.
+    /// </summary>
+    public static double WallBudgetS(double expectedWallS, double simPerWall)
+        => Math.Min(2.0 * Math.Max(expectedWallS, 0.0), (HandoverPlanAgeS - LandingS) / Math.Max(simPerWall, 1e-3));
 
     /// <summary>
     /// The earliest coast a candidate may have, s from the search's dispatch: the wall budget at the speed the game runs, then one ignition lock. A candidate that
@@ -67,6 +73,20 @@ internal static class IgnitionSearchRules
     /// </summary>
     public static double MinCandidateCoastS(double wallBudgetS, double simPerWall, double lockS)
         => Math.Max(wallBudgetS, 0.0) * Math.Max(simPerWall, 1e-3) + Math.Max(lockS, 0.0);
+
+    /// <summary>
+    /// The oldest plan bellyflop's hand-over takes, s from the craft's state it was solved from (Bellyflop's BellyflopHandoverPlanAgeS), and so the oldest answer a
+    /// search may put in (Answer): an older one would replace a plan 0.1 s old with one the hand-over refuses. Under the 3 s after which a standby with no newer plan
+    /// starts again (SixDofStandbyStaleRestartS), counted from the same time. In the logs to 2026-12-10, 59 of 651 searches on a standby took longer, and none of the
+    /// 104 flying. The retro glide's own hand-over takes 0.5 s, which no search meets: there the next re-solve is handed over.
+    /// </summary>
+    public const double HandoverPlanAgeS = 2.5;
+
+    /// <summary>
+    /// What a search's answer may wait between its end and being put in, s of HandoverPlanAgeS (WallBudgetS): the worker of the plan flown has to be idle. In the logs to
+    /// 2026-12-10, 0.05 s at the median and 0.11 s at the 90th percentile of 651; the longest waited on a cold solve.
+    /// </summary>
+    public const double LandingS = 0.3;
 
     /// <summary>Why a search is not dispatched now, or None.</summary>
     public enum Skip
@@ -114,14 +134,24 @@ internal static class IgnitionSearchRules
 
     /// <summary>
     /// A landed search's answer at <paramref name="now"/>: the ignition it found (<paramref name="foundAt"/>, sim time, NaN for none) against the plan flown's
-    /// (<paramref name="planIgnitionAt"/>). Kept out once it lights within <paramref name="lockS"/>, or once the plan flown's own ignition lock has engaged
-    /// (<paramref name="lockEngaged"/>: the lock takes it from there); otherwise locked and put in with the search's plan, wherever the plan flown lights.
+    /// (<paramref name="planIgnitionAt"/>). Locked and put in with the search's plan, wherever the plan flown lights, or refused, plan and ignition:
+    ///  - <paramref name="samePlan"/> false, it was asked (<paramref name="askedAt"/>) before a restart: its plan starts seconds before the restart's, and its ignition is
+    ///    that plan's. On 2026-12-10 the ignition alone, put on new plans lit in 4.0, 12.9 and 5.6 s, moved them to 17.2, 25.7 and 18.6 s and their re-solves were refused;
+    ///  - <paramref name="underCeiling"/> false, its plan is over the thrust ceiling of the guidance it is for (CatchThrustReserve.Holds), which cannot re-solve from it;
+    ///  - it is older than HandoverPlanAgeS;
+    ///  - it lights within <paramref name="lockS"/>, or the plan flown's own ignition lock has engaged (<paramref name="lockEngaged"/>: the lock takes it from there).
     /// </summary>
-    public static (Action Action, string Why) Answer(double foundAt, double now, double planIgnitionAt, double lockS, double toleranceS = ToleranceS,
-                                                     bool lockEngaged = false)
+    public static (Action Action, string Why) Answer(double foundAt, double askedAt, double now, double planIgnitionAt, double lockS, bool samePlan, bool underCeiling,
+                                                     bool lockEngaged, double toleranceS = ToleranceS)
     {
         if (!double.IsFinite(foundAt))
             return (Action.Keep, "no physical ignition found");
+        if (!samePlan)
+            return (Action.Keep, "it was asked before a restart");
+        if (!underCeiling)
+            return (Action.Keep, "its plan is over the thrust ceiling of the guidance flying");
+        if (!(now - askedAt <= HandoverPlanAgeS))
+            return (Action.Keep, FormattableString.Invariant($"its plan is {now - askedAt:F1} s old by now, over the {HandoverPlanAgeS:F1} s the hand-over takes"));
         // The plan flown's own ignition lock (a second out) has the ignition already: nothing moves it now.
         if (lockEngaged)
             return (Action.Keep, "the ignition lock has the ignition already");
@@ -135,8 +165,17 @@ internal static class IgnitionSearchRules
             $"the plan flown lit {(double.IsFinite(planIgnitionAt) ? planIgnitionAt - now : double.NaN):F2} s from now{(double.IsFinite(planIgnitionAt) && Math.Abs(foundAt - planIgnitionAt) <= Math.Max(toleranceS, 0.0) ? ", within the search's resolution" : "")}"));
     }
 
-    /// <summary>A catch's plan is COMMITTED for the hand-over's own rules (the ignition less the lead, the turn-away) once a search has found its ignition: it is locked there.</summary>
+    /// <summary>
+    /// A catch's plan is COMMITTED for the hand-over's own rules (the ignition less the lead, the turn-away) while a search's ignition is locked on it. A standby restart
+    /// drops the lock (GuidanceWindow.DropIgnitionLock), so its new plan is not committed until a search of that plan has locked one: with no lock a catch's ignition is
+    /// free (CoastGrowthCapS), before the hand-over and after it. An uncommitted plan is still handed over at bellyflop's ground less the lead, on a low corridor margin, and
+    /// at a retro glide's own ignition.
+    /// </summary>
     public static bool Committed(double searchedIgnitionAt) => double.IsFinite(searchedIgnitionAt);
+
+    /// <summary>The two thrust ceilings a standby's search runs on, for the log: the guidance's, the search's, and what the search's own braking would have sized (CatchThrustReserve).</summary>
+    public static string CeilingsText(double guidanceShare, double searchShare, double ownReserve)
+        => FormattableString.Invariant($"THRUST CEILINGS: THE PLAN'S {guidanceShare:F3} OF FULL THRUST, ITS IGNITION SEARCH'S {searchShare:F3}{(Math.Abs(guidanceShare - searchShare) > 0.0005 ? " (NOT THE SAME)" : "")}; SIZED ON ITS OWN THE SEARCH'S WOULD BE {1.0 - ownReserve:F3}");
 
     /// <summary>The hand-over's hold, said: no search has found the ignition yet.</summary>
     public static string UncommittedText(int searches, string lastAnswer)
