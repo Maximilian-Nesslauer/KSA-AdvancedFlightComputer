@@ -72,6 +72,9 @@ public abstract class ConvexAscentFlightTest : AfcTest
 
     // How far the flown climb may sit off the plan's altitude, at the flight's place on the plan, before the hand-over, km. On 2stage_new it stays within 4.5 km. Kept at twice that: the plan's drag is the whole stack's all the way up. Solids fly their own thrust curves in the plan since #73; the solids test reports how far each staging lands off the plan's.
     private const double ProfileAltitudeTolKm = 10.0;
+    // At an engine set burning out the plan's next stage gains a few tenths of a m/s each second, so a vehicle that enters it while its old engines still burn reads the speed they add as seconds of plan time and flies the attitude of a flatter flight path than its own. Two seconds after the boundary the plan time should have run on with the flight's clock, within this, s.
+    private const double EngineChangeWatchS = 2.0;
+    private const double EngineChangeLeadTolS = 1.0;
     // The orbit is UPFG's, not the plan's: the same bounds as its own ascent test (see GuidanceAscentArgPeTest) and wide enough for its cutoff at four g on this step. On 2stage_new it inserted 10 km low at periapsis and 23 km high at apoapsis.
     private const double PeriapsisTolKm = 25.0;
     private const double ApoapsisTolKm = 30.0;
@@ -176,6 +179,7 @@ public abstract class ConvexAscentFlightTest : AfcTest
             GuidanceWindow.SetModActive(true);
             // Refresh the body's frame before building the launch state.
             driver.StepOrbits = true;
+            StepToEpoch(t, driver);
             driver.Step(0.02, 2);
 
             // The orbit spawn needs the attitude and spin of a surface launch at the same epoch.
@@ -241,6 +245,18 @@ public abstract class ConvexAscentFlightTest : AfcTest
             AutoStageFlightSupport.CleanupAfterFlight(t.System, preexisting);
             Program.ControlledVehicle = previousFocus;
         }
+    }
+
+    // The plan depends on the launch epoch, which is wherever the tests run before this one left the clock. AFC_CONVEX_ASCENT_EPOCH_S, sim seconds, starts the flight at a given epoch instead, so a plan seen in a full run can be flown again on its own.
+    private static void StepToEpoch(TestContext t, SimDriver driver)
+    {
+        if (!double.TryParse(Environment.GetEnvironmentVariable("AFC_CONVEX_ASCENT_EPOCH_S"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double epoch))
+            return;
+        double from = Universe.GetElapsedSeconds();
+        while (epoch - Universe.GetElapsedSeconds() > 1e-6)
+            driver.Step(Math.Min(1.0, epoch - Universe.GetElapsedSeconds()));
+        t.Info(FormattableString.Invariant($"epoch moved from {from:F3} s to {Universe.GetElapsedSeconds():F6} s (AFC_CONVEX_ASCENT_EPOCH_S)"));
     }
 
     private void Fly(TestContext t, Vehicle vehicle, IParentBody home, SimDriver driver, HashSet<string> preexisting)
@@ -374,6 +390,8 @@ public abstract class ConvexAscentFlightTest : AfcTest
         double peakRollRate = 0.0, rollStartAbove = double.NaN;
         double3 lastR = vehicle.Orbit.StateVectors.PositionCci, lastV = vehicle.Orbit.StateVectors.VelocityCci;
         double nextThrustLog = 0.0;
+        // The first planned stage boundary that drops nothing (an engine set burning out): when the profile entered it, the plan time it starts at, and how far the plan time ran ahead of the flight's clock EngineChangeWatchS later.
+        double engineChangeEntry = double.NaN, engineChangeStart = double.NaN, engineChangeLead = double.NaN;
         PitchOverWatch watch = new(vehicle, home);
         // The solves before the hand-over are only known to be before it once it happens, so they wait here and are logged then.
         var solvesBeforeHandover = new Queue<(double Time, string Line)>();
@@ -519,10 +537,20 @@ public abstract class ConvexAscentFlightTest : AfcTest
                     double planAir = (pv - double3.Cross(new double3(0, 0, home.GetAngularVelocity()), pr)).Length();
                     if (double.IsNaN(worstStagingAltKm) || Math.Abs(altKm - planAlt) > Math.Abs(worstStagingAltKm))
                         worstStagingAltKm = altKm - planAlt;
-                    t.Info($"into plan stage {lastStage + 1} at t={time:F1} s, {altKm:F1} km, air {air:F0} m/s, {vehicle.TotalMass / 1000.0:F1} t; "
-                         + $"the plan at t={sol.Time[first]:F1} s, {planAlt:F1} km, {planAir:F0} m/s, {sol.Mass[first] / 1000.0:F1} t");
+                    double fullKn = KsaEnginePerf.UncappedAtPressure(vehicle, KsaEnginePerf.AmbientPressureAt(home, altKm * 1000.0)).thrust / 1000.0;
+                    t.Info($"into plan stage {lastStage + 1} at t={time:F2} s, {altKm:F1} km, air {air:F0} m/s, {vehicle.TotalMass / 1000.0:F1} t, full thrust {fullKn:F0} kN; "
+                         + $"the plan at t={sol.Time[first]:F1} s, {planAlt:F1} km, {planAir:F0} m/s, {sol.Mass[first] / 1000.0:F1} t, "
+                         + $"full thrust {(sol.FullThrust.Length > first ? sol.FullThrust[first - 1] / 1000.0 : double.NaN):F0} -> {(sol.FullThrust.Length > first ? sol.FullThrust[first] / 1000.0 : double.NaN):F0} kN");
+                    if (double.IsNaN(engineChangeEntry) && sol.Mass[first - 1] - sol.Mass[first] <= 1.0)
+                    {
+                        engineChangeEntry = time;
+                        engineChangeStart = sol.Time[first];
+                    }
                 }
             }
+
+            if (double.IsFinite(engineChangeEntry) && double.IsNaN(engineChangeLead) && time >= engineChangeEntry + EngineChangeWatchS)
+                engineChangeLead = state.ConvexPlanTime - engineChangeStart - (time - engineChangeEntry);
 
             if (state.Phase == GuidanceWindow.AscentPhase.Profile)
             {
@@ -625,6 +653,10 @@ public abstract class ConvexAscentFlightTest : AfcTest
                 worstDevKm, 0.0, ProfileAltitudeTolKm);
         else
             t.Info($"climb tracking not checked here (#81): {worstDevKm:F2} km off the plan's altitude at worst, against {ProfileAltitudeTolKm:F0} km elsewhere");
+        // Not on the solids stack, whose boosters burn on through its engine change and gain speed fast, so a lead there is the speed index doing its job.
+        if (double.IsFinite(engineChangeLead) && !RequiresSolids)
+            t.Check("the profile crosses an engine change on the plan's clock", engineChangeLead <= EngineChangeLeadTolS,
+                FormattableString.Invariant($"plan time {engineChangeLead:F2} s ahead of the flight {EngineChangeWatchS:F0} s after it entered plan stage at t={engineChangeEntry:F2} s, allowed {EngineChangeLeadTolS:F1} s"));
         if (!double.IsNaN(StagingAltitudeTolKm))
         {
             if (double.IsNaN(worstStagingAltKm))
