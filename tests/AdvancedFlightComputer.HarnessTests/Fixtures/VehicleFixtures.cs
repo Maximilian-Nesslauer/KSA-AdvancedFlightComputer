@@ -23,6 +23,9 @@ public static class VehicleFixtures
         EnsurePartsLoaded(design, id);
         EnsureIdAvailable(system, id);
         PartTree tree = PartTree.Deserialize(design);
+        // A game load regroups a craft whose parts all share one stage although it has a decoupler or
+        // docking port (UncompressedVehicleSave.Load), and Vehicle.CreateVehicle from a root part does not.
+        tree.ResourceGroupList.RepairCollapsedStages();
         Vehicle? vehicle = null;
         try
         {
@@ -60,6 +63,8 @@ public static class VehicleFixtures
             vehicle.Parts.SequenceList.SetActiveSequence(data.ActiveSequence);
             vehicle.Parts.SequenceList.ApplyEnvironments(data.SequenceEnvironments);
             vehicle.Parts.FuelLinks.ApplySaveData(data.FuelLinks, design);
+            // As a game load does after the fuel links, see SpawnDesign.
+            vehicle.Parts.ResourceGroupList.RepairCollapsedStages();
             parent.Children.Add(vehicle);
             VehicleSpawner.SeatRandomCrew(vehicle);
             return vehicle;

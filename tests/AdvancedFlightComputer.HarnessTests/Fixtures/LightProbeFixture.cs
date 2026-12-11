@@ -23,9 +23,10 @@ internal static class LightProbeFixture
     private const double MomentArm = 0.31;
 
     // At full size one minimum pulse of these blocks turns the probe by up to 0.3 rad/s, far inside the stock RCS
-    // turnaround band. A scale of 0.15 cuts the torque about 45 times.
+    // turnaround band. A scale of 0.12 cuts the torque about 70 times, which puts the resting stall edge near 4 deg,
+    // clearly below the 5 deg at which the pointing check warns.
     internal const double FullRcs = 1.0;
-    internal const double FineRcs = 0.15;
+    internal const double FineRcs = 0.12;
 
     internal static VehicleSaveData Design(double rcsScale)
         => new() { RootPartInstance = Stack(rcsScale), ActiveSequence = EngineSequence };
