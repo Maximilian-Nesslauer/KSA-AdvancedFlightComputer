@@ -44,6 +44,14 @@ public sealed class EntryPlan
     public bool Cold { get; init; }
     public string Note { get; init; } = "";
 
+    /// <summary>The crossrange's bank floor the plan was made with, deg (EntryConfig.CrossrangeBankDeg): the tracker keeps at least this bank too.</summary>
+    public double CrossrangeBankDeg { get; init; }
+
+    /// <summary>The crossrange the floor was found for, m (+ site to the left), and the most one-sided turning covers from the plan's start (EntryCrossrange.Need), m; NaN where not worked out. For the log.</summary>
+    public double CrossrangeM { get; set; } = double.NaN;
+    public double CrossrangeReachM { get; set; } = double.NaN;
+    public bool CrossrangeReachable { get; set; } = true;
+
     public int Count => E.Length;
     public double E0 => E[0];
     public double EF => E[^1];

@@ -183,7 +183,7 @@ The catch's TorqueShare 0.6 (`CatchTurnAuthority.cs:5-12`) is not one of these. 
 ### BELLYFLOP AIM SHORT
 
 - **The game.** The flip and landing burn cover ground that depends on the vehicle, its speed and the wind.
-- **The model.** Bellyflop aims a fixed **BELLYFLOP AIM SHORT** (50 m, `VehicleAutopilotState.cs:1988`) short of the target, along the catch's open side for a catch that has one, and plans its fall to the ground. LEVEL BY THE END makes the last 30 s a near-vertical fall at 0.1-0.4 m/s across, so ending at the ground rather than at ignition moves the hand-over point very little.
+- **The model.** Bellyflop aims a fixed **BELLYFLOP AIM SHORT** (50 m, `VehicleAutopilotState.cs:1988`) short of the target, on the tower's side of a catch that declares its open side, and plans its fall to the ground. LEVEL BY THE END makes the last 30 s a near-vertical fall at 0.1-0.4 m/s across, so ending at the ground rather than at ignition moves the hand-over point very little.
 - **Where it lands.** The touchdown standby takes the difference. With 0 m the standby often found no plan (commit 50988fbc); 50 m fixed that for the Starship. Other vehicles and speeds are untested.
 - **The correction.** Not obvious. Taking the offset from the standby's ignition-to-end travel was argued against when the setting was added (CHANGELOG, "Bellyflop aims short of the site for the flip"): that travel depends on where the plan starts.
 - **Priority: low.**

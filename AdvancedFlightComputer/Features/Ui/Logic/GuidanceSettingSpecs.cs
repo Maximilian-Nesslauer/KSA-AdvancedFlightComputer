@@ -308,6 +308,8 @@ internal static class GuidanceSettingSpecs
         "Nose radius for the heating estimate: a blunter nose heats less.");
     public static readonly SettingSpec OrbitalEntryBankMinDeg = new("OrbitalEntryBankMinDeg", "PLAN MIN BANK", "deg", E, 15.0, 0.0, 89.0, "%.0f",
         "The smallest bank the plan uses, so some lift always points sideways for the roll reversals to turn with.");
+    public static readonly SettingSpec OrbitalEntryCrossMargin = new("OrbitalEntryCrossMargin", "CROSSRANGE MARGIN", "x", E, 1.0, 0.0, 5.0, "%.2f",
+        "The crossrange sets the bank, and the bank the range: every plan keeps at least the bank whose turning one way all the way covers the site's crossrange this many times over, the tracker keeps it too, and the deorbit aim puts the site in the middle of the corridor flown at it. Short of energy, the craft then misses along the track, which the deorbit's timing sets, not across it. 0 switches the floor off (PLAN MIN BANK alone, the tracker down to lift-up).");
     public static readonly SettingSpec OrbitalEntryBankMaxDeg = new("OrbitalEntryBankMaxDeg", "PLAN MAX BANK", "deg", E, 100.0, 1.0, 180.0, "%.0f",
         "The largest bank the plan uses.");
     public static readonly SettingSpec OrbitalEntryOverbankDeg = new("OrbitalEntryOverbankDeg", "TRACKER MAX BANK", "deg", E, 120.0, 1.0, 180.0, "%.0f",
@@ -323,7 +325,7 @@ internal static class GuidanceSettingSpecs
     public static readonly SettingSpec OrbitalEntryBellyflopArmMach = new("OrbitalEntryBellyflopArmMach", "BELLYFLOP FROM MACH", "", P, 10.0, 0.5, 20.0, "%.1f",
         "Bellyflop starts solving in the background from this Mach and takes over at its first plan that reaches the site. Its belly-first tables reach Mach 8; above it, it plans with their Mach 8 values.");
     public static readonly SettingSpec OrbitalEntryBellyflopAimUprangeM = new("OrbitalEntryBellyflopAimUprangeM", "BELLYFLOP AIM SHORT", "m", P, 50.0, 0.0, 5000.0, "%.0f",
-        "How far short of the site, along the bearing to it, bellyflop aims its fall: the ground the flip and landing burn cover after it, so they end on the site rather than past it. A fixed distance for now; the entry's aim takes it into account. Not read for a catch whose catch point declares an overfly: bellyflop aims that far PAST the catch point on its open side instead.");
+        "How far short of the site, along the bearing to it, bellyflop aims its fall: the ground the flip and landing burn cover after it, so they end on the site rather than past it. A fixed distance for now; the entry's aim takes it into account. For a tower catch it is measured on the tower's side of the catch point instead, whatever direction the craft comes from: it falls there with its nose toward the catch and flips over the tower. Taken over below about 5 km, the nose may not be round in time.");
     public static readonly SettingSpec OrbitalEntryRetroAimShortKm = new("OrbitalEntryRetroAimShortKm", "RETRO AIM SHORT", "km", P, 30.0, 0.0, 300.0, "%.0f",
         "How far short of the site the entry aims its hand-over when RETRO BURN follows it: the ground the retro burn's glide covers from the hand-over, engine first, to its landing burn. A fixed distance, an estimate not yet flown; the retro burn's own plan takes the rest.");
     public static readonly SettingSpec OrbitalEntryBellyflopTouchdownS = new("OrbitalEntryBellyflopTouchdownS", "TOUCHDOWN FROM", "s", P, 45.0, 5.0, 300.0, "%.0f",
@@ -373,8 +375,8 @@ internal static class GuidanceSettingSpecs
         "The tracker takes hold as soon as the craft is below the top of the atmosphere, whatever the drag; off, it waits for START DRAG.");
     public static readonly SettingSpec OrbitalEntryAimFraction = new("OrbitalEntryAimFraction", "AIM IN CORRIDOR", "", E, 0.5, 0.0, 1.0, "%.2f",
         "Where the deorbit burn aims the site in the corridor at the start of the air: 0 the short end (most drag), 1 the long end (the glide), 0.5 the middle, the most margin both ways.");
-    public static readonly SettingSpec OrbitalEntryAimMaxCrossKm = new("OrbitalEntryAimMaxCrossKm", "AIM MAX CROSSRANGE", "km", E, 500.0, 1.0, 5000.0, "%.0f",
-        "The farthest the site may sit off a pass's ground track for the aimed burn to take that pass. Within 25 % extra delta-v, a Lambert burn can still trim crossrange to the entry point.");
+    public static readonly SettingSpec OrbitalEntryAimCrossMargin = new("OrbitalEntryAimCrossMargin", "AIM CROSSRANGE MARGIN", "x", E, 1.1, 1.0, 3.0, "%.2f",
+        "The aimed burn takes a pass only if the site's crossrange where the plan takes hold, this many times over, is inside what this craft can turn out banking one way all the way, worked out from that pass's start of the air (the planet's turn helps one side and costs the other). 1.1: the craft may use up to 90 % of its reach (the 2026-12-10 17:45 entry met the air 385 km off and closed it). Within 25 % extra delta-v, a Lambert burn can still trim crossrange to the entry point.");
     public static readonly SettingSpec OrbitalEntryAimHorizonH = new("OrbitalEntryAimHorizonH", "AIM HORIZON", "h", E, 24.0, 0.1, 240.0, "%.1f",
         "How far ahead the aimed entry burn is searched for.");
     public static readonly BoolSpec OrbitalEntryAimDeorbit = new("OrbitalEntryAimDeorbit", "AIM AT SITE", P, true,
@@ -394,7 +396,7 @@ internal static class GuidanceSettingSpecs
     public static readonly SettingSpec[] LandOrbitalEntryExpert =
     {
         OrbitalEntryAoaDeg, OrbitalEntryAoaMinDeg, OrbitalEntryAoaMaxDeg, OrbitalEntryBellyAxis, OrbitalEntryNoseRadiusM,
-        OrbitalEntryBankMinDeg, OrbitalEntryBankMaxDeg, OrbitalEntryOverbankDeg, OrbitalEntryReversalBandDeg, OrbitalEntryRollRateDegS, OrbitalEntryTrackRollRateDegS,
+        OrbitalEntryBankMinDeg, OrbitalEntryCrossMargin, OrbitalEntryBankMaxDeg, OrbitalEntryOverbankDeg, OrbitalEntryReversalBandDeg, OrbitalEntryRollRateDegS, OrbitalEntryTrackRollRateDegS,
         OrbitalEntryStartDragMs2, OrbitalEntryRcsDeadbandDeg, OrbitalEntryBellyflopAngleMaxDeg, OrbitalEntryBellyflopPitchUpDeg, OrbitalEntryBellyflopBankMaxDeg,
     };
     public static readonly BoolSpec[] LandOrbitalEntryExpertBools = { OrbitalEntryTrimAoa, OrbitalEntryEngageInAir, OrbitalEntryOwnAttitude, OrbitalEntryUseRcs };
@@ -453,7 +455,7 @@ internal static class GuidanceSettingSpecs
     public static readonly SettingSpec[] LandLegs = { LegsDeployBufferS };
     public static readonly BoolSpec[] LandLegsBools = { LegsAutoDeploy };
 
-    public static readonly SettingSpec[] LandFromOrbitExpert = { BrakingAltitudeKm, DeorbitArrivalDescentDeg, DescentRate, LandingVerticalGateM, OrbitalEntryAimFraction, OrbitalEntryAimMaxCrossKm, OrbitalEntryAimHorizonH };
+    public static readonly SettingSpec[] LandFromOrbitExpert = { BrakingAltitudeKm, DeorbitArrivalDescentDeg, DescentRate, LandingVerticalGateM, OrbitalEntryAimFraction, OrbitalEntryAimCrossMargin, OrbitalEntryAimHorizonH };
     public static readonly BoolSpec[] LandFromOrbitExpertBools = { DeorbitArrivalAngleEnabled, LandingGimbalSteers };
     public static readonly SettingSpec[] LandEntryExpert = { LandingAccelLimitG, ThreeDofRcsDeadbandDeg };
     public static readonly BoolSpec[] LandEntryExpertBools = { ThreeDofNewAttitude };
@@ -547,8 +549,8 @@ internal static class GuidanceSettingSpecs
         TermKpV, TermKiV, TermKdV, TermKpL, TermKiL, TermKdL,
         OrbitalEntryQMaxKPa, OrbitalEntryGMax, OrbitalEntryHeatMaxKWm2, OrbitalEntryNoseRadiusM, OrbitalEntryHandoverAltKm, OrbitalEntryHandoverMach, OrbitalEntryBellyflopArmMach, OrbitalEntryBellyflopAimUprangeM, OrbitalEntryRetroAimShortKm, OrbitalEntryBellyflopTouchdownS, OrbitalEntryBellyflopAngleMaxDeg, OrbitalEntryBellyflopPitchUpDeg, OrbitalEntryBellyflopBankMaxDeg, OrbitalEntryBellyflopResolveS,
         OrbitalEntryAoaDeg, OrbitalEntryAoaMinDeg, OrbitalEntryAoaMaxDeg, OrbitalEntryBellyAxis,
-        OrbitalEntryBankMinDeg, OrbitalEntryBankMaxDeg, OrbitalEntryOverbankDeg, OrbitalEntryReversalBandDeg, OrbitalEntryRollRateDegS, OrbitalEntryTrackRollRateDegS,
-        OrbitalEntryStartDragMs2, OrbitalEntryResolveS, OrbitalEntryRcsDeadbandDeg, OrbitalEntryTrackOmega, OrbitalEntryGainDragFloor, OrbitalEntryMeasureSmoothS, OrbitalEntryCorridorWeight, OrbitalEntrySmoothS, OrbitalEntryAimFraction, OrbitalEntryAimMaxCrossKm, OrbitalEntryAimHorizonH,
+        OrbitalEntryBankMinDeg, OrbitalEntryCrossMargin, OrbitalEntryBankMaxDeg, OrbitalEntryOverbankDeg, OrbitalEntryReversalBandDeg, OrbitalEntryRollRateDegS, OrbitalEntryTrackRollRateDegS,
+        OrbitalEntryStartDragMs2, OrbitalEntryResolveS, OrbitalEntryRcsDeadbandDeg, OrbitalEntryTrackOmega, OrbitalEntryGainDragFloor, OrbitalEntryMeasureSmoothS, OrbitalEntryCorridorWeight, OrbitalEntrySmoothS, OrbitalEntryAimFraction, OrbitalEntryAimCrossMargin, OrbitalEntryAimHorizonH,
     };
 
     public static readonly BoolSpec[] AllBools =

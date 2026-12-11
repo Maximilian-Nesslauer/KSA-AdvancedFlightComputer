@@ -64,7 +64,8 @@ public static class Ksa6DofGfoldSeed
                 Isp = isp,
                 ThrustMax = cfg.Tmax,
                 ThrottleMin = Math.Clamp(cfg.ThrottleFloor, 0.01, 0.95),
-                ThrottleMax = 1.0,
+                // The plan's own ceiling, as the cold seeds keep to (ColdSeed6Dof.Build): full thrust for a landing, less a catch's reserve.
+                ThrottleMax = cfg.PlanThrustCeilingShare,
                 // Deliberately permissive. These are the SEED's constraints, not the flight constraints: the 6-DOF solve re-imposes the real tilt cone, glideslope and speed limits, and a G-FOLD run that refuses to solve because of a tight corridor gives us nothing to start from.
                 VMax = Math.Max(4.0 * Speed(x0), 200.0),
                 GlideSlopeDeg = 1.0,
@@ -142,7 +143,7 @@ public static class Ksa6DofGfoldSeed
     {
         double h = Math.Max(x0[2] - xf[2], 1.0);
         double sink = Math.Max(-x0[5], 0.0);
-        double twr = cfg.Tmax / Math.Max(m0 * g, 1.0);
+        double twr = cfg.PlanThrustCeiling / Math.Max(m0 * g, 1.0);
         double decel = Math.Max((twr - 1.0) * g, 0.5 * g);
         double tBrake = sink / decel;
         double dBrake = 0.5 * sink * tBrake;

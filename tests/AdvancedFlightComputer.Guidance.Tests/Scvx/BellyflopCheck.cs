@@ -9,7 +9,7 @@ internal static class BellyflopCheck
     const double Mu = 3.986004418e14, R = 6_371_000.0, Omega = 7.2921159e-5, Lat = 28.6 * Deg;
     const double CN0 = 6.0;
 
-    static BellyflopModel Model(double densityScale = 1.0, double forceScale = 1.0, double bearingX = 1.0, double bearingY = 0.0, bool spin = true) => new()
+    internal static BellyflopModel Model(double densityScale = 1.0, double forceScale = 1.0, double bearingX = 1.0, double bearingY = 0.0, bool spin = true) => new()
     {
         Mu = Mu, BodyRadius = R,
         OmegaX = 0.0, OmegaY = spin ? Omega * Math.Cos(Lat) : 0.0, OmegaZ = spin ? Omega * Math.Sin(Lat) : 0.0,

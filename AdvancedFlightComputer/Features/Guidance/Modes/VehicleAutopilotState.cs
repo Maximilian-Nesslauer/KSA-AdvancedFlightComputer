@@ -1242,9 +1242,12 @@ public sealed class VehicleAutopilotState
 
     /// <summary>
     /// Counts the touchdown plans given up for a fresh solve: a standby started or restarted, a flying warm or cold restart, a cold solve after no plan, an engage.
-    /// A search dispatched before one is not put in as the plan after it (GuidanceWindow.ApplyIgnitionSearch); its lock still is.
+    /// A search dispatched before one is not put in after it, neither its plan nor its lock (GuidanceWindow.ApplyIgnitionSearch).
     /// </summary>
     internal int SixDofRestartGeneration;
+
+    /// <summary>The generation whose thrust ceilings have been said (GuidanceWindow.DispatchIgnitionSearch), -1 for none.</summary>
+    internal int IgnitionSearchCeilingsSaidFor = -1;
 
     /// <summary>When the last search was dispatched, sim s; a search due at once (the hand-over).</summary>
     internal double IgnitionSearchDispatchedAt = double.NaN;
@@ -2062,7 +2065,7 @@ public sealed class VehicleAutopilotState
     /// <summary>Stagnation heating limit of the entry plan, kW/m^2 (Sutton-Graves on OrbitalEntryNoseRadiusM). 0 is off.</summary>
     public double OrbitalEntryHeatMaxKWm2 = 440.0;
 
-    /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it.</summary>
+    /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it. For a catch with an open side, how far out on the tower's side (CatchApproachRules.BellyflopAimOffset).</summary>
     public double OrbitalEntryBellyflopAimUprangeM = 50.0;
     /// <summary>How far short of the site the entry aims its hand-over when RETRO BURN follows it, km (RETRO AIM SHORT).</summary>
     public double OrbitalEntryRetroAimShortKm = 30.0;
@@ -2070,6 +2073,8 @@ public sealed class VehicleAutopilotState
     public double OrbitalEntryNoseRadiusM = 1.0;
     /// <summary>Smallest bank the plan uses, deg: side lift kept for the roll reversals.</summary>
     public double OrbitalEntryBankMinDeg = 15.0;
+    /// <summary>The crossrange the bank floor is sized for, as a multiple of the site's (EntryConfig.CrossrangeMargin); 0 for no floor.</summary>
+    public double OrbitalEntryCrossMargin = 1.0;
     /// <summary>Largest bank the plan uses, deg.</summary>
     public double OrbitalEntryBankMaxDeg = 100.0;
     /// <summary>Largest bank the tracker may command, deg: further than the plan's, with nothing else of its own.</summary>
@@ -2154,7 +2159,7 @@ public sealed class VehicleAutopilotState
     /// <summary>Where in the corridor the site is aimed: 0 at its short end (most drag), 1 at its long end (the glide).</summary>
     public double OrbitalEntryAimFraction = 0.5;
     /// <summary>The farthest the site may sit off the pass's ground track, km.</summary>
-    public double OrbitalEntryAimMaxCrossKm = 500.0;
+    public double OrbitalEntryAimCrossMargin = 1.1;
     /// <summary>How far ahead the aimed burn is searched for, h.</summary>
     public double OrbitalEntryAimHorizonH = 24.0;
     /// <summary>Fly the entry attitude with AFC's own attitude controller; off steers through the stock flight computer.</summary>

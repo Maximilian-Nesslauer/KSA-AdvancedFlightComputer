@@ -192,6 +192,25 @@ halfAcrossM = 10.0704
 halfUpM = 12.05
 marginM = 3
 
+[[approachKeepOut]]
+# tower hat: air over the tower's top, not structure: 100 m high, its catch-side face leaning out 8 deg from the tower's edge; the declaring part's frame
+part = "KSAStarbase_Prefab_TowerA"
+catch = "OLIT-1"
+name = "tower hat"
+centerX = 203.4396
+centerY = -54.0895
+centerZ = -0.8839
+upX = 0.9903
+upY = 0.1392
+upZ = 0
+alongX = -0.1392
+alongY = 0.9903
+alongZ = 0
+halfAlongM = 75
+halfAcrossM = 75
+halfUpM = 50.4914
+marginM = 5
+
 [[fitting]]
 # the ship's catch pins: their underside on the ship's axis, nose part frame; they stand out along part Y
 part = "KSAStarship_Prefab_NoseA"

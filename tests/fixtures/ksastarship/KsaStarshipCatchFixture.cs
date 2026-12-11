@@ -110,7 +110,7 @@ internal static class KsaStarshipCatchFixture
             double[] c = TowerToSite(PointTower(p, k.CenterX, k.CenterY, k.CenterZ));
             double[] u = TowerToSite(Apply(p.R, k.UpX, k.UpY, k.UpZ));
             double[] a = TowerToSite(Apply(p.R, k.AlongX, k.AlongY, k.AlongZ));
-            boxes.Add(new CatchSiteBox(k.Label, [c[0] - catchSite[0], c[1] - catchSite[1], c[2] - catchSite[2]], a, u, k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM));
+            boxes.Add(new CatchSiteBox(k.Label, [c[0] - catchSite[0], c[1] - catchSite[1], c[2] - catchSite[2]], a, u, k.HalfAlongM, k.HalfAcrossM, k.HalfUpM, k.MarginM) { ApproachOnly = k.ApproachOnly });
         }
         // As CatchApproach.CatchCorridorSpecNow builds it: AFC's own late tilt price where the file declares no upright window.
         CatchCorridorSpec spec = CatchAimRules.WithLateTilt(new CatchCorridorSpec

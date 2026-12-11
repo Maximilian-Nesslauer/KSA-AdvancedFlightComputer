@@ -243,6 +243,13 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The state scales the problem is built on (Scvx6DofConfig.XScale): for a problem sized like this one (the catch probe's). A copy.</summary>
     public double[] StateScale => (double[])_cfg.XScale.Clone();
 
+    /// <summary>The plan's thrust ceiling, a share of full thrust (Scvx6DofConfig.PlanThrustShare): for a problem whose plan is to be put in here (CatchThrustReserve.BuildCeiling).</summary>
+    public double PlanThrustShare => _cfg.PlanThrustShare;
+
+    /// <summary>Whether this guidance's re-solves can carry on from <paramref name="plan"/>: its thrust within the ceiling they are held to (CatchThrustReserve.Holds).</summary>
+    public bool HoldsThrust(Ksa6DofPlan plan)
+        => plan != null && AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Holds(plan.U, plan.Nodes, plan.CoastIntervals, _cfg.Tmax, _cfg.PlanThrustCeilingShare);
+
     /// <summary>The burn time the problem is sized on (Scvx6DofConfig.SigmaScale, the setup's seed).</summary>
     public double SigmaScale => _cfg.SigmaScale;
 
@@ -1537,11 +1544,13 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>
     /// A search's plan (SearchIgnition's SearchedPlan, solved on a guidance sized as this one) put in as this guidance's plan, as if this guidance had published it:
     /// flown from its own node 0's time, and the plan the next re-solve carries on from (Update, Track), its own refused attempts dropped. False, and nothing changed,
-    /// for a plan this guidance cannot fly (another node count, coast or control count) or once the engine is lit. Only while the worker is idle.
+    /// for a plan this guidance cannot fly (another node count, coast or control count), one over the thrust ceiling its re-solves are held to (HoldsThrust: none of
+    /// them could start from it) or once the engine is lit. Only while the worker is idle.
     /// </summary>
     public bool AdoptPlan(Ksa6DofPlan plan)
     {
-        if (plan == null || EngineLit || plan.Nodes != _n || plan.CoastIntervals != _cfg.CoastIntervals || plan.X.Length != _n * NX || plan.U.Length != _n * NU)
+        if (plan == null || EngineLit || plan.Nodes != _n || plan.CoastIntervals != _cfg.CoastIntervals || plan.X.Length != _n * NX || plan.U.Length != _n * NU
+            || !HoldsThrust(plan))
             return false;
         _planX = plan.X;
         _planU = plan.U;

@@ -2,6 +2,7 @@
 
 namespace AdvancedFlightComputer.Features.Guidance;
 
+using AdvancedFlightComputer.Guidance.Scvx.Bellyflop;
 using System;
 using System.Collections.Generic;
 using AdvancedFlightComputer.Features.LandingSites;
@@ -123,7 +124,7 @@ public static partial class GuidanceWindow
             double3 c = frame.PosToLocal(b.CenterCcf.Transform(toCci));
             double3 a = frame.VecToLocal(b.AlongCcf.Transform(toCci));
             double3 u = frame.VecToLocal(b.UpCcf.Transform(toCci));
-            result[i] = new CatchSiteBox(b.Name, [c.X, c.Y, c.Z], [a.X, a.Y, a.Z], [u.X, u.Y, u.Z], b.HalfAlongM, b.HalfAcrossM, b.HalfUpM, b.MarginM);
+            result[i] = new CatchSiteBox(b.Name, [c.X, c.Y, c.Z], [a.X, a.Y, a.Z], [u.X, u.Y, u.Z], b.HalfAlongM, b.HalfAcrossM, b.HalfUpM, b.MarginM) { ApproachOnly = b.ApproachOnly };
         }
         return result;
     }
@@ -168,7 +169,7 @@ public static partial class GuidanceWindow
         if (_s.CatchWaveOff is { } w && ReferenceEquals(parent, w.Body) && w.Boxes.Count > 0)
         {
             hull = w.Hull;
-            return new CatchCorridorSpec { Boxes = SiteBoxes(parent, frame, w.Boxes) };
+            return new CatchCorridorSpec { Boxes = CatchApproachRules.Structure(SiteBoxes(parent, frame, w.Boxes)) };
         }
         return null;
     }
@@ -211,92 +212,117 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// The offset bellyflop's planner state takes from the craft's (CatchApproachRules.BellyflopAimOffset), site frame: BELLYFLOP AIM SHORT along the bearing for a landing,
-    /// the catch's overfly past the catch point on its open side for a catch that declares both.
+    /// on the tower's side of the catch point for a catch that declares its open side (CatchApproachRules.CatchFromOpenSide).
     /// </summary>
     private static double3 BellyflopAimOffset(IParentBody parent, KsaFrameBridge.SiteFrame frame, double3 bearing)
     {
-        double3 open = default;
-        bool hasOpen = _s.Catch != null && CatchOpenLocal(parent, frame, out open);
-        bool overfly = hasOpen && _s.Catch?.Spec is { OverflyM: > 0.0 };
-        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, overfly, _s.Catch?.Spec?.OverflyM ?? 0.0, open.X, open.Y, hasOpen);
+        CatchOpenLocal(parent, frame, out double3 open);
+        (double x, double y) = CatchApproachRules.BellyflopAimOffset(BellyflopAimShortM(), bearing.X, bearing.Y, open.X, open.Y, _s.Catch?.Spec?.OverflyM ?? 0.0,
+            CatchApproachRules.CatchFromOpenSide);
         return new double3(x, y, 0.0);
     }
 
-    /// <summary>The aim offset's part along bellyflop's bearing, m: what the entry's range target adds to the predicted fall (BELLYFLOP AIM SHORT for a landing; for a catch's overfly, its share along the bearing, negative for one past the catch point).</summary>
-    private static double BellyflopAimAlongM(IParentBody parent, KsaFrameBridge.SiteFrame frame)
+    /// <summary>
+    /// The aim offset's part along an approach on <paramref name="bearing"/>, m: what the entry's range target adds to the predicted fall. BELLYFLOP AIM SHORT for a landing; for a
+    /// catch's aim its share along the bearing, negative where the aim lies beyond the catch point. With no bearing yet (the deorbit's first aim, before there is a fall
+    /// to predict) a catch's share is not known, either way round, and is left out.
+    /// </summary>
+    private static double BellyflopAimAlongM(IParentBody parent, KsaFrameBridge.SiteFrame frame, double3 bearing)
     {
-        double3 bearing = _s.OrbitalEntry?.Bellyflop?.BearingLocal ?? default;
         if (bearing.Length() < 0.5)
-            return _s.Catch?.Spec is { OverflyM: > 0.0, HasOpen: true } ? 0.0 : BellyflopAimShortM();
+            return CatchOpenLocal(parent, frame, out _) ? 0.0 : BellyflopAimShortM();
         double3 offset = BellyflopAimOffset(parent, frame, bearing);
         return CatchApproachRules.AlongTrack((offset.X, offset.Y), bearing.X, bearing.Y);
     }
 
     /// <summary>
-    /// A catch bellyflop overflies: its yaw reference turns, over the last OrbitalEntryBellyflopTouchdownS of its plan, from the bearing it holds toward the catch point
-    /// from the aim point (-open), at most the roll-rate setting a second (CatchApproachRules.CatchFlipBearing), so the nose points at the catch when the flip comes and
-    /// the flip's thrust pushes back toward it rather than further out. Unchanged for a landing.
+    /// What turns a catch's fall, for CatchFallRules, as it stands now: the open side and the line from the catch point, in the site frame; the craft's fitting line along its
+    /// nose (KSA +X) and its span (belly x nose). All zero for a landing; a line only where the craft has a fitting line to lay on it.
     /// </summary>
-    private static void StepCatchFlipBearing(IParentBody parent, KsaFrameBridge.SiteFrame frame, BellyflopState bf, double now, double dt)
+    private static CatchFallSite CatchFallSiteNow(Vehicle vehicle, IParentBody parent, KsaFrameBridge.SiteFrame frame, double3 bellyBody)
     {
-        if (bf.Plan == null || _s.Catch?.Spec is not { OverflyM: > 0.0 } || !CatchOpenLocal(parent, frame, out double3 open))
-            return;
-        (double bx, double by) = CatchApproachRules.CatchFlipBearing(bf.BearingLocal.X, bf.BearingLocal.Y, open.X, open.Y, bf.Plan.EndTime - now,
-            _s.OrbitalEntryBellyflopTouchdownS, Math.Max(_s.OrbitalEntryRollRateDegS, 1.0), dt);
-        bf.BearingLocal = new double3(bx, by, 0.0);
+        if (_s.Catch is not { Target: { } target } aim)
+            return default;
+        CatchOpenLocal(parent, frame, out double3 open);
+        double3 line = default;
+        double fittingNose = 0.0, fittingSpan = 0.0;
+        if (double.IsFinite(aim.YawBase) && target.Spec.HasLine && CatchPointRegistry.FittingOf(vehicle, out Part part, out CatchFittingSpec fitting) && fitting.HasLine)
+        {
+            (_, double3 fittingLine) = CatchPointRegistry.FittingInVehicle(part, fitting);
+            var noseBody = new double3(1, 0, 0);
+            (fittingNose, fittingSpan) = (double3.Dot(fittingLine, noseBody), double3.Dot(fittingLine, double3.Cross(bellyBody, noseBody)));
+            line = frame.VecToLocal(target.LineCcf.Transform(parent.GetCcf2Cci()));
+        }
+        return new CatchFallSite(open.X, open.Y, line.X, line.Y, fittingNose, fittingSpan, CatchApproachRules.CatchFromOpenSide);
+    }
+
+    /// <summary>The nose's heading over the ground as flown, radians from east, site frame; NaN within about 12 deg of the vertical.</summary>
+    private static double BellyflopNoseNow(Vehicle vehicle, KsaFrameBridge.SiteFrame frame)
+    {
+        double3 nose = frame.VecToLocal(double3.UnitX.Transform(KsaFrameBridge.BodyToCci(vehicle)));
+        return Math.Sqrt(nose.X * nose.X + nose.Y * nose.Y) > 0.2 ? Math.Atan2(nose.Y, nose.X) : double.NaN;
     }
 
     /// <summary>
-    /// THE WINGS ALONG THE CATCH'S LINE, EARLY: bellyflop's yaw reference for a catch whose line the touchdown plan ends on (CatchAim.YawBase), deg off the bearing
-    /// (BellyflopConfig.YawRefDeg), so the craft falls to the flip with its fitting line already along the catch's line, as a ground landing comes to the flip already
-    /// at the heading it lands at, and the touchdown plan has no roll left to make upright. A Starship's pins are its wing line: held along the bearing they reached the
-    /// hand-over 46 deg off the tower's rails, and the plan rolled them on only in its last 5-8 s (2026-11-29 10:46 and 10:50). The nose heading is the one of the two
-    /// nearest the bearing (for a catch bellyflop overflies, nearest the catch point from the aim, where its flip bearing ends: CatchFlipBearing), followed until
-    /// bellyflop takes the craft and kept from then (CatchAim.BellyflopNose); and the heading the craft will have once turned there is left for the touchdown plan's end
-    /// heading to choose nearest (CatchAim.BellyflopTurnedYaw). 0, the nose along the bearing, with no aimed catch or no line to lie along.
+    /// THE WINGS ALONG THE CATCH'S LINE BEFORE THE FLIP. The heading the nose ends at (CatchFallRules.NoseHeading) is chosen at the take-over and kept (CatchAim.BellyflopNose), so
+    /// the craft falls to the flip with its fitting line already along the catch's line, as a ground landing comes to the flip already at the heading it lands at, and
+    /// the touchdown plan has no roll left to make upright. A Starship's pins are its wing line: held along the bearing they reached the hand-over 46 deg off the tower's
+    /// rails, and the plan rolled them on only in its last 5-8 s (2026-11-29 10:46 and 10:50). The nose turns there once it may (StepCatchNoseTurn). The heading the craft
+    /// will have once turned is left for the touchdown plan's end heading to choose nearest (CatchAim.BellyflopTurnedYaw). Says once where the fall is aimed and where
+    /// the nose will point.
     /// </summary>
-    private static double BellyflopCatchYawRefDeg(Vehicle vehicle, IParentBody parent, KsaFrameBridge.SiteFrame frame, BellyflopState bf, double3 bellyBody,
-                                                  double[] x14, bool flying, double yawMaxDeg)
+    private static void KeepCatchNose(Vehicle vehicle, IParentBody parent, KsaFrameBridge.SiteFrame frame, BellyflopState bf, in CatchFallSite fall, double[] x14,
+                                      double noseTo, double noseNow)
     {
         CatchAim aim = _s.Catch;
-        if (aim == null || !double.IsFinite(aim.YawBase) || aim.Target is not { } target || !target.Spec.HasLine || bf.BearingLocal.Length() < 0.5)
-            return 0.0;
         double bearing = Math.Atan2(bf.BearingLocal.Y, bf.BearingLocal.X);
-        double nose = double.NaN;
-        if (CatchPointRegistry.FittingOf(vehicle, out Part part, out CatchFittingSpec fitting) && fitting.HasLine)
+        if (!double.IsFinite(aim.BellyflopNose))
         {
-            // The fitting line in the craft's nose and span (bellyflop's: the nose KSA +X, the span belly x nose), the catch's in the site frame.
-            (_, double3 line) = CatchPointRegistry.FittingInVehicle(part, fitting);
-            var noseBody = new double3(1, 0, 0);
-            double3 spanBody = double3.Cross(bellyBody, noseBody);
-            double3 catchLine = frame.VecToLocal(target.LineCcf.Transform(parent.GetCcf2Cci()));
-            double prefer = flying && double.IsFinite(aim.BellyflopNose) ? aim.BellyflopNose
-                : _s.Catch.Spec is { OverflyM: > 0.0 } && CatchOpenLocal(parent, frame, out double3 open) ? Math.Atan2(-open.Y, -open.X)
-                : bearing;
-            if (!CatchAimRules.BellyflopNoseHeading(double3.Dot(line, noseBody), double3.Dot(line, spanBody), catchLine.X, catchLine.Y, prefer, out nose))
-                nose = double.NaN;
+            double3 offset = BellyflopAimOffset(parent, frame, bf.BearingLocal);
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Bellyflop, the catch: {CatchFallRules.AimText(fall, (offset.X, offset.Y))}; the nose turns to {noseTo * 180.0 / Math.PI:F0} deg from east once overhead, {CatchFallRules.NoseOffDeg(noseTo, bearing, noseNow):F0} deg from where it points now (the bearing is {bearing * 180.0 / Math.PI:F0} deg)."));
         }
-        if (!double.IsFinite(nose))
-            nose = flying ? aim.BellyflopNose : double.NaN;
-        if (!double.IsFinite(nose))
-            return 0.0;
-        double yawRef = CatchAimRules.BellyflopYawRef(bearing, nose, yawMaxDeg * Math.PI / 180.0);
-        if (flying)
-        {
-            if (!double.IsFinite(aim.BellyflopNose))
-                GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                    $"Bellyflop: the catch's line is held from here: the fitting line along it, the nose at {nose * 180.0 / Math.PI:F0} deg from east, {yawRef * 180.0 / Math.PI:F0} deg of yaw off the bearing ({bearing * 180.0 / Math.PI:F0} deg)."));
-            aim.BellyflopNose = nose;
-            // Where the craft's heading will be once the nose has turned there: its nose's heading now, and its heading as the touchdown plan reads it once upright, off
-            // the model body +X itself (CatchAimRules.BodyXHeading), which bellyflop's bank does not move; 2 atan2(qz, qw) carries the bank in full while belly first.
-            double3 noseL = frame.VecToLocal(double3.UnitX.Transform(KsaFrameBridge.BodyToCci(vehicle)));
-            double headingNow = CatchAimRules.BodyXHeading(x14[6], x14[7], x14[8], x14[9]);
-            if (!double.IsFinite(headingNow))
-                headingNow = 2.0 * Math.Atan2(x14[9], x14[6]);
-            if (Math.Sqrt(noseL.X * noseL.X + noseL.Y * noseL.Y) > 0.2)
-                aim.BellyflopTurnedYaw = CatchAimRules.TurnedHeading(headingNow, Math.Atan2(noseL.Y, noseL.X), nose);
-        }
-        return yawRef * 180.0 / Math.PI;
+        aim.BellyflopNose = noseTo;
+        // Where the craft's heading will be once the nose has turned there: its nose's heading now, and its heading as the touchdown plan reads it once upright, off
+        // the model body +X itself (CatchAimRules.BodyXHeading), which bellyflop's bank does not move; 2 atan2(qz, qw) carries the bank in full while belly first.
+        double headingNow = CatchAimRules.BodyXHeading(x14[6], x14[7], x14[8], x14[9]);
+        if (!double.IsFinite(headingNow))
+            headingNow = 2.0 * Math.Atan2(x14[9], x14[6]);
+        if (double.IsFinite(noseNow))
+            aim.BellyflopTurnedYaw = CatchAimRules.TurnedHeading(headingNow, noseNow, noseTo);
+    }
+
+    /// <summary>Latches the nose's turn to the catch's line once the craft is overhead, or at the latest (CatchDescent.NoseTurnDue), and says so once.</summary>
+    private static void StepCatchNoseTurn(Vehicle vehicle, IParentBody parent, KsaFrameBridge.SiteFrame frame, BellyflopState bf, double[] x, double noseTo, double noseNow, double now)
+    {
+        if (bf.CatchNoseTurned)
+            return;
+        double3 offset = BellyflopAimOffset(parent, frame, bf.BearingLocal);
+        double[] fromAim = CatchFallRules.AimState(x, offset.X, offset.Y);
+        double left = bf.Plan != null ? bf.Plan.EndTime - now : double.NaN;
+        double turnDeg = CatchFallRules.NoseOffDeg(noseTo, Math.Atan2(bf.BearingLocal.Y, bf.BearingLocal.X), noseNow);
+        if (!CatchDescent.NoseTurnDue(fromAim, left, _s.OrbitalEntryBellyflopTouchdown ? _s.OrbitalEntryBellyflopTouchdownS : 0.0, turnDeg, Math.Max(_s.OrbitalEntryRollRateDegS, 1.0)))
+            return;
+        bf.CatchNoseTurned = true;
+        GuidanceLog.Info(vehicle, FormattableString.Invariant(
+            $"Bellyflop: the nose turns {turnDeg:F0} deg to the catch's line at {x[2]:F0} m, {Math.Sqrt(fromAim[0] * fromAim[0] + fromAim[1] * fromAim[1]):F0} m from the aim at {Math.Sqrt(x[3] * x[3] + x[4] * x[4]):F1} m/s over the ground, {left:F0} s from bellyflop's ground."));
+    }
+
+    /// <summary>
+    /// Says where a catch's fall is, from the catch point, and how far its nose is off the heading it is to point (<paramref name="when"/>: as touchdown guidance starts to
+    /// plan, and as it takes the craft). With <paramref name="warn"/>, also in the LAND status for a nose more than CatchFallRules.NoseOffWarnDeg off. It holds nothing back.
+    /// </summary>
+    private static void SayCatchFallPlace(Vehicle vehicle, IParentBody parent, string when, bool warn)
+    {
+        if (_s.Catch is not { } aim)
+            return;
+        KsaFrameBridge.SiteFrame frame = BellyflopSiteFrame(parent, out _);
+        double3 held = _s.OrbitalEntry.Bellyflop.BearingLocal;
+        double noseNow = BellyflopNoseNow(vehicle, frame), bearing = Math.Atan2(held.Y, held.X);
+        double offDeg = CatchFallRules.NoseOffDeg(aim.BellyflopNose, bearing, noseNow);
+        GuidanceLog.Info(vehicle, $"Bellyflop, the catch, as {when}: {CatchFallRules.PlaceText(KsaFrameBridge.ToModelState(vehicle, frame), aim.BellyflopNose, bearing, noseNow)}.");
+        if (warn && offDeg > CatchFallRules.NoseOffWarnDeg)
+            _s.WarnLanding(FormattableString.Invariant($"CATCH: THE NOSE IS {offDeg:F0} deg OFF THE WAY TO THE CATCH AS TOUCHDOWN GUIDANCE STARTS TO PLAN THE FLIP."));
     }
 
     /// <summary>
@@ -366,7 +392,8 @@ public static partial class GuidanceWindow
     /// <summary>
     /// A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) only on a COMMITTED IGNITION: whether the standby plan's ignition is committed, the turn-away
     /// time the rule may use (<paramref name="turnAway"/>, or never while it is not), and what holds it. With the feasibility-first ignition (IgnitionSearchRules.On),
-    /// committed once a search has found the ignition, which is locked there from then on (StepIgnitionSearch); without it, the plans' history (CatchIgnitionCommit)
+    /// committed while a search's ignition is locked on the plan (StepIgnitionSearch), so not from a standby restart, which drops the lock (DropIgnitionLock), to the next
+    /// search's answer; without it, the plans' history (CatchIgnitionCommit)
     /// or a probe's NO LATER IGNITION, whose ignition cannot slide with the clock, its turn-away still waiting for the history.
     ///  WHY (2026-11-29 17:29-18:44): six of nine catches handed over 23-25 s before bellyflop's ground on plans lit about 5 s ahead with 35-56 s burns, their ignitions
     ///  moving with the clock; three crashed. Offline (--catch-flown --standby-probe) the probes' plans turned away at 953-1169 m, 200-450 m above the flown hand-overs.

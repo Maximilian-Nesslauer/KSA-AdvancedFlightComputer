@@ -26,6 +26,17 @@ public sealed class EntryConfig
     /// <summary>Smallest bank the plan uses, deg: keeps side lift for the roll-reversal deadband to turn with.</summary>
     public double BankMinDeg { get; set; } = 15.0;
 
+    /// <summary>
+    /// The least bank the crossrange left needs, deg (EntryCrossrange.BankFor), found afresh for every plan from the site's crossrange off the ground track: a floor for the plan and its corridor's long edge with BankMinDeg (PlanBankMinDeg), and for the tracker on its own, which may otherwise roll to lift-up. Zero for none. The downrange is free, the deorbit's timing sets it; the crossrange is not, so a craft short of energy should miss along the track, not across it (2026-12-10).
+    /// </summary>
+    public double CrossrangeBankDeg { get; set; }
+
+    /// <summary>The crossrange the bank floor is sized for, as a multiple of the site's: one-sided turning at the floor all the way covers this much. 1: the floor is sized afresh for every plan from the crossrange still left, so it keeps exactly the turning still needed; at 1.25, 350 km on the side the planet's turn costs asked for the craft's whole reach, ~50 deg, from the start (offline, --entry-crossrange).</summary>
+    public double CrossrangeMargin { get; set; } = 1.0;
+
+    /// <summary>The plan's least bank: the lateral-reserve bank or the crossrange's, whichever is more.</summary>
+    public double PlanBankMinDeg => Math.Max(BankMinDeg, CrossrangeBankDeg);
+
     /// <summary>Largest bank the plan uses, deg.</summary>
     public double BankMaxDeg { get; set; } = 100.0;
 

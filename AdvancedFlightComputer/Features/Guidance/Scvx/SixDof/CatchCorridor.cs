@@ -381,6 +381,9 @@ public sealed class CatchCorridorValues
 public sealed record CatchSiteBox(string Name, double[] Center, double[] Along, double[] Up, double HalfAlong, double HalfAcross, double HalfUp, double MarginM)
 {
     public double[] Across => CatchCorridorBuilder.Cross(Up, Along);
+
+    /// <summary>Air to keep out of on the approach, not structure: it may lean out over the catch well above it (CatchCorridorBuilder.ApproachCheckAboveM), and a wave-off does not count it.</summary>
+    public bool ApproachOnly { get; init; }
 }
 
 /// <summary>The catcher's corridor numbers in the site frame: what the catch point file declares, placed where the catch stands now. NaN or 0 leaves a family out.</summary>
@@ -448,6 +451,12 @@ public static class CatchCorridorBuilder
     public const double CorridorCheckAboveM = 300.0;
 
     /// <summary>
+    /// The same for an approach-only box (CatchSiteBox.ApproachOnly), m: the last metres over the arms, where the craft is upright on the vertical. Above them such a box may
+    /// close the vertical: it is there to have the craft come in from outside it and back onto the vertical under it.
+    /// </summary>
+    public const double ApproachCheckAboveM = 40.0;
+
+    /// <summary>
     /// The points along the hull's axis the keep-outs hold, m from the CoM (+ toward the nose): the engine base, the CoM, the tank top and the nose. The tank top is
     /// taken halfway from the CoM to the nose (the hull measurement has no tank of its own).
     /// </summary>
@@ -479,7 +488,7 @@ public static class CatchCorridorBuilder
     /// <summary>
     /// One box per hull point (HullAxisPoints): the raw box grown by the hull's reach at that point (CatchHull.RadiusAt) and HullClearanceM on its lateral faces,
     /// and by the clearance and that reach's rise at <paramref name="tiltDeg"/> on its top and bottom. Null when a point's box would close the corridor: the CoM on the catch's vertical, upright, from
-    /// <paramref name="zf"/> to CorridorCheckAboveM above it, puts that point inside it (<paramref name="closedBy"/> says where).
+    /// <paramref name="zf"/> to CorridorCheckAboveM above it (ApproachCheckAboveM for an approach-only box), puts that point inside it (<paramref name="closedBy"/> says where).
     /// </summary>
     public static KeepOutBox[]? HullPointBoxes(CatchSiteBox raw, CatchHull hull, double tiltDeg, double zf, out string closedBy)
     {
@@ -488,6 +497,7 @@ public static class CatchCorridorBuilder
         double[][] axes = [raw.Along, raw.Across, raw.Up];
         double[] half = [raw.HalfAlong, raw.HalfAcross, raw.HalfUp];
         double sinTilt = Math.Sin(Math.Clamp(double.IsFinite(tiltDeg) ? tiltDeg : 90.0, 0.0, 90.0) * Math.PI / 180.0);
+        double checkTo = zf + (raw.ApproachOnly ? ApproachCheckAboveM : CorridorCheckAboveM);
         var boxes = new KeepOutBox[points.Length];
         for (int i = 0; i < points.Length; i++)
         {
@@ -505,7 +515,7 @@ public static class CatchCorridorBuilder
             {
                 AxisOffsetM = points[i],
             };
-            for (double z = zf; z <= zf + CorridorCheckAboveM; z += 0.5)
+            for (double z = zf; z <= checkTo; z += 0.5)
                 if (boxes[i].Clearance(0.0, 0.0, z) < 0.0)
                 {
                     closedBy = FormattableString.Invariant($"THE {HullPointName(i)} INSIDE IT WITH THE COM {z - zf:F1} m ABOVE THE PLAN'S END");

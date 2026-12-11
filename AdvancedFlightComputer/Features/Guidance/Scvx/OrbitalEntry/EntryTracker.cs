@@ -8,6 +8,8 @@ namespace AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
 ///
 /// The two gains put the drag error on a damped spring of natural frequency w (Shuttle entry guidance's form, derived from dD/D = -dh/H). The tracker's bank reaches further than the plan's (OverbankDeg against BankMaxDeg), so it has room to absorb a spike in L/D or a climb the plan did not foresee; past the plan's limit is ordinary tracking, with no state or timer of its own.
 ///
+/// THE CROSSRANGE'S FLOOR: the plan's CrossrangeBankDeg (EntryCrossrange) is the least bank the tracker flies too. Wanting more lift up than that, it holds the floor and lets the drag run: the downrange is the deorbit's to set, the crossrange is not, and at lift-up nothing turns the craft (2026-12-10: 0 deg bank for minutes, 92 km across at the hand-over).
+///
 /// The side: the bank turns the lift towards the site, and reverses when the heading error to the site, the angle between the ground track and the great circle to the site, leaves a band (ReversalBandDeg, narrowing at low speed).
 ///
 /// Positive bank lifts to the right of the flight path. A positive heading error means the site is to the left.
@@ -134,20 +136,23 @@ public sealed class EntryTracker
         double uRaw = p.U + fb;
 
         double over = cfg.OverbankDeg * Math.PI / 180;
-        bool liftUp = uRaw >= ld;
+        // The crossrange's floor: the most lift up the tracker may ask for is the lift at that bank.
+        double floorDeg = Math.Clamp(inp.Plan.CrossrangeBankDeg, 0.0, cfg.BankMaxDeg);
+        double cosFloor = Math.Cos(floorDeg * Math.PI / 180);
+        bool liftUp = uRaw >= ld * cosFloor;
         bool liftDown = uRaw <= ld * Math.Cos(over);
 
         // SMOOTHED: the command is held to what the craft can give, then low-passed, so a reference that steps (a new plan) or swings faster than the craft can follow is eased in rather than flipping the bank between its limits.
-        double uSat = Math.Clamp(uRaw, ld * Math.Cos(over), ld);
+        double uSat = Math.Clamp(uRaw, ld * Math.Cos(over), ld * cosFloor);
         if (double.IsNaN(_uFilt)) _uFilt = uSat;
         double k = cfg.CommandSmoothS > 0 ? Math.Clamp(inp.Dt / cfg.CommandSmoothS, 0.0, 1.0) : 1.0;
         _uFilt += k * (uSat - _uFilt);
         double uCmd = _uFilt;
         double cosB = uCmd / ld;
         // The limit flags from the smoothed command, so they do not flicker with the raw feedback.
-        liftUp &= cosB >= 0.995;
+        liftUp &= cosB >= Math.Min(cosFloor, 1.0) - 0.005;
         liftDown &= cosB <= Math.Cos(over) + 0.005;
-        double bankMag = Math.Acos(Math.Clamp(cosB, Math.Cos(over), 1.0)) * 180 / Math.PI;
+        double bankMag = Math.Acos(Math.Clamp(cosB, Math.Cos(over), cosFloor)) * 180 / Math.PI;
 
         // Past the plan's largest bank is still just tracking: flagged for the log, with nothing else of its own.
         bool overbankHeld = bankMag > cfg.BankMaxDeg;
@@ -166,7 +171,9 @@ public sealed class EntryTracker
 
         string status;
         if (_reversing) status = $"ROLL REVERSAL TO THE {(_side > 0 ? "RIGHT" : "LEFT")}";
-        else if (liftUp) status = "AT LIFT-UP: THE TRACKER WANTS MORE LIFT THAN THE CRAFT HAS";
+        else if (liftUp) status = floorDeg >= 0.5
+            ? $"AT {floorDeg:F0} deg BANK, THE LEAST THE CROSSRANGE NEEDS: THE TRACKER WANTS MORE LIFT UP"
+            : "AT LIFT-UP: THE TRACKER WANTS MORE LIFT THAN THE CRAFT HAS";
         else if (liftDown) status = $"AT {cfg.OverbankDeg:F0} deg BANK: THE TRACKER WANTS MORE LIFT DOWN THAN IT MAY USE";
         else
         {

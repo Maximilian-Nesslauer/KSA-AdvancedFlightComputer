@@ -288,7 +288,8 @@ public static partial class GuidanceWindow
             // the craft before ignition, its claim refused or its standby never started - the catch is waved off as the no-plan backstop waves it off (an early wave-off:
             // touchdown does not fly the craft, CatchApproachRules.WaveOffIsLate), and the burn lands off the structure, handed to touchdown guidance on the landing's
             // own rule, rather than at the tower on a point-mass plan that knows neither the corridor nor the keep-outs (review, 2026-12-07).
-            if (RetroCatch && _s.Catch is { } litAim)
+            //  Only where guidance may wave a catch off (GuidanceModeGuards.CatchWavesOff, off): otherwise the burn is handed to touchdown guidance with the catch still set.
+            if (GuidanceModeGuards.CatchWavesOff && RetroCatch && _s.Catch is { } litAim)
             {
                 GuidanceLog.Info(vehicle, FormattableString.Invariant($"Entry guidance lit its own burn at {x14[2]:F0} m with the catch at '{litAim.Name}' still set: the catch is waved off."));
                 DivertFromCatch(vehicle, parent, litAim, "ENTRY GUIDANCE LIT ITS OWN BURN");
@@ -1310,7 +1311,7 @@ public static partial class GuidanceWindow
         // A cold solve still falling toward its gate, or near it, holds the wave-off: the forced hand-over takes it on, as bellyflop's.
         bool worthWaiting = _s.Converging && _s.Guidance != null && ReferenceEquals(_s.CatchColdWaitOf, _s.Guidance) && _s.CatchColdWait;
         double end = CatchApproachRules.RetroNoPlanEnd(plan.IgnitionTime, plan.EndTime, _s.ThreeDofTakeoverBeforeIgnitionS, _s.ThreeDofTakeoverBeforeImpactS);
-        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, end, false, noPlanFor, _s.SixDofStandby && _s.Guidance != null, false,
+        NoPlanAction action = CatchApproachRules.NoPlanBackstop(now, end, false, noPlanFor, _s.SixDofStandby && _s.Guidance != null, !GuidanceModeGuards.CatchWavesOff,
             CatchApproachRules.NoPlanWaveOffLeadS, _s.ThreeDofTakeoverBeforeImpactS, worthWaiting);
         if (action == NoPlanAction.WaveOff)
         {

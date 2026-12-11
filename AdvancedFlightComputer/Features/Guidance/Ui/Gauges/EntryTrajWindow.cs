@@ -60,15 +60,11 @@ public static partial class GuidanceWindow
             }
             float line = ImGui.GetFontSize() + 3f * s;
 
-            // ---- the status, wrapped over the width ----
+            // No status line: the plots and readouts say it already. The one message, a roll reversal, flashes on the plot (DrawReversalCue). The status is still logged.
+            // All of it is drawn, not submitted: BeginWindow moved the cursor to the body, and ImGui reports a window that ends on a moved cursor with no item after it.
             ImGui.SetCursorScreenPos(min);
-            ImGui.PushTextWrapPos(ImGui.GetCursorPosX() + Math.Max(40f, width));
-            ImGui.PushStyleColor(ImGuiCol.Text, st.StatusWarn ? Palette.Warn.Solid : Palette.Text.Solid);
-            ImGui.TextWrapped(st.Status.Replace("%", "%%"));
-            ImGui.PopStyleColor();
-            ImGui.PopTextWrapPos();
-            float y = Math.Max(ImGui.GetCursorScreenPos().Y, min.Y + line) + 4f * s;
-            DrawEntryTrajBody(ImGui.GetWindowDrawList(), st, new float2(min.X, y), max, line, s);
+            ImGui.Dummy(float2.Zero);
+            DrawEntryTrajBody(ImGui.GetWindowDrawList(), st, min, max, line, s);
         }
         finally
         {
@@ -191,7 +187,10 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>How many pages the range-to-go plot splits the plan into, the Shuttle's ENTRY TRAJ way.</summary>
-    private const int TrajPages = 4;
+    private const int EntryPages = 4;
+
+    /// <summary>The entry's pages, then one from the hand-over down to the site.</summary>
+    private const int TrajPages = EntryPages + 1;
 
     /// <summary>
     /// The Mach band of each page: the plan's Mach where its range to go has fallen by a quarter, a half and three quarters. Each page then spans a like share of the range, and early on, where the speed hardly falls over thousands of km, its own few Mach fill the height instead of a sliver at the top.
@@ -201,11 +200,12 @@ public static partial class GuidanceWindow
         var edges = new double[TrajPages + 1];
         double s0 = plan.S[0], sF = plan.S[^1];
         edges[0] = plan.Mach[0];
-        edges[TrajPages] = plan.Mach[^1];
+        edges[EntryPages] = plan.Mach[^1];
+        edges[TrajPages] = 0.0;
         int k = 0;
-        for (int page = 1; page < TrajPages; page++)
+        for (int page = 1; page < EntryPages; page++)
         {
-            double sCut = s0 + (sF - s0) * page / TrajPages;
+            double sCut = s0 + (sF - s0) * page / EntryPages;
             while (k < plan.Count - 2 && plan.S[k + 1] > sCut) k++;
             double ds = plan.S[k + 1] - plan.S[k];
             double f = ds != 0 ? Math.Clamp((sCut - plan.S[k]) / ds, 0.0, 1.0) : 0.0;
@@ -222,7 +222,10 @@ public static partial class GuidanceWindow
         public readonly double[] Edges = new double[TrajPages + 1];   // the pages' Mach bands, fast to slow
         public readonly double[] Top = new double[TrajPages], Bottom = new double[TrajPages];
         public readonly double[] XMin = new double[TrajPages], XMax = new double[TrajPages];
-        public double[] Mach, RangeShortM, RangeLongM;               // the corridor, as the first plan drew it
+        // The corridor as the first plan drew it, each edge (range to go in m, Mach) on from the hand-over to the site: zero range at zero speed.
+        public (double RangeM, double Mach)[] Short, Long;
+        public (double RangeM, double Mach)[] Fall;                  // the plan's own way down from the hand-over
+        public bool HasFalls;                                        // bellyflop's predicted falls are in it
 
         public int PageAt(double mach)
         {
@@ -235,22 +238,40 @@ public static partial class GuidanceWindow
     /// <summary>The entry's fixed layout, kept on its state (a reset clears it), built at the first plan.</summary>
     private static TrajLayout LayoutFor(OrbitalEntryState st, EntryPlan plan)
     {
-        if (st.TrajLayout is TrajLayout kept)
+        // The first plan comes before bellyflop's fall is predicted: the layout is built once more, with the first plan that aims through it.
+        var falls = plan != null && plan.Count >= 2 && plan.RangeShortM[^1] > 0 ? st.Bellyflop.Falls : null;
+        if (st.TrajLayout is TrajLayout kept && (kept.HasFalls || falls == null))
             return kept;
         if (plan == null || plan.Count < 2)
             return null;
-        var built = BuildLayout(plan);
+        var built = BuildLayout(plan, falls);
         st.TrajLayout = built;
         return built;
     }
 
-    private static TrajLayout BuildLayout(EntryPlan plan)
+    /// <summary>
+    /// An edge of the corridor from the plan's start down to the site. Both of the plan's edges end at the range its aim leaves at the hand-over, so each is moved to its own fall's range there
+    /// and goes on along that fall; with no fall predicted (a retro burn, parachutes) it goes straight down from the hand-over. It ends at zero range and zero speed.
+    /// </summary>
+    private static (double RangeM, double Mach)[] EdgeToSite(double[] range, double[] mach, (double RangeM, double Mach)[] fall)
+    {
+        int n = range.Length, m = fall != null && fall.Length > 1 ? fall.Length - 1 : 0;
+        double shift = m > 0 ? fall[0].RangeM - range[n - 1] : 0.0;
+        var edge = new (double RangeM, double Mach)[n + m + 1];
+        for (int i = 0; i < n; i++) edge[i] = (range[i] + shift, mach[i]);
+        for (int i = 0; i < m; i++) edge[n + i] = fall[i + 1];
+        edge[n + m] = (0.0, 0.0);
+        return edge;
+    }
+
+    private static TrajLayout BuildLayout(EntryPlan plan, BellyflopState.FallCurves falls)
     {
         var L = new TrajLayout
         {
-            Mach = (double[])plan.Mach.Clone(),
-            RangeShortM = (double[])plan.RangeShortM.Clone(),
-            RangeLongM = (double[])plan.RangeLongM.Clone(),
+            Short = EdgeToSite(plan.RangeShortM, plan.Mach, falls?.Short),
+            Long = EdgeToSite(plan.RangeLongM, plan.Mach, falls?.Long),
+            Fall = EdgeToSite([plan.S[^1] * plan.BodyRadius], [plan.Mach[^1]], falls?.Aim),
+            HasFalls = falls != null,
         };
         double[] edges = TrajPageEdges(plan);
         Array.Copy(edges, L.Edges, edges.Length);
@@ -265,12 +286,13 @@ public static partial class GuidanceWindow
 
             double xLo = double.PositiveInfinity, xHi = double.NegativeInfinity;
             FitBand(ref xLo, ref xHi, i => plan.S[i] * r0, i => plan.Mach[i], plan.Count, L.Bottom[page], L.Top[page]);
-            FitBand(ref xLo, ref xHi, i => plan.RangeShortM[i], i => plan.Mach[i], plan.Count, L.Bottom[page], L.Top[page]);
+            FitBand(ref xLo, ref xHi, i => L.Fall[i].RangeM, i => L.Fall[i].Mach, L.Fall.Length, L.Bottom[page], L.Top[page]);
+            FitBand(ref xLo, ref xHi, i => L.Short[i].RangeM, i => L.Short[i].Mach, L.Short.Length, L.Bottom[page], L.Top[page]);
             if (double.IsFinite(xHi))
             {
                 // The low-energy edge runs out far beyond: show it to about twice the band's span past the plan.
                 double longLo = double.PositiveInfinity, longHi = double.NegativeInfinity;
-                FitBand(ref longLo, ref longHi, i => plan.RangeLongM[i], i => plan.Mach[i], plan.Count, L.Bottom[page], L.Top[page]);
+                FitBand(ref longLo, ref longHi, i => L.Long[i].RangeM, i => L.Long[i].Mach, L.Long.Length, L.Bottom[page], L.Top[page]);
                 if (double.IsFinite(longHi)) xHi = Math.Max(xHi, Math.Min(longHi, xHi + 1.5 * Math.Max(xHi - xLo, 0.25 * Math.Abs(xHi))));
             }
             if (!double.IsFinite(xLo) || !double.IsFinite(xHi)) { xLo = 0; xHi = Math.Max(plan.S[0] * r0, 1000.0); }
@@ -348,17 +370,11 @@ public static partial class GuidanceWindow
             // The corridor as the first plan drew it: fixed, as the Shuttle's printed lines were.
             ImColor8 edge = Palette.Text.Solid;
             double labelBelow = mMax - 0.3 * (mMax - mMin);
-            int hiLabel = -1, loLabel = -1;
-            for (int k = 0; k < L.Mach.Length - 1; k++)
-            {
-                area.ClippedLine(dl, L.RangeShortM[k], L.Mach[k], L.RangeShortM[k + 1], L.Mach[k + 1], edge, 2f * s);
-                area.ClippedLine(dl, L.RangeLongM[k], L.Mach[k], L.RangeLongM[k + 1], L.Mach[k + 1], edge, 2f * s);
-                if (hiLabel < 0 && L.Mach[k] < labelBelow && area.Inside(L.RangeShortM[k], L.Mach[k])) hiLabel = k;
-                if (loLabel < 0 && L.Mach[k] < labelBelow && area.Inside(L.RangeLongM[k], L.Mach[k])) loLabel = k;
-            }
-            if (hiLabel >= 0 && area.Map(L.RangeShortM[hiLabel], L.Mach[hiLabel], out float2 hi))
+            int hiLabel = DrawEdge(dl, in area, L.Short, edge, 2f * s, labelBelow);
+            int loLabel = DrawEdge(dl, in area, L.Long, edge, 2f * s, labelBelow);
+            if (hiLabel >= 0 && area.Map(L.Short[hiLabel].RangeM, L.Short[hiLabel].Mach, out float2 hi))
                 dl.AddText(new float2(Math.Max(p0.X + 2f * s, hi.X - 84f * s), hi.Y), Palette.Dim.Solid, "HIGH ENERGY");
-            if (loLabel >= 0 && area.Map(L.RangeLongM[loLabel], L.Mach[loLabel], out float2 lo))
+            if (loLabel >= 0 && area.Map(L.Long[loLabel].RangeM, L.Long[loLabel].Mach, out float2 lo))
                 dl.AddText(new float2(Math.Min(lo.X + 6f * s, p1.X - 80f * s), lo.Y), Palette.Dim.Solid, "LOW ENERGY");
         }
         if (plan != null)
@@ -366,6 +382,13 @@ public static partial class GuidanceWindow
             double r0 = plan.BodyRadius;
             for (int k = 0; k < plan.Count - 1; k++)
                 area.ClippedLine(dl, plan.S[k] * r0, plan.Mach[k], plan.S[k + 1] * r0, plan.Mach[k + 1], Palette.Plan.Solid, 2.5f * s);
+            // On from the hand-over to the site: the fall the plan aims through, from where this plan ends.
+            if (L != null)
+            {
+                double end = plan.S[plan.Count - 1] * r0, share = L.Fall[0].RangeM > 1.0 ? end / L.Fall[0].RangeM : 0.0;
+                for (int k = 0; k < L.Fall.Length - 1; k++)
+                    area.ClippedLine(dl, k == 0 ? end : L.Fall[k].RangeM * share, L.Fall[k].Mach, L.Fall[k + 1].RangeM * share, L.Fall[k + 1].Mach, Palette.Plan.Solid, 2.5f * s);
+            }
         }
 
         // The flown path (decimated when long to cap per-frame line segments), and a trailer every 30 s for the last 150 s.
@@ -393,6 +416,36 @@ public static partial class GuidanceWindow
             DragErrorBox(dl, st, now, p0, p1, s);
             Bug(dl, now, 6f * s, Palette.Target.Solid, filled: true);
         }
+        DrawReversalCue(dl, st, p0, p1, s);
+    }
+
+    /// <summary>An edge of the corridor, and the first of its points on the page below <paramref name="labelBelow"/>, for its name; -1 for none.</summary>
+    private static int DrawEdge(ImDrawListPtr dl, in PlotArea area, (double RangeM, double Mach)[] edge, ImColor8 col, float thick, double labelBelow)
+    {
+        int label = -1;
+        for (int k = 0; k < edge.Length - 1; k++)
+        {
+            area.ClippedLine(dl, edge[k].RangeM, edge[k].Mach, edge[k + 1].RangeM, edge[k + 1].Mach, col, thick);
+            if (label < 0 && edge[k].Mach < labelBelow && area.Inside(edge[k].RangeM, edge[k].Mach)) label = k;
+        }
+        return label;
+    }
+
+    /// <summary>
+    /// The entry's one message: ROLL REVERSAL while the craft rolls through one, flashing white at the top of the plot. White, because amber is an error's colour.
+    /// The flash runs on real time, so time warp does not change its pace.
+    /// </summary>
+    private static void DrawReversalCue(ImDrawListPtr dl, OrbitalEntryState st, float2 p0, float2 p1, float s)
+    {
+        if (st.Phase != OrbitalEntryPhase.Entry || !st.Last.Reversing || ImGui.GetTime() % 0.8 >= 0.5)
+            return;
+        string text = st.Last.Side > 0 ? "ROLL REVERSAL: RIGHT" : "ROLL REVERSAL: LEFT";
+        float2 size = ImGui.CalcTextSize(text);
+        float2 at = new float2((p0.X + p1.X - size.X) * 0.5f, p0.Y + 8f * s);
+        float2 pad = new float2(8f * s, 4f * s);
+        ImColor8 white = new ImColor8(255, 255, 255, 255);
+        dl.AddRect(at - pad, at + size + pad, white, 0f, ImDrawFlags.None, 1.5f * s);
+        dl.AddText(at, white, text);
     }
 
     /// <summary>A tenth of the drag off its reference moves the guidance box a tenth of the plot's width.</summary>

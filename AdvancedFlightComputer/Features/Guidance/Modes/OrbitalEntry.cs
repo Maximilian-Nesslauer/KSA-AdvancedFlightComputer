@@ -41,6 +41,7 @@ public static partial class GuidanceWindow
         DynamicPressureMax = _s.OrbitalEntryQMaxKPa * 1000.0,
         LoadFactorMax = _s.OrbitalEntryGMax,
         BankMinDeg = _s.OrbitalEntryBankMinDeg,
+        CrossrangeMargin = Math.Max(_s.OrbitalEntryCrossMargin, 0.0),
         BankMaxDeg = _s.OrbitalEntryBankMaxDeg,
         OverbankDeg = Math.Max(_s.OrbitalEntryOverbankDeg, _s.OrbitalEntryBankMaxDeg),
         RollRateDegS = Math.Max(_s.OrbitalEntryRollRateDegS, 0.5),
@@ -315,9 +316,12 @@ public static partial class GuidanceWindow
         {
             double k = Math.Clamp(dt / 5.0, 0.0, 1.0);
             st.DensityScale += k * (Math.Clamp(drag / modelDrag, 0.5, 2.0) - st.DensityScale);
-            double ldModel = st.Trim.LiftToDragAt(mach);
-            if (Math.Abs(ldModel) > 0.05)
-                st.LiftToDragScale += k * (Math.Clamp(ld / ldModel, 0.5, 1.5) - st.LiftToDragScale);
+            // The L/D scale against the model at the angle FLOWN (last step's), not the one asked: a passing attitude error is absorbed by the tracker's measured L/D and must not plan the rest of the entry short (2026-12-10). EntryTrim.StepLiftToDragScale.
+            var rows = st.TrimRows;
+            st.LiftToDragModelFlown = rows != null
+                ? EntryTrim.LiftToDragAt(rows.MachGrid, rows.AlphaDeg, rows.Cd, rows.Cl, mach, st.AlphaFlownDeg)
+                : st.Trim.LiftToDragAt(mach);
+            st.LiftToDragScale = EntryTrim.StepLiftToDragScale(st.LiftToDragScale, ld, st.LiftToDragModelFlown, st.AlphaFlownDeg - st.AlphaDeg, dt);
         }
 
         EntryConfig cfg = OrbitalEntryConfig();
@@ -335,7 +339,7 @@ public static partial class GuidanceWindow
             if (res.Plan != null)
                 OrbitalEntryLog.Plan(st, st.Solves, now, res.Plan);
             string solveText = res.Plan == null ? "no plan: " + res.Why : FormattableString.Invariant(
-                $"{(res.Plan.Converged ? "converged" : "REFUSED " + res.Why)}, {res.Plan.Iterations} it, {res.Plan.SolveMs:F0} ms, miss {res.Plan.TerminalRangeErrorM / 1000:F1} km, defect {res.Plan.MaxDefect:F3}, from {res.Plan.S[0] * R0 / 1000:F0} km to go at {res.Plan.SpeedMs[0]:F0} m/s, corridor {res.Plan.RangeShortM[0] / 1000:F0}-{res.Plan.RangeLongM[0] / 1000:F0} km{(res.Plan.Cold ? ", cold" : "")}");
+                $"{(res.Plan.Converged ? "converged" : "REFUSED " + res.Why)}, {res.Plan.Iterations} it, {res.Plan.SolveMs:F0} ms, miss {res.Plan.TerminalRangeErrorM / 1000:F1} km, defect {res.Plan.MaxDefect:F3}, from {res.Plan.S[0] * R0 / 1000:F0} km to go at {res.Plan.SpeedMs[0]:F0} m/s, corridor {res.Plan.RangeShortM[0] / 1000:F0}-{res.Plan.RangeLongM[0] / 1000:F0} km, bank floor {res.Plan.CrossrangeBankDeg:F1} deg for {res.Plan.CrossrangeM / 1000:F0} km across{(res.Plan.CrossrangeReachable ? "" : FormattableString.Invariant($" (BEYOND REACH: {res.Plan.CrossrangeReachM / 1000:F0} km at most)"))}{(res.Plan.Cold ? ", cold" : "")}");
             if (res.Plan == null || !res.Plan.Converged)
                 GuidanceLog.Info(vehicle, $"Orbital entry solve {st.Solves}: {solveText}.");
             else
@@ -568,8 +572,8 @@ public static partial class GuidanceWindow
         v.Add(ps.HasValue ? ps.Value.S * R0 / 1000 : double.NaN); v.Add(st.Reach);
         v.Add(st.DragMs2); v.Add(o.DragRefMs2); v.Add(ps.HasValue ? ps.Value.DragMaxMs2 : double.NaN); v.Add(ps.HasValue ? ps.Value.DragMinMs2 : double.NaN); v.Add(st.DragModelMs2);
         v.Add(st.HdotMs); v.Add(o.HdotRefMs);
-        v.Add(st.LiftToDrag); v.Add(st.Trim.LiftToDragAt(mach)); v.Add(st.LiftToDragScale); v.Add(st.DensityScale);
-        v.Add(ps.HasValue ? ps.Value.U : double.NaN); v.Add(o.UCmd); v.Add(o.BankRefDeg); v.Add(o.BankTargetDeg); v.Add(o.BankDeg); v.Add(st.BankFlownDeg);
+        v.Add(st.LiftToDrag); v.Add(st.Trim.LiftToDragAt(mach)); v.Add(st.LiftToDragModelFlown); v.Add(st.LiftToDragScale); v.Add(st.DensityScale);
+        v.Add(ps.HasValue ? ps.Value.U : double.NaN); v.Add(o.UCmd); v.Add(o.BankRefDeg); v.Add(p?.CrossrangeBankDeg ?? double.NaN); v.Add(o.BankTargetDeg); v.Add(o.BankDeg); v.Add(st.BankFlownDeg);
         v.Add(o.Side); v.Add(o.Reversing ? 1 : 0); v.Add(o.Overbanked ? 1 : 0); v.Add(o.LiftUpLimit ? 1 : 0); v.Add(o.LiftDownLimit ? 1 : 0);
         v.Add(st.AlphaDeg); v.Add(st.AlphaFlownDeg); v.Add(a.ErrorDeg); v.Add(a.RateErrorDegS); v.Add(st.AttitudeOwn ? 1 : 0); v.Add(a.AirKnown ? 1 : 0);
         v.Add(a.DemandNm.X); v.Add(a.DemandNm.Y); v.Add(a.DemandNm.Z); v.Add(a.AirNm.X); v.Add(a.AirNm.Y); v.Add(a.AirNm.Z);
@@ -605,6 +609,8 @@ public static partial class GuidanceWindow
         UpdateHeatFloor(vehicle, st, model, cfg, e);
         double e0;
         double[] x0;
+        // The site's crossrange off the ground track where the plan starts, for the bank it needs (EntryCrossrange): now, or where the coast ends.
+        double crossM = st.CrossrangeM;
         // The plan starts at the plan start drag: from the state as it is once there, before it from the predicted coast down to it.
         if (drag >= cfg.PlanStartDrag)
         {
@@ -615,9 +621,10 @@ public static partial class GuidanceWindow
         }
         // The coast in three dimensions, as the aimed deorbit predicts it (StartOfAir): the site where it will be when the plan takes hold, measured from where the craft will be, on the side the tracker banks to. The 2-D coast below, along today's ground track with the planet's turn frozen here, was 500-760 km out over a long shallow coast (--orbital-entry-cross).
         else if (StartOfAir(parent, model, cfg, rCci, vCci, SimNow(), st.Tracker.Side != 0 ? st.Tracker.Side : (st.HeadingErrorDeg > 0 ? -1 : 1),
-                            out EntryPlanner.Start3D start3, out _, out _, out EntryModel startModel))
+                            out EntryPlanner.Start3D start3, out _, out double crossStartRad, out EntryModel startModel))
         {
             model = startModel;
+            crossM = crossStartRad * R0;
             e0 = start3.E;
             x0 = start3.X;
             st.PredictedStartS = start3.SecondsAhead;
@@ -640,7 +647,20 @@ public static partial class GuidanceWindow
         EntryPlan warm = st.Plan;
         st.Worker.TryRun(st, ct =>
         {
-            st.Pending = _entryPlanner.Solve(model, cfg, e0, x0, warm);
+            // The crossrange sets the least bank (EntryCrossrange), found from this start for this plan.
+            EntryConfig c = cfg.Clone();
+            EntryCrossrange.Need need = c.CrossrangeMargin > 0.0 && double.IsFinite(crossM)
+                ? EntryCrossrange.BankFor(model, c, e0, x0, crossM)
+                : new EntryCrossrange.Need(0.0, crossM, double.NaN, double.NaN, true);
+            c.CrossrangeBankDeg = need.BankDeg;
+            var res = _entryPlanner.Solve(model, c, e0, x0, warm);
+            if (res.Plan != null)
+            {
+                res.Plan.CrossrangeM = crossM;
+                res.Plan.CrossrangeReachM = need.ReachM;
+                res.Plan.CrossrangeReachable = need.Reachable;
+            }
+            st.Pending = res;
         });
     }
 
@@ -654,7 +674,7 @@ public static partial class GuidanceWindow
         bool log = !double.IsFinite(st.HeatFloorKWm2) || Math.Abs(kw - st.HeatFloorKWm2) > 0.05 * Math.Max(st.HeatFloorKWm2, 1.0);
         if (log)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                $"Orbital entry: the least peak heating this craft can fly is {kw:F0} kW/m2 at {speed:F0} m/s (equilibrium glide at the plan's least bank, {cfg.BankMinDeg:F0} deg, on a {model.NoseRadius:F2} m nose); MAX HEATING {(cfg.HeatingRateMax > 0 ? FormattableString.Invariant($"{cfg.HeatingRateMax / 1000:F0} kW/m2{(cfg.HeatingRateMax < peak ? ", which cannot be held" : "")}") : "off")}."));
+                $"Orbital entry: the least peak heating this craft can fly is {kw:F0} kW/m2 at {speed:F0} m/s (equilibrium glide at the plan's least bank, {cfg.PlanBankMinDeg:F0} deg, on a {model.NoseRadius:F2} m nose); MAX HEATING {(cfg.HeatingRateMax > 0 ? FormattableString.Invariant($"{cfg.HeatingRateMax / 1000:F0} kW/m2{(cfg.HeatingRateMax < peak ? ", which cannot be held" : "")}") : "off")}."));
         (st.HeatFloorKWm2, st.HeatFloorSpeedMs) = (kw, speed);
     }
 

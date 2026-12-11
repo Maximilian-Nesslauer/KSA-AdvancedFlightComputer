@@ -119,6 +119,12 @@ if (args.Contains("--6dof-thrust-moment"))
 if (args.Contains("--6dof-aero"))
     return SixDofAeroCheck.Run(verbose);
 
+if (args.Contains("--catch-descent"))
+    return CatchDescentCheck.Run();
+
+if (args.Contains("--catch-ceiling"))
+    return CatchCorridorCheck.RunCatchCeiling(args.Contains("--old-rule"));
+
 if (args.Contains("--bellyflop-axes"))
     return BellyflopCheck.AttitudeRoundTripCheck();
 
@@ -139,6 +145,12 @@ if (args.Contains("--aero-sweep-grids"))
 
 if (args.Contains("--orbital-entry-cross"))
     return OrbitalEntryCrossCheck.Run(verbose);
+
+if (args.Contains("--entry-crossrange"))
+    return EntryCrossrangeCheck.Run(verbose);
+
+if (args.Contains("--entry-ld-scale"))
+    return EntryLdScaleCheck.Run(args);
 
 if (args.Contains("--orbital-entry-gains"))
     return OrbitalEntryCheck.SweepGains();
@@ -204,6 +216,7 @@ if (args.Length == 0 || args.Contains("--help") || args.Contains("-h"))
         BEHAVIOUR - properties the guidance depends on
           --path          path constraints bind, and stay solvable when violated
           --catch         the catch corridor (funnel, upright window, keep-out boxes, envelope, mass floor) on the 2026-11-28 Starship hand-overs
+          --catch-ceiling a standby re-solves the plan its ignition search hands it, the two on one thrust ceiling (--old-rule: each on its own, fails)
           --catch-replay  the 2026-11-28 catch flights' standby tracks through the old and new hand-over, on KSAStarship's catch file (--case N, --catch-file path)
           --catch-flown   the 2026-11-29 catch flights replayed on the numbers they planned with: the standby to the hand-over, the flown plan, the late refusal
           --catch-late-tilt  this build's catch approach (open funnel, late tilt price, no braking cap) against the 13:20-13:36 one, closed loop from their hand-overs and 13:36's hold (--file-now, --file-flown, --starts)

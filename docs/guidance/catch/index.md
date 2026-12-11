@@ -49,7 +49,7 @@ The chart is the sequence on `main`; the table below it marks what was different
 
 ```mermaid
 flowchart TD
-    E([Entry glide]) --> B[Bellyflop<br/>belly-first glide, pins turned onto the catch line,<br/>aimed 50 m short on the open side]
+    E([Entry glide]) --> B[Bellyflop<br/>belly-first glide, pins turned onto the catch line,<br/>aimed 50 m out on the tower's side, nose toward the catch]
     B -->|45 s before its ground| S[Touchdown standby<br/>solves, flies nothing;<br/>ignition search about once a second]
     S -->|hand-over rules,<br/>on a committed ignition| C[Touchdown coast<br/>ignition locked by the search,<br/>nozzle to the burn's deflection]
     C --> F[Flip about the pin axis<br/>landing burn in the catch corridor:<br/>thrust reserve, 60 % torque,<br/>keep-outs at four hull points]
@@ -63,7 +63,7 @@ flowchart TD
 
 | Phase | Who flies the ship | What ends it | Tower at the same time (as flown, 2026-11-29) |
 | --- | --- | --- | --- |
-| Bellyflop glide | Bellyflop's planner (3-DOF, belly first). For a catch, its yaw prices pull the pin line onto the catch line. Since 2026-11-29 it aims BELLYFLOP AIM SHORT, 50 m, out along the open side (0 m as flown). | Hand-over to touchdown guidance | ARM: the carriage goes to CATCH-READY (−13 m), then ARMED drives the arms to the 8.6 m standoff. |
+| Bellyflop glide | Bellyflop's planner (3-DOF, belly first). For a catch, its yaw prices pull the pin line onto the catch line. It aims BELLYFLOP AIM SHORT, 50 m, out on the [tower's side](approach.md#the-towers-side-whatever-the-approach-2026-12-11) with the nose toward the catch (0 m as flown). | Hand-over to touchdown guidance | ARM: the carriage goes to CATCH-READY (−13 m), then ARMED drives the arms to the 8.6 m standoff. |
 | Touchdown standby | Still bellyflop. Touchdown guidance solves from 45 s before bellyflop's ground in a tightened corridor and writes nothing. Since 2026-11-29 the ignition search runs on its own worker about once a second. | The hand-over rules: ignition − 5 s, the turn-away, the corridor margin, or bellyflop's ground − 12 s. As flown, a catch's plan rules waited until 25 s before bellyflop's ground; since 2026-11-29 they wait for a **committed ignition**. | ARMED, waiting. The arms do not chase a hull that is not near the arms' band. |
 | Coast and flip | **Plan-flown.** As flown, the catch probe could swap the plan for a lower, harder-braking one. Since 2026-11-29 the **ignition search** locks the latest physical ignition and puts its plan in, and in the last 3 s of coast the nozzle goes to the burn's deflection. The flip turns about the pin line. | Ignition | ARMED. Each arm holds itself open where the hull, or its flaps, will come past. |
 | Landing burn | **Plan-flown**, inside the catch corridor: a funnel, keep-out boxes and a mass floor, with a twist price. Since 2026-11-29: a **thrust reserve** (0.90 of the lit thrust once lit), at most **60 % of the torque**, keep-outs at **four hull points**, and a late tilt price. | The plan's end, with the pins on the rail top | TRACK from pins about 19 m: the arms follow a 1:4 closing line. CLOSE at pins about 2 m. The snug starts at pins 1.4 m. |
@@ -92,7 +92,7 @@ The analyses behind these numbers are in the AFC repository's `reports/` folder 
     - **A thrust reserve** before ignition and **60 % of the torque** ([Approach](approach.md#thrust-reserve-and-turning-authority)).
     - **Keep-outs at four hull points**, each grown by the hull's own reach there plus 1 m, with no cap ([Approach](approach.md#keep-out-boxes)).
     - The funnel as the file declares it (0.8 m in the test fixture), a soft late tilt price, and no final braking cap.
-    - BELLYFLOP AIM SHORT 50 m, along the open side for a catch.
+    - BELLYFLOP AIM SHORT 50 m, on the tower's side for a catch.
     - **Cradled**: AFC latches where the fitting is and moves its plan's end there ([The last metres](contact.md#since-2026-11-29)).
     - **The arms' gate on every post-plan cut**, the wave-off's budget, and no ground hover after a lost plan ([The last metres](contact.md#the-arms-gate-on-every-post-plan-cut)).
 

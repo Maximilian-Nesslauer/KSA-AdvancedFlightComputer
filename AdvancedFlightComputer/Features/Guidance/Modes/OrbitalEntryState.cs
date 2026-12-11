@@ -70,6 +70,8 @@ public sealed class OrbitalEntryState
     public EntryTracker.Output Last;
     public double LastStep = double.NaN;
     public double DensityScale = 1.0, LiftToDragScale = 1.0;
+    /// <summary>The model's L/D at the angle of attack flown, which <see cref="LiftToDragScale"/> is measured against (EntryTrim.StepLiftToDragScale).</summary>
+    public double LiftToDragModelFlown = double.NaN;
     public double DragMs2, LiftToDrag, HdotMs, SpeedMs, AltitudeM, RangeM, CrossrangeM, Mach, AlphaDeg, Energy;
     /// <summary>The game's aero acceleration on the craft this step, CCI, m/s^2, for bellyflop's own force scale; <see cref="AeroAccelKnown"/> false where it could not be read.</summary>
     public double3 AeroAccelCci;
@@ -112,6 +114,8 @@ public sealed class OrbitalEntryState
     public Ksa3DofWorker AimWorker;
     public AimCheckSlot AimCheck;
     public double AimDeparture, AimStartE, AimStartRangeM, AimCrossM, AimShortM, AimLongM, AimTargetM, AimShiftM;
+    /// <summary>The least bank the aimed pass's crossrange needs, deg (EntryCrossrange): the aim's corridor's long edge is flown at it, and the check plans with it.</summary>
+    public double AimBankFloorDeg;
     public double[] AimStartX;
     /// <summary>The velocity after the aimed burn when the Lambert transfer to the entry point was taken (AimLambert), else null for the horizontal burn.</summary>
     public Brutal.Numerics.double3? AimVelocity;
@@ -158,6 +162,7 @@ public sealed class OrbitalEntryState
         Last = default;
         LastStep = double.NaN;
         DensityScale = LiftToDragScale = 1.0;
+        LiftToDragModelFlown = double.NaN;
         Reversals = 0;
         Reach = 0;
         RangeShortM = RangeLongM = double.NaN;
@@ -212,14 +217,19 @@ public sealed class BellyflopState
     /// <summary>Refusals since the last plan that converged: past BellyflopColdAfterRefusals the next solve starts cold, not from a plan it cannot follow.</summary>
     public int RefusedInRow;
     public string LastRefusal = "";
-    /// <summary>The yaw reference, horizontal in the site frame: the bearing to the site, followed until bellyflop takes over and held from then.</summary>
+    /// <summary>The yaw reference, horizontal in the site frame: the bearing to the site, followed until bellyflop takes over and held from then; a catch's comes round with its nose (CatchFallRules.BearingHeld).</summary>
     public double3 BearingLocal;
-    /// <summary>The offset the planner's state takes from the craft's, site frame (GuidanceWindow.BellyflopAimOffset): its aim point's, BELLYFLOP AIM SHORT along the bearing, or a catch's overfly past the catch point. Set with each solve, read by touchdown's seed (BellyflopSeedPath).</summary>
+    /// <summary>The offset the planner's state takes from the craft's, site frame (GuidanceWindow.BellyflopAimOffset): its aim point's, BELLYFLOP AIM SHORT along the bearing, or on the tower's side of a catch point. Set with each solve, read by touchdown's seed (BellyflopSeedPath).</summary>
     public double3 AimOffsetLocal;
+    /// <summary>A catch: the nose turns to the catch's line from here on (CatchDescent.NoseTurnDue); until then it stays on the bearing.</summary>
+    public bool CatchNoseTurned;
     /// <summary>The range to go the entry leaves for bellyflop at the hand-over, m: the predicted belly-first fall (EntryConfig.TerminalRangeM).</summary>
     public double TerminalRangeM;
     /// <summary>Bellyflop's reach from the entry plan's hand-over, m of range to go there: its fall held at the reserve's share of the pitch limits nose down and nose up (EntryConfig's reach band). NaN until predicted.</summary>
     public double TerminalShortM = double.NaN, TerminalLongM = double.NaN;
+    /// <summary>The falls behind the reach band and the range aimed for, range to go (m) against Mach from the hand-over down: ENTRY TRAJ draws its energy lines and the plan on along them to the site. Null until predicted.</summary>
+    public FallCurves Falls;
+    public sealed record FallCurves((double RangeM, double Mach)[] Short, (double RangeM, double Mach)[] Long, (double RangeM, double Mach)[] Aim);
     /// <summary>Pitch, bank and yaw flown now, deg (the airflow on the belly), for the log and the status.</summary>
     public double PitchDeg = double.NaN, BankDeg = double.NaN, YawDeg = double.NaN;
     /// <summary>The hand-over to touchdown guidance asked for this step (its log line), taken on the next step ahead of the claim (CheckPendingBellyflopTouchdownHandoff); null for none.</summary>
@@ -261,6 +271,8 @@ public sealed class BellyflopState
         BearingLocal = default;
         TerminalRangeM = 0;
         TerminalShortM = TerminalLongM = double.NaN;
+        Falls = null;
+        CatchNoseTurned = false;
         PitchDeg = BankDeg = YawDeg = double.NaN;
         TouchdownHandoff = null;
         CmdAlpha = CmdBeta = CmdPsi = CmdAt = double.NaN;

@@ -12,12 +12,12 @@ using AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
 /// </summary>
 internal static class OrbitalEntryCrossCheck
 {
-    const double R0 = 6_371_000.0;
-    const double Mu = 3.986004418e14;
-    const double Omega = 7.2921159e-5;
-    const double Rho0 = 1.225, Hs = 7_200.0, Top = 140_000.0, A0 = 340.0;
+    internal const double R0 = 6_371_000.0;
+    internal const double Mu = 3.986004418e14;
+    internal const double Omega = 7.2921159e-5;
+    internal const double Rho0 = 1.225, Hs = 7_200.0, Top = 140_000.0, A0 = 340.0;
 
-    sealed record Craft(string Name, double Mass, double Area, double Cd, double Ld);
+    internal sealed record Craft(string Name, double Mass, double Area, double Cd, double Ld);
 
     static readonly Craft[] Crafts =
     [
@@ -25,7 +25,7 @@ internal static class OrbitalEntryCrossCheck
         new("belly-flop L/D 0.35", 100_000, 420, 1.15, 0.35),
     ];
 
-    static EntryModel Model(Craft c) => new()
+    internal static EntryModel Model(Craft c) => new()
     {
         BodyRadius = R0, Mu = Mu,
         Density = h => Rho0 * Math.Exp(-h / Hs),
@@ -74,11 +74,11 @@ internal static class OrbitalEntryCrossCheck
 
     // ---- the aim's steps, from the interface ----
 
-    static double3 Up(double lat, double lon) => new(Math.Cos(lat) * Math.Cos(lon), Math.Cos(lat) * Math.Sin(lon), Math.Sin(lat));
-    static double3 East(double lon) => new(-Math.Sin(lon), Math.Cos(lon), 0);
-    static double3 North(double lat, double lon) => new(-Math.Sin(lat) * Math.Cos(lon), -Math.Sin(lat) * Math.Sin(lon), Math.Cos(lat));
+    internal static double3 Up(double lat, double lon) => new(Math.Cos(lat) * Math.Cos(lon), Math.Cos(lat) * Math.Sin(lon), Math.Sin(lat));
+    internal static double3 East(double lon) => new(-Math.Sin(lon), Math.Cos(lon), 0);
+    internal static double3 North(double lat, double lon) => new(-Math.Sin(lat) * Math.Cos(lon), -Math.Sin(lat) * Math.Sin(lon), Math.Cos(lat));
 
-    readonly record struct double3(double X, double Y, double Z)
+    internal readonly record struct double3(double X, double Y, double Z)
     {
         public static double3 operator +(double3 a, double3 b) => new(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
         public static double3 operator *(double3 a, double k) => new(a.X * k, a.Y * k, a.Z * k);
@@ -87,7 +87,7 @@ internal static class OrbitalEntryCrossCheck
     }
 
     /// <summary>The site's range along the ground track (signed, rad), its crossrange (+ left, rad), the heading error (+ left, rad) and the great circle (rad), as the flight measures them.</summary>
-    static (double Down, double Cross, double HeadingErr, double Great) Geometry(double lat, double lon, double psi, double tLat, double tLon)
+    internal static (double Down, double Cross, double HeadingErr, double Great) Geometry(double lat, double lon, double psi, double tLat, double tLon)
     {
         double cosS = Math.Sin(lat) * Math.Sin(tLat) + Math.Cos(lat) * Math.Cos(tLat) * Math.Cos(tLon - lon);
         double s = Math.Acos(Math.Clamp(cosS, -1, 1));
@@ -100,9 +100,9 @@ internal static class OrbitalEntryCrossCheck
     }
 
     /// <summary>Where the plan takes hold, as OrbitalEntryAim.StartOfAir finds it: from a state over the turning ground (r, lon, lat, speed over the ground, gamma, heading), the coast flown in 3-D (EntryPlanner.PredictStart3D) in the inertial axes that sit with the ground at this moment, and the end turned back by the planet's turn during the coast to the ground's own axes. Also the inertial state it started from, for CoastArc.</summary>
-    sealed record Start3DOnGround(EntryPlanner.Start3D Start, double Lat, double Lon, double Psi, double[] PositionIn, double[] VelocityIn);
+    internal sealed record Start3DOnGround(EntryPlanner.Start3D Start, double Lat, double Lon, double Psi, double[] PositionIn, double[] VelocityIn);
 
-    static Start3DOnGround? Start3D(EntryModel nominal, EntryConfig cfg, double r, double lon, double lat, double speed, double gamma, double psi, int side)
+    internal static Start3DOnGround? Start3D(EntryModel nominal, EntryConfig cfg, double r, double lon, double lat, double speed, double gamma, double psi, int side)
     {
         double3 up = Up(lat, lon), head = North(lat, lon) * Math.Cos(psi) + East(lon) * Math.Sin(psi);
         double3 w = new(0, 0, Omega);
@@ -164,7 +164,7 @@ internal static class OrbitalEntryCrossCheck
     // ---- the truth: a point mass over a turning sphere (Lu 2008 Eqs. 1-6), speed over the ground ----
 
     /// <summary>y = r, lon, lat, V, gamma, psi (from north, clockwise).</summary>
-    static void Truth(double[] y, double bankRad, EntryModel m, double[] dy)
+    internal static void Truth(double[] y, double bankRad, EntryModel m, double[] dy)
     {
         double r = y[0], lat = y[2], v = Math.Max(y[3], 1.0), g = y[4], psi = y[5];
         double h = r - R0;

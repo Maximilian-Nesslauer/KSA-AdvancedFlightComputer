@@ -69,7 +69,15 @@ $$
 
 with $\omega$ the body's rotation in planner units, $\phi$ the latitude and $\psi$ the heading from north. On a shallow coast these terms are not small: without them the planner predicted the coast to meet the air too soon.
 
-The range to go is measured **along the ground track**, signed, so it goes negative once the site is behind. The planner is longitudinal. Crossrange is the tracker's job, through bank reversals.
+The range to go is measured **along the ground track**, signed, so it goes negative once the site is behind. The planner is longitudinal. Crossrange is the tracker's job, through bank reversals, with a bank floor the crossrange sets (below).
+
+**The crossrange sets the bank.** The planner leaves the bank's side to the tracker, but its size came from the drag loop alone: a craft short of energy flew lift-up, the plan at PLAN MIN BANK and the tracker at 0, and nothing turned it (2026-12-10, 10:43: 351 km to the side of the track, 92 km short and 92 km across at the hand-over, heading 43 deg off the site). The downrange is free, the deorbit burn's timing sets it; the crossrange is the pass's. So each plan is made with a floor, `CrossrangeBankDeg`: the least bank whose turning one way all the way to the hand-over covers the site's crossrange off the ground track CROSSRANGE MARGIN (1.0) times over (`EntryCrossrange.BankFor`). The reach is integrated alongside the longitudinal dynamics, at that one bank:
+
+$$
+\psi' = \frac{(L/D)\sin\sigma\,D}{V^2 D_{\text{eff}}\cos\gamma}, \qquad c' = \frac{\cos\gamma\,\sin\psi}{r\,D_{\text{eff}}}
+$$
+
+($\psi$ the heading off the first track, $c$ the crossrange in radians of arc, $D_{\text{eff}}$ the drag less the planet's turn, as in $e'$). It rises with the bank to a peak, about 40-50 deg, and falls: more bank turns faster but sinks sooner. The plan's least bank is the larger of PLAN MIN BANK and the floor (`PlanBankMinDeg`), the corridor's long edge is flown at it, and the tracker keeps at least the floor too. Short of energy, the craft then misses along the track, not across it. As the craft turns onto the site its crossrange off the track, and the floor, fall away. CROSSRANGE MARGIN 0 switches it off.
 
 **Before the plan.** The plan starts where drag first reaches `PlanStartDrag` (0.5 m/s²). Before that, `PredictStart` coasts the craft in the time domain (RK4, 0.5 s steps, up to 4 h) at the bank it flies there, `PreStartBankDeg` (100 deg), and the plan starts from the predicted state. In flight and in the aimed deorbit the coast is flown in 3-D (`PredictStart3D`: inertial, with the planet's turn and the coast bank to the side the tracker picks), and the site's range and crossrange are measured from where it ends; `PredictStart` is the fallback. In air that thin the energy hardly changes while the altitude falls tens of kilometres, so a plan started earlier does not converge.
 
@@ -79,7 +87,7 @@ The range to go is measured **along the ground track**, signed, so it goes negat
 |---|---|---|
 | Initial state | $\mathbf x_0$ = measured or predicted start | Hard |
 | Dynamics | $\mathbf x_{k+1} = \Phi(\mathbf x_k, u_k, u_{k+1})$, linearised | Virtual control $w$, priced at `PenaltyWeight` (1000) per scaled unit |
-| Vertical L/D | $(L/D)\cos\sigma_{\max} \le u_k \le (L/D)\cos\sigma_{\min}$ | Hard. PLAN MIN BANK 15 deg, PLAN MAX BANK 100 deg |
+| Vertical L/D | $(L/D)\cos\sigma_{\max} \le u_k \le (L/D)\cos\sigma_{\min}$ | Hard. $\sigma_{\min}$ the larger of PLAN MIN BANK (15 deg) and the crossrange's floor, PLAN MAX BANK 100 deg |
 | Roll rate | $\lvert u_{k+1} - u_k\rvert \le \lvert L/D\rvert\,\dot\sigma_{\text{plan}}\,\Delta t_k$ | Hard. $\dot\sigma_{\text{plan}}$ is half of ROLL RATE (`PlanRollRateShare` 0.5), so reversals still fit |
 | Path limits | $r_k \ge r_{\text{floor}}(e_k)$ | Slack, priced at `FloorShare` (0.1) of the penalty |
 | Hand-over box | $\lvert h_N - h_{\text{hand}}\rvert \le 3$ km | Slack, priced at `TargetShare` (1.0) of the penalty |
@@ -97,7 +105,7 @@ The scales are 5 km of radius, 1 deg of flight path angle and 20 km of range; ve
 
 A limit of zero is off. The floors are priced at a tenth of the dynamics so that a limit the craft cannot meet is missed as little as it can be, and the plan never bends its dynamics to it. A heating limit priced like the dynamics once had every plan refused from the heating peak on.
 
-**Least heating.** `EntryDynamics.LeastPeakHeating` flies the equilibrium glide at the plan's most lift up ($L/D\cos 15°$) over 400 energy steps and returns the highest heating on it. No plan peaks lower. When MAX HEATING is below it, the status says so (LEAST HEATING), and the log says it again when the figure moves by more than 5 %.
+**Least heating.** `EntryDynamics.LeastPeakHeating` flies the equilibrium glide at the plan's most lift up ($L/D\cos 15°$) over 400 energy steps and returns the highest heating on it. No plan peaks lower. When MAX HEATING is below it, the LEAST HEATING row says so, and the log says it again when the figure moves by more than 5 %.
 
 ### The reach band and the corridor
 
@@ -107,11 +115,11 @@ A limit of zero is off. The floors are priced at a tenth of the dynamics so that
 * the short edge: the fall held at $-0.75 \times 20$ deg (nose down, `LimitMargin` of BELLYFLOP PITCH DOWN);
 * the long edge: the fall held at $+0.75 \times 55$ deg (nose up, `LimitMargin` of BELLYFLOP PITCH UP).
 
-Each has BELLYFLOP AIM SHORT (50 m by default, `OrbitalEntryBellyflopAimUprangeM`) added. The planner prices the terminal range only outside $[s_{\text{lo}}, s_{\text{hi}}]$, with a light pull towards the aim inside. A point target closed the corridor on a spot that moved 9 km as bellyflop's prediction changed, and every later plan was refused.
+Each has BELLYFLOP AIM SHORT (50 m by default, `OrbitalEntryBellyflopAimUprangeM`) added; for a catch, whose aim is on the tower's side, its share along the approach, less than nothing for an approach from the open side. The planner prices the terminal range only outside $[s_{\text{lo}}, s_{\text{hi}}]$, with a light pull towards the aim inside. A point target closed the corridor on a spot that moved 9 km as bellyflop's prediction changed, and every later plan was refused.
 
 **The corridor.** `EntryPlanner.ReachBand` gives the range the craft can still fly from each node to the hand-over, flown with the planner's own dynamics from that node's state:
 
-* long: full lift up ($\sigma_{\min}$) all the way;
+* long: full lift up ($\sigma_{\min}$, PLAN MIN BANK or the crossrange's floor) all the way;
 * short: full lift down ($\sigma_{\max}$) until the craft reaches the floor it can hold, then along that floor, at range per energy $1/D$.
 
 The floor it can hold (`HeldFloor`) is the highest of the path limits' own floors that lies at or under the full-lift glide at that energy. A limit the craft cannot hold there does not bound the corridor, since every flight breaks it.
@@ -165,9 +173,9 @@ $$
 * $\bar D = \max(D_{\text{ref}}, 10)$ m/s² (GAIN DRAG FLOOR, `GainDragFloor`). The gains go as $1/D$ and $1/D^2$, and are taken at the plan's smooth reference drag, not the measured one. Below the floor the loop keeps its damping and slows in proportion.
 * $D_f$ and $\dot h_f$ are the measured drag and sink rate through a first-order low-pass of DRAG FILTER (`MeasureSmoothS`, 4 s).
 * The feedback is clamped to `FeedbackShare` (35 %) of the craft's measured L/D either way. The plan, re-solved every few seconds, does the work; the feedback only trims it.
-* The command is held to what the craft can give, $(L/D)\cos\sigma_{\text{over}} \le u \le L/D$, then low-passed by COMMAND SMOOTHING (`CommandSmoothS`, 0 s, off).
+* The command is held to what the craft can give, $(L/D)\cos\sigma_{\text{over}} \le u \le (L/D)\cos\sigma_{\text{floor}}$, then low-passed by COMMAND SMOOTHING (`CommandSmoothS`, 0 s, off). $\sigma_{\text{floor}}$ is the plan's crossrange floor (0 without one): wanting more lift up than that, the tracker holds the floor and lets the drag run, and the status says so.
 
-The measured drag and L/D come from the game's own aero force on the craft (`KsaAeroSweep.TryLiveAero`). The entry also learns a density scale and an L/D scale from them against its model: a 5 s low-pass, clamped to 0.5-2 and 0.5-1.5, and only above 0.3 m/s² of drag. Both stand still once bellyflop flies, because the entry's model does not describe a belly-first craft.
+The measured drag and L/D come from the game's own aero force on the craft (`KsaAeroSweep.TryLiveAero`). The entry also learns a density scale and an L/D scale from them against its model: a 5 s low-pass, clamped to 0.5-2 and 0.5-1.5, and only above 0.3 m/s² of drag. The L/D scale is taken against the model's L/D at the angle of attack FLOWN (the belly-first rows read at it, `EntryTrim.StepLiftToDragScale`), not the one asked, and stands still while the two are more than 10 deg apart: a passing attitude error is the tracker's to absorb through the measured L/D, not a loss of glide for the rest of the plan, which stays on the asked angle's L/D times the scale. Both stand still once bellyflop flies, because the entry's model does not describe a belly-first craft.
 
 **Over the plan's bank.** The tracker may bank to TRACKER MAX BANK (`OverbankDeg`, 120 deg), further than the plan's 100 deg, to absorb what the plan did not foresee. Past the plan's limit is ordinary tracking, only flagged in the log.
 
@@ -181,7 +189,7 @@ $$
 
 **Before the plan.** The tracker takes hold, latched, once drag reaches START DRAG (0.02 m/s²) or, with ENGAGE IN AIR on, once the craft is below the top of the atmosphere. Before that it holds wings level, lift up. In the air but short of the plan's start energy it flies `PreStartBankDeg` (100 deg) on the side towards the site, the bank the coast was predicted with.
 
-**Reach warnings.** The status sets the site against the plan's corridor at the current energy (`EntryPlan.RangeShortM`, `RangeLongM`). Closer than the short edge is HIGH ENERGY, further than the long edge LOW ENERGY. Either warning is dropped while a converged plan reaches the site within the range gate. ATTITUDE NOT HELD is shown when the angle of attack flown is more than 10 deg off the one asked.
+**Reach warnings (in the log only).** The logged status sets the site against the plan's corridor at the current energy (`EntryPlan.RangeShortM`, `RangeLongM`). Closer than the short edge is HIGH ENERGY, further than the long edge LOW ENERGY. Either warning is dropped while a converged plan reaches the site within the range gate. ATTITUDE NOT HELD is logged when the angle of attack flown is more than 10 deg off the one asked.
 
 ### Angle of attack
 
@@ -207,14 +215,14 @@ AFC's attitude controller flies the target with **OWN ATTITUDE** on (the default
 
 ## Aimed deorbit
 
-A DEORBIT ONLY burn on its own goes at the next chance, so the entry starts wherever the orbit happens to be. `PlanAimedEntryBurn` (in `OrbitalEntryAim.cs`) times it so the site sits at AIM IN CORRIDOR (0.5, the middle) of the corridor when the craft reaches the air.
+A DEORBIT ONLY burn on its own goes at the next chance, so the entry starts wherever the orbit happens to be. `PlanAimedEntryBurn` (in `OrbitalEntryAim.cs`) times it so the site sits at AIM IN CORRIDOR (0.5, the middle) of the corridor when the craft reaches the air. The corridor is the one flown at the bank the pass's crossrange needs, so the crossrange sets the range.
 
 1. **Measure.** The same belly-first sweep and schedule as the entry takes. It is swept again if the body, the mesh hash or the belly side changes, and the schedule is rebuilt if the AoA settings change.
 2. **Corridor.** From one reference burn, the coast from the entry interface to the start drag and the corridor there (`EntryPlanner.Corridor`, flown as `ReachBand` from that one state). Every burn time gives about the same entry energy, so this is done once. The terminal range is added: bellyflop's predicted fall (or BELLYFLOP AIM SHORT before there is one), or RETRO AIM SHORT.
 3. **Where the plan takes hold, in 3-D.** The coast from the top of the air to the start drag is 12-25 min and 6000-11000 km long, at about -0.6 deg. `EntryPlanner.PredictStart3D` flies it in inertial Cartesian (gravity, drag on the air-relative velocity, lift at the tracker's coast bank of 100 deg to the side the tracker will pick) and `StartOfAir` measures the site's range and crossrange from where it ends, as the flight measures them. The 2-D `PredictStart` froze the planet's turn at the interface's latitude and heading and left the coast bank's side out: offline the start came 500-760 km closer and 300-400 km further to the side than aimed, and a 300 km aim met the air with 600-700 km (Scvx `--orbital-entry-cross`). The flight's own start (`QueueOrbitalEntrySolve` in the coast) uses the same prediction, and falls back to `PredictStart` if it does not reach the start drag.
-4. **Search.** Departures are scanned from 120 s ahead over AIM HORIZON (24 h), in steps of a 180th of the orbital period (10 to 60 s), with a cheap measure: the site's range at the top of the air less the reference coast's arc along the track (`EntryPlanner.CoastArc`, over the turning ground, the same for every site). Each crossing is then refined with the 3-D start, walking up to 900 s of burn time. A pass counts only if the site is within AIM MAX CROSSRANGE (500 km) of the track where the plan takes hold. Where the site's range ahead there crosses the aim, the departure is bisected to 0.05 s. Burns are horizontal, down to the entry periapsis.
+4. **Search.** Departures are scanned from 120 s ahead over AIM HORIZON (24 h), in steps of a 180th of the orbital period (10 to 60 s), with a cheap measure: the site's range at the top of the air less the reference coast's arc along the track (`EntryPlanner.CoastArc`, over the turning ground, the same for every site). Each crossing is then refined with the 3-D start, walking up to 900 s of burn time. A pass counts only if the site's crossrange where the plan takes hold, AIM CROSSRANGE MARGIN (1.1) times over, is within what the craft can turn out banking one way all the way from that pass's start (`EntryCrossrange.PeakReach`): the craft's own limit, not the fixed AIM MAX CROSSRANGE (500 km) it was. The scan's cheap cut is the larger reach either side from the reference start, over the margin, plus 1000 km. **The crossrange sets the range**: each pass is refined on its own target, AIM IN CORRIDOR of the corridor whose long edge is flown at the floor its crossrange needs (as in flight, `EntryCrossrange`). The pass's floor and reach come from its own start of the air, once at the start of its refinement, since the planet's turn helps or costs it by the latitude and heading it meets the air at; the long edge at each bank, which hardly moves with them, is worked out once from the reference start in 2.5 deg steps (`AimCrossTable`); the scan itself still lines passes up on the corridor at PLAN MIN BANK, and the 900 s refinement walk takes up the difference. A Lambert burn taken after it sets the floor again from the crossrange it leaves. Where the site's range ahead there crosses the aim, the departure is bisected to 0.05 s. Burns are horizontal, down to the entry periapsis.
 5. **Lambert.** With that departure and flight time, `DeorbitPlanner.TryLambert` aims at the entry point itself: at the top of the air, on the great circle to the site, the coast and the aimed range short of it. It is taken only if it costs at most the larger of 25 % more or 10 m/s more than the horizontal burn, meets the air within 0.5 deg of the horizontal burn's flight path angle, for which the corridor was worked out, and its own 3-D coast puts the start within the range gate of the aim.
-6. **Check.** One cold plan from the predicted start, with twice the cold iterations (at least 50). The start is judged first: if it is more than the range gate (25 km) from the aim, the aim moves by that error. Otherwise it passes when it misses by no more than the range gate and its defect is within five times the flight gate, and moves by the plan's miss when it does not; up to three tries. (A cold plan from outside the corridor can meet the site by breaking its dynamics: on 2026-12-06 one with defect 0.65 was taken as reaching, and the burn put the site 2550 km past the aim. That start came from another measure than the search's; the search, the Lambert and the check now share the 3-D start, which closes that gap. The start test is a consistency net for a bisection across a jump in the prediction, such as the coast bank changing side; it cannot see the prediction's own error against the game's air, 30-48 km in the harness, which the flight's re-solves take out.)
+6. **Check.** One cold plan from the predicted start, with the pass's crossrange floor and twice the cold iterations (at least 50). The start is judged first: if it is more than the range gate (25 km) from the aim, the aim moves by that error. Otherwise it passes when it misses by no more than the range gate and its defect is within five times the flight gate, and moves by the plan's miss when it does not; up to three tries. (A cold plan from outside the corridor can meet the site by breaking its dynamics: on 2026-12-06 one with defect 0.65 was taken as reaching, and the burn put the site 2550 km past the aim. That start came from another measure than the search's; the search, the Lambert and the check now share the 3-D start, which closes that gap. The start test is a consistency net for a bisection across a jump in the prediction, such as the coast bank changing side; it cannot see the prediction's own error against the game's air, 30-48 km in the harness, which the flight's re-solves take out.)
 
 Ranges are measured over the ground in the body's turning frame, from where the site is when the plan takes hold. The flight's along-track range is unwrapped past 180 deg, so a site more than half way round is far ahead, not behind.
 
@@ -223,7 +231,7 @@ Ranges are measured over the ground in the body's turning frame, from where the 
 
 | | |
 |---|---|
-| Frame | Landing-site frame: origin at the site's ground, $+z$ up, turning with the body. The plan's positions are about the aim point, BELLYFLOP AIM SHORT (50 m) short of the site along the bearing, or along the open side for a catch that declares one and no overfly |
+| Frame | Landing-site frame: origin at the site's ground, $+z$ up, turning with the body. The plan's positions are about the aim point, BELLYFLOP AIM SHORT (50 m) short of the site along the bearing, or on the tower's side of a catch that declares its open side |
 | State | $\mathbf x = (\mathbf r, \mathbf v) \in \mathbb R^6$. No mass: nothing burns |
 | Controls | $\mathbf u = (\alpha, \beta, \psi) \in \mathbb R^3$: pitch and bank (the airflow's angles on the belly) and yaw about the airflow |
 | Parameters | Flight time $\sigma \in [5, 900]$ s, free |
@@ -269,7 +277,7 @@ with $\mathbf r_c$ the position from the body's centre (the site's radius below 
 | Yaw | $\lvert\psi_k\rvert \le \bar\psi_k$ | Hard. `YawMaxDeg` 90 deg off the bearing |
 | Start | $\lvert \mathbf u_0 - \mathbf u_{\text{flown}}\rvert \le \dot u \times 0.5$ s | Hard (`StartSlackS`) |
 | Rates | $\lvert \mathbf u_{k+1} - \mathbf u_k\rvert \le \dot u\,\sigma/(N-1)$ | Hard, linear in $\sigma$. $\dot u$ is ROLL RATE (at least 1 deg/s) for all three angles |
-| Approach cone | Below 12 km, horizontal offset $\le \tan 15°\,z + 300$ m, on an octagon | Slack per node |
+| Approach cone | Below 12 km, horizontal offset $\le \tan 15°\,z + 300$ m, on an octagon. For a catch: below 16 km, $\le \tan 1°\,z + 25$ m ([overhead first](catch/approach.md)) | Slack per node |
 | Lateral cone | $\lvert c_k\rvert \le \tan 60°\,d_k + 25$ m, $d_k$ the distance still to go along the bearing | Slack on the worst node |
 | Trust region | $L_\infty$: 1 km, 10 m/s, 5 deg, 10 s, times $\eta$ | Hard |
 
@@ -377,7 +385,7 @@ node by node, for the body, nose, belly, sphere and band tables and each surface
 * `<run>-orbital-entry.csv`: a row every 0.5 s. Where the craft is against the site and the corridor, what the tracker asked and why, what the attitude flew (demand, air, surface and RCS torques, fins), bellyflop's angles, miss, fall and force scale, and the plan it flew on.
 * `<run>-orbital-entry-plans.csv`: every published entry plan, node by node.
 
-**ENTRY TRAJ** (`Ui/Gauges/EntryTrajWindow.cs`) is the ORBITAL ENTRY picture and, while the entry flies, a display-only window: range to go against speed, paged by speed band on axes fixed from the first plan, between the HIGH and LOW ENERGY lines, with the bug, its trailers and the Shuttle's guidance box for the drag error.
+**ENTRY TRAJ** (`Ui/Gauges/EntryTrajWindow.cs`) is the ORBITAL ENTRY picture and, while the entry flies, a display-only window: range to go against speed, paged by speed band on axes fixed from the first plan, between the HIGH and LOW ENERGY lines, with the bug, its trailers and the Shuttle's guidance box for the drag error. Below the hand-over the lines follow bellyflop's shortest and longest falls, and the plan's line the fall it aims through (`BellyflopState.Falls`), to zero range at zero speed on the last page. A fall held nose down can pass the site and glide back, so the high-energy line may reach zero range well before zero speed. With no bellyflop the lines go straight down from the hand-over. The only message is ROLL REVERSAL, flashing white on the plot.
 
 The game log has each refused solve, the schedule, reach changes, LEAST HEATING, the bellyflop take-over, the roll-trim bank limit and the touchdown hand-over. **AERO CHECK**: once a second while touchdown runs on a craft with whole-sphere tables, touchdown's model force and moment (body and flaps apart) against the game's.
 
@@ -387,6 +395,8 @@ The game log has each refused solve, the schedule, reach changes, LEAST HEATING,
 |---|---|
 | `--orbital-entry` (CI) | The entry planner and tracker in closed loop on synthetic vehicles, the heating floor, the equilibrium glide's bounds and the corridor's first node |
 | `--orbital-entry-gains` | A sweep of the tracker's gains with measured drag noise |
+| `--orbital-entry-cross` | The aimed deorbit's 3-D start of the air against a flight over a turning Earth, 0-500 km across |
+| `--entry-crossrange` | The crossrange's bank floor: `EntryCrossrange.Reach` against a 3-D flight at one bank, and closed-loop flights 0-450 km across, as it was and with the floor, with the craft's L/D as modelled and 8 % short |
 | `--bellyflop` | Bellyflop from hand-overs as flown, including a steep one with a shrinking flight time |
 
 **Harness.** `afc-guidance-flopper-entry` (`GuidanceFlopperEntryTest.cs`) is opt-in and needs the KSAero content mod. It sets an entry state from `AFC_FLOPPER_*` variables, engages ORBITAL ENTRY and checks the engage, bellyflop's take-over, the miss and the heating peak.

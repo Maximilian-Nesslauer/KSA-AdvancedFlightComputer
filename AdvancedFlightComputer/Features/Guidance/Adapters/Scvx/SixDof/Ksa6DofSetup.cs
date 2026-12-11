@@ -102,7 +102,7 @@ public static class Ksa6DofSetup
         => rcs?.MaxPosNm is { Length: >= 3 } pos && rcs.MaxNegNm is { Length: >= 3 } neg ? Math.Max(Math.Min(pos[2], neg[2]), 0.0) : 0.0;
     public static double LastVacuumThrustN { get; private set; }
     public static double LastPressureThrustN { get; private set; }
-    /// <summary>The last catch build's thrust reserve (CatchThrustReserve), 0 for a landing that is not a catch, and the final-braking speed it was sized on (NaN for none).</summary>
+    /// <summary>The thrust reserve the last catch build sized for itself (CatchThrustReserve.Share), not used where it was given a shared ceiling; 0 for a landing that is not a catch; and the final-braking speed it was sized on (NaN for none).</summary>
     public static double LastThrustReserve { get; private set; }
     public static double LastThrustReserveBrakeMs { get; private set; } = double.NaN;
 
@@ -450,6 +450,7 @@ public static class Ksa6DofSetup
     /// <param name="xf">Terminal model state, same reason.</param>
     /// <param name="reserveBrakeSpeedMs">A catch's: the speed where the last plan's final braking starts, m/s, NaN for none (CatchThrustReserve.FinalBraking).</param>
     /// <param name="reserveBrakeMassKg">A catch's: the mass there, kg, NaN for none.</param>
+    /// <param name="sharedThrustShare">A catch's: the thrust ceiling of the guidance this problem's plan is for, a share of full thrust, in place of the one sized here; NaN for a guidance's own (CatchThrustReserve.BuildCeiling).</param>
     /// <param name="accelMaxMs2">Largest thrust acceleration the plan may use, m/s^2, or 0 for none; see Scvx6DofConfig.AccelMax.</param>
     /// <param name="terminalAccelMaxMs2">Largest thrust acceleration on the plan's last <paramref name="terminalAccelNodes"/> nodes, m/s^2, or 0 for none; see Scvx6DofConfig.TerminalAccelMax.</param>
     /// <param name="terminalAccelNodes">How many of the last nodes <paramref name="terminalAccelMaxMs2"/> holds.</param>
@@ -603,7 +604,7 @@ public static class Ksa6DofSetup
                                 double[] glideFunnelDeg = null, double sideSpeedPerM = 0.0, double lastSecondsSmooth = 0.0,
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
                                 bool descentFloor = true, double[] xScale = null,
-                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN,
+                                double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN, double sharedThrustShare = double.NaN,
                                 bool ignitionSearched = false, bool engineLit = false, double aoaLimitDeg = 0.0)
     {
         cfg = null!;
@@ -852,6 +853,7 @@ public static class Ksa6DofSetup
         // A CATCH'S THRUST RESERVE (CatchThrustReserve): the plan may use 1 - r of the lit group's thrust, hard, sized on the last plan's final braking (its speed and
         //  mass there), until the engine is lit, and LitShare (0.90) from then on (Ksa6DofGuidance.EngineLit). MAX BURN ACCEL is held to what the lit ceiling gives at
         //  the lightest the plan gets: the hard ceiling in force binds first whenever it is lower, so the g limit is the smaller of the user's and that ceiling.
+        //  A problem whose plan is for a guidance already flying (sharedThrustShare) takes that guidance's ceiling instead (CatchThrustReserve.BuildCeiling).
         //  A landing that is not a catch keeps all of it.
         bool catchReserve = catchLayout is { Any: true };
         double reserveMass = double.IsFinite(reserveBrakeMassKg) && reserveBrakeMassKg > 0.0 ? reserveBrakeMassKg : vehicle.TotalMass;
@@ -998,7 +1000,7 @@ public static class Ksa6DofSetup
         //  BUILT LIT, LIT CEILING (2026-12-06 review, B5): a plan with no coast built while the engine burns (engineLit: a wave-off's climb, a divert that can hover, a
         //  catch taken over in its burn) has no ignition left to shape, so it gets LitShare at once; it had kept 1 - r for its whole burn, nothing ever lifting it.
         if (catchReserve)
-            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(reserve, engineLit: engineLit && cfg.CoastIntervals == 0));
+            cfg.PlanThrustShare = Math.Min(cfg.PlanThrustShare, AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.BuildCeiling(reserve, engineLit: engineLit && cfg.CoastIntervals == 0, shared: sharedThrustShare));
         // Validate every derived value before handing the problem to the native solver because one non-finite value can make the complete matrix invalid.
         //  The realistic path is not exotic: `gScale = Mu / |siteCci|^2` is Infinity if the site has not resolved yet, and `Math.Max(NaN, x)` RETURNS NaN, so a single bad intermediate propagates silently through the scale chain.
         (string Name, double Value)[] mustBeFinitePositive =

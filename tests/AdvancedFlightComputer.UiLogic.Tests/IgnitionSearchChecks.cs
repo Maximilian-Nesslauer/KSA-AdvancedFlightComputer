@@ -106,7 +106,9 @@ internal static partial class Program
         const double lockS = 1.0;
         double expected = IgnitionSearchRules.ExpectedWallS(20.0, 5.0);
         Check("ffi rules: a search is expected to take its tests at the measured iteration (20 ms x 8 x 5 = 0.8 s), and may take twice that",
-            Math.Abs(expected - 0.8) < 1e-12 && Math.Abs(IgnitionSearchRules.WallBudgetS(expected) - 1.6) < 1e-12);
+            Math.Abs(expected - 0.8) < 1e-12 && Math.Abs(IgnitionSearchRules.WallBudgetS(expected, 1.0) - 1.6) < 1e-12);
+        Check("ffi rules: however slow the solves or fast the game, a search ends in time for its answer to be put in", new[] { 0.5, 1.0, 4.0 }.All(sim =>
+            IgnitionSearchRules.WallBudgetS(10.0, sim) * sim is var took && took < IgnitionSearchRules.HandoverPlanAgeS && took > 2.0));
         Check("ffi rules: the earliest candidate is the budget at the game's speed and one lock (1.6 s at 2x and 1 s: 4.2 s)",
             Math.Abs(IgnitionSearchRules.MinCandidateCoastS(1.6, 2.0, lockS) - 4.2) < 1e-12);
         Check("ffi rules: a measured average starts at its first sample and moves by the weight",
@@ -123,21 +125,37 @@ internal static partial class Program
             && Due(applicable: false) == IgnitionSearchRules.Skip.NotApplicable);
         Check("ffi rules: not once the coast left is under the earliest candidate", Due(coast: 2.9) == IgnitionSearchRules.Skip.CoastTooShort
             && Due(coast: double.NaN) == IgnitionSearchRules.Skip.CoastTooShort);
-        (IgnitionSearchRules.Action a, _) = IgnitionSearchRules.Answer(double.NaN, 100.0, 112.0, lockS);
+        // Asked a second ago, of the plan still flown, under its ceiling, its own lock not engaged, unless a case says otherwise.
+        (IgnitionSearchRules.Action Action, string Why) Answer(double found, double planAt, double asked = 99.0, bool samePlan = true, bool underCeiling = true, bool engaged = false)
+            => IgnitionSearchRules.Answer(found, asked, 100.0, planAt, lockS, samePlan, underCeiling, engaged);
+        (IgnitionSearchRules.Action a, _) = Answer(double.NaN, 112.0);
         Check("ffi rules: none found keeps the lock in force", a == IgnitionSearchRules.Action.Keep);
-        (a, _) = IgnitionSearchRules.Answer(100.8, 100.0, 112.0, lockS);
+        (a, _) = Answer(100.8, 112.0);
         Check("ffi rules: an answer that lights inside the lock by the time it lands is not put in", a == IgnitionSearchRules.Action.Keep);
-        (a, _) = IgnitionSearchRules.Answer(115.0, 100.0, 112.0, lockS, lockEngaged: true);
+        (a, _) = Answer(115.0, 112.0, engaged: true);
         Check("ffi rules: nor once the plan flown's own lock has the ignition", a == IgnitionSearchRules.Action.Keep);
-        (a, _) = IgnitionSearchRules.Answer(115.0, 100.0, 112.0, lockS);
+        (a, _) = Answer(115.0, 112.0);
         Check("ffi rules: an ignition 3 s from the plan flown's: locked, and the search's plan put in", a == IgnitionSearchRules.Action.LockAndAdopt);
-        (a, string within) = IgnitionSearchRules.Answer(112.2, 100.0, 112.0, lockS);
+        (a, string within) = Answer(112.2, 112.0);
         Check("ffi rules: within the search's resolution of the plan flown's: still put in (the search's plan is physical over all of it), and said",
             a == IgnitionSearchRules.Action.LockAndAdopt && within.Contains("resolution"));
-        (a, _) = IgnitionSearchRules.Answer(112.2, 100.0, double.NaN, lockS);
+        (a, _) = Answer(112.2, double.NaN);
         Check("ffi rules: a plan flown with no ignition takes the search's", a == IgnitionSearchRules.Action.LockAndAdopt);
-        Check("ffi rules: committed once a search has locked an ignition, not before",
+        // REFUSED WHOLE (2026-12-10 23:55): neither the plan nor the ignition goes in, whatever the ignition.
+        (a, string stale) = Answer(115.0, 112.0, samePlan: false);
+        Check("ffi rules: an answer asked before a restart is refused, its ignition too", a == IgnitionSearchRules.Action.Keep && stale.Contains("restart"));
+        (a, string over) = Answer(115.0, 112.0, underCeiling: false);
+        Check("ffi rules: a plan over its guidance's thrust ceiling is refused, its ignition too", a == IgnitionSearchRules.Action.Keep && over.Contains("ceiling"));
+        (a, string old) = Answer(115.0, 112.0, asked: 100.0 - IgnitionSearchRules.HandoverPlanAgeS - 0.1);
+        Check("ffi rules: an answer older than the hand-over takes a plan is refused; at that age it goes in", a == IgnitionSearchRules.Action.Keep && old.Contains("old")
+            && Answer(115.0, 112.0, asked: 100.0 - IgnitionSearchRules.HandoverPlanAgeS).Action == IgnitionSearchRules.Action.LockAndAdopt);
+        Check("ffi rules: committed while a search's ignition is locked, not before, nor once a standby restart has dropped it",
             IgnitionSearchRules.Committed(112.0) && !IgnitionSearchRules.Committed(double.NaN));
+        Check("ffi rules: the ceilings' log line says when the two differ", !IgnitionSearchRules.CeilingsText(0.70, 0.70, 0.17).Contains("NOT THE SAME")
+            && IgnitionSearchRules.CeilingsText(0.70, 0.83, 0.17) is var two && two.Contains("0.700") && two.Contains("0.830") && two.Contains("NOT THE SAME"));
+        foreach (string fault in CatchWiring.Faults())
+            Check("the catch's rules are the ones the mode calls: " + fault, false);
+        Check("the catch's rules are the ones the mode calls", CatchWiring.Faults().Count == 0);
         Check("ffi rules: the hand-over's hold says the search", IgnitionSearchRules.UncommittedText(3, "no physical ignition").Contains("NOT FOUND BY THE SEARCH")
             && IgnitionSearchRules.UncommittedText(0, "").Contains("0 SEARCHES"));
 
@@ -148,6 +166,18 @@ internal static partial class Program
             IgnitionSearchRules.Committed(104.0));
         Check("ffi rules: uncommitted, only bellyflop's ground less the lead hands over; committed, the ignition less the lead",
             dueUncommitted == 128.0 && dueCommitted == 99.0 && why == HandoverReason.Ignition);
+
+        // ONE CEILING FOR A PLAN AND ITS SEARCH (2026-12-10 23:55): a search's problem is built on the ceiling of the guidance its plan is for, whatever braking it read.
+        Check("a search is built on its guidance's ceiling, not on one sized off the last plan", CatchThrustReserve.BuildCeiling(0.17, false, 0.70) == 0.70
+            && CatchThrustReserve.BuildCeiling(0.45, false, 0.70) == 0.70);
+        Check("a guidance's own ceiling is the reserve's, as before", CatchThrustReserve.BuildCeiling(0.17, false) == CatchThrustReserve.Ceiling(0.17, false)
+            && CatchThrustReserve.BuildCeiling(double.NaN, false) == CatchThrustReserve.Ceiling(double.NaN, false)
+            && CatchThrustReserve.BuildCeiling(0.17, true) == CatchThrustReserve.LitShare);
+        double[] burnU = [0, 0, 9e9, 0, 0, 0.70 * 2.4e6, 0, 0, 0.83 * 2.4e6];
+        Check("a plan over the guidance's ceiling in its burn is not held; the coast's nodes are not read", !CatchThrustReserve.Holds(burnU, 3, 1, 2.4e6, 0.70)
+            && CatchThrustReserve.Holds(burnU, 3, 1, 2.4e6, 0.83) && Math.Abs(CatchThrustReserve.PeakShare(burnU, 3, 1, 2.4e6) - 0.83) < 1e-12);
+        Check("a plan on the ceiling within the solve's tolerance is", CatchThrustReserve.Holds(burnU, 3, 1, 2.4e6, 0.825)
+            && !CatchThrustReserve.Holds(burnU, 3, 1, 2.4e6, 0.83 - 0.02));
 
         // THE THRUST RESERVE (CatchThrustReserve, IgnitionSearch.Judge): sized on the 11:27 catch, met with no slack, and the earliest workable kept when none meets it.
         double r1127 = CatchThrustReserve.Share(23.5, 9.81, 37.0);

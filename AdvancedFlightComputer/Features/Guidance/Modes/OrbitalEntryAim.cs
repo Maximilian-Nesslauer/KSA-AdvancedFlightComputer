@@ -15,8 +15,9 @@ using KSA;
 /// A DEORBIT ONLY burn on its own goes at the next chance, so the entry starts wherever the orbit happens to be. On the first flight (2026-11-21) that put the site inside the shortest range the craft could still fly: it overbanked, flew past and turned back. Here the burn time is chosen so the site sits at a fraction of the corridor (AimFraction, half by default) when the craft reaches the air.
 ///  1. MEASURE. The belly-first sweep and its trim schedule, as the entry itself takes them, give the planner's model of the craft.
 ///  2. CORRIDOR. From one predicted entry state, the coast down to the start drag and the corridor there (EntryPlanner.Corridor): the shortest and longest range still reachable. Every burn time gives the same entry energy, so this is done once.
-///  3. SEARCH. Departure times are scanned over the coming hours (AimHorizonH) for a pass whose ground track comes within AimMaxCrossKm of the site, and on it the burn time that puts the site at the aimed range ahead of the start of the air, refined by bisection. Burns are horizontal, down to the entry periapsis: they cannot turn the orbit plane, so the crossrange is the pass's.
+///  3. SEARCH. Departure times are scanned over the coming hours (AimHorizonH) for a pass whose ground track comes near enough the site for the craft to turn out (3c), and on it the burn time that puts the site at the aimed range ahead of the start of the air, refined by bisection. Burns are horizontal, down to the entry periapsis: they cannot turn the orbit plane, so the crossrange is the pass's.
 ///  3a. WHERE THE PLAN TAKES HOLD, IN 3-D. The range and the crossrange the search lines up are the site's from where the plan will take hold (StartOfAir: EntryPlanner.PredictStart3D, the coast flown in inertial axes with the air turning with the planet, the site where it will be by then), not from the top of the air. Measured at the top of the air along the great circle the craft heads down there, less a 2-D coast with the planet's turn frozen at that point (as it was to 2026-12-07), both were out by hundreds of km over a long shallow coast: the ground track bends under the Coriolis term and the coast's length moves with the latitude it crosses. Offline (--orbital-entry-cross, from 140 km at -0.6 deg) the site sat 500-760 km closer and 300-400 km further left where the plan took hold than aimed: an aim of 300 km of crossrange met the air with 600-700 km, which the entry spent its energy turning to fly out (a starship-like L/D 0.59 at the hand-over 190 km short and 290 km to the side). The scan still runs on the cheap measure from the top of the air, less the 3-D coast's own arc along the track (EntryPlanner.CoastArc, the same for every site), with a wide crossrange allowance, and each pass it lines up is refined on the 3-D one and judged on its crossrange there.
+///  3c. THE CROSSRANGE SETS THE RANGE (2026-12-10). The downrange is free, the burn's timing sets it; the crossrange is the pass's. The corridor's long edge was flown at PLAN MIN BANK, 15 deg, as if the craft had nothing to turn, so a pass 351 km off the site was aimed at the middle of a corridor it could not fly and still turn (2026-12-10 10:43: lift-up for minutes, 92 km short and 92 km across at the hand-over). Now each pass's crossrange where the plan takes hold gives the least bank that turns the craft onto the site (EntryCrossrange.BankFor, CROSSRANGE MARGIN times over), the long edge is flown at that bank, and the site aimed at AimFraction of that shorter corridor. The long edge at each bank is worked out once, from the reference start, as the corridor is (AimCrossTable); the bank itself from each pass's own start, where the planet's turn helps or costs it by the latitude and heading it meets the air at. A pass is taken only if its crossrange, AIM CROSSRANGE MARGIN times over, is inside the craft's one-sided reach from its own start (EntryCrossrange.PeakReach): the craft's own limit, where it was a fixed AIM MAX CROSSRANGE (500 km) for every craft. One inside the reach but not CROSSRANGE MARGIN's is aimed at the bank of the most reach.
 ///  3b. AIM AT THE POINT. A horizontal burn cannot take out the pass's crossrange. With the departure and flight time the search found, Maxi's Lambert transfer of DEORBIT + LAND (DeorbitPlanner.TryLambert) aims at the entry point itself: at the top of the air, on the great circle to the site, the coast and the aimed corridor point short of it. It is taken when it costs little more than the horizontal burn and meets the air at the same flight path angle, for which the corridor was worked out (AimLambert); else the horizontal burn stands.
 ///  4. CHECK. The predicted start must be where the search aimed it, and one cold plan from there must reach the site: converged, with a small miss. A start off the aim moves the aim by that error, a miss moves it by the miss, and it searches again, up to three times; a plan that cannot be had refuses the burn. The start is judged first: a cold plan from outside the corridor meets the site by breaking its dynamics, miss 0, and (2026-12-06) one with a defect of 0.65, inside five gates, committed a burn that put the site 2550 km beyond the aim and the craft flew the whole entry LOW ENERGY. That start came from a different measure than the search's; now both use the 3-D start (3a), which is what closes that gap, and the start test only guards the search's own consistency. Neither sees the 3-D prediction's error against the game's air (30-48 km in the harness), which the flight's re-solves take out.
 /// </summary>
@@ -38,7 +39,7 @@ public static partial class GuidanceWindow
         if (EntryRetro)
             cfg.TerminalRangeM = Math.Max(_s.OrbitalEntryRetroAimShortKm, 0.0) * 1000.0;
         else if (EntryFlips)
-            cfg.TerminalRangeM = st.Bellyflop.TerminalRangeM > 0.0 ? st.Bellyflop.TerminalRangeM : BellyflopAimAlongM(parent, BellyflopSiteFrame(parent, out _));
+            cfg.TerminalRangeM = st.Bellyflop.TerminalRangeM > 0.0 ? st.Bellyflop.TerminalRangeM : BellyflopAimAlongM(parent, BellyflopSiteFrame(parent, out _), st.Bellyflop.BearingLocal);
 
         // ---- 1. measure ----
         int wantedSide = EntryBellySideWanted();
@@ -111,6 +112,7 @@ public static partial class GuidanceWindow
             double[] x0 = st.AimStartX;
             // The check has the iterations of two cold solves: it is solved once, not every two seconds.
             EntryConfig checkCfg = cfg.Clone();
+            checkCfg.CrossrangeBankDeg = st.AimBankFloorDeg;
             checkCfg.ColdIterations = Math.Max(cfg.ColdIterations * 2, 50);
             if (!st.AimWorker.TryRun(st, ct =>
             {
@@ -154,7 +156,7 @@ public static partial class GuidanceWindow
             string result = p == null ? "no plan: " + check.Why : FormattableString.Invariant(
                 $"{(p.Converged ? "converged" : "refused " + check.Why)}, miss {p.TerminalRangeErrorM / 1000:F1} km, {p.Iterations} it, {p.SolveMs:F0} ms");
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                $"Aimed entry check {st.AimTries}: departure in {st.AimDeparture - now:F0} s, site {st.AimStartRangeM / 1000:F0} km ahead at the start of the air (corridor {st.AimShortM / 1000:F0}-{st.AimLongM / 1000:F0} km, aimed {st.AimTargetM / 1000:F0}), crossrange {st.AimCrossM / 1000:F1} km: {result}."));
+                $"Aimed entry check {st.AimTries}: departure in {st.AimDeparture - now:F0} s, site {st.AimStartRangeM / 1000:F0} km ahead at the start of the air (corridor {st.AimShortM / 1000:F0}-{st.AimLongM / 1000:F0} km, aimed {st.AimTargetM / 1000:F0}), crossrange {st.AimCrossM / 1000:F1} km, bank floor {st.AimBankFloorDeg:F1} deg: {result}."));
             if (p == null)
             {
                 RefuseDeorbit(vehicle, "AIMED ENTRY: NO PLAN FROM THE AIMED ENTRY (" + check.Why.ToUpperInvariant() + ").");
@@ -296,13 +298,16 @@ public static partial class GuidanceWindow
             GuidanceLog.Info(vehicle, verdict + FormattableString.Invariant($"; its coast puts the site {startM / 1000:F0} km ahead where the plan takes hold, not the aimed {st.AimTargetM / 1000:F0}: the horizontal burn stands."));
             return;
         }
-        GuidanceLog.Info(vehicle, verdict + FormattableString.Invariant($"; taken, crossrange where the plan takes hold {st.AimCrossM / 1000:F1} -> {cross * R0 / 1000:F1} km."));
+        // The crossrange it leaves sets the bank floor again; the aim stays where the search put it, inside the corridor either way.
+        double floor = cfg.CrossrangeMargin > 0.0 ? EntryCrossrange.BankFor(model, cfg, start.E, start.X, cross * R0).BankDeg : 0.0;
+        GuidanceLog.Info(vehicle, verdict + FormattableString.Invariant($"; taken, crossrange where the plan takes hold {st.AimCrossM / 1000:F1} -> {cross * R0 / 1000:F1} km, bank floor {st.AimBankFloorDeg:F1} -> {floor:F1} deg."));
         st.AimVelocity = v1;
         st.AimModel = model;
         st.AimStartE = start.E;
         st.AimStartX = start.X;
         st.AimStartRangeM = startM;
         st.AimCrossM = cross * R0;
+        st.AimBankFloorDeg = floor;
     }
 
     /// <summary>The site's range along the ground track and its crossrange (+ left), rad, from a state (CCI, inertial) at sim time <paramref name="atSeconds"/>.</summary>
@@ -353,7 +358,10 @@ public static partial class GuidanceWindow
         return true;
     }
 
-    /// <summary>The crossrange allowance of the scan, m, over AimMaxCrossKm: the scan measures the crossrange at the top of the air, which can sit this far off the crossrange where the plan takes hold (3a), so a pass is only judged on the latter.</summary>
+    /// <summary>The most the cheap measure moves in one scan step along a pass, m: a bigger jump is its wrap at the far side of the globe, not a pass crossing the aim (a step is at most 60 s, ~450 km).</summary>
+    private const double AimPassJumpM = 5_000_000.0;
+
+    /// <summary>The crossrange allowance of the scan, m, over the craft's reach: the scan measures the crossrange at the top of the air, which can sit this far off the crossrange where the plan takes hold (3a), so a pass is only judged on the latter.</summary>
     private const double AimScanCrossSlackM = 1_000_000.0;
 
     /// <summary>How far, s, the refinement of a pass on the 3-D measure walks from the burn time the scan lined up before it gives the pass up: the old 2-D measure was 500-760 km out offline, about 100 s of burn time, and 2550 km in the 2026-12-06 flight; the scan's measure with the 3-D coast's arc is within 13 km offline for sites up to 500 km off the track, so this is a wide margin for the coast's bend and the game's air.</summary>
@@ -413,13 +421,48 @@ public static partial class GuidanceWindow
         shortM += cfg.TerminalRangeM;
         longM += cfg.TerminalRangeM;
         double fraction = Math.Clamp(_s.OrbitalEntryAimFraction, 0.0, 1.0);
+        // The scan's target: the corridor as if there were nothing to turn (3c); each pass is refined on its own crossrange's.
         double target = shortM + fraction * (longM - shortM) + st.AimShiftM;
         st.AimShortM = shortM;
         st.AimLongM = longM;
         st.AimCoastRangeM = coastRangeM;
         st.AimCoastS = coastS;
         st.AimTargetM = target;
-        double maxCross = Math.Max(_s.OrbitalEntryAimMaxCrossKm, 1.0) * 1000.0;
+        st.AimBankFloorDeg = 0.0;
+        // The craft's own crossrange limit, not a fixed one: a pass is taken only if its crossrange, AIM CROSSRANGE MARGIN times over, is inside the craft's one-sided reach from that pass's start (TargetFor). The scan's cut, on the cheap measure, is the larger reach either side from the reference start.
+        double aimMargin = Math.Max(_s.OrbitalEntryAimCrossMargin, 1.0);
+        double maxCross = Math.Max(EntryCrossrange.PeakReach(refModel, cfg, coast.E, coast.X, 1.0).ReachM,
+                                   EntryCrossrange.PeakReach(refModel, cfg, coast.E, coast.X, -1.0).ReachM) / aimMargin;
+        AimCrossTable table = AimCrossTable.Build(refModel, cfg, coast.E, coast.X, longM - cfg.TerminalRangeM);
+        // Passes whose crossrange the craft cannot turn out at any bank, and the closest of them, signed.
+        int beyondReach = 0;
+        double beyondCross = double.PositiveInfinity, beyondPeakM = double.NaN, beyondPeakBank = double.NaN;
+        // The last pass TargetFor judged, for its log line: the craft's reach that side and whether it fell short.
+        double lastPeakM = double.NaN, lastPeakBank = double.NaN;
+        bool lastBeyond = false;
+
+        // The target for a pass with this crossrange where the plan takes hold (3c), from that pass's own start of the air: the planet's turn helps or costs the craft by the latitude and heading it meets the air at, so the reach is the pass's (EntryCrossrange.BankFor), and only the long edge at a bank is read from the table. NaN past the craft's reach.
+        double TargetFor(double crossM, EntryModel passModel, double e0, double[] x0, out double bankDeg, out double longAtM)
+        {
+            longAtM = longM;
+            bankDeg = 0.0;
+            var (peakM, peakBank) = EntryCrossrange.PeakReach(passModel, cfg, e0, x0, crossM);
+            (lastPeakM, lastPeakBank) = (peakM, peakBank);
+            lastBeyond = !(peakM >= Math.Abs(crossM) * aimMargin);
+            if (lastBeyond)
+            {
+                beyondReach++;
+                if (Math.Abs(crossM) < beyondCross)
+                    (beyondCross, beyondPeakM, beyondPeakBank) = (Math.Abs(crossM), peakM, peakBank);
+                return double.NaN;
+            }
+            if (!(cfg.CrossrangeMargin > 0.0))
+                return target;
+            // Inside the craft's reach but not CROSSRANGE MARGIN's: BankFor gives the bank of the most reach, as the flight takes it.
+            bankDeg = EntryCrossrange.BankFor(passModel, cfg, e0, x0, crossM).BankDeg;
+            longAtM = Math.Min(table.LongAtM(bankDeg) + cfg.TerminalRangeM, longM);
+            return shortM + fraction * (longAtM - shortM) + st.AimShiftM;
+        }
 
         // f(t) = range ahead at the start of the air less the aim: falls as the burn moves later along a pass. The cheap measure, from the top of the air.
         bool Eval(double t, out double f, out double crossM)
@@ -434,8 +477,8 @@ public static partial class GuidanceWindow
             return down > 0.0;
         }
 
-        // The same from where the plan takes hold (3a).
-        bool Eval3(double t, out double f, out double crossM)
+        // The same from where the plan takes hold (3a), against the pass's own target.
+        bool Eval3(double t, double aim, out double f, out double crossM)
         {
             f = crossM = double.NaN;
             if (!EntryDeorbitPlanner.TryArrival(request, t, out double arrival, out StateVectors s))
@@ -444,7 +487,7 @@ public static partial class GuidanceWindow
                             out _, out double down, out double cross, out _))
                 return false;
             crossM = cross * R0;
-            f = down * R0 - target;
+            f = down * R0 - aim;
             return down > 0.0;
         }
 
@@ -452,10 +495,20 @@ public static partial class GuidanceWindow
         double step = Math.Clamp(period / 180.0, 10.0, 60.0);
 
         // A pass the scan lined up near tc, refined on the 3-D measure: walk from tc the way f says until it changes sign, then bisect. NaN if it never does within AimRefineSpanS.
-        double Refine(double tc, out double crossM)
+        double Refine(double tc, out double crossM, out double aim, out double bankDeg, out double longAtM)
         {
-            crossM = double.NaN;
-            if (!Eval3(tc, out double fc, out _))
+            crossM = aim = bankDeg = longAtM = double.NaN;
+            // The pass's target, once, from where the plan takes hold at tc: over the refinement the crossrange moves a few km.
+            if (!EntryDeorbitPlanner.TryArrival(request, tc, out double arrival, out StateVectors s)
+                || !StartOfAir(parent, model, cfg, s.PositionCci, s.VelocityCci, arrival, CoastSide(parent, s.PositionCci, s.VelocityCci, arrival),
+                               out EntryPlanner.Start3D start, out _, out double crossC, out EntryModel passModel))
+                return double.NaN;
+            crossM = crossC * R0;
+            aim = TargetFor(crossM, passModel, start.E, start.X, out bankDeg, out longAtM);
+            if (!double.IsFinite(aim))
+                return double.NaN;
+            double passAim = aim;
+            if (!Eval3(tc, passAim, out double fc, out _))
                 return double.NaN;
             // Site still beyond the aim: burn later.
             double dir = fc > 0 ? 1.0 : -1.0;
@@ -463,7 +516,7 @@ public static partial class GuidanceWindow
             for (double walked = step; walked <= AimRefineSpanS + 1e-9; walked += step)
             {
                 double t = tc + dir * walked;
-                if (t < t0 || t > t0 + horizon || !Eval3(t, out double ft, out _))
+                if (t < t0 || t > t0 + horizon || !Eval3(t, passAim, out double ft, out _))
                     return double.NaN;
                 if (Math.Sign(ft) != Math.Sign(fa))
                 {
@@ -479,24 +532,33 @@ public static partial class GuidanceWindow
             for (int i = 0; i < 40 && hi - lo > 0.05; i++)
             {
                 double mid = 0.5 * (lo + hi);
-                if (Eval3(mid, out double fm, out _) && fm > 0) lo = mid; else hi = mid;
+                if (Eval3(mid, passAim, out double fm, out _) && fm > 0) lo = mid; else hi = mid;
             }
             double td = 0.5 * (lo + hi);
-            return Eval3(td, out _, out crossM) ? td : double.NaN;
+            return Eval3(td, passAim, out _, out crossM) ? td : double.NaN;
         }
 
         double bestCross = double.PositiveInfinity;
         // Over the passes close enough to the track: the most and least range ahead the site ever sat at the start of the air, to say why none lined up.
         double aheadMax = double.NegativeInfinity, aheadMin = double.PositiveInfinity;
-        // Passes that lined up but were too far off the site where the plan takes hold: how many, and the closest of them.
-        double lined = double.PositiveInfinity;
-        int linedCount = 0;
         bool havePrev = false;
         double tPrev = 0, fPrev = 0;
+        // Every pass the scan sees, logged with why it was taken or not: the search takes the first good one, so the passes before it are the ones worth seeing.
+        bool haveAll = false;
+        double fAll = 0;
+        int passNo = 0;
+        void LogPass(double tBurn, string what) => GuidanceLog.Info(vehicle, FormattableString.Invariant(
+            $"Aimed entry pass {++passNo}: burn in {tBurn - now:F0} s ({(tBurn - now) / 3600:F1} h), {what}."));
         for (double t = t0; t <= t0 + horizon; t += step)
         {
             bool ok = Eval(t, out double f, out double crossM);
             if (ok && Math.Abs(crossM) < Math.Abs(bestCross)) bestCross = crossM;
+            // A pass crossing the aim on the cheap measure, not the measure's wrap at the far side of the globe.
+            bool crossing = ok && haveAll && fAll > 0 && f <= 0 && fAll - f < AimPassJumpM;
+            haveAll = ok;
+            fAll = f;
+            if (crossing && Math.Abs(crossM) > maxCross + AimScanCrossSlackM)
+                LogPass(t, FormattableString.Invariant($"{crossM / 1000:F0} km across at the top of the air: skipped, more than the scan's cut ({(maxCross + AimScanCrossSlackM) / 1000:F0} km: the craft's reach over AIM CROSSRANGE MARGIN, plus {AimScanCrossSlackM / 1000:F0} km for the coast)"));
             if (!ok || Math.Abs(crossM) > maxCross + AimScanCrossSlackM)
             {
                 havePrev = false;
@@ -512,18 +574,26 @@ public static partial class GuidanceWindow
                     double mid = 0.5 * (lo + hi);
                     if (Eval(mid, out double fm, out _) && fm > 0) lo = mid; else hi = mid;
                 }
-                double td = Refine(0.5 * (lo + hi), out double cross3M);
-                if (double.IsFinite(td) && Math.Abs(cross3M) > maxCross)
-                {
-                    linedCount++;
-                    lined = Math.Min(lined, Math.Abs(cross3M));
-                }
-                if (double.IsFinite(td) && Math.Abs(cross3M) <= maxCross
+                lastPeakM = lastPeakBank = double.NaN;
+                lastBeyond = false;
+                double td = Refine(0.5 * (lo + hi), out double cross3M, out double passTarget, out double passBank, out double passLong);
+                string passAt = FormattableString.Invariant($"{crossM / 1000:F0} km across at the top of the air, {cross3M / 1000:F0} where the plan takes hold, the craft's reach that side {lastPeakM / 1000:F0} km at {lastPeakBank:F0} deg");
+                if (double.IsNaN(td))
+                    LogPass(0.5 * (lo + hi), passAt + (lastBeyond
+                        ? FormattableString.Invariant($": skipped, more than the reach over AIM CROSSRANGE MARGIN {aimMargin:F2} ({lastPeakM / aimMargin / 1000:F0} km)")
+                        : double.IsFinite(lastPeakM)
+                            ? FormattableString.Invariant($": skipped, the site never sits at the aim ({passTarget / 1000:F0} km ahead) within {AimRefineSpanS:F0} s of burn time")
+                            : ": skipped, no start of the air from it"));
+                if (double.IsFinite(td)
                     && EntryDeorbitPlanner.TryArrival(request, td, out double arrival, out StateVectors s)
                     && StartOfAir(parent, model, cfg, s.PositionCci, s.VelocityCci, arrival, CoastSide(parent, s.PositionCci, s.VelocityCci, arrival),
                                   out EntryPlanner.Start3D start, out double down, out double cross, out EntryModel startModel))
                 {
                     SiteGeometry(parent, s.PositionCci, s.VelocityCci, arrival, out double downTop, out double crossTop, out _);
+                    LogPass(td, passAt + FormattableString.Invariant($": taken, bank floor {passBank:F1} deg"));
+                    st.AimTargetM = passTarget;
+                    st.AimLongM = passLong;
+                    st.AimBankFloorDeg = passBank;
                     st.AimModel = startModel;
                     st.AimDeparture = td;
                     st.AimStartE = start.E;
@@ -534,7 +604,7 @@ public static partial class GuidanceWindow
                     st.AimCoastRangeM = Upfg.UpfgTarget.WrapPi(downTop - down) * R0;
                     st.AimCoastS = start.SecondsAhead;
                     GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                        $"Aimed entry search: corridor {shortM / 1000:F0}-{longM / 1000:F0} km at the start of the air (coast {start.SecondsAhead:F0} s, {st.AimCoastRangeM / 1000:F0} km from the interface, in 3-D), aimed {target / 1000:F0} km (fraction {fraction:F2}, shift {st.AimShiftM / 1000:F0} km); burn in {td - now:F0} s, site {st.AimStartRangeM / 1000:F0} km ahead and {st.AimCrossM / 1000:F1} km across where the plan takes hold ({crossTop * R0 / 1000:F1} km across at the top of the air)."));
+                        $"Aimed entry search: corridor {shortM / 1000:F0}-{passLong / 1000:F0} km at the start of the air (long edge {longM / 1000:F0} km at {cfg.BankMinDeg:F0} deg, {passLong / 1000:F0} at the crossrange's {Math.Max(passBank, cfg.BankMinDeg):F1} deg; coast {start.SecondsAhead:F0} s, {st.AimCoastRangeM / 1000:F0} km from the interface, in 3-D), aimed {passTarget / 1000:F0} km (fraction {fraction:F2}, shift {st.AimShiftM / 1000:F0} km); burn in {td - now:F0} s, site {st.AimStartRangeM / 1000:F0} km ahead and {st.AimCrossM / 1000:F1} km across where the plan takes hold ({crossTop * R0 / 1000:F1} km across at the top of the air)."));
                     return true;
                 }
             }
@@ -544,15 +614,66 @@ public static partial class GuidanceWindow
         }
         if (!double.IsFinite(bestCross))
             refusal = "AIMED ENTRY: NO BURN IN THE HORIZON MEETS THE AIR.";
-        else if (linedCount > 0)
-            refusal = FormattableString.Invariant($"AIMED ENTRY: NO PASS IN {_s.OrbitalEntryAimHorizonH:F0} H COMES WITHIN {maxCross / 1000:F0} KM OF THE SITE WHERE THE PLAN TAKES HOLD (CLOSEST {lined / 1000:F0} KM).");
+        else if (beyondReach > 0)
+            refusal = FormattableString.Invariant($"AIMED ENTRY: PASSES COME NEAR THE SITE, BUT THE CLOSEST, {beyondCross / 1000:F0} KM ACROSS WHERE THE PLAN TAKES HOLD, IS MORE THAN THE CRAFT CAN TURN OUT WITH AIM CROSSRANGE MARGIN {aimMargin:F2} ({beyondPeakM / 1000:F0} KM AT MOST, AT {beyondPeakBank:F0} deg BANK THAT SIDE).");
         else if (Math.Abs(bestCross) > maxCross + AimScanCrossSlackM)
-            refusal = FormattableString.Invariant($"AIMED ENTRY: NO PASS IN {_s.OrbitalEntryAimHorizonH:F0} H COMES WITHIN {maxCross / 1000:F0} KM OF THE SITE (CLOSEST {Math.Abs(bestCross) / 1000:F0} KM).");
+            refusal = FormattableString.Invariant($"AIMED ENTRY: NO PASS IN {_s.OrbitalEntryAimHorizonH:F0} H COMES NEAR ENOUGH THE SITE FOR THE CRAFT TO TURN OUT (CLOSEST {Math.Abs(bestCross) / 1000:F0} KM AT THE TOP OF THE AIR).");
         else
             refusal = FormattableString.Invariant(
                 $"AIMED ENTRY: PASSES COME NEAR THE SITE, BUT ON THEM IT IS {aheadMin / 1000:F0}-{aheadMax / 1000:F0} KM AHEAD AT THE AIR, NEVER THE AIMED {target / 1000:F0} KM (CORRIDOR {shortM / 1000:F0}-{longM / 1000:F0}, COAST {coastRangeM / 1000:F0} KM).");
         GuidanceLog.Info(vehicle, FormattableString.Invariant(
-            $"Aimed entry search failed: corridor {shortM / 1000:F0}-{longM / 1000:F0} km, aimed {target / 1000:F0} km, coast {coastS:F0} s and {coastRangeM / 1000:F0} km, closest crossrange at the top of the air {Math.Abs(bestCross) / 1000:F1} km, {linedCount} pass(es) lined up but more than {maxCross / 1000:F0} km across where the plan takes hold (closest {(double.IsFinite(lined) ? lined / 1000 : double.NaN):F0} km), site ahead {aheadMin / 1000:F0}-{aheadMax / 1000:F0} km on passes scanned."));
+            $"Aimed entry search failed: corridor {shortM / 1000:F0}-{longM / 1000:F0} km, aimed {target / 1000:F0} km, coast {coastS:F0} s and {coastRangeM / 1000:F0} km, closest crossrange at the top of the air {Math.Abs(bestCross) / 1000:F1} km, {beyondReach} refinement step(s) past the craft's crossrange reach (closest {(double.IsFinite(beyondCross) ? beyondCross / 1000 : double.NaN):F0} km, the most one-sided turning covers that side {beyondPeakM / 1000:F0} km at {beyondPeakBank:F0} deg), the craft's reach from the reference start {maxCross * aimMargin / 1000:F0} km at most (AIM CROSSRANGE MARGIN {aimMargin:F2}), site ahead {aheadMin / 1000:F0}-{aheadMax / 1000:F0} km on passes scanned."));
         return false;
+    }
+
+    /// <summary>
+    /// 3c's long edges, worked out once from the reference start of the air, as the corridor is: for banks from 0 to 60 deg in 2.5 deg steps, the corridor's long edge flown at that bank as the floor (the planner's LONG, EntryPlanner.Corridor), rad. The reach itself is each pass's own (TargetFor): it moves with the latitude and heading the pass meets the air at, the long edge hardly does.
+    /// </summary>
+    private sealed class AimCrossTable
+    {
+        private const double StepDeg = 2.5, MaxDeg = 60.0;
+        private readonly double[] _bank, _long;
+        private readonly double _r0;
+
+        private AimCrossTable(double[] bank, double[] lng, double r0) => (_bank, _long, _r0) = (bank, lng, r0);
+
+        public static AimCrossTable Build(EntryModel model, EntryConfig cfg, double e0, double[] x0, double longAtMinM)
+        {
+            double R0 = model.BodyRadius;
+            var bank = new System.Collections.Generic.List<double>();
+            var lng = new System.Collections.Generic.List<double>();
+            double top = Math.Min(MaxDeg, cfg.BankMaxDeg - 20.0);
+            for (double b = 0.0; b <= top + 1e-9; b += StepDeg)
+            {
+                double longRad;
+                if (b <= cfg.BankMinDeg)
+                    longRad = longAtMinM / R0;
+                else
+                {
+                    EntryConfig at = cfg.Clone();
+                    at.CrossrangeBankDeg = b;
+                    longRad = EntryPlanner.Corridor(model, at, e0, x0).LongM / R0;
+                }
+                bank.Add(b);
+                lng.Add(longRad);
+            }
+            return new AimCrossTable(bank.ToArray(), lng.ToArray(), R0);
+        }
+
+        /// <summary>The long edge flown at a floor of <paramref name="bankDeg"/>, m of range (the terminal range not added).</summary>
+        public double LongAtM(double bankDeg)
+        {
+            if (_bank.Length == 0)
+                return double.NaN;
+            if (bankDeg <= _bank[0])
+                return _long[0] * _r0;
+            for (int i = 1; i < _bank.Length; i++)
+                if (bankDeg <= _bank[i])
+                {
+                    double f = (bankDeg - _bank[i - 1]) / (_bank[i] - _bank[i - 1]);
+                    return (_long[i - 1] + f * (_long[i] - _long[i - 1])) * _r0;
+                }
+            return _long[^1] * _r0;
+        }
     }
 }

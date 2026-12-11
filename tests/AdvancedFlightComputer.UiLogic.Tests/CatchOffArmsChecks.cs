@@ -1,3 +1,4 @@
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.Ui.Logic;
 
 // NEVER DROP THE SHIP BESIDE THE ARMS (GuidanceModeGuards.CatchHoldsPostPlanCut, CatchOffArmsAction; GuidanceWindow.CatchOffTheArms): a catch's post-plan engine cuts
@@ -58,6 +59,30 @@ internal static partial class Program
             && GuidanceModeGuards.CatchOffArmsAction(true, false, 0, double.NaN) == GuidanceModeGuards.CatchOffArms.WaveOff);
         Check("off-arms action: just above the rails it still solves again", GuidanceModeGuards.CatchOffArmsAction(true, false, 0, 0.01) == GuidanceModeGuards.CatchOffArms.ReSolve);
         Check("off-arms action: after a re-solve whose plan ended over the rails, the cut runs as before", GuidanceModeGuards.CatchOffArmsAction(false, false, 1, 0.4) == GuidanceModeGuards.CatchOffArms.None);
+
+        // GUIDANCE'S WAVE-OFFS OFF (GuidanceModeGuards.CatchWavesOff, 2026-12-10): the same rule with no wave-off to choose.
+        Check("wave-offs: off unless AFC_CATCH_WAVE_OFF=1", GuidanceModeGuards.CatchWavesOff == (Environment.GetEnvironmentVariable("AFC_CATCH_WAVE_OFF") == "1"));
+        Check("no wave-offs: pins out of the arms' reach solve again however often", GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, 0.4, false) == GuidanceModeGuards.CatchOffArms.ReSolve
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 5, 0.4, false) == GuidanceModeGuards.CatchOffArms.ReSolve);
+        Check("no wave-offs: pins in reach solve again once, then are set down", GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, 0.4, true) == GuidanceModeGuards.CatchOffArms.ReSolve
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 1, 0.4, true) == GuidanceModeGuards.CatchOffArms.None);
+        bool never = true;
+        foreach (bool held in new[] { false, true })
+            foreach (bool solving in new[] { false, true })
+                foreach (bool reach in new[] { false, true })
+                    foreach (int tried in new[] { 0, 1, 9 })
+                        foreach (double above in new[] { -2.0, 0.0, 0.4, double.NaN })
+                            never &= GuidanceModeGuards.CatchOffArmsActionNoWaveOff(held, solving, tried, above, reach) != GuidanceModeGuards.CatchOffArms.WaveOff;
+        Check("no wave-offs: never a wave-off, whatever the state", never);
+        Check("no wave-offs: pins at or under the rails are left to the rule that asked", GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, 0.0, false) == GuidanceModeGuards.CatchOffArms.None
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, double.NaN, false) == GuidanceModeGuards.CatchOffArms.None);
+        {
+            // With the wave-off shut out (wavedOff), the backstop still forces the hand-over before the ground.
+            const double ground = 200.0;
+            Check("no wave-offs: no plan 20 s before the ground does nothing, 12 s before it forces the hand-over",
+                CatchApproachRules.NoPlanBackstop(ground - 20, ground, false, 20, true, true) == NoPlanAction.None
+                && CatchApproachRules.NoPlanBackstop(ground - 12, ground, false, 20, true, true) == NoPlanAction.ForceHandover);
+        }
 
         // 2026-11-29 20:50 p4's end, from its harness log (catch rows: t, the pins' dz ey ez from the catch point, m, vz, m/s, the engine lit; rails about 3 m under
         // the catch point, where p5 seated at dz -3.0). Its plan ended 0.4 m short and the climb cut (minimum-throttle thrust-to-weight 1.00, over

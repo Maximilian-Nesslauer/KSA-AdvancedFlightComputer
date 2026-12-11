@@ -28,6 +28,45 @@ public static class CatchThrustReserve
     public static double Ceiling(double reserve, bool engineLit)
         => engineLit ? LitShare : 1.0 - Math.Clamp(double.IsFinite(reserve) ? reserve : DefaultShare, MinShare, MaxShare);
 
+    /// <summary>
+    /// ONE CEILING FOR A PLAN AND THE SEARCHES FOR IT: what a catch's problem is built with, a share of full thrust. <paramref name="shared"/>, the ceiling of the
+    /// guidance the problem's plan is for (an ignition search's, a catch probe's), where there is one; else Ceiling, a guidance's own.
+    ///  WHY (2026-12-10 23:55, the 123.5 t payload ship). A standby is built with no plan to read v_b off, so it holds its re-solves to the default 0.70; each search
+    ///  sized its own off the last plan's braking, and a later, shorter burn brakes from faster, so its ceiling rose to 0.83. The ceiling is a hard row and a warm
+    ///  re-solve starts in a trust region of 0.05 of full thrust, so the search's plan, put in, had no first step: every re-solve refused, the standby restarted at
+    ///  1579 m and again at 880 m, and it had no plan when the ship was handed over at 597 m. In the flights since 2026-11-30, 14 of the 17 plans put in at 0.75 or
+    ///  more ended so and none of the 259 under it. The ~100 t ship's searches stay under about 0.76, so the same standby held nearly all their plans.
+    ///  NOT THE OTHER WAY ROUND (the guidance taking the search's ceiling with its plan): the searches' ceiling falls as well as rises (0.83 to 0.70 between two
+    ///  searches that night), and the plan flown is each search's seed, so it would be the search with no first step.
+    /// </summary>
+    public static double BuildCeiling(double reserve, bool engineLit, double shared = double.NaN)
+        => double.IsFinite(shared) && shared > 0.0 ? Math.Min(shared, 1.0) : Ceiling(reserve, engineLit);
+
+    /// <summary>
+    /// How far over its ceiling, as a share of full thrust, a plan put in on a guidance may be: the solve's own tolerance, well inside the 0.05 a warm re-solve's
+    /// first step may move the thrust (Ksa6DofGuidance.WarmTrustRegion).
+    /// </summary>
+    public const double HoldTolerance = 0.01;
+
+    /// <summary>
+    /// Whether a guidance whose ceiling is <paramref name="ceilingShare"/> of <paramref name="fullThrustN"/> can carry on from a plan: no burning node of its controls
+    /// <paramref name="u"/> over the ceiling by more than HoldTolerance. <paramref name="firstBurn"/> is its first burning node.
+    /// </summary>
+    public static bool Holds(double[] u, int nodes, int firstBurn, double fullThrustN, double ceilingShare)
+        => !(PeakShare(u, nodes, firstBurn, fullThrustN) > ceilingShare + HoldTolerance);
+
+    /// <summary>A plan's largest thrust over its burning nodes, a share of <paramref name="fullThrustN"/>; NaN for no plan to read.</summary>
+    public static double PeakShare(double[] u, int nodes, int firstBurn, double fullThrustN)
+    {
+        int nu = nodes > 0 && u != null ? u.Length / nodes : 0;
+        if (u == null || nu <= 2 || !(fullThrustN > 0.0))
+            return double.NaN;
+        double top = 0.0;
+        for (int k = Math.Max(firstBurn, 0); k < nodes; k++)
+            top = Math.Max(top, u[k * nu + 2]);
+        return top / fullThrustN;
+    }
+
     /// <summary>The reserve's bounds, and its value when there is no plan to read v_b off yet.</summary>
     public const double MinShare = 0.10, MaxShare = 0.45, DefaultShare = 0.30;
 
