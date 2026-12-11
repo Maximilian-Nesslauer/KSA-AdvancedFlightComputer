@@ -174,7 +174,7 @@ internal static class TransferPage
 
     internal static TransferObject DefaultDestination(Vehicle source, IReadOnlyList<TransferObject> destinations)
     {
-        string? mission = MissionTransfer.FindDestinationId(source);
+        string? mission = VehicleMissionTransfer.FindDestinationId(source);
         string? target = (source.Target as Astronomical)?.Id;
         TransferObject selected = destinations[0];
         foreach (TransferObject option in destinations)
@@ -199,7 +199,7 @@ internal static class TransferPage
         ImGui.PushTextWrapPos(0.0f);
         try
         {
-            MissionTransfer.Draw(source, destination, transfer.Arrival, buffer);
+            VehicleMissionTransfer.Draw(source, destination, transfer.Arrival, buffer);
         }
         finally
         {

@@ -59,6 +59,20 @@ internal static class TransferSession
     public static double CorrectionPeAltitude = 100000.0;
 
     private static PorkchopScores? _scores;
+
+    /// <summary>The porkchop's solved cells with their flight plans. Since KSA 6067 stock's <c>TransferInfo.PorkChopData</c> holds only each
+    /// cell's <see cref="OrbitalTransfers.TransferData"/>, so the entries live here, kept for the <see cref="Info"/> they were made for.</summary>
+    private static OrbitalTransfers.PorkChopEntry?[,]? _cells;
+    private static OrbitalTransfers.TransferInfo? _cellsInfo;
+
+    /// <summary>The solved entry at a porkchop cell, or null.</summary>
+    internal static OrbitalTransfers.PorkChopEntry? CellAt(int row, int column)
+        => _cells is { } cells && Info != null && ReferenceEquals(_cellsInfo, Info) && (uint)row < (uint)cells.GetLength(0) && (uint)column < (uint)cells.GetLength(1)
+            ? cells[row, column] : null;
+
+    /// <summary>A deep copy, as stock's <c>PorkChopEntry(PorkChopEntry)</c> made before KSA 6067 took it away.</summary>
+    internal static OrbitalTransfers.PorkChopEntry CopyEntry(OrbitalTransfers.PorkChopEntry entry)
+        => new(new OrbitalTransfers.TransferData(entry.TransferData), new FlightPlan(entry.FlightPlan));
     private static int? _bestAttempts;
     private static readonly HashSet<int2> _rejected = new();
     private static CancellationTokenSource? _cts;
@@ -137,7 +151,9 @@ internal static class TransferSession
         UniverseTime range = info.MaxTransferTimeOfFlight - info.MinTransferTimeOfFlight;
         UniverseTime transitStep = range / 291L;
         UniverseTime startStep = new UniverseTime(synodic) / 291L;
-        info.PorkChopData = new OrbitalTransfers.PorkChopEntry[Size, Size];
+        info.PorkChopData = new OrbitalTransfers.TransferData[Size, Size];
+        _cells = new OrbitalTransfers.PorkChopEntry?[Size, Size];
+        _cellsInfo = info;
         DepartStartS = now.Seconds();
         DepartSpanS = synodic;
         FlightMinS = info.MinTransferTimeOfFlight.Seconds();
@@ -299,7 +315,7 @@ internal static class TransferSession
         => _scores?.MatchesDeparture(patch?.Orbit, time) == true;
 
     internal static bool IsValidated(int2 index) => ScoreAt(index.X, index.Y) != null
-        && Info?.PorkChopData[index.X, index.Y]?.TransferData is { } transfer
+        && CellAt(index.X, index.Y)?.TransferData is { } transfer
         && !transfer.Impacts && !transfer.BadEncounter && !transfer.DepartureInfeasible;
 
     #endregion
@@ -373,13 +389,15 @@ internal static class TransferSession
         if (info?.PorkChopData == null || info.Target is not { } target || InterceptPending
             || !BasisCurrent() || ScoreAt(index.X, index.Y) == null)
             return false;
-        OrbitalTransfers.PorkChopEntry? cell = info.PorkChopData[index.X, index.Y];
+        OrbitalTransfers.PorkChopEntry? cell = CellAt(index.X, index.Y);
         if (cell != null && !HasDepartureBasis(info.Vehicle, cell.TransferData.Start))
             cell.TransferData.DepartureInfeasible = true;
         if (cell == null && _scores?.SolveForSelection(index.X, index.Y) is { } data)
         {
             cell = BuildSelection(info, target, data);
-            info.PorkChopData[index.X, index.Y] = cell;
+            if (_cells != null && ReferenceEquals(_cellsInfo, info))
+                _cells[index.X, index.Y] = cell;
+            info.PorkChopData[index.X, index.Y] = cell.TransferData;
         }
         if (cell == null)
             return false;
@@ -387,7 +405,7 @@ internal static class TransferSession
             return false;
         Selected = index;
         CancelRefine();
-        var selectedCopy = new OrbitalTransfers.PorkChopEntry(cell);
+        var selectedCopy = CopyEntry(cell);
         SetSelectedEntry(selectedCopy);
 
         bool encounter = false;
@@ -412,7 +430,7 @@ internal static class TransferSession
         // Snapshot the departure patch and entry on the main thread so the worker never reads live Vehicle state or mutates SelectedEntry.
         var departureSnapshot = new PatchedConic(foundPatch);
         OrbitPointCce departurePoint = info.Vehicle.Orbit.GetPointAt(startTime);
-        var workEntry = new OrbitalTransfers.PorkChopEntry(cell);
+        var workEntry = CopyEntry(cell);
         _refine = new TransferRefineTask(workEntry, departureSnapshot, departurePoint, info.Vehicle.Hash, target);
     }
 
