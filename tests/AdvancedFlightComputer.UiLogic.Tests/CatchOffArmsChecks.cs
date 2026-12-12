@@ -74,8 +74,16 @@ internal static partial class Program
                         foreach (double above in new[] { -2.0, 0.0, 0.4, double.NaN })
                             never &= GuidanceModeGuards.CatchOffArmsActionNoWaveOff(held, solving, tried, above, reach) != GuidanceModeGuards.CatchOffArms.WaveOff;
         Check("no wave-offs: never a wave-off, whatever the state", never);
-        Check("no wave-offs: pins at or under the rails are left to the rule that asked", GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, 0.0, false) == GuidanceModeGuards.CatchOffArms.None
+        Check("no wave-offs: pins under the rails by more than a step's sink and lean (CatchAtRailsBelowM) are left to the rule that asked",
+            GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, -0.5, false) == GuidanceModeGuards.CatchOffArms.None
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, -GuidanceModeGuards.CatchAtRailsBelowM - 0.01, false) == GuidanceModeGuards.CatchOffArms.None
             && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, double.NaN, false) == GuidanceModeGuards.CatchOffArms.None);
+        // 2026-12-12 w3 nf-fixT p1-005653: the plan ended 0.8 mm under its end (pins at the rails by construction: CatchAimRules.ApproachClearanceM 0) with the pins
+        // 1.96 m off the axis, and the drop rule cut the engine beside the arms; the ship fell past them.
+        Check("no wave-offs: pins at the rails at the plan end (0.8 mm under, w3 p1-005653) solve again, not dropped",
+            GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, -0.0008, false) == GuidanceModeGuards.CatchOffArms.ReSolve
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 0, 0.0, false) == GuidanceModeGuards.CatchOffArms.ReSolve
+            && GuidanceModeGuards.CatchOffArmsActionNoWaveOff(true, false, 3, -0.05, false) == GuidanceModeGuards.CatchOffArms.ReSolve);
         {
             // With the wave-off shut out (wavedOff), the backstop still forces the hand-over before the ground.
             const double ground = 200.0;

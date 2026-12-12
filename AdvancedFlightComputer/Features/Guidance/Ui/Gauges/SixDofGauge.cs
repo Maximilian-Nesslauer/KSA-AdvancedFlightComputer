@@ -27,6 +27,9 @@ public static partial class GuidanceWindow
             }
         }
 
+        // LIT AGGRESSION, the touchdown's main knob for a pilot: how hard the lit burn ends (LitTimePrice), a slider on the page itself.
+        GaugeRowSlider(Specs.SixDofAggression, ref _s.SixDofAggression);
+
         if (GuidanceRegion.Begin("TOUCHDOWN GUIDANCE PARAMETERS", GuidanceRegion.Tuning))
         {
             Draw6DofParameters();
@@ -69,6 +72,8 @@ public static partial class GuidanceWindow
     {
         const UiTier D = UiTier.Diagnostics;
         double now = SimNow();
+        // DRAW KEEP-OUTS: the catch's keep-out boxes and hull points in the 3D view, as the planner has them (GuidanceWindow.DrawKeepOutOverlay).
+        GaugeRowCheck(D, "DRAW KEEP-OUTS", "##AfcKeepOutOverlay", ref KeepOutOverlayOn);
         GaugeRowText(D, "STATE", _s.Active ? (_s.Converging ? "FIRST PLAN" : "ACTIVE")
             : _s.SixDofStandby ? "STANDBY" : _s.EngagePending ? "STARTING" : "IDLE");
         GaugeRowText(D, "SOLVER", _s.Error.Length > 0 ? Fmt.Sentence(_s.Error) : "-", ConsoleStyle.TextMuted);
@@ -226,6 +231,7 @@ public static partial class GuidanceWindow
 
         GaugeRow(Specs.SixDofRateDampShare, ref _s.SixDofRateDampShare);
         GaugeRow(Specs.SixDofControlSmooth, ref _s.SixDofControlSmooth);
+        GaugeRow(Specs.SixDofChangeWeight, ref _s.SixDofChangeWeight);
         GaugeRow(Specs.SixDofProximal, ref _s.SixDofProximal);
     }
 }

@@ -96,8 +96,56 @@ public sealed record FunnelWall(double R0, double S0, double C, double NeckM, do
         return F(eb) + Slope(eb) * (eta - eb);
     }
 
-    /// <summary>The wall with every radius scaled by k (the standby's tightening).</summary>
-    public FunnelWall Scaled(double k) => new(R0 * k, S0 * k, C * k, NeckM, TopM);
+    /// <summary>The wall with every radius scaled by k (the standby's tightening); the open side's bulge scales with it (it is a share of the flare).</summary>
+    public FunnelWall Scaled(double k) => this with { R0 = R0 * k, S0 = S0 * k, C = C * k };
+
+    // ------------------------------------------------------------------ the open side (2026-12-12)
+    //  THE FUNNEL OPENS ON THE CATCH'S OPEN SIDE. The user: off-axis toward the open side is fine, as long as the craft ends up in the right place. The 10:57 catch's
+    //  flip threw the ship 20 m past the axis to the open side at 120 m, where the round funnel was 14 m; the plan braked to 8 m/s by 90 m to get back in, and the
+    //  three-engine floor (about a hover) never let it speed up again: 10 s at 8-10 m/s.
+    //  The wall is a circle whose centre moves toward the open side by the bulge d(eta) and whose radius grows by d(eta): the tower side's wall stays where it was,
+    //  the open side's growth over the catch point's radius (f - r0) is (1 + 2 OpenK) times the tower side's. d = OpenK max(f(eta) - r0, 0), so it is convex, zero at the
+    //  catch point (the catch's own bottom is unchanged), and its tangent lies under it: with the wall's and the bulge's tangents ||p - d_t u|| <= f_t + d_t gives
+    //  ||p - d u|| <= ||p - d_t u|| + (d - d_t) <= f_t + d <= f + d, so the linearised set is still inside the true one.
+    //  WHOLE GROWTH, NOT ONLY THE FLARE (2026-12-12, the user: "find a way to stop the constraint being so sticky. perhaps an extreme relaxation on the open side").
+    //  The first form scaled only the flare above the neck: on the 11:45 catch (14 deg cone, flare 5) the open wall was still 29 m at 77 m, the flip's throw rode it
+    //  at 31 m from 75 to 87 m, the plan braked at 0.92 to turn back and killed its sink, and the three-engine floor (about a hover) let it crawl 35 s from 70 m.
+    //  Scaling the whole growth, a flare of 5 is 26 m on the open side at 20 m of fitting height, 52 m at 40 m and 133 m at 100 m (the tower side 5.8, 11 and 27 m).
+
+    /// <summary>The open side's direction in the site frame, horizontal and unit (both 0 for none).</summary>
+    public double OpenX { get; init; }
+    public double OpenY { get; init; }
+    /// <summary>The bulge's share of the flare (0: round, the funnel as declared).</summary>
+    public double OpenK { get; init; }
+
+    /// <summary>Whether the wall opens toward a side.</summary>
+    public bool HasOpen => OpenK > 0.0 && (OpenX != 0.0 || OpenY != 0.0);
+
+    /// <summary>The bulge d at fitting height eta, m: the centre's move toward the open side and the radius's growth.</summary>
+    public double Bulge(double eta) => HasOpen ? OpenK * Math.Max(F(eta) - R0, 0.0) : 0.0;
+
+    /// <summary>The bulge's slope dd/d(eta).</summary>
+    public double BulgeSlope(double eta) => HasOpen && F(eta) > R0 ? OpenK * Slope(eta) : 0.0;
+
+    /// <summary>
+    /// How far the CoM at horizontal offset (<paramref name="dx"/>, <paramref name="dy"/>) from the plan's end, at fitting height <paramref name="eta"/>, is outside
+    /// the wall, m (negative inside), with the wall widened by <paramref name="allowM"/>.
+    /// </summary>
+    public double Excess(double dx, double dy, double eta, double allowM = 0.0)
+    {
+        double d = Bulge(eta);
+        double ex = dx - d * OpenX, ey = dy - d * OpenY;
+        return Math.Sqrt(ex * ex + ey * ey) - (F(eta) + d) - allowM;
+    }
+
+    /// <summary>The wall's reach from the plan's end along the horizontal unit direction (<paramref name="ux"/>, <paramref name="uy"/>) at fitting height eta, m.</summary>
+    public double ReachAlong(double ux, double uy, double eta)
+    {
+        double d = Bulge(eta), r = F(eta) + d;
+        double cu = d * (OpenX * ux + OpenY * uy);
+        double cc = d * d * (OpenX * OpenX + OpenY * OpenY);
+        return cu + Math.Sqrt(Math.Max(cu * cu - cc + r * r, 0.0));
+    }
 }
 
 /// <summary>
@@ -394,6 +442,10 @@ public sealed record CatchCorridorSpec
     public double FunnelNeckM { get; init; }
     public double FunnelTopM { get; init; } = double.NaN;
     public double FunnelRTopM { get; init; } = double.NaN;
+    /// <summary>The catch's open side in the site frame, horizontal (NaN: none), and how much more the funnel flares on that side than on the tower's (1: round). FunnelWall.OpenK.</summary>
+    public double FunnelOpenX { get; init; } = double.NaN;
+    public double FunnelOpenY { get; init; } = double.NaN;
+    public double FunnelOpenFlare { get; init; } = 1.0;
     /// <summary>The catcher's tolerance on the catch point's place along the open side and across it while the hull is in the band above the catch point (NaN: none).</summary>
     public double CaptureAlongM { get; init; } = double.NaN;
     public double CaptureAcrossM { get; init; } = double.NaN;
@@ -525,6 +577,17 @@ public static class CatchCorridorBuilder
         return boxes;
     }
 
+    /// <summary>The wall opened toward the spec's open side (FunnelWall.OpenK): a flare of N on that side is a bulge of (N - 1) / 2 of it. The wall as it was for none.</summary>
+    public static FunnelWall? WithOpenSide(FunnelWall? wall, CatchCorridorSpec spec)
+    {
+        if (wall == null || !(spec.FunnelOpenFlare > 1.0) || !double.IsFinite(spec.FunnelOpenFlare))
+            return wall;
+        double l = Math.Sqrt(spec.FunnelOpenX * spec.FunnelOpenX + spec.FunnelOpenY * spec.FunnelOpenY);
+        if (!(l > 0.1))
+            return wall;
+        return wall with { OpenX = spec.FunnelOpenX / l, OpenY = spec.FunnelOpenY / l, OpenK = 0.5 * (spec.FunnelOpenFlare - 1.0) };
+    }
+
     /// <summary>A capped face stays this far outside the funnel, m.</summary>
     public const double CapClearanceM = 0.25;
 
@@ -640,6 +703,7 @@ public static class CatchCorridorBuilder
     {
         tighten = Math.Clamp(tighten, 0.0, 1.0);
         FunnelWall? loose = spec.HasFunnel ? FunnelWall.From(spec.FunnelR0, spec.FunnelS0, spec.FunnelNeckM, spec.FunnelTopM, spec.FunnelRTopM) : null;
+        loose = WithOpenSide(loose, spec);
         double uprightDeg = spec.UprightTiltDeg;
         // A soft window (a price on the tilt) says nothing of where the hull can reach a box: the boxes grow by the craft's own tilt limit.
         double growDeg = spec.UprightSoft ? double.NaN : uprightDeg;

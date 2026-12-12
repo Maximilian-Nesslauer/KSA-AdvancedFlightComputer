@@ -114,6 +114,74 @@ public sealed class Scvx6DofConfig
     public double WDu { get; init; } = 0.2;                     // control-rate smoothing
 
     /// <summary>
+    /// THE PRICE OF CHANGING THE PLAN, or 0 for none: ChangeWeight * sum over the burn's nodes of ((u - anchor) / UScale)^2 on the engine's three thrust controls
+    /// (ITDX, ITDY, IT), where the anchor is the seed a warm re-solve started from (Scvx6DofSolver.Reseed: the last plan, shifted forward). It is held through that
+    /// re-solve's iterations, so unlike ProximalWeight it does not fade as one re-solve converges; it moves with the next re-solve, so a plan held at its own anchor
+    /// pays nothing and the optimum itself is not biased. Cold solves (Initialize) have no anchor and no price.
+    ///  WHY (2026-12-11 flight logs). The fuel term barely cares when a full-thrust pulse comes in a ten-second burn, so plan after plan put the pulse at a different
+    ///  node: 300-1300 kN apart at the same moment from one plan to the next, on plans a metre or ten apart in path. Nothing priced a re-solve for leaving the
+    ///  last plan, so on that flat valley the plan wandered. This makes the move cost something, so a re-solve stays put unless moving buys real merit.
+    ///  In the subproblem and in both merits (Scvx6DofSolver.Smoothing), so the ratio test compares like with like.
+    /// </summary>
+    public double ChangeWeight { get; init; }
+
+    /// <summary>
+    /// THE BURN'S LENGTH IN THE CHANGE PRICE, s: ChangeWeight * ((sigma - anchor) / ChangeSigmaS)^2 beside the controls' term, where the anchor is the burn time the
+    /// re-solve's seed was given (the last plan's, less the time gone). 0 or less leaves the burn's length free.
+    ///  WHY (flights 2026-12-11 21:35 and 21:54). With only the controls priced, each burning re-solve still moved the plan's end by 0.5-2 s: the controls are anchored
+    ///  node by node, and a new sigma stretches every node in time, so the thrust at a given moment changed as much as before (median 8-9 % of full thrust over the next
+    ///  2 s, as on 21:18 with no price). 3 s: a 1 s change costs 0.0056 at the default weight, about twice the fuel of a second at the throttle floor, so a re-solve
+    ///  keeps the end it had unless moving it buys more than that.
+    /// </summary>
+    public double ChangeSigmaS { get; init; } = 3.0;
+
+    /// <summary>
+    /// THE COAST ON THE PATH THE CRAFT FLIES (an experiment: AFC_X_COAST_ON_PATH=w, or AFC_XCFG_CoastPathWeight), 0 for none: CoastPathWeight times the mean over the
+    /// coast's nodes after node 0 (node 0 is pinned) of ((x - px)^2 + (y - py)^2) / CoastPathScaleM^2, where (px, py) is where the mode flying the craft plans it at
+    /// that node's time (Scvx6DofSolver.SetCoastPathReference, from node 0's time, read at the reference's coast). A coast that runs CoastPathScaleM off that path
+    /// all the way pays about the weight. Nothing while no reference is set: Ksa6DofGuidance sets one only on the standby under bellyflop.
+    ///  WHY (2026-12-11 night hunt, P1/P3). The standby and its ignition search solved the coast freely, bellyflop's plan only seeding it: they planned a glide
+    ///  50-170 m out to the open side that bellyflop never flies, locked short burns on it, and the plan collapsed at 850-1000 m (harness mode A: the restart from
+    ///  the formula never lit). Priced here, in the subproblem and in both merits, so the ratio test compares like with like.
+    /// </summary>
+    public double CoastPathWeight { get; set; }
+
+    /// <summary>The distance the coast's path price is measured on, m (CoastPathWeight): 10 m off the path over the whole coast costs about the weight.</summary>
+    public const double CoastPathScaleM = 10.0;
+
+    /// <summary>
+    /// The reference path at <paramref name="time"/> s from node 0 (Scvx6DofConfig.CoastPathWeight): linear between the samples at <paramref name="times"/> (rising),
+    /// held at the ends. <paramref name="xy"/> holds x, y per sample.
+    /// </summary>
+    public static void CoastPathAt(double[] times, double[] xy, double time, out double x, out double y)
+    {
+        int m = times.Length;
+        if (m == 1 || !(time > times[0]))
+        {
+            x = xy[0];
+            y = xy[1];
+            return;
+        }
+        if (time >= times[m - 1])
+        {
+            x = xy[2 * (m - 1)];
+            y = xy[2 * (m - 1) + 1];
+            return;
+        }
+        int lo = 0, hi = m - 1;
+        while (hi - lo > 1)
+        {
+            int mid = (lo + hi) >> 1;
+            if (times[mid] <= time) lo = mid;
+            else hi = mid;
+        }
+        double span = times[hi] - times[lo];
+        double f = span > 0.0 ? (time - times[lo]) / span : 0.0;
+        x = xy[2 * lo] + f * (xy[2 * hi] - xy[2 * lo]);
+        y = xy[2 * lo + 1] + f * (xy[2 * hi + 1] - xy[2 * lo + 1]);
+    }
+
+    /// <summary>
     /// Price on the RCS torque, RcsWeight * sum over nodes and controls of (u_rcs / authority)^2. The propellant alone barely prices it, so without this the split between the gimbals and the RCS, and between a control's + and - halves, was all but free, and the subproblem had flat directions: on 2026-11-19 SCS took 2-8 times the iterations it had without RCS. The square makes the split unique and leans on the gimbals, which cost no propellant, before the thrusters.
     /// </summary>
     public double RcsWeight { get; init; } = 0.0;

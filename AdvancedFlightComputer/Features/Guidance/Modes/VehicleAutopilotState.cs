@@ -1019,6 +1019,9 @@ public sealed class VehicleAutopilotState
     internal int SixDofContactRelights;
     internal bool SixDofContactEngineLit;
 
+    /// <summary>LimitContactRelights has said, this flight to contact, that it held off a light the post-plan rules asked for (the log line once; the status every step).</summary>
+    internal bool SixDofContactRelightRefusedSaid;
+
     /// <summary>Since when a catch has sat stopped just above the rails with its engine lit and no hold, sim s; NaN otherwise (GuidanceWindow.StopIfStalledOnCatch).</summary>
     internal double CatchStalledSince = double.NaN;
 
@@ -1053,7 +1056,10 @@ public sealed class VehicleAutopilotState
     public double SixDofConvergingSince = double.NaN;
     public double SixDofReplanSec = 0.1;
     public double SixDofRateDampShare = 0.002;
-    public double SixDofControlSmooth = 0.05;
+    public double SixDofControlSmooth = 0.2;
+    public double SixDofChangeWeight = 0.05;
+    /// <summary>LIT AGGRESSION, 0 to 1 (Ksa6DofGuidance.LitAggression, LitTimePrice): once lit, each second of burn priced this many seconds of hover.</summary>
+    public double SixDofAggression = 0.5;
     public double SixDofProximal = 0.0;
     public bool SixDofFixedTime;
     public int SixDofSigmaSamples = 5;
@@ -1240,6 +1246,24 @@ public sealed class VehicleAutopilotState
     /// <summary>The ignition the searches have locked, sim s, NaN while none has found one: pushed into the guidance flying (Ksa6DofGuidance.SetSearchedIgnition).</summary>
     internal double IgnitionSearchLockedAt = double.NaN;
 
+    /// <summary>When a search's plan was last put in (GuidanceWindow.ApplyIgnitionSearch, adopted), sim s, NaN for none since the lock was last dropped: AFC_X_ADOPT_AGE's restart age (IgnitionSearchRules.RestartAge).</summary>
+    internal double IgnitionSearchAdoptedAt = double.NaN;
+
+    /// <summary>The adoption AFC_X_ADOPT_AGE last said it held a stale restart off for (GuidanceWindow.StandbyRestartAge), sim s: said once an adoption.</summary>
+    internal double IgnitionSearchAdoptAgeSaidFor = double.NaN;
+
+    /// <summary>
+    /// The last search's lock move, s (later positive; NaN for the first lock or none), when it was made, sim s, and IgnitionSearchesAnswered as it was then:
+    /// AFC_X_LOCK_SETTLE's unsettled lock (IgnitionSearchRules.LockSettleHolds), settled by the next search's answer, whatever it is. Recorded whatever the switch; read only with it.
+    /// </summary>
+    internal double IgnitionLockMovedS = double.NaN, IgnitionLockMovedAt = double.NaN;
+
+    /// <inheritdoc cref="IgnitionLockMovedS"/>
+    internal int IgnitionLockMovedSearch = -1;
+
+    /// <summary>The lock move AFC_X_LOCK_SETTLE last said it held the hand-over for (IgnitionLockMovedAt), sim s: said once a move.</summary>
+    internal double IgnitionLockSettleSaidFor = double.NaN;
+
     /// <summary>
     /// Counts the touchdown plans given up for a fresh solve: a standby started or restarted, a flying warm or cold restart, a cold solve after no plan, an engage.
     /// A search dispatched before one is not put in after it, neither its plan nor its lock (GuidanceWindow.ApplyIgnitionSearch).
@@ -1259,6 +1283,12 @@ public sealed class VehicleAutopilotState
 
     /// <summary>Searches landed this approach, those that found an ignition, and the last one's answer, for the log and the hand-over's hold.</summary>
     internal int IgnitionSearches, IgnitionSearchesFound;
+
+    /// <summary>
+    /// Searches whose answer was taken this approach (GuidanceWindow.ApplyIgnitionSearch: locked, put in or not), not merely collected: AFC_X_LOCK_SETTLE's next
+    /// search counts once its answer has moved the lock or left it, so the hold never lapses in the frames between a search landing and its answer being put in.
+    /// </summary>
+    internal int IgnitionSearchesAnswered;
     internal string IgnitionSearchLast = "";
 
     /// <summary>The last reason a search was not dispatched, said once a change.</summary>
@@ -2067,6 +2097,8 @@ public sealed class VehicleAutopilotState
 
     /// <summary>How far short of the site, along the bearing to it, bellyflop aims its fall, m: the ground the flip and landing burn will cover after it. For a catch with an open side, how far out on the tower's side (CatchApproachRules.BellyflopAimOffset).</summary>
     public double OrbitalEntryBellyflopAimUprangeM = 50.0;
+    /// <summary>BELLYFLOP FOLLOWS TOUCHDOWN: a ground landing's bellyflop moves its aim toward where touchdown guidance's standby plan lights (HandoverAimRules); off, it keeps BELLYFLOP AIM SHORT.</summary>
+    public bool BellyflopFollowsTouchdown = true;
     /// <summary>How far short of the site the entry aims its hand-over when RETRO BURN follows it, km (RETRO AIM SHORT).</summary>
     public double OrbitalEntryRetroAimShortKm = 30.0;
     /// <summary>Nose radius for the heating estimate, m.</summary>

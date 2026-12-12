@@ -223,6 +223,13 @@ public sealed class Scvx6DofSolver : IDisposable
 
     // Reference trajectory - the SCvx state that persists across iterations and, in receding-horizon use, across guidance cycles.
     private double[] _xbar = [], _ubar = [];
+    // The controls a warm re-solve started from, which Scvx6DofConfig.ChangeWeight prices leaving; null on a cold solve or with no price.
+    private double[]? _uAnchor;
+    // The burn time that re-solve's seed was given, for the same price (Scvx6DofConfig.ChangeSigmaS); NaN with no anchor.
+    private double _sigmaAnchor = double.NaN;
+    // Where the mode flying the craft plans it across, from node 0's time, for the coast's path price (Scvx6DofConfig.CoastPathWeight): sample times, s, and x, y
+    // per sample; null for none.
+    private double[]? _coastPathT, _coastPathXy;
     private double _sigBar;
     private double _jRef;
     private double[] _x0 = [], _xf = [];
@@ -328,6 +335,10 @@ public sealed class Scvx6DofSolver : IDisposable
         _xbar = (double[])xSeed.Clone();
         _ubar = (double[])uSeed.Clone();
         ClampRcsSeed(_ubar);
+        _uAnchor = null;
+        _sub.ChangeAnchor = null;
+        _sigmaAnchor = double.NaN;
+        _sub.ChangeSigmaAnchor = double.NaN;
         NormaliseQuaternions(_xbar);
         AlignTerminalBranch();
         _sigBar = sigmaSeed;
@@ -384,6 +395,57 @@ public sealed class Scvx6DofSolver : IDisposable
     }
 
     /// <summary>
+    /// Sets where the mode flying the craft plans it across, for the coast's path price (Scvx6DofConfig.CoastPathWeight): sample <paramref name="times"/>, s from node 0's
+    /// time, rising, and <paramref name="xy"/>, x then y per sample, site frame, m; null for none. Between solves only: the subproblem reads it at its next assembly, and
+    /// the reference's merit moves by the price's change, so the next ratio test compares like with like.
+    /// </summary>
+    public void SetCoastPathReference(double[]? times, double[]? xy)
+    {
+        double before = _initialised ? CoastPathCost(_xbar) : 0.0;
+        bool usable = times is { Length: > 0 } && xy != null && xy.Length >= 2 * times.Length;
+        _coastPathT = usable ? times : null;
+        _coastPathXy = usable ? xy : null;
+        _sub.CoastPathTimes = _coastPathT;
+        _sub.CoastPathXy = _coastPathXy;
+        if (_initialised)
+            _jRef += CoastPathCost(_xbar) - before;
+    }
+
+    /// <summary>Whether a coast path reference is set (SetCoastPathReference).</summary>
+    public bool HasCoastPathReference => _coastPathT != null;
+
+    /// <summary>
+    /// The coast's path price on <paramref name="x"/> (Scvx6DofConfig.CoastPathWeight), as the subproblem prices it: the coast's nodes after node 0 against the reference
+    /// path at their times on the REFERENCE's coast, as each assembly reads them. 0 without the weight, a coast or a reference.
+    /// </summary>
+    private double CoastPathCost(double[] x) => CoastPathCostAt(x, _sigCBar);
+
+    private double CoastPathCostAt(double[] x, double coastSigma)
+    {
+        if (!(_cfg.CoastPathWeight > 0.0) || _nCoast <= 0 || _coastPathT is not { } t || _coastPathXy is not { } xy)
+            return 0.0;
+        double sum = 0.0;
+        for (int k = 1; k <= _nCoast; k++)
+        {
+            Scvx6DofConfig.CoastPathAt(t, xy, coastSigma * k / _nCoast, out double px, out double py);
+            double dx = x[k * NX + Dynamics6Dof.IR] - px, dy = x[k * NX + Dynamics6Dof.IR + 1] - py;
+            sum += dx * dx + dy * dy;
+        }
+        return _cfg.CoastPathWeight / (_nCoast * Scvx6DofConfig.CoastPathScaleM * Scvx6DofConfig.CoastPathScaleM) * sum;
+    }
+
+    /// <summary>The coast's path price on <paramref name="x"/> at the reference's coast (CoastPathCost), for the log and the offline check.</summary>
+    public double CoastPathCostOf(double[] x) => CoastPathCost(x);
+
+    /// <summary>
+    /// For an offline check of the subproblem's coast path entries (Scvx6DofSubproblemScs.CoastPathAssembledCost): at <paramref name="x"/>, the price as the last
+    /// assembled objective's own entries give it, and as the merit prices it (CoastPathCost) at the coast that assembly was built on. The two differ by a constant:
+    /// their differences between two points must agree.
+    /// </summary>
+    public (double Assembled, double Model) CoastPathSubproblemCheck(double[] x)
+        => (_sub.CoastPathAssembledCost(x), CoastPathCostAt(x, _sub.CoastPathAssembledCoast));
+
+    /// <summary>
     /// Advance to a new initial state, keeping the current reference trajectory
     /// (shifted by the caller) AND the ADMM warm start - the receding-horizon
     /// entry point, as opposed to <see cref="Initialize"/> which starts cold.
@@ -414,13 +476,22 @@ public sealed class Scvx6DofSolver : IDisposable
         }
     }
 
+    /// <param name="uAnchor">The controls the change price is measured from, n x NU, in place of the seed's (AFC_X_LIT_END_ANCHOR: the published plan's when the seed is a refused attempt); null for the seed's.</param>
+    /// <param name="sigmaAnchor">The burn time the change price is measured from, s, in place of <paramref name="sigma"/> (AFC_X_LIT_END_ANCHOR: the end promised at ignition, less the time gone); NaN for the seed's.</param>
     public void Reseed(ReadOnlySpan<double> x0, double[] xShifted, double[] uShifted,
-                       double sigma, double? trustRegion = null, double coastSigma = 0.0)
+                       double sigma, double? trustRegion = null, double coastSigma = 0.0,
+                       double[]? uAnchor = null, double sigmaAnchor = double.NaN)
     {
         _x0 = x0.ToArray();
         _xbar = (double[])xShifted.Clone();
         _ubar = (double[])uShifted.Clone();
         ClampRcsSeed(_ubar);
+        // THE CHANGE PRICE'S ANCHOR (Scvx6DofConfig.ChangeWeight): this re-solve's seed, held until the next re-seed; or the anchors the caller gives (AFC_X_LIT_END_ANCHOR).
+        _uAnchor = _cfg.ChangeWeight > 0.0 ? (double[])(uAnchor is { } ua && ua.Length == _ubar.Length ? ua : _ubar).Clone() : null;
+        _sub.ChangeAnchor = _uAnchor;
+        _sigmaAnchor = _uAnchor != null && double.IsFinite(sigmaAnchor) ? sigmaAnchor
+                     : _uAnchor != null && double.IsFinite(sigma) ? sigma : double.NaN;
+        _sub.ChangeSigmaAnchor = _sigmaAnchor;
         NormaliseQuaternions(_xbar);
         AlignTerminalBranch();
         _sigBar = sigma;
@@ -587,8 +658,8 @@ public sealed class Scvx6DofSolver : IDisposable
         //  inside a box past what the row saw. Swapping the true excess for the slack hid that from rho, and the merit rose after the step was accepted. KeepOutModelGap charges the true need over the row's own need
         //  at the candidate, both computed exactly from x (the row's not from SCS's slack), so it is the linearisation's error alone, never the solver's tolerance, and 0 at the reference.
         double convexSlack = _sub.AccelerationSlackCost + _sub.RateSlackCost + _sub.PathSlackCost + _sub.CatchSlackCost;
-        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x) + AoaCost(x)
-                      + CatchTwistModelCost(x, sigma, coastSigma);
+        double jLin = Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + ChangeSigmaCost(sigma) + _cfg.RhoVc * VirtualControlSumSquares(wv) + convexSlack + PhaseCost(x) + AoaCost(x)
+                      + CatchTwistModelCost(x, sigma, coastSigma) + CoastPathCost(x);
         (double jTrue, double defectNorm) = TrueCost(x, u, sigma, coastSigma,
                                                      out int defectChannel, out int defectNode);
         jTrue += convexSlack - SoftLimitCost(x, u) + KeepOutModelGap(x);
@@ -694,7 +765,7 @@ public sealed class Scvx6DofSolver : IDisposable
             fk1.CopyTo(fk);
         }
 
-        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + AoaCost(x) + CatchTwistCost(x, sigma, coastSigma), worst);
+        return (Fuel(x) + _cfg.TimeWeight * sigma + Smoothing(x, u) + ChangeSigmaCost(sigma) + _cfg.RhoVc * sumSq + SoftLimitCost(x, u) + PhaseCost(x) + AoaCost(x) + CatchTwistCost(x, sigma, coastSigma) + CoastPathCost(x), worst);
     }
 
     /// <summary>
@@ -931,8 +1002,7 @@ public sealed class Scvx6DofSolver : IDisposable
             int o = node * NX;
             double rx = x[o] - _xf[0], ry = x[o + 1] - _xf[1], z = x[o + 2];
             if (cl.Funnel)
-                funnel += Math.Max(0.0, Math.Sqrt(rx * rx + ry * ry) - v.Funnel!.F(z - zf + v.EtaOffsetM)
-                                        - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
+                funnel += Math.Max(0.0, v.Funnel!.Excess(rx, ry, z - zf + v.EtaOffsetM, Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n)));
             if (cl.Upright)
             {
                 // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode).
@@ -1026,7 +1096,7 @@ public sealed class Scvx6DofSolver : IDisposable
             if (v.Funnel != null && v.FunnelLoose != null)
             {
                 double eta = z - zf + v.EtaOffsetM;
-                double over = Math.Sqrt(rx * rx + ry * ry) - v.Funnel.F(eta) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n);
+                double over = v.Funnel.Excess(rx, ry, eta, Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
                 funnelM = Math.Max(funnelM, over);
                 if (over > 0.2)
                     Note(over / Math.Max(CatchCorridorBuilder.TightenFunnelShare * v.FunnelLoose.F(eta), 0.05), "FUNNEL", node);
@@ -1393,7 +1463,31 @@ public sealed class Scvx6DofSolver : IDisposable
                     double r = u[k * NU + Dynamics6Dof.IFIN + i] / _us[Dynamics6Dof.IFIN + i];
                     fin += r * r;
                 }
-        return _cfg.WDu * du + _cfg.WW * ww + coastWw + _cfg.RcsWeight * rcs + _cfg.FinWeight * fin;
+        return _cfg.WDu * du + _cfg.WW * ww + coastWw + _cfg.RcsWeight * rcs + _cfg.FinWeight * fin + ChangeCost(u);
+    }
+
+    /// <summary>The price of leaving the warm re-solve's seed (Scvx6DofConfig.ChangeWeight), as the subproblem prices it: the engine's thrust controls over the burn's nodes. 0 without an anchor.</summary>
+    /// <summary>The change price on the burn's length (Scvx6DofConfig.ChangeSigmaS), as the subproblem prices it; 0 without an anchor.</summary>
+    internal double ChangeSigmaCost(double sigma)
+    {
+        if (!double.IsFinite(_sigmaAnchor) || !(_cfg.ChangeWeight > 0.0) || !(_cfg.ChangeSigmaS > 0.0))
+            return 0.0;
+        double d = (sigma - _sigmaAnchor) / _cfg.ChangeSigmaS;
+        return _cfg.ChangeWeight * d * d;
+    }
+
+    internal double ChangeCost(double[] u)
+    {
+        if (_uAnchor is not { } anchor || !(_cfg.ChangeWeight > 0.0))
+            return 0.0;
+        double s = 0.0;
+        for (int k = _nCoast; k < _n; k++)
+            for (int j = Dynamics6Dof.ITDX; j <= Dynamics6Dof.IT; j++)
+            {
+                double d = (u[k * NU + j] - anchor[k * NU + j]) / _us[j];
+                s += d * d;
+            }
+        return _cfg.ChangeWeight * s;
     }
 
     /// <summary>The virtual control's sum of squares, each interval's on its own scale (Scvx6DofConfig.VirtualControlScaleOf(i, k)).</summary>

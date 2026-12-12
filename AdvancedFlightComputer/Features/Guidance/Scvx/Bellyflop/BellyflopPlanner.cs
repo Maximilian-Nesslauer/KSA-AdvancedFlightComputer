@@ -36,6 +36,12 @@ public sealed class BellyflopPlanner
         public BellyflopModel? Model { get; init; }
         public double FlownMissM { get; init; } = double.PositiveInfinity;
         public object? Source { get; init; }
+        /// <summary>
+        /// The aim offset the plan was solved for, site frame, m (GuidanceWindow's worker sets it with the plan; NaN unset): its states are about that aim point, so
+        /// touchdown's coast reference takes this one off, not the offset the next solve was given since (AFC_X_COAST_ON_PATH; 2026-12-11 review, S9-2).
+        /// </summary>
+        public double AimOffsetX { get; init; } = double.NaN;
+        public double AimOffsetY { get; init; } = double.NaN;
     }
 
     /// <summary>

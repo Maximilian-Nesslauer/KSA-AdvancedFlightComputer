@@ -19,6 +19,7 @@
     <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchApproachRules.cs" Link="CatchApproachRules.cs" />
     <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/IgnitionSearchRules.cs" Link="IgnitionSearchRules.cs" />
     <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/CatchAimRules.cs" Link="CatchAimRules.cs" />
+    <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/HandoverAimRules.cs" Link="HandoverAimRules.cs" />
     <Compile Include="../../../AdvancedFlightComputer/Features/LandingSites/LandingSiteFile.cs" Link="LandingSiteFile.cs" />
     <Compile Include="../../fixtures/ksastarship/KsaStarshipCatchFixture.cs" Link="KsaStarshipCatchFixture.cs" />
     <None Include="../../fixtures/ksastarship/AfcCatchPoints.toml" Link="fixtures/AfcCatchPoints.ksastarship.toml" CopyToOutputDirectory="PreserveNewest" />
