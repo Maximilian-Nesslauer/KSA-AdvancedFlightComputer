@@ -2,13 +2,15 @@
 
 ## [Unreleased]
 
-## [0.20.1] - 2026-12-12
+## [0.20.2] - 2026-12-12
 
-AFC runs on KSA 2026.12.7.6067.
-
-- AFC works on KSA 2026.12.7.6067. The TRANSFER page keeps its own grid of propagated transfers, because the game's transfer grid now holds only the transfer data. A transfer inside one sphere of influence, such as Earth orbit to Luna, is marked as departing from the craft's own orbit, because the game's Lambert solver now selects its branch by that mark: without it the multi-pass Hohmann planner stopped with an error. The unbound-target intercept builds its flight plan from the transfer's own id, because the game's Mission Planner makes transfers with no craft. The mission default of the TRANSFER page reads the renamed vehicle mission.
+- The port to KSA 2026.12.7.6067 is complete. A transfer inside one sphere of influence, such as Earth orbit to Luna, is marked as departing from the craft's own orbit, because the game's Lambert solver now selects its branch by that mark: without it the multi-pass Hohmann planner stopped with an error. The unbound-target intercept builds its flight plan from the transfer's own id, because the game's Mission Planner makes transfers with no craft. The mission default of the TRANSFER page reads the renamed vehicle mission.
 - An RCS burn keeps the delta-V it has delivered when the game loads the same burn again into a new burn target. The game does that when it removes a later burn, which its Mission Planner does each time it replaces its burns, and the RCS burn then started over from zero.
 - The planned burn phases are computed again while a resource transfer moves propellant between stages, and the multi-pass preview sees a transfer start and stop.
+
+## [0.20.1] - 2026-12-12
+
+AFC runs on KSA 2026.12.7.6067. The TRANSFER page keeps its own grid of propagated transfers, because the game's transfer grid now holds only the transfer data.
 
 - **Catch: air to keep out of over a tower's top, `[[approachKeepOut]]`** (2026-12-11, the user: "add a cube around the top of the tower, like a hat. the real ship flips earlier and moves further out, before moving back in for catch", its corner cut to a slant on the catch side).
   - **A box with a `[[keepOut]]`'s keys that is not structure.** It may lean out over the catch from 40 m above the plan's end up (`CatchCorridorBuilder.ApproachCheckAboveM`) and keeps its strict growth at the hull points. A wave-off does not count it. An AFC from before this skips the table.
