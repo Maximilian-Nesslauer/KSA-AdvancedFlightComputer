@@ -994,8 +994,9 @@ public sealed class Scvx6DofSolver : IDisposable
         if (cl == null || !_cfg.HasCatch || v == null || !cl.Fits(v) || !v.IsUsable)
             return 0.0;
         double zf = _xf[Dynamics6Dof.IR + 2];
-        double funnel = 0.0, upright = 0.0, keepOut = 0.0, envelope = 0.0, mass = 0.0;
+        double funnel = 0.0, upright = 0.0, keepOut = 0.0, envelope = 0.0, mass = 0.0, band = 0.0;
         double funnelEntry = Scvx6DofSubproblemScs.FunnelEntry(v, _x0, _xf);
+        double bandEntry = Scvx6DofSubproblemScs.BandEntry(v, _x0, _xf);
         double envEntry = Scvx6DofSubproblemScs.EnvelopeEntry(_cfg, v, _x0);
         for (int node = 1; node < _n; node++)
         {
@@ -1013,6 +1014,8 @@ public sealed class Scvx6DofSolver : IDisposable
             if (cl.Envelope)
                 envelope += Math.Max(0.0, -x[o + Dynamics6Dof.IV + 2] - v.Envelope!.SinkLimit(z - _cfg.GroundFloor)
                                           - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n));
+            if (cl.Band && v.Band is { On: true } bd)
+                band += Math.Max(0.0, bd.Excess(rx, ry, z - zf + v.EtaOffsetM) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(bandEntry, node, _n));
         }
         for (int i = 0; i < _n - 1; i++)
             for (int b = 0; b < cl.Boxes; b++)
@@ -1020,7 +1023,7 @@ public sealed class Scvx6DofSolver : IDisposable
         if (cl.MassFloor)
             mass = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
         return cl.FunnelWeight * funnel / cl.PriceM + cl.KeepOutWeight * keepOut / cl.PriceM + cl.UprightWeight * upright
-               + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg;
+               + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg + cl.BandWeight * band / cl.PriceM;
     }
 
     /// <summary>

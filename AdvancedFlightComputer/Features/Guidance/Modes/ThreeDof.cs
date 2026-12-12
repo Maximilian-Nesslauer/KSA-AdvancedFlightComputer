@@ -750,12 +750,16 @@ public static partial class GuidanceWindow
         if (g == null && !burning)
         {
             if (!burning && now - _s.ThreeDofColdTime >= ThreeDofColdRetryS)
-                StartThreeDofCold(vehicle, x, now);
+                StartThreeDofCold(vehicle, x, now, ReturnAimLocal(parent, frame));
             // A dropped guidance's plan carries on through the wait for the cold solve (Drop3Dof).
             if (KeptPlan(now) == null)
                 return false;
             g = _s.ThreeDofGuidance;
         }
+        if (g != null && !ThreeDofBusy && _s.Catch != null)
+            KeepReturnAim(g, ReturnAimLocal(parent, frame));
+        if (g != null && !ThreeDofBusy)
+            KeepApproachLine(vehicle, g, parent, frame);
 
         // The command a new plan should open on: the one last sent, or the vehicle's own attitude before the first.
         double3 anchor = _s.ThreeDofCommandLocal.Length() > 0.5 ? _s.ThreeDofCommandLocal : new double3(att[0], att[1], att[2]);
@@ -971,7 +975,49 @@ public static partial class GuidanceWindow
         _s.ThreeDofCommandLocal = frame.VecToLocal(slewed);
     }
 
-    private static void StartThreeDofCold(Vehicle vehicle, double[] x, double now)
+    /// <summary>
+    /// Keeps the plans of a catch ending out on its open side (ReturnAimCcf): a catch armed after entry guidance started, or one whose catch point moved, re-aims
+    /// the plans without a cold solve (Guidance3Dof.Retarget keeps the end's height and floor). A wave-off's divert re-aims at the divert itself (RetargetEntryAfterWaveOff).
+    /// </summary>
+    private static void KeepReturnAim(Guidance3Dof g, double2 aimOut)
+    {
+        double[] end = g.End;
+        if (Math.Abs(end[0] - aimOut.X) + Math.Abs(end[1] - aimOut.Y) < 1.0)
+            return;
+        end[0] = aimOut.X;
+        end[1] = aimOut.Y;
+        g.Retarget(end);
+        _s.DiagEntry(FormattableString.Invariant($"ENTRY GUIDANCE AIMED {Math.Sqrt(aimOut.X * aimOut.X + aimOut.Y * aimOut.Y):F0} m OUT ON THE CATCH'S OPEN SIDE."));
+    }
+
+    /// <summary>
+    /// THE CATCH'S APPROACH AZIMUTH (2026-12-12). A catch comes in along its open side, toward the tower: the glide ends at ignition on the line through the catch point
+    /// along the open side and moving along it (Guidance3Dof.SetApproachLine), so the burn flies in down that line and touchdown takes the craft lined up with the arms.
+    /// Nothing held the approach before: Super Heavy came back from where the boostback left it, 30-45 deg off the open side, and reached the arms across them. Soft,
+    /// so a glide that cannot line up fully still lands where it is aimed. Off without a catch or an open side.
+    /// </summary>
+    private static void KeepApproachLine(Vehicle vehicle, Guidance3Dof g, IParentBody parent, KsaFrameBridge.SiteFrame frame)
+    {
+        bool on = _s.Catch != null && CatchOpenLocal(parent, frame, out double3 open) && new double2(open.X, open.Y).Length() > 0.5;
+        if (!on)
+        {
+            if (g.ApproachLineOn)
+                g.SetApproachLine(false, 0.0, 0.0, 0.0);
+            return;
+        }
+        CatchOpenLocal(parent, frame, out double3 o);
+        double ox = o.X, oy = o.Y, len = Math.Sqrt(ox * ox + oy * oy);
+        ox /= len;
+        oy /= len;
+        // The line through the catch point (the site frame's origin) along the open side; its normal is the open direction turned a quarter.
+        bool was = g.ApproachLineOn;
+        g.SetApproachLine(true, -oy, ox, 0.0);
+        if (!was)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide comes in along the catch's open side, {Math.Atan2(oy, ox) * 180.0 / Math.PI:F0} deg from east, on that line at ignition."));
+    }
+
+    private static void StartThreeDofCold(Vehicle vehicle, double[] x, double now, double2 aimOut)
     {
         // Anchored tight on the last command, so consecutive plans start where the command is; see the file summary.
         var settings = new Guidance3Dof.Settings
@@ -1002,8 +1048,10 @@ public static partial class GuidanceWindow
                                                    burnTiltPerSDeg: _s.ThreeDofBurnTiltPerSDeg, sitePressurePa: sitePressure);
         var g = new Guidance3Dof(glide, burn, _s.ThreeDofEstimator.Apply(_s.ThreeDofNominal), settings);
         _s.ThreeDofWorker ??= new Ksa3DofWorker();
-        // Zero/zero: the legs on the pad, at rest. The plan flies the CoM, VehicleHeightM above the legs.
-        double[] xf = [0, 0, _s.VehicleHeightM, 0, 0, 0];
+        // Zero/zero: the legs on the pad, at rest. The plan flies the CoM, VehicleHeightM above the legs. A catch is aimed CatchApproachRules.RetroAimOutM out on its
+        // open side (ReturnAimLocal), and touchdown guidance, which takes the craft before ignition, flies the rest onto the arms.
+        double[] xf = [aimOut.X, aimOut.Y, _s.VehicleHeightM, 0, 0, 0];
+        KeepApproachLine(vehicle, g, vehicle.Orbit.Parent, KsaFrameBridge.BuildSiteFrame(SiteDirCciAt(vehicle.Orbit.Parent, 0) * (vehicle.Orbit.Parent.MeanRadius + SiteTerrainHeight(vehicle.Orbit.Parent))));
         _s.DiagEntry("PID glide while the entry guidance cold solve runs.");
         GuidanceLog.Info(vehicle, $"Entry guidance cold solve at {x[2] / 1000:F1} km.");
         // Seed the glide the boostback planned: the nominal angle, lifting up the trajectory. Positive C_L lifts towards the engine end's tilt, so the engine end tilts up and the thrust axis down; the other way round for an airframe that lifts the other way.
@@ -1112,6 +1160,8 @@ public static partial class GuidanceWindow
         Plan3Dof lockPlan = g?.LockPlan;
         // A CATCH FROM A RETRO BURN (CatchApproachRules.RetroTouchdownTakes): touchdown guidance always takes it, before ignition, whatever the switches say.
         bool isCatch = RetroCatch;
+        if (isCatch)
+            _s.Catch.FromGlide = true;
         if (!CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofSixDofHandover, isCatch) || !CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofTouchdownPrepare, isCatch) || plan == null
             || now >= plan.IgnitionTime || _s.ThreeDofNominal == null)
             return;

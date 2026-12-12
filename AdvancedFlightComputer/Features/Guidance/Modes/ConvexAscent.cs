@@ -517,7 +517,7 @@ public static partial class GuidanceWindow
         // The stages. Each of the drain model's phases is one, with its solid motors' burns sampled from the game's own model and added on outside the throttle (#73), and a core that would run dry before its boosters throttled down to outlast them where it can (#32). Stage 0 starts at the LIVE mass, as UPFG reconciles it; whatever the model drops between one burnout and the next ignition is the jettison. The booster reserve comes off the first liquid load, as the ascent itself will fly it.
         // Each phase raises the requested floor to the minimum its liquid rockets can follow.
         double floor = Math.Clamp(_s.ConvexThrottleMinPct / 100.0, 0.01, FullThrottleFloor);
-        double m0 = vehicle.TotalMass;
+        double m0 = LaunchClamps.FlyingMass(vehicle);
         double dragArea = aero.ReferenceArea;
         // The acceleration limit of the stack on the pad goes to every stage that can hold it. The plan is solved once and flies its own throttle, so an upper stage on a smaller stack is flown under the pad limit even where stock would let it push harder (see EffectiveAccelLimitG).
         double userGLimit = UserGLimitG;
@@ -1238,7 +1238,7 @@ public static partial class GuidanceWindow
             why = "CRAFT MOVED";
             return false;
         }
-        if (Math.Abs(vehicle.TotalMass - p.Mass0) > PlanMassTolerance * p.Mass0)
+        if (Math.Abs(LaunchClamps.FlyingMass(vehicle) - p.Mass0) > PlanMassTolerance * p.Mass0)
         {
             why = "MASS CHANGED";
             return false;
@@ -1311,7 +1311,7 @@ public static partial class GuidanceWindow
         double now = SimNow();
         double dt = double.IsFinite(_s.ConvexLastTime) ? Math.Max(0.0, now - _s.ConvexLastTime) : 0.0;
         _s.ConvexLastTime = now;
-        double mass = vehicle.TotalMass;
+        double mass = LaunchClamps.FlyingMass(vehicle);
         if (plan.PlansPadRoll && _s.ConvexStage == 0 && profile.StageOfMass(mass) == 0)
         {
             // A solid grain burns during the vertical flight, but not while guidance waits for ignition.

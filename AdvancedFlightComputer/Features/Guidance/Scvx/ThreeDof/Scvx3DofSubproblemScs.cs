@@ -62,6 +62,8 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
     private double[] _xs => _cfg.XScale;
 
     private readonly int _oX, _oU, _oW, _iSigB, _iSigG, _oTm, _nTmPos, _nTmVel, _nTm, _nVars;
+    // The approach line's two slacks (Scvx3DofConfig.ApproachLineWeight): position off the line, velocity across it, at the ignition node.
+    private readonly int _oAp, _nAp;
     private readonly int _oSa, _oSr, _oSb, _oSw, _oSn, _oSc, _oSt, _nSa, _nSr, _nSb, _nSw, _nSn, _nSc, _nSt, _nSlack;
     private readonly int _nAc;
     // The burn's tilt limit: one row per burn node but the last, which the terminal attitude holds, and its slack when soft.
@@ -149,7 +151,9 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         _oSc = _oSn + _nSn;
         _oSt = _oSc + _nSc;
         _oSi = _oSt + _nSt;
-        _nVars = _oSi + _nSi;
+        _nAp = cfg.ApproachLineWeight > 0.0 ? 2 : 0;
+        _oAp = _oSi + _nSi;
+        _nVars = _oAp + _nAp;
 
         int sigmas = _k > 0 ? 2 : 1;
         _nEq = NX + 6 + (_terminalAttitude ? 3 : 0) + (_n - 1) * NX
@@ -162,7 +166,8 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
               + 2 * _n * NX + 2 * _n * NU
               + 4 * sigmas
               + (cfg.AttitudeAnchor ? 1 : 0)
-              + _nTm + _nSlack;
+              + _nTm + _nSlack
+              + 2 * _nAp;
         int rateCones = _rateLimit ? _n - 1 : 0;
         int accelCones = _accelLimit ? _n : 0;
         _socDims = new int[_n + rateCones + accelCones];
@@ -193,6 +198,11 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         // Slacks take the scale of what they relax: a positive and a negative part per axis.
         for (int i = 0; i < _nTmPos; i++) _colScale[_oTm + i] = _xs[PointMass3Dof.IR + i / 2];
         for (int i = 0; i < _nTmVel; i++) _colScale[_oTm + _nTmPos + i] = _xs[PointMass3Dof.IV + i / 2];
+        if (_nAp > 0)
+        {
+            _colScale[_oAp] = _xs[PointMass3Dof.IR];
+            _colScale[_oAp + 1] = _xs[PointMass3Dof.IV];
+        }
         int perNode = _minChannels.Length + _maxChannels.Length;
         for (int i = 0; i < _nSb; i++)
         {
@@ -349,7 +359,18 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         // Path slacks, each normalised to its own unit, so one weight prices them all.
         for (int i = 0; i < _nSlack; i++)
             _c[_oSa + i] += _cfg.PathSlackWeight;
+
+        // The approach line's slacks, normalised as the terminal miss's.
+        if (_nAp > 0)
+        {
+            _c[_oAp] += _cfg.ApproachLineWeight * _colScale[_oAp] / _xs[PointMass3Dof.IR];
+            _c[_oAp + 1] += _cfg.ApproachLineWeight * _colScale[_oAp + 1] / _xs[PointMass3Dof.IV];
+        }
     }
+
+    /// <summary>The objective's approach-line penalty at a solution, so the merit can price it the same way.</summary>
+    public double ApproachSlackCost(double[] z)
+        => _nAp == 0 ? 0.0 : _cfg.ApproachLineWeight * (z[_oAp] / _xs[PointMass3Dof.IR] + z[_oAp + 1] / _xs[PointMass3Dof.IV]);
 
     /// <summary>The objective's path-slack penalty at a solution, so the merit can price the same terms.</summary>
     public double PathSlackCost(double[] z)
@@ -588,6 +609,26 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         {
             AddA(row, _oSa + i, -1.0);
             _b[row++] = 0.0;
+        }
+
+        // THE APPROACH LINE at the ignition node k = _k: s_r >= |n . r_k - c| and s_v >= |n . v_k|, as two rows each (b - A z >= 0). Vacuous (s >= 0 alone) when off, or with no glide.
+        if (_nAp > 0)
+        {
+            bool on = _cfg.ApproachOn && _k > 0;
+            double nx = on ? _cfg.ApproachNormalX : 0.0, ny = on ? _cfg.ApproachNormalY : 0.0, c = on ? _cfg.ApproachOffset : 0.0;
+            for (int part = 0; part < 2; part++)
+            {
+                int base0 = part == 0 ? PointMass3Dof.IR : PointMass3Dof.IV;
+                double off = part == 0 ? c : 0.0;
+                for (int sign = -1; sign <= 1; sign += 2)
+                {
+                    // sign +1: s + (n . y - off) >= 0; sign -1: s - (n . y - off) >= 0.
+                    AddA(row, IX(_k, base0), -sign * nx);
+                    AddA(row, IX(_k, base0 + 1), -sign * ny);
+                    AddA(row, _oAp + part, -1.0);
+                    _b[row++] = -sign * off;
+                }
+            }
         }
 
         // ANGLE OF ATTACK, as a second-order cone on the linearised projection:

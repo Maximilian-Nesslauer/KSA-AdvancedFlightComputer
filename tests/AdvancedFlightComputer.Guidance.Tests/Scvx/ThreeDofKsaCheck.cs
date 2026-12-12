@@ -53,8 +53,47 @@ internal static class ThreeDofKsaCheck
         ok &= CompareAlVsL2(model, plan, flat, verbose);
 
         Console.WriteLine();
+        Console.WriteLine("6. a catch's approach line 30 deg off the glide's own track: on it and along it at ignition");
+        ok &= ApproachLine(model, plan, verbose);
+
+        Console.WriteLine();
         Console.WriteLine(ok ? "PASS - glide-and-burn and burn-only solves on the KSA model" : "FAIL");
         return ok ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Scvx3DofConfig.ApproachLineWeight: the line through the site along a direction 30 deg off the way the glide comes in by itself (from -x); at the ignition
+    /// node the plan must be on it and moving along it, far nearer than the free plan, and still land where aimed.
+    /// </summary>
+    private static bool ApproachLine(KsaPointMassModel model, Scvx3DofSolver free, bool verbose)
+    {
+        double a = 150.0 * Math.PI / 180.0;
+        double ox = Math.Cos(a), oy = Math.Sin(a);
+        double nx = -oy, ny = ox;
+        // A tenth of the terminal miss's weight, as the game's setup has it (Ksa3DofSetup.Config).
+        Scvx3DofConfig cfg = ThreeDofScenario.Config(approachLineWeight: 1e2);
+        cfg.ApproachOn = true;
+        cfg.ApproachNormalX = nx;
+        cfg.ApproachNormalY = ny;
+        cfg.ApproachOffset = 0.0;
+        (bool pass, Scvx3DofSolver lined) = SolveCold(model, cfg, verbose);
+        (double offFree, double velFree, double headFree) = AtIgnition(free, cfg.GlideIntervals, nx, ny, ox, oy);
+        (double offLine, double velLine, double headLine) = AtIgnition(lined, cfg.GlideIntervals, nx, ny, ox, oy);
+        Console.WriteLine($"  at ignition, off the line / across it / track off it: free {offFree:F0} m, {velFree:F1} m/s, {headFree:F0} deg; lined {offLine:F0} m, {velLine:F1} m/s, {headLine:F0} deg");
+        double propFree = X0[6] - free.ReferenceX[^1], propLine = X0[6] - lined.ReferenceX[^1];
+        Console.WriteLine($"  propellant {propFree:F0} kg free, {propLine:F0} kg lined up");
+        bool ok = pass && Math.Abs(offLine) < 0.1 * Math.Abs(offFree) + 5.0 && Math.Abs(velLine) < 0.1 * Math.Abs(velFree) + 1.0;
+        Console.WriteLine($"  {(ok ? "ok" : "FAIL")}");
+        return ok;
+    }
+
+    private static (double off, double across, double trackDeg) AtIgnition(Scvx3DofSolver s, int k, double nx, double ny, double ox, double oy)
+    {
+        double[] x = s.ReferenceX;
+        double rx = x[k * NX], ry = x[k * NX + 1], vx = x[k * NX + 3], vy = x[k * NX + 4];
+        // The track against the line's inward direction, toward the site (-o).
+        double track = Math.Atan2(vx * -oy + vy * ox, vx * -ox + vy * -oy) * 180.0 / Math.PI;
+        return (nx * rx + ny * ry, nx * vx + ny * vy, Math.Abs(track));
     }
 
     private static bool CompareAlVsL2(KsaPointMassModel model, Scvx3DofSolver alPlan, Scvx3DofSolver alFlat, bool verbose)

@@ -192,6 +192,8 @@ public static class Ksa3DofSetup
             // Position above speed, as the 6-DOF's (see Ksa6DofSetup.TryBuild): a squeezed burn should arrive a little fast rather than stop at rest above the pad, which a booster that cannot throttle below its weight cannot recover from.
             TerminalMissWeight = 1e5,
             TerminalSpeedWeight = 1e4,
+            // The approach line's rows are always there and bind only for a catch (Guidance3Dof.SetApproachLine): a tenth of the miss's weight, so lining up never moves the landing.
+            ApproachLineWeight = 1e4,
             GlideSigmaMax = 400,
             BurnSigmaMin = 1,
             BurnSigmaMax = 120,

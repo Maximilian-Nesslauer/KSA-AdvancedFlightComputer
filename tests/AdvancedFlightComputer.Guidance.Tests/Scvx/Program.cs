@@ -489,6 +489,10 @@ if (args.Contains("--change-price"))
 
 if (args.Contains("--handover-aim"))
     return HandoverAimCheck();
+if (args.Contains("--launch-clamps"))
+    return LaunchClampsCheck();
+if (args.Contains("--glide-bank"))
+    return GlideBankCheck();
 
 if (args.Contains("--lock-settle"))
     return LockSettleCheck();
@@ -1030,6 +1034,123 @@ static int RecedingHorizonCheck()
 // BELLYFLOP FOLLOWS TOUCHDOWN (HandoverAimRules): a toy loop of the two planners. Bellyflop's path passes its aim point plus a bias it does not model (the
 // flip's throw, the coast's glide: what touchdown sees and bellyflop does not); touchdown wants to light at a fixed place, plus noise from one plan to the next.
 // The aim must close the gap, never step faster than the rate cap, stay inside the offset cap, and hold still in the freeze before ignition.
+// Launch clamps (Core/LaunchClamps.cs): the [[launchClamp]] reader keeps the parts and skips other tables, and the release waits for the engines to carry the rocket.
+// --glide-bank: GlideBankRules - the booster glide's wing banked square to the plane of its angle of attack, so the air meets the fins in their plane of symmetry.
+static int GlideBankCheck()
+{
+    bool ok = true;
+    void Check(string what, bool pass, string detail)
+    {
+        Console.WriteLine($"  {(pass ? "ok  " : "FAIL")} {what}: {detail}");
+        ok &= pass;
+    }
+    (double X, double Y, double Z) V(double x, double y, double z) => (x, y, z);
+    double Deg(double r) => r * Math.PI / 180.0;
+    // Site-like frame: z up, the booster flying west (-x) engine first, so its commanded axis points east and a little up or sideways; the level wing is up x track = north (+y).
+    var level = V(0, 1, 0);
+    var air = V(-1, 0, 0); // the craft's velocity through the air, west; the airflow it meets is the reverse - the rule takes either
+    (double X, double Y, double Z) Axis(double alphaDeg, double sideShareDeg)
+    {
+        // Engine first: the axis is the reverse of the velocity (east), tilted by alpha, with the tilt sideShareDeg round from straight up towards south.
+        double a = Deg(alphaDeg), phi = Deg(sideShareDeg);
+        return V(Math.Cos(a), -Math.Sin(a) * Math.Sin(phi), Math.Sin(a) * Math.Cos(phi));
+    }
+
+    // 1. Lift straight up: the level wing.
+    var w1 = GlideBankRules.Wing(Axis(7, 0), air, level);
+    Check("lift straight up keeps the level wing", Math.Abs(w1.Y - 1.0) < 1e-9, $"wing ({w1.X:F3}, {w1.Y:F3}, {w1.Z:F3})");
+
+    // 2. The 16:31 flight: 7 deg of angle of attack, about 50 deg of it round to the side. The level wing leaves ~5 deg across the fins; the banked one none.
+    var ax = Axis(7, 50);
+    double crossLevel = GlideBankRules.CrossFinDeg(ax, air, level);
+    var w2 = GlideBankRules.Wing(ax, air, level);
+    double crossBanked = GlideBankRules.CrossFinDeg(ax, air, w2);
+    double squareToAxis = Math.Abs(w2.X * ax.X + w2.Y * ax.Y + w2.Z * ax.Z);
+    Check("sideways lift: the banked wing takes the cross-fin flow away", Math.Abs(crossLevel) > 4.5 && Math.Abs(crossBanked) < 1e-6 && squareToAxis < 1e-9,
+        $"across the fins {crossLevel:F2} deg level, {crossBanked:F4} deg banked");
+    Check("sideways lift: the bank stays on the level wing's side", w2.X * level.X + w2.Y * level.Y + w2.Z * level.Z > 0.0,
+        $"bank {Math.Acos(Math.Clamp(w2.Y, -1, 1)) * 180 / Math.PI:F1} deg");
+
+    // 3. Lift down (the glide steepening): the plane is vertical again and the wing stays level, not rolled over.
+    var w3 = GlideBankRules.Wing(Axis(-5, 0), air, level);
+    Check("lift down keeps the level wing", w3.Y > 0.999, $"wing ({w3.X:F3}, {w3.Y:F3}, {w3.Z:F3})");
+
+    // 4. Under StartDeg there is no plane: level. Between StartDeg and FullDeg a blend.
+    var w4 = GlideBankRules.Wing(Axis(0.3, 80), air, level);
+    var w5 = GlideBankRules.Wing(Axis(1.25, 80), air, level);
+    var w6 = GlideBankRules.Wing(Axis(3.0, 80), air, level);
+    double b5 = Math.Acos(Math.Clamp(w5.Y, -1, 1)) * 180 / Math.PI, b6 = Math.Acos(Math.Clamp(w6.Y, -1, 1)) * 180 / Math.PI;
+    Check("tiny angle of attack keeps the level wing; the bank blends in", w4.Y > 0.9999 && b5 > 1.0 && b5 < b6 - 1.0,
+        $"bank {Math.Acos(Math.Clamp(w4.Y, -1, 1)) * 180 / Math.PI:F2} / {b5:F1} / {b6:F1} deg at 0.3 / 1.25 / 3 deg");
+
+    // 5. The slew: at most the step, and it arrives.
+    var lp = GlideBankRules.Slew(ax, level, level, 0.0);
+    var s1 = GlideBankRules.Slew(ax, level, w2, Deg(10));
+    double moved = Math.Acos(Math.Clamp(s1.X * lp.X + s1.Y * lp.Y + s1.Z * lp.Z, -1, 1)) * 180 / Math.PI;
+    var s2 = GlideBankRules.Slew(ax, level, w2, Deg(180));
+    double left = Math.Acos(Math.Clamp(s2.X * w2.X + s2.Y * w2.Y + s2.Z * w2.Z, -1, 1)) * 180 / Math.PI;
+    Check("slew limited to its step, and reaches the wing", Math.Abs(moved - 10.0) < 1e-6 && left < 1e-6, $"moved {moved:F2} deg of a 10 deg step, {left:E1} deg left");
+
+    // 6. The roll's weight: bellyflop's 4 while the roll holds, roll first (25) once it is 15 deg off, a ramp between, either sign.
+    double p0 = GlideBankRules.RollPriority(2.0), p1 = GlideBankRules.RollPriority(-10.0), p2 = GlideBankRules.RollPriority(40.0), pn = GlideBankRules.RollPriority(double.NaN);
+    Check("roll weight: 4 holding, ramp, 25 going", p0 == 4.0 && Math.Abs(p1 - 14.5) < 1e-9 && p2 == 25.0 && pn == 4.0, $"{p0} / {p1} / {p2} / {pn} at 2 / -10 / 40 deg / unknown");
+
+    Console.WriteLine(ok ? "GLIDE BANK: PASS" : "GLIDE BANK: FAIL");
+    return ok ? 0 : 1;
+}
+
+static int LaunchClampsCheck()
+{
+    bool ok = true;
+    void Expect(bool cond, string what) { Console.WriteLine($"  {(cond ? "ok  " : "FAIL")} {what}"); ok &= cond; }
+
+    var found = new HashSet<string>(StringComparer.Ordinal);
+    var notes = new List<string>();
+    AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.Parse(new[]
+    {
+        "# comment", "format = 1", "",
+        "[[launchClamp]]", "part = \"KSAStarbase_Prefab_MountA\"  # the mount",
+        "[[catch]]", "part = \"NotAClamp\"",
+        "[[launchClamp]]", "part = \"KSAStarbase_Prefab_TowerA\"", "colour = \"red\"",
+        "[[launchClamp]]",
+    }, "test", found, notes);
+    Expect(found.SetEquals(new[] { "KSAStarbase_Prefab_MountA", "KSAStarbase_Prefab_TowerA" }), $"reader keeps the two clamps, skips the other table ({string.Join(", ", found)})");
+    Expect(notes.Count == 2, $"two notes: the unknown key and the clamp without a part ({string.Join(" | ", notes)})");
+
+    // The KSAStarship file as shipped, when it is beside this repo.
+    // Up from the run folder: KSAStarship sits beside the AFC repo (C:/Users/.../Code/KSAStarship).
+    string shipped = "";
+    for (string? dir = AppContext.BaseDirectory; dir != null && shipped.Length == 0; dir = Path.GetDirectoryName(dir))
+    {
+        string candidate = Path.Combine(dir, "KSAStarship", "mod", AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.FileName);
+        if (File.Exists(candidate))
+            shipped = candidate;
+    }
+    if (shipped.Length > 0 && File.Exists(shipped))
+    {
+        var fromFile = new HashSet<string>(StringComparer.Ordinal);
+        var fileNotes = new List<string>();
+        AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.Parse(File.ReadAllLines(shipped), shipped, fromFile, fileNotes);
+        Expect(fromFile.Contains("KSAStarbase_Prefab_MountA") && fromFile.Contains("KSAStarbase_Prefab_TowerA") && fileNotes.Count == 0,
+            $"KSAStarship's file declares the mount and the tower, no notes ({shipped})");
+    }
+    else
+        Console.WriteLine("  (KSAStarship's file not found beside the repo: skipped)");
+
+    double w = 50e6;   // a 5,100 t rocket's weight, N
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(0.0, w, double.NaN, 0.0), "held with the engines off");
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(0.6 * w, w, 0.3 * w, 0.6), "held while spooling below the weight");
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(1.05 * w, w, 0.95 * w, 0.6), "held above the weight while still rising");
+    Expect(AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(1.05 * w, w, 1.049 * w, 0.6), "released above the weight once settled");
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(1.05 * w, w, 1.049 * w, 0.2), "settling needs half a second of samples");
+    Expect(AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(1.2 * w, w, 0.5 * w, 0.1), "released at once past 1.1 x the weight");
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(0.999 * w, w, 0.999 * w, 1.0), "never below the weight, settled or not");
+    Expect(!AdvancedFlightComputer.Features.LandingSites.LaunchClampRules.ReleaseReady(1e9, double.NaN, 0.0, 1.0), "held when the weight is unknown");
+
+    Console.WriteLine(ok ? "LAUNCH CLAMPS: PASS" : "LAUNCH CLAMPS: FAIL");
+    return ok ? 0 : 1;
+}
+
 static int HandoverAimCheck()
 {
     bool ok = true;

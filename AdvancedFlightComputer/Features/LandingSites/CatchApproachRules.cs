@@ -64,6 +64,16 @@ internal static class CatchApproachRules
     public static readonly bool CatchFromOpenSide = Environment.GetEnvironmentVariable("AFC_CATCH_OPEN_SIDE") == "1";
 
     /// <summary>
+    /// How far out on the catch's open side boostback, its glide and entry guidance aim a catch, m (the user's rule, 2026-12-12: "aim the glide 100m uprange of the
+    /// pad, on the open arms side. then touchdown takes over for the final landing", "we are always planning on catching from open side as this is an rtls scenario").
+    /// The glide then comes down short of the tower, never onto it, and touchdown guidance flies the last 100 m to the arms through the funnel's open side. Unlike
+    /// bellyflop's fall, which aims on the tower's side (CatchFromOpenSide), an engine-first booster arrives from the open side.
+    ///  0 SINCE 2026-12-12 17:30 (the user: "aim the retro glide at the target, remove the 100m offset"): the glide now comes in along the open side by its own
+    ///  approach line (ThreeDof.KeepApproachLine), so it no longer needs aiming short to arrive from that side. The offset is kept as a knob at zero.
+    /// </summary>
+    public const double RetroAimOutM = 0.0;
+
+    /// <summary>
     /// The unit vector over the ground, site frame, from where a catch's fall is aimed to the catch point: the open direction from the tower's side, against it from the open
     /// side (<paramref name="fromOpenSide"/>, CatchFromOpenSide). The aim (BellyflopAimOffset) lies against it, and the nose (CatchFallRules.NoseHeading) takes the heading
     /// along the catch's line nearest it, or it itself with no line. False with no open side declared: a landing, or a catch that keeps the landing's aim.

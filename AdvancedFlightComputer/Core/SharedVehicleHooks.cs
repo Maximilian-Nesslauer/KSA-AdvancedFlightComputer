@@ -43,6 +43,20 @@ internal static class SharedVehicleHooks
 
     internal static void TickVehicles(ReadOnlySpan<Astronomical> bodies)
     {
+        // Launch clamps before staging: a craft rooted on its mount is rerooted onto its rocket before anything asks which side of a decoupler leaves, and a held
+        // clamp is let go once the engines carry the rocket (LaunchClamps).
+        if (LaunchClamps.Any)
+        {
+            double now = Universe.GetElapsedSeconds();
+            foreach (Astronomical body in bodies)
+            {
+                if (body is not Vehicle clamped || clamped.IsDisposed)
+                    continue;
+                LaunchClamps.TickVehicle(clamped);
+                LaunchClamps.TickRelease(clamped, now);
+            }
+        }
+
         // Staging first, so a staging that keeps an Auto burn alive has taken back the stock out-of-propellant stop before anything else reads it.
         if (AutoStageEnabled)
             StagingDetector.Evaluate();

@@ -37,21 +37,49 @@ public sealed record CatchCorridorLayout(bool Funnel, bool Upright, bool Envelop
     /// <summary>The mass floor's price, per (PriceKg) kg under it: a tonne costs about what 10 m of terminal miss does.</summary>
     public double MassFloorWeight { get; init; } = 1.0e5;
     public double PriceKg { get; init; } = 25000.0;
+    /// <summary>Whether the subproblem carries the approach band's slacks (ApproachBand): a property, not a parameter, so every layout built before it reads false.</summary>
+    public bool Band { get; init; }
+    /// <summary>
+    /// The approach band's slack price, per PriceM of distance outside it per node: 0.4 a metre a node, about 80 kg of propellant on a 200 t booster. A pull onto the
+    /// line, not a wall: at 1e3-1e4 two of six hand-overs off the line (--catch --band-only, 2026-12-12) did not converge, the plan bending the dynamics (gate 1.4-4x)
+    /// to pay the band; at 1e2 all six converged (gate under 0.7x) and the crossing ones still came onto the line (worst under 300 m 66 -> 12, 76 -> 22, 58 -> 24 m).
+    /// </summary>
+    public double BandWeight { get; init; } = 1.0e2;
 
     /// <summary>Whether this layout adds anything to the problem.</summary>
-    public bool Any => Funnel || Upright || Envelope || Boxes > 0 || MassFloor;
+    public bool Any => Funnel || Upright || Envelope || Boxes > 0 || MassFloor || Band;
 
     /// <summary>The layout of a set of values: what they carry, and the upright window's own price when they name one (CatchCorridorValues.UprightWeight).</summary>
     public static CatchCorridorLayout Of(CatchCorridorValues v)
     {
-        var layout = new CatchCorridorLayout(v.Funnel != null, v.Upright != null, v.Envelope != null, v.Boxes.Length, v.MassFloorKg > 0.0);
+        var layout = new CatchCorridorLayout(v.Funnel != null, v.Upright != null, v.Envelope != null, v.Boxes.Length, v.MassFloorKg > 0.0) { Band = v.Band != null };
         return v.UprightWeight > 0.0 && double.IsFinite(v.UprightWeight) ? layout with { UprightWeight = v.UprightWeight } : layout;
     }
 
     /// <summary>Whether values fit this layout: the same families and box count. A mismatch writes the rows inactive.</summary>
     public bool Fits(CatchCorridorValues? v)
         => v != null && (v.Funnel != null) == Funnel && (v.Upright != null) == Upright && (v.Envelope != null) == Envelope
-           && v.Boxes.Length == Boxes && (v.MassFloorKg > 0.0) == MassFloor;
+           && v.Boxes.Length == Boxes && (v.MassFloorKg > 0.0) == MassFloor && (v.Band != null) == Band;
+}
+
+/// <summary>
+/// THE APPROACH BAND (2026-12-12): the CoM's horizontal distance across the catch's approach line, |n . (r - r_f)|, kept under HalfM + SlopePerM eta, eta the fitting's
+/// height above the catch point. The line runs through the catch point along the open side; n is square to it, horizontal and unit. Soft: a slack per node, priced
+/// (CatchCorridorLayout.BandWeight), with the entry's own excess allowed and fading as the funnel's is (Scvx6DofSubproblemScs.GlideSlopeAllowanceAt), so a hand-over
+/// off the line pays to come back and is never refused. Linear in the state, so the rows are exact: no linearising.
+///  WHY. The user, 2026-12-12: "the booster landing plan is still pretty wacky and agressive, seemed not to approach along the catch line". The 17:22 booster was handed
+///  over 80 m north of the line moving 38 m/s south; the funnel is round about the catch's vertical and nothing in the touchdown plan prefers a side, so it swung 68 m south
+///  and came in from the south-east, 17 deg of tilt and 0.91 throttle. The funnel stays as it was around the band (the user: keep it as is).
+///  ON only for a catch from a glide (CatchAim.FromGlide, the booster's): bellyflop's catch falls on the tower side (CatchFallRules). Off, the rows are written with zero
+///  coefficients, so the pattern (and the layout) does not change when the path is known.
+/// </summary>
+public sealed record ApproachBand(double Nx, double Ny, double HalfM, double SlopePerM, bool On)
+{
+    /// <summary>The half-width at fitting height eta, m (linear: the rows hold it exactly).</summary>
+    public double Half(double eta) => HalfM + SlopePerM * eta;
+
+    /// <summary>How far the CoM at horizontal offset (dx, dy) from the plan's end is outside the band at fitting height eta, m (negative inside).</summary>
+    public double Excess(double dx, double dy, double eta) => Math.Abs(Nx * dx + Ny * dy) - Half(eta);
 }
 
 /// <summary>
@@ -409,6 +437,9 @@ public sealed class CatchCorridorValues
     /// <summary>The upright window's price per unit of the half-angle sine per node, in place of CatchCorridorLayout's own; NaN for that one.</summary>
     public double UprightWeight { get; init; } = double.NaN;
 
+    /// <summary>The approach band, or null without an open side (it is there, off, for a catch that does not come from a glide).</summary>
+    public ApproachBand? Band { get; init; }
+
     /// <summary>Every number finite, so nothing poisons the native solver.</summary>
     public bool IsUsable
     {
@@ -418,6 +449,7 @@ public sealed class CatchCorridorValues
             if (Funnel is { } f && !Finite(f.R0, f.S0, f.C, f.NeckM, f.TopM)) return false;
             if (Upright is { } u && !Finite(u.RhoC, u.SigmaR, u.HuM)) return false;
             if (Envelope is { } e && !Finite(e.DecelMs2, e.EndSpeedMs)) return false;
+            if (Band is { } bd && !Finite(bd.Nx, bd.Ny, bd.HalfM, bd.SlopePerM)) return false;
             foreach (KeepOutBox b in Boxes)
                 if (!Finite(b.Center) || !Finite(b.Along) || !Finite(b.Across) || !Finite(b.Up) || !Finite(b.FaceHalf)) return false;
             return Finite(EtaOffsetM, KeepOutDeltaM, MassFloorKg, Tighten);
@@ -464,6 +496,8 @@ public sealed record CatchCorridorSpec
     public double UprightWeight { get; init; } = double.NaN;
     public double ApproachDecelMs2 { get; init; }
     public double ApproachEndSpeedMs { get; init; } = 1.0;
+    /// <summary>Whether the approach band is on (ApproachBand): a catch from a glide. The band itself is built whenever the open side is known.</summary>
+    public bool ApproachBand { get; init; }
     public CatchSiteBox[] Boxes { get; init; } = [];
 
     public bool HasFunnel => double.IsFinite(FunnelR0) && double.IsFinite(FunnelS0) && double.IsFinite(FunnelTopM) && double.IsFinite(FunnelRTopM);
@@ -586,6 +620,19 @@ public static class CatchCorridorBuilder
         if (!(l > 0.1))
             return wall;
         return wall with { OpenX = spec.FunnelOpenX / l, OpenY = spec.FunnelOpenY / l, OpenK = 0.5 * (spec.FunnelOpenFlare - 1.0) };
+    }
+
+    /// <summary>The approach band's half-width at the catch point, m, and its growth per metre of height: 10 m at 100 m, 26 m at 300 m, 80 m at 1000 m.</summary>
+    public const double BandHalfM = 3.0;
+    public const double BandSlopePerM = 0.077;
+
+    /// <summary>The approach band along the spec's open side (ApproachBand), on as the spec says; null with no open side.</summary>
+    public static ApproachBand? BandOf(CatchCorridorSpec spec)
+    {
+        double l = Math.Sqrt(spec.FunnelOpenX * spec.FunnelOpenX + spec.FunnelOpenY * spec.FunnelOpenY);
+        if (!(l > 0.1) || !double.IsFinite(l))
+            return null;
+        return new ApproachBand(-spec.FunnelOpenY / l, spec.FunnelOpenX / l, BandHalfM, BandSlopePerM, spec.ApproachBand);
     }
 
     /// <summary>A capped face stays this far outside the funnel, m.</summary>
@@ -802,6 +849,7 @@ public static class CatchCorridorBuilder
             UprightAtIntervalLow = uprightAtIntervalLow,
             UprightSoft = spec.UprightSoft && upLoose != null,
             UprightWeight = upLoose != null ? spec.UprightWeight : double.NaN,
+            Band = BandOf(spec),
         };
     }
 
@@ -839,6 +887,7 @@ public static class CatchCorridorBuilder
             UprightAtIntervalLow = values.UprightAtIntervalLow,
             UprightSoft = values.UprightSoft,
             UprightWeight = values.UprightWeight,
+            Band = values.Band,
         };
     }
 

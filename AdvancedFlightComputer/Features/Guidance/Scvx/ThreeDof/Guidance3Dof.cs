@@ -216,6 +216,27 @@ public sealed class Guidance3Dof : IDisposable
     ///  back, but the guidance kept the end it was begun with, the catch's CoM a fitting's height BELOW its site (about -30 m for a Super Heavy), and its floor
     ///  there: every re-solve after the wave-off aimed the glide and its burn about 30 m under the divert's ground.
     /// </summary>
+    /// <summary>The terminal position and velocity the plans end at, site frame (a copy).</summary>
+    public double[] End => (double[])_xf.Clone();
+
+    /// <summary>
+    /// The line the glide ends on, for a catch flown in along its open side (Scvx3DofConfig.ApproachLineWeight): at ignition the craft on the horizontal line
+    /// n . r = <paramref name="offset"/> (site frame, m) and moving along it. Off with <paramref name="on"/> false. Read at the next assembly; set between solves.
+    /// </summary>
+    public void SetApproachLine(bool on, double normalX, double normalY, double offset)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.ApproachOn = on;
+            cfg.ApproachNormalX = normalX;
+            cfg.ApproachNormalY = normalY;
+            cfg.ApproachOffset = offset;
+        }
+    }
+
+    /// <summary>Whether the plans end on an approach line (SetApproachLine).</summary>
+    public bool ApproachLineOn => _two.Config.ApproachOn;
+
     public void Retarget(double[] xf)
     {
         if (xf == null || xf.Length != 6)

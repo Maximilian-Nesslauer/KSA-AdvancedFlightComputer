@@ -440,7 +440,7 @@ public sealed class Scvx3DofSolver : IDisposable
         }
 
         defectNorm = worst;
-        return Fuel(x) + Smoothing(u) + TerminalMissCost(x) + PathViolationCost(x, u, sigG, sigB) + vcCost;
+        return Fuel(x) + Smoothing(u) + TerminalMissCost(x) + ApproachLineCost(x) + PathViolationCost(x, u, sigG, sigB) + vcCost;
     }
 
     /// <summary>
@@ -647,6 +647,18 @@ public sealed class Scvx3DofSolver : IDisposable
             for (int i = 3; i < 6; i++)
                 cost += _cfg.TerminalSpeedWeight * Math.Abs(x[last + i] - _xf[i]) / _xs[i];
         return cost;
+    }
+
+    /// <summary>The approach line's penalty measured on the trajectory (Scvx3DofConfig.ApproachLineWeight), which is what the subproblem's slacks equal at its solution.</summary>
+    private double ApproachLineCost(double[] x)
+    {
+        if (!(_cfg.ApproachLineWeight > 0.0) || !_cfg.ApproachOn || _k <= 0)
+            return 0.0;
+        int at = _k * NX;
+        double nx = _cfg.ApproachNormalX, ny = _cfg.ApproachNormalY;
+        double off = nx * x[at + PointMass3Dof.IR] + ny * x[at + PointMass3Dof.IR + 1] - _cfg.ApproachOffset;
+        double across = nx * x[at + PointMass3Dof.IV] + ny * x[at + PointMass3Dof.IV + 1];
+        return _cfg.ApproachLineWeight * (Math.Abs(off) / _xs[PointMass3Dof.IR] + Math.Abs(across) / _xs[PointMass3Dof.IV]);
     }
 
     private double VirtualControlCost(double[] wv)

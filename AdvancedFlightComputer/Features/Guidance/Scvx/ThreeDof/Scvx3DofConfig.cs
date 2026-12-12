@@ -155,6 +155,19 @@ public sealed class Scvx3DofConfig
     public double SigmaScale { get; set; } = 30.0;
     public double[] XScale { get; set; } = [1000, 1000, 6000, 300, 300, 300, 28000];
 
+    /// <summary>
+    /// THE APPROACH LINE (2026-12-12): a catch is flown in along its open side, so at the ignition node (the glide's end, the burn's start) the craft is asked to be on a
+    /// horizontal line and to move along it: |n . r - c| and |n . v| each an L1 slack at this weight, normalised as the terminal miss's are. Soft and below the terminal
+    /// miss's weight, so a glide that cannot line up fully still lands where it is aimed, as near the line as it can. Zero allocates nothing; with a weight, the rows
+    /// are there and ApproachOn says whether they bind this solve (a glide with no catch, or a burn-only solve, leaves them vacuous).
+    /// </summary>
+    public double ApproachLineWeight { get; init; }
+    /// <summary>The approach line's horizontal unit normal (n, site frame x and y) and its offset c (n . r on the line, m). Settable between solves.</summary>
+    public double ApproachNormalX { get; set; }
+    public double ApproachNormalY { get; set; }
+    public double ApproachOffset { get; set; }
+    public bool ApproachOn { get; set; }
+
     public double SinAlphaMax => Math.Sin(AlphaMaxDeg * Math.PI / 180.0);
     public bool SoftTerminal => TerminalMissWeight > 0.0 || TerminalSpeedWeight > 0.0;
 

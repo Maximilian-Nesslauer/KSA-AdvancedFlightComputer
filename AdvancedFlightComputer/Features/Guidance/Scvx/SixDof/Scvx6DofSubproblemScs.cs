@@ -79,14 +79,14 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     //  Columns after every other block (after _iSigC and the glide-funnel, sideways-speed, tip-over, sink-rate and descent-floor slacks): funnel slacks phi (one per node from 1), upright slacks tau (likewise), keep-out slacks kappa (one per interval and box), envelope slacks eps and its auxiliary t (one each per node from 1), the mass floor's mu.
     //  Orthant rows after _nPin and the glide-funnel, anchor, sideways-speed, tip-over, sink-rate and descent-floor rows: the keep-out half-spaces, the envelope's linear rows, the mass floor, then every slack's non-negativity. SOC blocks LAST, after the turn-rate, sideways-speed and tip-over cones: funnel, upright, envelope.
     private readonly CatchCorridorLayout? _cl;
-    private readonly int _nFun, _nUp, _nEnv, _nBox, _nMf, _nKoRows;
-    private readonly int _oPhi, _oTau, _oKap, _oEps, _oTe, _iMu, _nCatchCols;
+    private readonly int _nFun, _nUp, _nEnv, _nBox, _nMf, _nKoRows, _nBand;
+    private readonly int _oPhi, _oTau, _oKap, _oEps, _oTe, _iMu, _oBeta, _nCatchCols;
     /// <summary>The numbers of the corridor for the assembly in progress; null writes the rows inactive.</summary>
     private CatchCorridorValues? _catch;
     /// <summary>The keep-out face each interval and box keeps to, interval-major; -1 before the first assembly or after a reset (CatchCorridor.KeepOutBox.ChooseFace).</summary>
     private readonly int[] _faces;
     // Where each catch family's rows start, for CatchZeroStepCost.
-    private int _rKo, _rEnvLin, _rMf, _rFun, _rUp, _rEnvSoc;
+    private int _rKo, _rEnvLin, _rMf, _rBand, _rFun, _rUp, _rEnvSoc;
 
     public int VariableCount => _nVars;
     public int EqualityCount => _nEq;
@@ -226,6 +226,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nEnv = _cl is { Envelope: true } ? _n - 1 : 0;
         _nBox = _cl != null ? Math.Max(_cl.Boxes, 0) : 0;
         _nMf = _cl is { MassFloor: true } ? 1 : 0;
+        _nBand = _cl is { Band: true } ? _n - 1 : 0;
         // Interval 0 has its far node only (node 0 is the measurement); every later interval both ends.
         _nKoRows = _nBox * (2 * (_n - 1) - 1);
         _oPhi = nBase;
@@ -234,7 +235,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _oEps = _oKap + _nBox * (_n - 1);
         _oTe = _oEps + _nEnv;
         _iMu = _nMf > 0 ? _oTe + _nEnv : -1;
-        _nCatchCols = _nFun + _nUp + _nBox * (_n - 1) + 2 * _nEnv + _nMf;
+        // The approach band's slacks LAST, after the mass floor's, so every earlier catch column keeps its offset (CatchSlackCost reads them as one run from _oPhi).
+        _oBeta = _oTe + _nEnv + _nMf;
+        _nCatchCols = _nFun + _nUp + _nBox * (_n - 1) + 2 * _nEnv + _nMf + _nBand;
         _nVars = nBase + _nCatchCols;
         _faces = new int[Math.Max(_nBox * (_n - 1), 0)];
         Array.Fill(_faces, -1);
@@ -253,7 +256,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 + 2 * _n * Dynamics6Dof.NRCS + 2 * _n * _cfg.FinCount + 2 * (_n - 1) * _cfg.FinCount
                 + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf + _nAoa
                 // The catch corridor: keep-out half-spaces, the envelope's linear rows, the mass floor, and the slacks' non-negativity (t has none: its cone bounds it).
-                + _nKoRows + _nEnv + _nMf + _nFun + _nUp + _nBox * (_n - 1) + _nEnv + _nMf;
+                + _nKoRows + _nEnv + _nMf + _nFun + _nUp + _nBox * (_n - 1) + _nEnv + _nMf
+                // The approach band: two rows a node (either side of the line) and its slack's non-negativity.
+                + 3 * _nBand;
         int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + _nAoa;
         _socDims = new int[catchSoc + _nFun + _nUp + _nEnv];
         for (int k = catchSoc; k < _socDims.Length; k++) _socDims[k] = 3;   // funnel, upright, envelope cones, LAST: after the sideways-speed and tip-over cones
@@ -314,6 +319,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         for (int k = 0; k < _nEnv; k++) _colScale[_oEps + k] = _xs[Dynamics6Dof.IV];
         for (int k = 0; k < _nEnv; k++) _colScale[_oTe + k] = _xs[Dynamics6Dof.IV];
         if (_iMu >= 0) _colScale[_iMu] = _xs[Dynamics6Dof.IM];
+        for (int k = 0; k < _nBand; k++) _colScale[_oBeta + k] = _xs[Dynamics6Dof.IR];
     }
 
     /// <summary>Forgets the keep-out faces, so the next assembly chooses them afresh from its reference: on a new seed (Scvx6DofSolver.Initialize, Reseed).</summary>
@@ -364,6 +370,15 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         => Math.Max(0.0, v.KeepOutDeltaM - v.Boxes[b].ClearanceOf(x0, 0));
 
     /// <summary>How much faster than the envelope x0 sinks, m/s: the envelope's entry allowance's size.</summary>
+    /// <summary>How far the measured state is outside the approach band, m, 0 inside or with the band off: the plan's allowance at node 1, fading as the funnel's.</summary>
+    internal static double BandEntry(CatchCorridorValues v, ReadOnlySpan<double> x0, ReadOnlySpan<double> xf)
+    {
+        if (v.Band is not { On: true } band)
+            return 0.0;
+        double eta = x0[Dynamics6Dof.IR + 2] - xf[Dynamics6Dof.IR + 2] + v.EtaOffsetM;
+        return Math.Max(0.0, band.Excess(x0[Dynamics6Dof.IR] - xf[Dynamics6Dof.IR], x0[Dynamics6Dof.IR + 1] - xf[Dynamics6Dof.IR + 1], eta));
+    }
+
     internal static double EnvelopeEntry(Scvx6DofConfig cfg, CatchCorridorValues v, ReadOnlySpan<double> x0)
         => v.Envelope == null ? 0.0 : Math.Max(0.0, -x0[Dynamics6Dof.IV + 2] - v.Envelope.SinkLimit(x0[Dynamics6Dof.IR + 2] - cfg.GroundFloor));
 
@@ -822,6 +837,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 _c[_oEps + k] += _cl.EnvelopeWeight * _colScale[_oEps + k] / _cl.PriceMs;
             if (_iMu >= 0)
                 _c[_iMu] += _cl.MassFloorWeight * _colScale[_iMu] / _cl.PriceKg;
+            for (int k = 0; k < _nBand; k++)
+                _c[_oBeta + k] += _cl.BandWeight * _colScale[_oBeta + k] / _cl.PriceM;
         }
     }
 
@@ -1267,7 +1284,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
 
         // The catch corridor's orthant rows, the last of them (none without a layout).
         if (_cl != null)
-            AssembleCatchOrthants(x0, xbar, tr);
+            AssembleCatchOrthants(x0, xf, xbar, tr);
 
         // In TorqueDemand the same cone bounds the pitch and yaw torque as the mixer can give it together: ||(tau_x, tau_y)|| <= DemandTorquePerN T + the largest disc inside the RCS's box. The gimbals' share is a disc (they tilt one nozzle), so the box rows alone would promise up to 1.4 times the gimbals' torque at its corners.
         for (int k = 0; k < _n; k++)
@@ -1450,13 +1467,14 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     // ------------------------------------------------------------ the catch corridor
 
     // Every row writes the same entries on every pass, explicit zeros included (the CcsAssembler contract): an inactive row keeps its pattern with zero coefficients.
-    private void AssembleCatchOrthants(ReadOnlySpan<double> x0, double[] xbar, double tr)
+    private void AssembleCatchOrthants(ReadOnlySpan<double> x0, ReadOnlySpan<double> xf, double[] xbar, double tr)
     {
         ref int row = ref _row;
         CatchCorridorValues? v = _catch;
         _rKo = row;
         _rEnvLin = row + _nKoRows;
         _rMf = _rEnvLin + _nEnv;
+        _rBand = _rMf + _nMf;
         double reach = CatchReachM(_cfg, tr);
 
         // KEEP-OUT, per interval i and box b: n_j . p_k >= n_j . c + a_j + delta - lambda_{i,b} - kappa_{i,b} for the interval's nodes from 1, j the face the interval keeps to.
@@ -1530,12 +1548,37 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = on ? -v!.MassFloorKg : 0.0;
         }
 
+        // THE APPROACH BAND (ApproachBand), from node 1: +-n . (r_k - r_f) - s z_k - beta_k <= h0 + s (offset - z_f) + the entry's fading allowance, so the CoM keeps
+        //  within h0 + s eta of the line either side, less what it pays for. Linear and exact; written with zero coefficients when the band is off.
+        if (_nBand > 0)
+        {
+            ApproachBand? band = v?.Band;
+            bool on = band is { On: true };
+            double zfb = xf[Dynamics6Dof.IR + 2];
+            double bandEntry = on ? BandEntry(v!, x0, xf) : 0.0;
+            for (int k = 0; k < _nBand; k++)
+            {
+                int node = k + 1;
+                for (int side = 1; side >= -1; side -= 2)
+                {
+                    AddA(row, IX(node, Dynamics6Dof.IR + 0), on ? side * band!.Nx : 0.0);
+                    AddA(row, IX(node, Dynamics6Dof.IR + 1), on ? side * band!.Ny : 0.0);
+                    AddA(row, IX(node, Dynamics6Dof.IR + 2), on ? -band!.SlopePerM : 0.0);
+                    AddA(row, _oBeta + k, -1.0);
+                    _b[row++] = on
+                        ? side * (band!.Nx * xf[0] + band.Ny * xf[1]) + band.HalfM + band.SlopePerM * (v!.EtaOffsetM - zfb) + GlideSlopeAllowanceAt(bandEntry, node, _n)
+                        : 0.0;
+                }
+            }
+        }
+
         // The slacks are non-negative (t is not a slack).
         for (int k = 0; k < _nFun; k++) { AddA(row, _oPhi + k, -1.0); _b[row++] = 0.0; }
         for (int k = 0; k < _nUp; k++) { AddA(row, _oTau + k, -1.0); _b[row++] = 0.0; }
         for (int k = 0; k < _nBox * (_n - 1); k++) { AddA(row, _oKap + k, -1.0); _b[row++] = 0.0; }
         for (int k = 0; k < _nEnv; k++) { AddA(row, _oEps + k, -1.0); _b[row++] = 0.0; }
         if (_iMu >= 0) { AddA(row, _iMu, -1.0); _b[row++] = 0.0; }
+        for (int k = 0; k < _nBand; k++) { AddA(row, _oBeta + k, -1.0); _b[row++] = 0.0; }
     }
 
     private void AssembleCatchCones(ReadOnlySpan<double> x0, ReadOnlySpan<double> xf, double[] xbar, double tr)
@@ -1695,6 +1738,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         }
         if (_iMu >= 0)
             cost += _c[_iMu] * Math.Max(0.0, -S(_rMf) / -Coef(_iMu, _rMf));
+        for (int k = 0; k < _nBand; k++)
+        {
+            int col = _oBeta + k;
+            double need = Math.Max(-S(_rBand + 2 * k) / -Coef(col, _rBand + 2 * k), -S(_rBand + 2 * k + 1) / -Coef(col, _rBand + 2 * k + 1));
+            cost += _c[col] * Math.Max(0.0, need);
+        }
         return cost;
     }
 
@@ -1860,6 +1909,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private string NameOf(int col)
     {
         if (_iMu >= 0 && col == _iMu) return "mass floor slack";
+        if (_nBand > 0 && col >= _oBeta && col < _oBeta + _nBand) return $"approach band slack {col - _oBeta}";
         if (_nEnv > 0 && col >= _oTe && col < _oTe + _nEnv) return $"envelope t {col - _oTe}";
         if (_nEnv > 0 && col >= _oEps && col < _oEps + _nEnv) return $"envelope slack {col - _oEps}";
         if (_nBox > 0 && col >= _oKap && col < _oKap + _nBox * (_n - 1)) return $"keep-out slack interval {(col - _oKap) / _nBox} box {(col - _oKap) % _nBox}";

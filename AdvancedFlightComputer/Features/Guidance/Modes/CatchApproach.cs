@@ -177,6 +177,7 @@ public static partial class GuidanceWindow
                 UprightRampM = s.UprightRampM,
                 ApproachDecelMs2 = s.ApproachDecelMs2,
                 ApproachEndSpeedMs = s.ApproachEndSpeedMs,
+                ApproachBand = aim.FromGlide,
                 Boxes = boxes,
             });
         }
@@ -205,9 +206,42 @@ public static partial class GuidanceWindow
         // The upright window at the lower end of each node's interval once touchdown guidance flies (tighten 0), at the node on the standby's (CatchCorridorValues.UprightAtIntervalLow).
         CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, _s.SixDofTargetComAltM, _s.SixDofTiltDeg, tighten, floor, notes, CatchAimRules.ApproachClearanceM,
                                                                 uprightAtIntervalLow: tighten <= 0.0);
+        if (values.Band is { On: true } band)
+            notes.Add(FormattableString.Invariant(
+                $"APPROACH BAND ALONG THE OPEN SIDE: WITHIN {band.Half(0.0):F0} m OF THE LINE AT THE CATCH, {band.Half(100.0):F0} m AT 100 m, {band.Half(1000.0):F0} m AT 1000 m (SOFT)"));
         foreach (string note in notes)
             CatchNoteOnce(vehicle, said, note);
         return values;
+    }
+
+    /// <summary>
+    /// The point boostback, its glide and entry guidance aim at, CCF, on the sphere of <paramref name="siteRadius"/>: the LAND AT site, or for a catch
+    /// CatchApproachRules.RetroAimOutM out on the catch's open side. The site itself is never moved (StepCatchAim would take that for the player's and end the catch),
+    /// and touchdown guidance still lands on the catch point.
+    /// </summary>
+    internal static double3 ReturnAimCcf(IParentBody parent, double siteRadius)
+    {
+        double3 up = SiteDirCcf();
+        if (!CatchOpenCcf(parent, up, out double3 open))
+            return up * siteRadius;
+        return double3.Normalize(up * siteRadius + open * CatchApproachRules.RetroAimOutM) * siteRadius;
+    }
+
+    /// <summary>The aim offset of <see cref="ReturnAimCcf"/> in a site frame at the catch point, m (z is 0), or zero for a landing.</summary>
+    internal static double2 ReturnAimLocal(IParentBody parent, KsaFrameBridge.SiteFrame frame)
+        => CatchOpenLocal(parent, frame, out double3 open) ? new double2(open.X, open.Y) * CatchApproachRules.RetroAimOutM : default;
+
+    // The catch's open side in CCF, horizontal at the site and unit; false without an aimed catch that declares one.
+    private static bool CatchOpenCcf(IParentBody parent, double3 up, out double3 open)
+    {
+        open = default;
+        if (_s.Catch?.Target is not { } target || !double.IsFinite(target.OpenCcf.X) || !ReferenceEquals(parent, target.Body))
+            return false;
+        double3 o = target.OpenCcf - up * double3.Dot(target.OpenCcf, up);
+        if (o.Length() < 0.2)
+            return false;
+        open = double3.Normalize(o);
+        return true;
     }
 
     /// <summary>The catch's open side in a site frame, horizontal and unit; false without an aimed catch that declares one.</summary>
@@ -297,6 +331,7 @@ public static partial class GuidanceWindow
                 $"Bellyflop, the catch: {CatchFallRules.AimText(fall, (offset.X, offset.Y))}; the nose turns to {noseTo * 180.0 / Math.PI:F0} deg from east once overhead, {CatchFallRules.NoseOffDeg(noseTo, bearing, noseNow):F0} deg from where it points now (the bearing is {bearing * 180.0 / Math.PI:F0} deg)."));
         }
         aim.BellyflopNose = noseTo;
+        aim.FromGlide = false;
         // Where the craft's heading will be once the nose has turned there: its nose's heading now, and its heading as the touchdown plan reads it once upright, off
         // the model body +X itself (CatchAimRules.BodyXHeading), which bellyflop's bank does not move; 2 atan2(qz, qw) carries the bank in full while belly first.
         double headingNow = CatchAimRules.BodyXHeading(x14[6], x14[7], x14[8], x14[9]);
