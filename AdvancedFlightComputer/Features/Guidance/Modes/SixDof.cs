@@ -3214,7 +3214,7 @@ public static partial class GuidanceWindow
         {
             _s.Guidance.EngineLit = true;
             _s.SixDofCoastPending = false;
-            SixDofLog.Event(_s, now, $"IGNITION at alt {x[2]:F1} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F1} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from the target");
+            SixDofLog.Event(_s, now, $"IGNITION at alt {x[2]:F1} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F1} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from the target, LIT AGGRESSION {_s.SixDofAggression:F2}");
             GuidanceLog.Info(vehicle, FormattableString.Invariant($"Touchdown guidance ignition at {x[2]:F0} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F0} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F0} m from the target."));
         }
         // A PLAN WITHOUT A COAST BURNS FROM ITS FIRST NODE: this command lights the engine (EngineOn below), so the guidance is lit too, and a catch's re-solves get the

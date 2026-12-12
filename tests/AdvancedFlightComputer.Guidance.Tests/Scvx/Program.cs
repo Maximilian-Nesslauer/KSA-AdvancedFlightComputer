@@ -498,6 +498,9 @@ if (args.Contains("--end-bound"))
 if (args.Contains("--lit-aggression"))
     return LitAggressionCheck();
 
+if (args.Contains("--funnel-open"))
+    return FunnelOpenCheck();
+
 if (args.Contains("--search-fallback"))
     return SearchFallbackCheck.Run();
 
@@ -1037,18 +1040,47 @@ static int HandoverAimCheck()
     double worstStep = 0.0;
     uint seed = 7;
     double Noise() { seed = seed * 1664525u + 1013904223u; return ((seed >> 8) / 16777216.0 - 0.5) * 6.0; }
+    (double X, double Y) filt = (double.NaN, double.NaN);
     for (int i = 0; i < 240; i++)
     {
         double ax = -off.X, ay = -off.Y; // the aim point is the site less the offset
         double gx = want.X + Noise() - (ax + bias.X), gy = want.Y + Noise() - (ay + bias.Y);
-        var next = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, gx, gy, dt);
+        filt = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.FilterGap(filt.X, filt.Y, gx, gy, dt);
+        var next = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, filt.X, filt.Y, dt);
         double step = Math.Sqrt((next.X - off.X) * (next.X - off.X) + (next.Y - off.Y) * (next.Y - off.Y));
         worstStep = Math.Max(worstStep, step / dt);
         off = next;
     }
     double endGap = Math.Sqrt(Math.Pow(want.X - (-off.X + bias.X), 2) + Math.Pow(want.Y - (-off.Y + bias.Y), 2));
-    Console.WriteLine(FormattableString.Invariant($"handover-aim: after 60 s the gap is {endGap:F1} m (noise +/-3 m), offset ({off.X:F1}, {off.Y:F1}), fastest {worstStep:F2} m/s (cap {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs})."));
-    ok &= endGap < 4.0 && worstStep <= AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs + 1e-9;
+    Console.WriteLine(FormattableString.Invariant($"handover-aim: after 60 s the gap is {endGap:F1} m (noise +/-3 m, dead band {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.DeadbandM}), offset ({off.X:F1}, {off.Y:F1}), fastest {worstStep:F2} m/s (cap {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs})."));
+    ok &= endGap < AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.DeadbandM + 4.0 && worstStep <= AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs + 1e-9;
+
+    // A JUMPING TOUCHDOWN (2026-12-12): where the standby lights, as the 12:32 and 12:37 catches logged it every 5 s (the aim then plus the gap, site x; bellyflop's
+    // path taken as on its aim), each held 5 s. The aim must not swing: no reversal over 6 m (the 12:32 run's first -102 m want moves it 5 m out before the
+    // +62 m wants turn it), and it stays on the tower's side (x <= 0). The rule as it flew swung the 12:37 aim -50, -33, -48, -33, -13, 0.
+    foreach (var (name, wants) in new[] { ("12:32", new[] { -102.0, 62.0, 64.0, -72.0 }), ("12:37", new[] { 19.0, -12.0, -59.0, 13.0, 16.0, 17.0 }) })
+    {
+        off = (50.0, 0.0);
+        filt = (double.NaN, double.NaN);
+        // The swing: the smaller of the largest fall back from the furthest +x reached and the largest rise from the furthest -x reached; nil for a one-way move.
+        double lo = -off.X, hi = -off.X, backFromHi = 0.0, backFromLo = 0.0;
+        var marks = new List<string>();
+        for (int i = 0; i < wants.Length * 20; i++)
+        {
+            double gx = wants[i / 20] - (-off.X);
+            filt = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.FilterGap(filt.X, filt.Y, gx, 0.0, dt);
+            var next = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, filt.X, filt.Y, dt);
+            off = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.KeepTowerSide(next.X, next.Y, 1.0, 0.0, AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.CatchTowerSideMinM);
+            double x = -off.X;
+            (lo, hi) = (Math.Min(lo, x), Math.Max(hi, x));
+            (backFromHi, backFromLo) = (Math.Max(backFromHi, hi - x), Math.Max(backFromLo, x - lo));
+            if (i % 20 == 19)
+                marks.Add(FormattableString.Invariant($"{x:F0}"));
+        }
+        double worstBack = Math.Min(backFromHi, backFromLo);
+        Console.WriteLine(FormattableString.Invariant($"handover-aim: the {name} jumps ({string.Join(", ", wants)}) move the aim through x {string.Join(", ", marks)} every 5 s; swing {worstBack:F1} m."));
+        ok &= worstBack <= 6.0 && -off.X <= 1e-9;
+    }
 
     // The cap: touchdown wants 400 m away; the offset stops at MaxOffsetM.
     off = (0.0, 0.0);
@@ -2663,4 +2695,56 @@ static int WarmBenchCheck()
     }
 
     return 0;
+}
+
+// --funnel-open: the catch funnel opened on its open side (FunnelWall.OpenK, 2026-12-12). KSAStarship's funnel (0.8 m, 0.25, neck 10 m, 300 m wide 90 m) at a
+// flare of 5: the tower side's wall where the round one was, the open side's growth over the catch point's radius 5 times, nothing changed at the catch point, a flare of 1 round, and the
+// linearised row (both tangents at a reference) inside the true wall everywhere: any point that meets it is not outside the wall.
+static int FunnelOpenCheck()
+{
+    bool ok = true;
+    void Expect(string what, double got, double want, double tol = 1e-9)
+    {
+        bool pass = Math.Abs(got - want) <= tol;
+        ok &= pass;
+        Console.WriteLine(FormattableString.Invariant($"funnel-open: {what}: {got:G6} (want {want:G6}) {(pass ? "ok" : "FAIL")}"));
+    }
+    FunnelWall round = FunnelWall.From(0.8, 0.25, 10.0, 300.0, 90.0)!;
+    var spec = new CatchCorridorSpec { FunnelOpenX = 3.0, FunnelOpenY = 0.0, FunnelOpenFlare = 5.0 };
+    FunnelWall open = CatchCorridorBuilder.WithOpenSide(round, spec)!;
+    Expect("bulge share", open.OpenK, 2.0);
+    Expect("open side unit", open.OpenX, 1.0);
+    foreach (double eta in new[] { -1.0, 0.0, 20.0, 40.0, 80.0, 121.0, 200.0, 300.0, 400.0 })
+    {
+        double growth = Math.Max(round.F(eta) - round.R0, 0.0);
+        Expect($"eta {eta}: tower side unchanged", open.ReachAlong(-1.0, 0.0, eta), round.F(eta));
+        Expect($"eta {eta}: open side grows 5x", open.ReachAlong(1.0, 0.0, eta), round.F(eta) + 4.0 * growth, 1e-7);
+        Expect($"eta {eta}: across is between", Math.Min(open.ReachAlong(0.0, 1.0, eta) - round.F(eta), 0.0), 0.0);
+        Expect($"eta {eta}: a flare of 1 is round", CatchCorridorBuilder.WithOpenSide(round, spec with { FunnelOpenFlare = 1.0 })!.Excess(3.0, 4.0, eta), 5.0 - round.F(eta));
+    }
+    Expect("at the catch point: no bulge", open.Bulge(0.0), 0.0);
+    Expect("under the catch point: no bulge", open.Bulge(-5.0), 0.0);
+    Expect("no open side: round", CatchCorridorBuilder.WithOpenSide(round, new CatchCorridorSpec { FunnelOpenFlare = 5.0 })!.HasOpen ? 1.0 : 0.0, 0.0);
+
+    // The linearised row at reference eb: ||p - (d(eb) + d'(eb)(eta - eb)) u|| <= f(eb) + f'(eb)(eta - eb) + d(eb) + d'(eb)(eta - eb). Every point that meets it is inside.
+    var rng = new Random(7);
+    int met = 0, outside = 0;
+    for (int i = 0; i < 200000; i++)
+    {
+        double eb = open.TangentHeight(rng.NextDouble() * 350.0), eta = rng.NextDouble() * 360.0 - 10.0;
+        double px = (rng.NextDouble() * 2.0 - 1.0) * 120.0, py = (rng.NextDouble() * 2.0 - 1.0) * 120.0;
+        double dt = open.Bulge(eb) + open.BulgeSlope(eb) * (eta - eb), ft = open.F(eb) + open.Slope(eb) * (eta - eb);
+        double ex = px - dt * open.OpenX, ey = py - dt * open.OpenY;
+        if (Math.Sqrt(ex * ex + ey * ey) > ft + dt)
+            continue;
+        met++;
+        if (open.Excess(px, py, eta) > 1e-9)
+            outside++;
+    }
+    bool conservative = met > 1000 && outside == 0;
+    ok &= conservative;
+    Console.WriteLine(FormattableString.Invariant($"funnel-open: linearised row met at {met} random points, {outside} of them outside the wall {(conservative ? "ok" : "FAIL")}"));
+    Console.WriteLine(FormattableString.Invariant($"funnel-open: at 107 m (eta 121) the round wall is {round.F(121.0):F1} m, open side {open.ReachAlong(1.0, 0.0, 121.0):F1} m; at 66 m (eta 80) {round.F(80.0):F1} / {open.ReachAlong(1.0, 0.0, 80.0):F1} m."));
+    Console.WriteLine(ok ? "funnel-open: PASS" : "funnel-open: FAIL");
+    return ok ? 0 : 1;
 }

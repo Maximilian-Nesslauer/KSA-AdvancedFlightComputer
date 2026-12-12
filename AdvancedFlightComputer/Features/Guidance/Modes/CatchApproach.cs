@@ -111,6 +111,16 @@ public static partial class GuidanceWindow
     private static KsaFrameBridge.SiteFrame TouchdownSiteFrame(IParentBody parent)
         => KsaFrameBridge.BuildSiteFrame(SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent)));
 
+    /// <summary>The catch's open side in a site frame, horizontal and unit, or NaN for none (CatchTarget.OpenCcf): the side the funnel opens toward (FunnelWall.OpenK).</summary>
+    private static (double X, double Y) SiteOpenSide(IParentBody parent, KsaFrameBridge.SiteFrame frame, CatchTarget target)
+    {
+        if (target == null || !double.IsFinite(target.OpenCcf.X))
+            return (double.NaN, double.NaN);
+        double3 o = frame.VecToLocal(target.OpenCcf.Transform(parent.GetCcf2Cci()));
+        double l = Math.Sqrt(o.X * o.X + o.Y * o.Y);
+        return l > 0.1 ? (o.X / l, o.Y / l) : (double.NaN, double.NaN);
+    }
+
     /// <summary>The boxes in a site frame, raw, as the corridor's spec takes them.</summary>
     private static CatchSiteBox[] SiteBoxes(IParentBody parent, KsaFrameBridge.SiteFrame frame, IReadOnlyList<LocatedBox> boxes)
     {
@@ -142,6 +152,7 @@ public static partial class GuidanceWindow
         {
             CatchPointSpec s = aim.Spec;
             CatchSiteBox[] boxes = SiteBoxes(parent, frame, aim.Target?.KeepOuts);
+            (double openX, double openY) = SiteOpenSide(parent, frame, aim.Target);
             hull = aim.Hull;
             notes = aim.NotesSaid;
             if (s == null || (s.Funnel == null && !double.IsFinite(s.UprightTiltDeg) && !(s.ApproachDecelMs2 > 0.0) && boxes.Length == 0) || !aim.HullMeasured && hull.RadiusM <= 0.0)
@@ -154,6 +165,9 @@ public static partial class GuidanceWindow
                 FunnelNeckM = s.Funnel?.NeckM ?? 0.0,
                 FunnelTopM = s.Funnel?.TopM ?? double.NaN,
                 FunnelRTopM = s.Funnel?.RadiusTopM ?? double.NaN,
+                FunnelOpenX = openX,
+                FunnelOpenY = openY,
+                FunnelOpenFlare = s.Funnel?.OpenFlare ?? 1.0,
                 CaptureAlongM = s.Capture?.AlongM ?? double.NaN,
                 CaptureAcrossM = s.Capture?.AcrossM ?? double.NaN,
                 CaptureBandBottomM = s.Capture?.BandBottomM ?? double.NaN,

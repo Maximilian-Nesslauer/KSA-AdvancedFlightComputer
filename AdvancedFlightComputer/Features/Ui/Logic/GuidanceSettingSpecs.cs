@@ -235,7 +235,7 @@ internal static class GuidanceSettingSpecs
         "Weight on control changes between points.");
     public static readonly SettingSpec SixDofChangeWeight = new("SixDofChangeWeight", "PLAN CHANGE PRICE", "weight", T, 0.05, 0.0, 100.0, "%.3f",
         "Weight on a re-solve moving the thrust away from the plan it started from.");
-    public static readonly SettingSpec SixDofAggression = new("SixDofAggression", "LIT AGGRESSION", "", T, 0.5, 0.0, 1.0, "%.2f",
+    public static readonly SettingSpec SixDofAggression = new("SixDofAggression", "LIT AGGRESSION", "", P, 0.5, 0.0, 1.0, "%.2f",
         "Once the engine is lit, the price of each second of burn, in seconds of hover: 0 lets the burn stretch freely, 1 makes it end sooner and harder on less propellant.");
     public static readonly SettingSpec SixDofProximal = new("SixDofProximal", "PROXIMAL CONDITIONING", "", T, 0.0, 0.0, 100.0, "%.3f",
         "Proximal weight that holds each iteration near the last.");
@@ -494,7 +494,7 @@ internal static class GuidanceSettingSpecs
     {
         SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed, SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth,
         SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS, SixDofReplanSec, SixDofRateDampShare,
-        SixDofControlSmooth, SixDofChangeWeight, SixDofAggression, SixDofProximal, SixDofTrackKp, SixDofTrackKd, LandingPlanFloorMargin, SixDofSurfaceShare,
+        SixDofControlSmooth, SixDofChangeWeight, SixDofProximal, SixDofTrackKp, SixDofTrackKd, LandingPlanFloorMargin, SixDofSurfaceShare,
         CutSupervisorSinkMs, CutSupervisorShortfallM, CutSupervisorMaxHeightM, CutSupervisorWatchHeightM,
     };
     public static readonly BoolSpec[] TuningSixDofBools =
@@ -512,7 +512,7 @@ internal static class GuidanceSettingSpecs
     public static readonly SettingSpec[] TuningSixDofSolver =
     {
         SixDofNodes, SixDofNodeDtTarget, SixDofSigmaSeed, SixDofSigmaSamples, SixDofColdIntervalS, SixDofRateDampShare,
-        SixDofControlSmooth, SixDofChangeWeight, SixDofAggression, SixDofProximal,
+        SixDofControlSmooth, SixDofChangeWeight, SixDofProximal,
     };
     public static readonly BoolSpec[] TuningSixDofSolverBools = { SixDofNodeGates, SixDofGfoldSeed, SixDofFixedTime, SixDofThreaded, SixDofSpreadCold, ScvxClarabel };
 

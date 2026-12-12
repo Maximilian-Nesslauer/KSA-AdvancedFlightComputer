@@ -233,6 +233,8 @@ public sealed class BellyflopState
     public double3 TouchdownAim = new(double.NaN, double.NaN, 0.0);
     public double TouchdownAimAt = double.NaN;
     public double TouchdownAimLogAt = double.NegativeInfinity;
+    /// <summary>The gap between where touchdown's standby plans light and bellyflop's path, smoothed (HandoverAimRules.FilterGap), site frame; X NaN until the first.</summary>
+    public double3 TouchdownGap = new(double.NaN, double.NaN, 0.0);
     /// <summary>A catch: the nose turns to the catch's line from here on (CatchDescent.NoseTurnDue); until then it stays on the bearing.</summary>
     public bool CatchNoseTurned;
     /// <summary>The range to go the entry leaves for bellyflop at the hand-over, m: the predicted belly-first fall (EntryConfig.TerminalRangeM).</summary>
@@ -289,6 +291,7 @@ public sealed class BellyflopState
         TouchdownAim = new double3(double.NaN, double.NaN, 0.0);
         TouchdownAimAt = double.NaN;
         TouchdownAimLogAt = double.NegativeInfinity;
+        TouchdownGap = new double3(double.NaN, double.NaN, 0.0);
         PitchDeg = BankDeg = YawDeg = double.NaN;
         TouchdownHandoff = null;
         CmdAlpha = CmdBeta = CmdPsi = CmdAt = double.NaN;

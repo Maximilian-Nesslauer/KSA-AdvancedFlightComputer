@@ -85,6 +85,39 @@ public static partial class GuidanceWindow
         return changed;
     }
 
+    /// <summary>
+    /// A slider row for a spec, the stock console slider (ConsoleWidgets.SliderFloat) across the spec's range in steps of a hundredth: otherwise as
+    /// <see cref="GaugeRow"/> - drawn in its tier's scope, disabled while locked, the label marked while the value differs from its default, and the card on a hover.
+    /// The value applies while it is dragged; RowEditEnded says whether the drag ended this frame.
+    /// </summary>
+    private static bool GaugeRowSlider(in SettingSpec setting, ref double value)
+    {
+        SettingSpec spec = BodyDefaults.On(setting, _s.DefaultsBody);
+        if (!TierScope.Show(spec.Tier))
+            return false;
+        string lockReason = SettingLockReason(spec.Key);
+        using var lockScope = new ImGuiDisabledScope(lockReason.Length > 0);
+        string label = SettingMath.DisplayLabel(spec);
+        BeginSpecRow(spec.Key, label, SettingMath.IsChanged(spec, value));
+        bool hovered = ConsoleWidgets.RowHovered;
+        float v = (float)SettingMath.Clamp(spec, value);
+        string shown = value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+        bool changed = ConsoleWidgets.SliderFloat(spec.Key.AsSpan(), ref v, (float)spec.Min, (float)spec.Max, shown.AsSpan(), "0.00".AsSpan(), pending: false);
+        if (changed)
+        {
+            double stepped = SettingMath.Clamp(spec, Math.Round(v, 2));
+            changed = stepped != value;
+            value = stepped;
+        }
+        bool ended = ImGui.IsItemDeactivatedAfterEdit();
+        if (hovered && !ImGui.IsItemActive())
+            SpecTooltip(label, spec.Key, LockedHelp(lockReason, spec.Help), BodyDefaults.GhostText(setting, _s.DefaultsBody), SettingMath.IsChanged(spec, value));
+        ConsoleUi.EndRow();
+        _lastRowKey = spec.Key;
+        _lastRowEditEnded = ended;
+        return changed;
+    }
+
     private static bool ClampOnEnd(in SettingSpec spec, ref double value, ref bool changed, bool round = false)
     {
         if (!ImGui.IsItemDeactivatedAfterEdit())

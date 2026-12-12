@@ -1002,8 +1002,7 @@ public sealed class Scvx6DofSolver : IDisposable
             int o = node * NX;
             double rx = x[o] - _xf[0], ry = x[o + 1] - _xf[1], z = x[o + 2];
             if (cl.Funnel)
-                funnel += Math.Max(0.0, Math.Sqrt(rx * rx + ry * ry) - v.Funnel!.F(z - zf + v.EtaOffsetM)
-                                        - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
+                funnel += Math.Max(0.0, v.Funnel!.Excess(rx, ry, z - zf + v.EtaOffsetM, Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n)));
             if (cl.Upright)
             {
                 // At the lower end of the node's interval, as the subproblem's row (Scvx6DofSubproblemScs.UprightLowNode).
@@ -1097,7 +1096,7 @@ public sealed class Scvx6DofSolver : IDisposable
             if (v.Funnel != null && v.FunnelLoose != null)
             {
                 double eta = z - zf + v.EtaOffsetM;
-                double over = Math.Sqrt(rx * rx + ry * ry) - v.Funnel.F(eta) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n);
+                double over = v.Funnel.Excess(rx, ry, eta, Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(funnelEntry, node, _n));
                 funnelM = Math.Max(funnelM, over);
                 if (over > 0.2)
                     Note(over / Math.Max(CatchCorridorBuilder.TightenFunnelShare * v.FunnelLoose.F(eta), 0.05), "FUNNEL", node);

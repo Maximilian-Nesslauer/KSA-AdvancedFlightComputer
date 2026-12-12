@@ -356,7 +356,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             return 0.0;
         double dx = x0[Dynamics6Dof.IR] - xf[Dynamics6Dof.IR], dy = x0[Dynamics6Dof.IR + 1] - xf[Dynamics6Dof.IR + 1];
         double eta = x0[Dynamics6Dof.IR + 2] - xf[Dynamics6Dof.IR + 2] + v.EtaOffsetM;
-        return Math.Max(0.0, Math.Sqrt(dx * dx + dy * dy) - v.Funnel.F(eta));
+        return Math.Max(0.0, v.Funnel.Excess(dx, dy, eta));
     }
 
     /// <summary>How far inside box b (plus the standby's clearance) x0 starts, m: the keep-out entry allowance's size.</summary>
@@ -1548,6 +1548,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         double zf = xf[Dynamics6Dof.IR + 2];
 
         // THE FUNNEL, from node 1: ||r_xy,k - xf_xy|| <= f(eta_b) + f'(eta_b) (z_k - z_f + offset - eta_b) + e_k + phi_k, the wall's tangent at the reference's fitting height.
+        //  OPENED ON THE CATCH'S OPEN SIDE (FunnelWall.OpenK): ||r_xy,k - xf_xy - d_t(z_k) u|| <= f_t(z_k) + d_t(z_k) + e_k + phi_k, d_t the bulge's tangent, so the
+        //  horizontal rows carry z_k too. Every row writes its z entry on every pass, a zero for a round wall (the CcsAssembler contract).
         //  The wall is convex, so the tangent is under it everywhere: conservative, exact at the reference and above the flare, where the wall is straight.
         //  The glideslope block's form with a reference-dependent slope: s0 = b0 - A0 x is the radius, s1 and s2 the horizontal offsets.
         double funnelEntry = v?.Funnel != null ? FunnelEntry(v, x0, xf) : 0.0;
@@ -1556,20 +1558,32 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             int node = k + 1;
             FunnelWall? w = v?.Funnel;
             double slope = 0.0, radius = 10.0 * _xs[Dynamics6Dof.IR];
+            double bulgeSlope = 0.0, bulge0 = 0.0, ox = 0.0, oy = 0.0;
             if (w != null)
             {
                 double eb = w.TangentHeight(xbar[node * NX + Dynamics6Dof.IR + 2] - zf + v!.EtaOffsetM);
                 slope = w.Slope(eb);
                 // f(eb) + f'(eb) (z - zf + offset - eb): the constant part.
                 radius = w.F(eb) + slope * (-zf + v.EtaOffsetM - eb) + GlideSlopeAllowanceAt(funnelEntry, node, _n);
+                if (w.HasOpen)
+                {
+                    // d(eb) + d'(eb) (z - zf + offset - eb) = bulge0 + bulgeSlope z: on the radius and, along the open side, on the centre.
+                    bulgeSlope = w.BulgeSlope(eb);
+                    bulge0 = w.Bulge(eb) + bulgeSlope * (-zf + v.EtaOffsetM - eb);
+                    ox = w.OpenX;
+                    oy = w.OpenY;
+                }
             }
-            AddA(row, IX(node, Dynamics6Dof.IR + 2), -slope);
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), -(slope + bulgeSlope));
             AddA(row, _oPhi + k, -1.0);
-            _b[row++] = radius;
+            _b[row++] = radius + bulge0;
+            // s = r_x - xf_x - (bulge0 + bulgeSlope z) o_x, as b - A x.
             AddA(row, IX(node, Dynamics6Dof.IR + 0), -1.0);
-            _b[row++] = -xf[Dynamics6Dof.IR + 0];
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), bulgeSlope * ox);
+            _b[row++] = -xf[Dynamics6Dof.IR + 0] - bulge0 * ox;
             AddA(row, IX(node, Dynamics6Dof.IR + 1), -1.0);
-            _b[row++] = -xf[Dynamics6Dof.IR + 1];
+            AddA(row, IX(node, Dynamics6Dof.IR + 2), bulgeSlope * oy);
+            _b[row++] = -xf[Dynamics6Dof.IR + 1] - bulge0 * oy;
         }
 
         // THE UPRIGHT WINDOW, from node 1: ||(qx_k, qy_k)|| <= rho_k + tau_k. Flat (rho_c) for a reference at or under Hu; the rising branch's tangent above it,

@@ -100,6 +100,13 @@ internal sealed record CatchFunnelSpec(double RadiusM, double Slope, double Neck
 {
     /// <summary>The flare's coefficient c = (rTop - r0 - s0 H) / (H - neck)^2; the wall flares (is convex) when it is at least 0.</summary>
     public double C => (RadiusTopM - RadiusM - Slope * TopM) / ((TopM - NeckM) * (TopM - NeckM));
+
+    /// <summary>
+    /// funnelOpenFlare: how many times as far the funnel's wall is from its catch-point radius on the catch's open side as on the far side (1, the default: round).
+    /// The CoM may come down off the axis on that side and come in late; the far side's wall and the catch point's radius are as declared (FunnelWall.OpenK). Needs
+    /// the catch's open side.
+    /// </summary>
+    public double OpenFlare { get; init; } = 1.0;
 }
 
 /// <summary>The catcher's tolerance on the catch point's lateral place while any of a craft's hull is between BandBottomM and BandTopM above it: AlongM along the open side and AcrossM across it, m.</summary>
@@ -213,7 +220,7 @@ internal static class CatchPointFile
     {
         "part", "name", "pointX", "pointY", "pointZ", "upX", "upY", "upZ", "lineX", "lineY", "lineZ", "divertSite", "heightMin", "heightMax",
         "openX", "openY", "openZ", "overflyM", "waveOffM", "waveOffAcrossM", "waveOffLateM", "waveOffHoverUpM", "waveOffHoverOutM",
-        "funnelRadiusM", "funnelSlope", "funnelNeckM", "funnelTopM", "funnelRadiusTopM",
+        "funnelRadiusM", "funnelSlope", "funnelNeckM", "funnelTopM", "funnelRadiusTopM", "funnelOpenFlare",
         "captureAlongM", "captureAcrossM", "captureBandBottomM", "captureBandTopM",
         "uprightTiltDeg", "uprightAboveM", "uprightRampM", "approachDecelMs2", "approachEndSpeedMs",
     };
@@ -404,14 +411,16 @@ internal static class CatchPointFile
             double r0 = Number(entry, "funnelRadiusM", double.NaN, why, required: false), s0 = Number(entry, "funnelSlope", double.NaN, why, required: false);
             double neck = Number(entry, "funnelNeckM", 0.0, why), top = Number(entry, "funnelTopM", double.NaN, why, required: false);
             double rTop = Number(entry, "funnelRadiusTopM", double.NaN, why, required: false);
+            double openFlare = Number(entry, "funnelOpenFlare", 1.0, why);
             if (why.Count == 0)
             {
                 if (!(r0 > 0.0)) why.Add("a funnelRadiusM that is not above 0");
                 if (!(s0 >= 0.0)) why.Add("a negative funnelSlope");
                 if (!(top > 0.0)) why.Add("a funnelTopM that is not above 0");
                 if (!(neck >= 0.0) || !(neck < top)) why.Add("a funnelNeckM not from 0 to under funnelTopM");
+                if (!(openFlare >= 1.0) || !double.IsFinite(openFlare)) why.Add("a funnelOpenFlare under 1");
             }
-            var funnel = new CatchFunnelSpec(r0, s0, neck, top, rTop);
+            var funnel = new CatchFunnelSpec(r0, s0, neck, top, rTop) { OpenFlare = openFlare };
             if (why.Count == 0 && !(funnel.C >= 0.0))
                 why.Add("a wall that does not flare (c < 0: funnelRadiusTopM under funnelRadiusM + funnelSlope * funnelTopM)");
             if (why.Count > 0)

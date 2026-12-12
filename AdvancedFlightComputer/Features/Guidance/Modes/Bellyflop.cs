@@ -107,6 +107,7 @@ public static partial class GuidanceWindow
         {
             bf.TouchdownAim = new double3(double.NaN, double.NaN, 0.0);
             bf.TouchdownAimAt = double.NaN;
+            bf.TouchdownGap = new double3(double.NaN, double.NaN, 0.0);
             return rule;
         }
         var plan = StandbyPlanForBellyflopAim(now);
@@ -117,7 +118,7 @@ public static partial class GuidanceWindow
             bf.TouchdownAim = rule;
             bf.TouchdownAimAt = now;
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                $"Bellyflop follows touchdown: the aim moves from {Math.Sqrt(rule.X * rule.X + rule.Y * rule.Y):F0} m short of the site toward where touchdown's plan lights, at most {HandoverAimRules.MaxRateMs:F0} m/s and {HandoverAimRules.MaxOffsetM:F0} m from the site{(_s.Catch != null ? FormattableString.Invariant($", at least {HandoverAimRules.CatchTowerSideMinM:F0} m out on the tower's side") : "")}, held from {HandoverAimRules.FreezeBeforeIgnitionS:F0} s before its ignition."));
+                $"Bellyflop follows touchdown: the aim moves from {Math.Sqrt(rule.X * rule.X + rule.Y * rule.Y):F0} m short of the site toward where touchdown's plans light, smoothed over {HandoverAimRules.GapSmoothS:F0} s and past a {HandoverAimRules.DeadbandM:F0} m dead band, at most {HandoverAimRules.MaxRateMs:F0} m/s and {HandoverAimRules.MaxOffsetM:F0} m from the site{(_s.Catch != null ? FormattableString.Invariant($", at least {HandoverAimRules.CatchTowerSideMinM:F0} m out on the tower's side") : "")}, held from {HandoverAimRules.FreezeBeforeIgnitionS:F0} s before its ignition."));
         }
         double dt = now - bf.TouchdownAimAt;
         bf.TouchdownAimAt = now;
@@ -131,7 +132,10 @@ public static partial class GuidanceWindow
         own.StateAt(Math.Clamp(plan.IgnitionTime, own.StartTime, own.EndTime), b);
         double gapX = plan.X[k * 14] - (b[0] - bf.AimOffsetLocal.X);
         double gapY = plan.X[k * 14 + 1] - (b[1] - bf.AimOffsetLocal.Y);
-        (double nx, double ny) = HandoverAimRules.Step(bf.TouchdownAim.X, bf.TouchdownAim.Y, gapX, gapY, dt);
+        // The aim follows the gap smoothed, not each plan's: where the standby lights jumps tens of metres from one plan to the next (HandoverAimRules.GapSmoothS).
+        (double fx, double fy) = HandoverAimRules.FilterGap(bf.TouchdownGap.X, bf.TouchdownGap.Y, gapX, gapY, dt);
+        bf.TouchdownGap = new double3(fx, fy, 0.0);
+        (double nx, double ny) = HandoverAimRules.Step(bf.TouchdownAim.X, bf.TouchdownAim.Y, fx, fy, dt);
         if (_s.Catch != null && CatchOpenLocal(parent, frame, out double3 open)
             && CatchApproachRules.TowardCatch(open.X, open.Y, CatchApproachRules.CatchFromOpenSide, out double towardX, out double towardY))
             (nx, ny) = HandoverAimRules.KeepTowerSide(nx, ny, towardX, towardY, HandoverAimRules.CatchTowerSideMinM);
@@ -140,7 +144,7 @@ public static partial class GuidanceWindow
         {
             bf.TouchdownAimLogAt = now + 5.0;
             GuidanceLog.Debug(vehicle, FormattableString.Invariant(
-                $"Bellyflop follows touchdown: touchdown lights {Math.Sqrt(gapX * gapX + gapY * gapY):F0} m from bellyflop's path ({gapX:F0}, {gapY:F0}) in {plan.IgnitionTime - now:F1} s; the aim is now x {-nx:F0}, y {-ny:F0} m from the site (the rule's x {-rule.X:F0}, y {-rule.Y:F0})."));
+                $"Bellyflop follows touchdown: touchdown lights {Math.Sqrt(gapX * gapX + gapY * gapY):F0} m from bellyflop's path ({gapX:F0}, {gapY:F0}) in {plan.IgnitionTime - now:F1} s, smoothed ({fx:F0}, {fy:F0}); the aim is now x {-nx:F0}, y {-ny:F0} m from the site (the rule's x {-rule.X:F0}, y {-rule.Y:F0})."));
         }
         return bf.TouchdownAim;
     }
