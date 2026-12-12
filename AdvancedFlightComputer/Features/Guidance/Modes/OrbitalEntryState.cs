@@ -221,6 +221,18 @@ public sealed class BellyflopState
     public double3 BearingLocal;
     /// <summary>The offset the planner's state takes from the craft's, site frame (GuidanceWindow.BellyflopAimOffset): its aim point's, BELLYFLOP AIM SHORT along the bearing, or on the tower's side of a catch point. Set with each solve, read by touchdown's seed (BellyflopSeedPath).</summary>
     public double3 AimOffsetLocal;
+    /// <summary>
+    /// The aim offset <see cref="Plan"/> was solved for (BellyflopPlanner.Result.AimOffsetX/Y), site frame; X NaN when not known. AimOffsetLocal moves with each dispatch,
+    /// one solve ahead of the plan; touchdown's coast reference (AFC_X_COAST_ON_PATH) takes this one off.
+    /// </summary>
+    public double3 PlanAimOffset = new(double.NaN, double.NaN, 0.0);
+    /// <summary>
+    /// BELLYFLOP FOLLOWS TOUCHDOWN (HandoverAimRules): the offset as touchdown's standby plans have moved it, site frame, X NaN until a standby plan first takes it
+    /// over from the rule's (GuidanceWindow.BellyflopAimOffsetNow); the sim time of its last step; the next time its progress is logged.
+    /// </summary>
+    public double3 TouchdownAim = new(double.NaN, double.NaN, 0.0);
+    public double TouchdownAimAt = double.NaN;
+    public double TouchdownAimLogAt = double.NegativeInfinity;
     /// <summary>A catch: the nose turns to the catch's line from here on (CatchDescent.NoseTurnDue); until then it stays on the bearing.</summary>
     public bool CatchNoseTurned;
     /// <summary>The range to go the entry leaves for bellyflop at the hand-over, m: the predicted belly-first fall (EntryConfig.TerminalRangeM).</summary>
@@ -260,6 +272,7 @@ public sealed class BellyflopState
         Worker?.Dispose();
         Worker = null;
         Plan = null;
+        PlanAimOffset = new double3(double.NaN, double.NaN, 0.0);
         Pending = null;
         Model = null;
         Warm = null;
@@ -273,6 +286,9 @@ public sealed class BellyflopState
         TerminalShortM = TerminalLongM = double.NaN;
         Falls = null;
         CatchNoseTurned = false;
+        TouchdownAim = new double3(double.NaN, double.NaN, 0.0);
+        TouchdownAimAt = double.NaN;
+        TouchdownAimLogAt = double.NegativeInfinity;
         PitchDeg = BankDeg = YawDeg = double.NaN;
         TouchdownHandoff = null;
         CmdAlpha = CmdBeta = CmdPsi = CmdAt = double.NaN;

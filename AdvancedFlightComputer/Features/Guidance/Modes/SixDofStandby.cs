@@ -121,6 +121,8 @@ public static partial class GuidanceWindow
         double leadS = Ksa6DofSetup.LateralTorqueLead(vehicle);
         SeedPath seedPath = _s.SixDofCoastPending ? EntrySeedPath(now) ?? BellyflopSeedPath(now) : null;
         double coastSeed = _s.SixDofCoastPending ? _s.SixDofCoastSeedS : double.NaN;
+        // AFC_X_COAST_ON_PATH (an experiment): the cold solve's coast priced against bellyflop's plan from its first iteration; null while unset.
+        CoastPathSampler coastReference = TouchdownSwitches.CoastPathAny ? StandbyCoastReference() : null;
         double[] xfCopy = (double[])xf.Clone();
 
         var worker = new Ksa6DofSolveWorker();
@@ -178,6 +180,7 @@ public static partial class GuidanceWindow
                 BrakingSeed = braking,
                 LongBudgetMs = braking ? BrakingStandbyBudgetMs : 0.0,
                 ColdSeedPath = seedPath,
+                CoastReferencePath = coastReference,
                 Inputs = coldInputs,
             };
             g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
@@ -249,6 +252,8 @@ public static partial class GuidanceWindow
     private static void StepSixDofStandbyCore(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now,
                                               double sigmaSeed, bool holdForEntryHandoff)
     {
+        // The touchdown experiments' notes (TouchdownSwitches), said here and in the flying step; none while they are unset.
+        SayTouchdownSwitchNotes(vehicle, now);
         if (!StandbyEnginesStillMatch(vehicle))
             StopSixDofStandby();
         if (!_s.SixDofStandby)
@@ -382,6 +387,10 @@ public static partial class GuidanceWindow
         if (!GuidanceIdle)
             return;
 
+        // AFC_X_COAST_ON_PATH (an experiment): every standby solve, cold or warm, prices its coast against bellyflop's plan as it is now. Unset, nothing.
+        if (TouchdownSwitches.CoastPathAny)
+            _s.Guidance.CoastReferencePath = StandbyCoastReference();
+
         if (_s.Converging)
         {
             _s.Worker.TryDispatchStepCold(_s.Guidance, x, now);
@@ -404,11 +413,18 @@ public static partial class GuidanceWindow
         }
         double drift = _s.Guidance.MeasureDrift(x, now);
         double driftLimit = SixDofRestartDriftLimit(x[2]);
-        if (age > SixDofStandbyStaleRestartS || drift > driftLimit)
+        // AFC_X_STANDBY_KEEP (an experiment, KeepStandbyPlan): a catch's stale plan, not drifted, under 6 s old with its ignition over 1 s ahead is kept with its lock
+        // instead; a stale one past that restarts from itself (WarmRestartStandbyFromPlan). A drifted plan restarts as before. Unset, as before.
+        // AFC_X_ADOPT_AGE (an experiment, StandbyRestartAge): the restart alone ages an ignition search's adopted plan from its adoption. Unset, the age above.
+        double restartAge = StandbyRestartAge(published, x, now, age);
+        bool stale = restartAge > SixDofStandbyStaleRestartS, drifted = drift > driftLimit;
+        if ((stale || drifted) && !KeepStandbyPlan(vehicle, published, x, now, stale, drifted))
         {
+            if (WarmRestartStandbyFromPlan(vehicle, published, x, now, stale, drifted))
+                return;
             GuidanceLog.Info(vehicle, $"Touchdown guidance standby restarting at {x[2]:F0} m: "
-                + (age > SixDofStandbyStaleRestartS
-                    ? $"nothing published for {age:F1} s, {_s.SixDofStandbyRefusals} re-solves refused ({_s.Error})."
+                + (stale
+                    ? $"nothing published for {restartAge:F1} s, {_s.SixDofStandbyRefusals} re-solves refused ({_s.Error})."
                     : $"{drift:F0} m off its plan."));
             StartSixDofStandby(vehicle, parent, siteCci, x, now, sigmaSeed);
             return;
@@ -569,6 +585,10 @@ public static partial class GuidanceWindow
         Ksa6DofPlan plan = _s.Guidance.Published;
         _s.SixDofStandby = false;
         _s.Active = true;
+        // AFC_X_COAST_ON_PATH: touchdown flies the craft from here, so nothing prices its coast against bellyflop's plan any more (null already while unset).
+        _s.Guidance.CoastReferencePath = null;
+        // AFC_X_STANDBY_KEEP: a kept plan's first re-solve runs as a recovery cycle (nothing unset).
+        NoteKeptPlanHandedOver(plan);
         _s.Guidance.ArmIgnitionCap(plan != null && plan.HasCoast ? plan.IgnitionTime : double.NaN, plan != null ? plan.SolveTime + plan.Duration : double.NaN);
         // The standby's sideways bias stays behind: the flying mode steers through stock TVC, whose gimbal angles the estimate cannot see (no Lsq pass, KsaGimbalControl.Slot.ThrustDirKnown), so their sideways thrust was learnt as a missing force; touchdown learns its own from here, through the gimbals it measures.
         if (!KeepStandbyBias && KsaGimbalControl.Diagnostics(vehicle) is { ThrustDirKnown: true })

@@ -297,7 +297,8 @@ public static partial class GuidanceWindow
     {
         if (bf.CatchNoseTurned)
             return;
-        double3 offset = BellyflopAimOffset(parent, frame, bf.BearingLocal);
+        // The aim flown: the rule's, or where touchdown has moved it (BellyflopAimOffsetNow).
+        double3 offset = double.IsFinite(bf.TouchdownAim.X) ? bf.TouchdownAim : BellyflopAimOffset(parent, frame, bf.BearingLocal);
         double[] fromAim = CatchFallRules.AimState(x, offset.X, offset.Y);
         double left = bf.Plan != null ? bf.Plan.EndTime - now : double.NaN;
         double turnDeg = CatchFallRules.NoseOffDeg(noseTo, Math.Atan2(bf.BearingLocal.Y, bf.BearingLocal.X), noseNow);

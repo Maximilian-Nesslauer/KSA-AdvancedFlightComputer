@@ -88,6 +88,7 @@ public static partial class GuidanceWindow
         // What the last search found was the old plan's: the hand-over's hold does not quote it for the new one.
         if (_s.IgnitionSearches > 0)
             _s.IgnitionSearchLast = "before the restart";
+        ForgetLockMoveAndAdoption();
         if (!double.IsFinite(_s.IgnitionSearchLockedAt))
             return;
         SixDofLog.Event(_s, now, FormattableString.Invariant($"IGNITION LOCK DROPPED with the standby's plan: it stood {_s.IgnitionSearchLockedAt - now:F2} s from now"));
@@ -95,6 +96,15 @@ public static partial class GuidanceWindow
     }
 
     private static bool SameTime(double a, double b) => (double.IsNaN(a) && double.IsNaN(b)) || a == b;
+
+    /// <summary>The last adoption (AFC_X_ADOPT_AGE) and lock move (AFC_X_LOCK_SETTLE) belong to the plan and lock they were made on: gone with them.</summary>
+    private static void ForgetLockMoveAndAdoption()
+    {
+        _s.IgnitionSearchAdoptedAt = double.NaN;
+        _s.IgnitionLockMovedS = double.NaN;
+        _s.IgnitionLockMovedAt = double.NaN;
+        _s.IgnitionLockMovedSearch = -1;
+    }
 
     /// <summary>A new approach's searches start afresh: no lock, nothing measured carried from another craft's state. The worker stays.</summary>
     private static void ResetIgnitionSearch()
@@ -105,8 +115,10 @@ public static partial class GuidanceWindow
         _s.IgnitionSearchDueNow = false;
         _s.IgnitionSearches = 0;
         _s.IgnitionSearchesFound = 0;
+        _s.IgnitionSearchesAnswered = 0;
         _s.IgnitionSearchLast = "";
         _s.IgnitionSearchSkip = IgnitionSearchRules.Skip.None;
+        ForgetLockMoveAndAdoption();
     }
 
     /// <summary>Touchdown guidance let go: the search's worker abandons what it runs (its guidance is its own) and the state goes.</summary>
@@ -136,17 +148,22 @@ public static partial class GuidanceWindow
         if (found)
             _s.IgnitionSearchesFound++;
         _s.IgnitionSearchLast = job.Error != null ? "faulted"
-            : found ? FormattableString.Invariant($"lit in {job.Result.Coast:F1} s")
+            : found ? FormattableString.Invariant($"lit in {job.Result.Coast:F1} s{(job.Result.Fallback ? " (search fallback)" : "")}")
             : job.Result?.Note is { Length: > 0 } note ? note : "no physical ignition";
         string head = FormattableString.Invariant(
             $"IGNITION SEARCH {(job.Standby ? "ON THE STANDBY" : "FLYING")} from {job.HeightM:F0} m, dispatched {now - job.DispatchedAt:F2} s ago: {job.Ms:F0} ms, {job.Iterations} SCvx iterations (budget {job.WallBudgetS * 1000.0:F0} ms; candidates from {job.MinCoastS:F2} s; the plan flown lit in {job.CoastLeftS:F2} s on a {job.PlanBurnS:F1} s burn): ");
         SixDofLog.Event(_s, now, head + (job.Error != null ? "FAULTED: " + job.Error : job.Result?.Text() ?? "no result"));
+        // AFC_X_SEARCH_BRACKET: its first act in a flight in the game log too (the search's own line above says it every time).
+        if (job.Result is { Bracket.Length: > 0 } bracketed)
+            TouchdownSwitches.FirstAct(TouchdownSwitches.Act.SearchBracket, FormattableString.Invariant(
+                $"search bracket (AFC_X_SEARCH_BRACKET) at {job.HeightM:F0} m's search: {bracketed.Bracket}; {(bracketed.Found ? FormattableString.Invariant($"found {bracketed.Coast:F2} s") : "nothing found")}"));
     }
 
     /// <summary>A landed search's answer, with the plan flown's worker idle: its ignition locked and its plan put in, or neither (IgnitionSearchRules.Answer); the ignition alone where the plan's shape does not fit the guidance flying.</summary>
     private static void ApplyIgnitionSearch(Vehicle vehicle, IgnitionSearchJob job, double now)
     {
         _s.IgnitionSearchOut = null;
+        _s.IgnitionSearchesAnswered++;
         Ksa6DofGuidance g = _s.Guidance;
         Ksa6DofPlan flown = g.Published;
         IgnitionSearch.Candidate best = job.Result?.Best;
@@ -166,9 +183,27 @@ public static partial class GuidanceWindow
             return;
         }
         bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && g.AdoptPlan(job.Plan);
+        // Recorded whatever the switches (read only with them): AFC_X_ADOPT_AGE's restart age from the adoption, AFC_X_LOCK_SETTLE's move, settled by the next search.
+        if (adopted)
+            _s.IgnitionSearchAdoptedAt = now;
+        _s.IgnitionLockMovedS = double.IsFinite(before) ? found - before : double.NaN;
+        _s.IgnitionLockMovedAt = now;
+        _s.IgnitionLockMovedSearch = _s.IgnitionSearchesAnswered;
         _s.IgnitionSearchLockedAt = found;
         g.SetSearchedIgnition(found);
         string moved = double.IsFinite(before) ? FormattableString.Invariant($"moved {found - before:+0.00;-0.00} s") : "the first found";
+        // AFC_X_SEARCH_FALLBACK: nothing was physical, and the candidate refused on the corridor alone was locked as a find is; said every time.
+        if (job.Result.Fallback)
+        {
+            IgnitionSearch.Candidate lockCoast = job.Result.Tried.Count > 0 ? job.Result.Tried[0] : null;
+            string fallbackLine = FormattableString.Invariant(
+                $"SEARCH FALLBACK: locked {found - now:F2} s (corridor {best.Excess?.Worst ?? double.NaN:F2}, nothing physical; the lock's coast was {(lockCoast != null ? FormattableString.Invariant($"{lockCoast.Coast:F2} s, {lockCoast.Why}") : "untested")}) at {job.HeightM:F0} m's search, lit at {best.IgnitionHeightM:F0} m on a {best.Burn:F1} s burn, {moved} (AFC_X_SEARCH_FALLBACK)");
+            if (!TouchdownSwitches.FirstAct(TouchdownSwitches.Act.SearchFallback, fallbackLine))
+            {
+                SixDofLog.Event(_s, now, fallbackLine);
+                GuidanceLog.Info(vehicle, "Touchdown guidance: " + fallbackLine + ".");
+            }
+        }
         string text = FormattableString.Invariant(
             $"IGNITION LOCKED {found - now:F2} s from now at {job.HeightM:F0} m's search (lit at {best.IgnitionHeightM:F0} m on a {best.Burn:F1} s burn, phantom {best.Phantom.VelMs:F2} m/s, whole {best.Whole:F2}x), {moved}; ")
             + (adopted ? "the search's plan put in (" + why + ")"
@@ -231,18 +266,26 @@ public static partial class GuidanceWindow
         {
             DispatchedAt = now, Generation = _s.SixDofRestartGeneration, HeightM = x[2], Standby = !_s.Active, CoastLeftS = coastLeft, PlanBurnS = plan.Sigma, WallBudgetS = budget, MinCoastS = minCoast,
         };
-        var options = new IgnitionSearch.Options { ToleranceS = IgnitionSearchRules.ToleranceS, MinCoastS = minCoast };
+        // AFC_X_SEARCH_BRACKET, AFC_X_SEARCH_FALLBACK (experiments; unset, the options as they were): the fallback only while a lock stands, whose coast the search starts on.
+        var options = new IgnitionSearch.Options
+        {
+            ToleranceS = IgnitionSearchRules.ToleranceS, MinCoastS = minCoast, Bracket = TouchdownSwitches.SearchBracket,
+            FallbackCorridorMax = TouchdownSwitches.SearchFallback && double.IsFinite(_s.IgnitionSearchLockedAt) ? CatchMarginTracker.NotMetAt : double.NaN,
+        };
         Ksa6DofInputs inputs = g.Inputs;
         double leadS = Ksa6DofSetup.LateralTorqueLead(vehicle);
         double targetAlt = g.TargetAltM;
         double[] targetXy = g.TargetHorizontal;
+        // AFC_X_COAST_ON_PATH (an experiment): a search on the standby prices its candidates' coast against bellyflop's plan as the standby does; null while unset or flying.
+        //  Not with AFC_X_COAST_ON_PATH_NO_SEARCH=1, its own variant.
+        CoastPathSampler coastReference = TouchdownSwitches.CoastPathAny && job.Standby && !TouchdownSwitches.CoastOnPathNoSearch ? StandbyCoastReference() : null;
         _s.IgnitionSearchWorker ??= new Ksa6DofSolveWorker("afc-6dof-ignition-search", ThreadPriority.Lowest);
         bool dispatched = _s.IgnitionSearchWorker.TryDispatchIgnitionSearch((x0, t) =>
         {
             Ksa6DofGuidance sg = null;
             try
             {
-                sg = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS) { FixedTime = false, Inputs = inputs, TargetAltM = targetAlt, TargetHorizontal = targetXy };
+                sg = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS) { FixedTime = false, Inputs = inputs, TargetAltM = targetAlt, TargetHorizontal = targetXy, CoastReferencePath = coastReference };
                 job.Result = sg.SearchIgnition(plan, x0, req.Xf, t, options, IgnitionSearchRules.IterationsPerTest, budget * 1000.0);
                 job.Plan = sg.SearchedPlan;
                 job.Ms = sg.LastSearchMs;

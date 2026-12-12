@@ -93,6 +93,37 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     public int RowCount => _nCone;
     public int Iterations => _ws.Iterations;
     public double PrimalObjective => _ws.PrimalObjective;
+
+    /// <summary>The controls the change price is measured from (Scvx6DofConfig.ChangeWeight), n x NU, or null for none: set by Scvx6DofSolver at each seed, read at each assembly.</summary>
+    internal double[]? ChangeAnchor { get; set; }
+    /// <summary>The burn time the change price is measured from (Scvx6DofConfig.ChangeSigmaS), s, or NaN for none; set with ChangeAnchor.</summary>
+    internal double ChangeSigmaAnchor { get; set; } = double.NaN;
+    /// <summary>The coast path price's reference (Scvx6DofConfig.CoastPathWeight): sample times from node 0, s, and x, y per sample; null for none. Set by Scvx6DofSolver.SetCoastPathReference, read at each assembly.</summary>
+    internal double[]? CoastPathTimes { get; set; }
+    internal double[]? CoastPathXy { get; set; }
+
+    // The coast path price's own entries as the last assembly put them in, column, P's diagonal and c, both as SCS sees them, and the coast they were read at. Kept only so an
+    // offline check can price a point on them alone (CoastPathAssembledCost); filled in place.
+    private readonly List<(int Col, double P, double C)> _coastPathEntries = new();
+    private double _coastPathCoast = double.NaN;
+
+    /// <summary>
+    /// The coast path price's share of the last assembled objective, (1/2) z'Pz + c'z over its own entries alone, at the state <paramref name="x"/> (n x NX). Equal to the
+    /// merit's price (Scvx6DofSolver.CoastPathCost) at the same coast up to a constant: an offline check of the entries' signs and scale. 0 without the price.
+    /// </summary>
+    public double CoastPathAssembledCost(ReadOnlySpan<double> x)
+    {
+        double cost = 0.0;
+        foreach ((int col, double p, double c) in _coastPathEntries)
+        {
+            double z = x[col - _oX] / _colScale[col];
+            cost += 0.5 * p * z * z + c * z;
+        }
+        return cost;
+    }
+
+    /// <summary>The coast the last assembly read the coast path reference at, s (CoastPathAssembledCost); NaN without the price.</summary>
+    public double CoastPathAssembledCoast => _coastPathCoast;
     public string StatusText => _ws.StatusText;
     public bool HitIterationLimit => _ws.HitIterationLimit;
     public bool HasWarmStart => _wss.Current.HasWarmStart;
@@ -594,6 +625,58 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 AddP(IU(k + 1, j), IU(k + 1, j), 2.0 * w);
                 AddP(IU(k, j), IU(k + 1, j), -2.0 * w);   // row < col: IU(k,j) < IU(k+1,j)
             }
+
+        // ChangeWeight * sum_k,j ((u[k,j] - anchor[k,j]) / Uscale[j])^2 over the burn's nodes and the engine's thrust controls (Scvx6DofConfig.ChangeWeight): a
+        // diagonal P entry 2w/us^2 and a linear -2w*anchor/us^2, as the proximal term is written; the constant is dropped. Scvx6DofSolver.ChangeCost prices it the same.
+        //  Written on every pass while the weight is on, as zeros on a cold solve with no anchor: P's pattern is frozen after the first pass (CcsAssembler).
+        if (_cfg.ChangeWeight > 0.0)
+        {
+            double[]? anchor = ChangeAnchor;
+            for (int k = _nCoast; k < _n; k++)
+                for (int j = Dynamics6Dof.ITDX; j <= Dynamics6Dof.IT; j++)
+                {
+                    double w = anchor != null ? _cfg.ChangeWeight / (_us[j] * _us[j]) : 0.0;
+                    int col = IU(k, j);
+                    AddP(col, col, 2.0 * w);
+                    if (anchor != null)
+                        _c[col] += -2.0 * w * anchor[k * NU + j] * _colScale[col];
+                }
+            // The burn's length, ChangeWeight * ((sigma - anchor) / ChangeSigmaS)^2 (Scvx6DofSolver.ChangeSigmaCost): one more diagonal entry, written as zero with no anchor.
+            if (_cfg.ChangeSigmaS > 0.0)
+            {
+                double sa = ChangeSigmaAnchor;
+                double ws = double.IsFinite(sa) ? _cfg.ChangeWeight / (_cfg.ChangeSigmaS * _cfg.ChangeSigmaS) : 0.0;
+                AddP(_iSig, _iSig, 2.0 * ws);
+                if (ws > 0.0)
+                    _c[_iSig] += -2.0 * ws * sa * _colScale[_iSig];
+            }
+        }
+
+        // THE COAST ON THE PATH THE CRAFT FLIES (Scvx6DofConfig.CoastPathWeight): w / (nc L^2) * ((x_k - px_k)^2 + (y_k - py_k)^2) over the coast's nodes 1..nc, the
+        // reference read at each node's time on the reference's coast: a diagonal P entry and a linear -2 w p, the constant dropped. Scvx6DofSolver.CoastPathCost prices it
+        // the same. Written on every pass while the weight is on, as zeros with no reference: P's pattern is frozen after the first pass (CcsAssembler).
+        if (_cfg.CoastPathWeight > 0.0 && _nCoast > 0)
+        {
+            _coastPathEntries.Clear();
+            _coastPathCoast = _sigCBar;
+            double[]? times = CoastPathTimes, xy = CoastPathXy;
+            bool on = times is { Length: > 0 } && xy != null && xy.Length >= 2 * times.Length;
+            double w = on ? _cfg.CoastPathWeight / (_nCoast * Scvx6DofConfig.CoastPathScaleM * Scvx6DofConfig.CoastPathScaleM) : 0.0;
+            for (int k = 1; k <= _nCoast; k++)
+            {
+                double px = 0.0, py = 0.0;
+                if (on)
+                    Scvx6DofConfig.CoastPathAt(times!, xy!, _sigCBar * k / _nCoast, out px, out py);
+                for (int a = 0; a < 2; a++)
+                {
+                    int col = IX(k, Dynamics6Dof.IR + a);
+                    AddP(col, col, 2.0 * w);
+                    double cv = on ? -2.0 * w * (a == 0 ? px : py) * _colScale[col] : 0.0;
+                    _c[col] += cv;
+                    _coastPathEntries.Add((col, 2.0 * w * _colScale[col] * _colScale[col], cv));
+                }
+            }
+        }
 
         // RcsWeight * sum_k,j (u_rcs[k,j] / authority_j)^2 - pure diagonal (Scvx6DofConfig.RcsWeight).
         if (_cfg.RcsWeight > 0.0)

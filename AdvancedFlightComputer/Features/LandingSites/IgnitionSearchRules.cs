@@ -173,6 +173,57 @@ internal static class IgnitionSearchRules
     /// </summary>
     public static bool Committed(double searchedIgnitionAt) => double.IsFinite(searchedIgnitionAt);
 
+    /// <summary>
+    /// A catch standby's plan age for its STALE RESTART, s: from the latest of the state it was solved from (<paramref name="solveTime"/>), a catch probe's landing
+    /// (<paramref name="probeDoneAt"/>) and, with AFC_X_ADOPT_AGE (<paramref name="adoptAge"/>), the moment an ignition search's plan was put in
+    /// (<paramref name="adoptedAt"/>, NaN for none); +infinity with no plan. Unset, the age as it was (GuidanceWindow.StandbyStaleAge), to the bit. For the restart
+    /// alone: the node gates and the hand-over's readiness still age the plan by its solve time.
+    ///  WHY (2026-12-11 night harness, mode A, about 1 flight in 5): a search's plan is solved from a state 1.8-2.3 s old and put in with that solve time, so the 3 s
+    ///  stale restart came 0.9-1.3 s after it, sooner than the next search (about 1.9 s); a few refused re-solves then restarted the standby, dropped the lock and
+    ///  seeded a cold solve that never converged, and the ship was handed over with no plan. The probe's landing already had this exemption; the search's did not.
+    /// </summary>
+    public static double RestartAge(double now, double solveTime, double probeDoneAt, double adoptedAt, bool adoptAge)
+    {
+        if (!double.IsFinite(solveTime))
+            return double.PositiveInfinity;
+        double from = Math.Max(solveTime, probeDoneAt);
+        if (adoptAge && double.IsFinite(adoptedAt))
+            from = Math.Max(from, adoptedAt);
+        return now - from;
+    }
+
+    /// <summary>AFC_X_LOCK_SETTLE: the earlier move of the lock, s, from which it is unsettled (LockSettleHolds).</summary>
+    public const double LockSettleMoveS = 2.0;
+
+    /// <summary>AFC_X_LOCK_SETTLE: how long after its move an unsettled lock settles by itself if no search lands, s.</summary>
+    public const double LockSettleS = 2.5;
+
+    /// <summary>AFC_X_LOCK_SETTLE: an unsettled lock holds nothing once its ignition is this close, s.</summary>
+    public const double LockSettleSafetyS = 3.0;
+
+    /// <summary>
+    /// AFC_X_LOCK_SETTLE: an unsettled lock holds nothing once the plan to hand over has this little time left before it is too old to be handed over, s (LandingS).
+    /// Without it a hold could outlast the plan's readiness: with Track re-solves refused (mode A's condition) nothing fresher is published, the 3 s stale restart drops
+    /// the lock and cold-seeds, and the ship is handed over with no plan (2026-12-11 review, S11 F1).
+    /// </summary>
+    public const double LockSettleReadyMarginS = LandingS;
+
+    /// <summary>
+    /// AFC_X_LOCK_SETTLE (S11, an experiment): whether a catch's ignition-lead hand-over rule (CatchApproachRules.HandoverDue's ignition less the lead) is held at
+    /// <paramref name="now"/> because the lock is UNSETTLED: the last search moved it EARLIER by LockSettleMoveS or more (<paramref name="movedS"/> at or under
+    /// -LockSettleMoveS, made at <paramref name="movedAt"/>), no search has landed since (<paramref name="nextSearchLanded"/>, whatever its answer) and under LockSettleS
+    /// has passed since the move; never once the ignition (<paramref name="ignitionAt"/>) is LockSettleSafetyS or less ahead, nor once the plan to hand over has
+    /// LockSettleReadyMarginS or less left before it is too old to hand over (<paramref name="planReadyLeftS"/>; +inf, the default, for no such limit), nor for a NaN
+    /// move (the first lock) or a NaN time left. Only that rule: the turn-away, the margin and the mode's ground less the lead are not held.
+    ///  WHY (2026-12-11 night harness, about 1 flight in 4): out of time, a search's down steps took the lock -8 s at about 1000 m to a hat-feasible but far too early
+    ///  ignition; the ignition-lead rule came due 1.7-2.3 s later, before the next search (+2.1 s) moved it back +4 s, and the ship was handed over at about 815 m
+    ///  instead of 600 m and burned 17-23 s instead of about 16 s. Two flights whose next search landed first were handed over at 610 m.
+    /// </summary>
+    public static bool LockSettleHolds(double movedS, double movedAt, double now, double ignitionAt, bool nextSearchLanded,
+                                       double planReadyLeftS = double.PositiveInfinity)
+        => movedS <= -LockSettleMoveS && !nextSearchLanded && now - movedAt < LockSettleS && ignitionAt - now > LockSettleSafetyS
+           && planReadyLeftS > LockSettleReadyMarginS;
+
     /// <summary>The two thrust ceilings a standby's search runs on, for the log: the guidance's, the search's, and what the search's own braking would have sized (CatchThrustReserve).</summary>
     public static string CeilingsText(double guidanceShare, double searchShare, double ownReserve)
         => FormattableString.Invariant($"THRUST CEILINGS: THE PLAN'S {guidanceShare:F3} OF FULL THRUST, ITS IGNITION SEARCH'S {searchShare:F3}{(Math.Abs(guidanceShare - searchShare) > 0.0005 ? " (NOT THE SAME)" : "")}; SIZED ON ITS OWN THE SEARCH'S WOULD BE {1.0 - ownReserve:F3}");

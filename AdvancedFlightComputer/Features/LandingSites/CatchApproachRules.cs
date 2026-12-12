@@ -166,12 +166,15 @@ internal static class CatchApproachRules
     /// catch this is today's rule exactly.
     /// A CATCH'S PLAN RULES (the ignition less the lead, the turn-away) only on a COMMITTED IGNITION (<paramref name="planCommitted"/>: CatchIgnitionCommit.Committed);
     /// the margin and the mode's ground less the lead are backstops and are never held. The default (committed) is the rule as it was before 2026-11-29 15:11 exactly.
+    /// <paramref name="ignitionRuleHeld"/> (AFC_X_LOCK_SETTLE, IgnitionSearchRules.LockSettleHolds) holds the ignition less the lead alone, the rest as it is; false by default.
     /// </summary>
     public static (double Due, HandoverReason Reason) HandoverDue(double now, double ignition, double leadS, double modeEnd, double impactLeadS, double turnAway,
                                                                 bool isCatch, bool marginLow, double marginLeadMaxS = CatchMarginHandoverLeadMaxS,
-                                                                bool planCommitted = true)
+                                                                bool planCommitted = true, bool ignitionRuleHeld = false)
     {
         double byIgnition = ignition - Math.Max(leadS, 0.0), byImpact = modeEnd - Math.Max(impactLeadS, 0.0);
+        if (ignitionRuleHeld)
+            byIgnition = double.PositiveInfinity;
         if (isCatch && !planCommitted)
         {
             byIgnition = double.PositiveInfinity;

@@ -104,6 +104,10 @@ if (args.Contains("--booster-spiral"))
 if (args.Contains("--6dof-coast"))
     return SixDofCoastCheck.Run(verbose);
 
+// --coast-path: the coast priced against the path the craft flies (Scvx6DofConfig.CoastPathWeight, AFC_X_COAST_ON_PATH): it moves toward it, and merit and subproblem agree.
+if (args.Contains("--coast-path"))
+    return CoastPathCheck.Run(verbose);
+
 if (args.Contains("--6dof-rcs"))
     return SixDofRcsCheck.Run(verbose);
 
@@ -479,6 +483,23 @@ if (args.Contains("--cond"))
 
 if (args.Contains("--scale"))
     return ScaleCheck();
+
+if (args.Contains("--change-price"))
+    return ChangePriceCheck();
+
+if (args.Contains("--handover-aim"))
+    return HandoverAimCheck();
+
+if (args.Contains("--lock-settle"))
+    return LockSettleCheck();
+
+if (args.Contains("--end-bound"))
+    return EndBoundCheck();
+if (args.Contains("--lit-aggression"))
+    return LitAggressionCheck();
+
+if (args.Contains("--search-fallback"))
+    return SearchFallbackCheck.Run();
 
 if (args.Contains("--rh") && args.Contains("--cadence"))
     return CadenceSweep();
@@ -996,6 +1017,349 @@ static int RecedingHorizonCheck()
     Console.WriteLine("not the mean - a guidance cycle that occasionally takes 5x its budget");
     Console.WriteLine("is a dropped update, and ADMM iteration counts here vary ~9x.");
     return 0;
+}
+
+// --change-price: does pricing a re-solve's move off its seed (Scvx6DofConfig.ChangeWeight) and a larger control smoothing (WDu) stop plans
+// wandering between re-solves? The --rh walk (one node per cycle, ~1 m and 0.3 m/s of tracking noise, one SCvx iteration per cycle as flight
+// mostly gets), for each setting from the same cold plan and the same noise. It reports, between consecutive plans at the same moment of time,
+// the largest axial-thrust difference as a share of Tmax and the largest position difference, and the fuel the walk's plans end with: the
+// change price should cut the first two without costing the last.
+// BELLYFLOP FOLLOWS TOUCHDOWN (HandoverAimRules): a toy loop of the two planners. Bellyflop's path passes its aim point plus a bias it does not model (the
+// flip's throw, the coast's glide: what touchdown sees and bellyflop does not); touchdown wants to light at a fixed place, plus noise from one plan to the next.
+// The aim must close the gap, never step faster than the rate cap, stay inside the offset cap, and hold still in the freeze before ignition.
+static int HandoverAimCheck()
+{
+    bool ok = true;
+    double dt = 0.25;
+    (double X, double Y) want = (-60.0, 25.0); // where touchdown lights, site frame
+    (double X, double Y) bias = (-20.0, -15.0); // bellyflop's path at that time = aim point + bias
+    (double X, double Y) off = (50.0, 0.0);     // the rule's: 50 m short along +x
+    double worstStep = 0.0;
+    uint seed = 7;
+    double Noise() { seed = seed * 1664525u + 1013904223u; return ((seed >> 8) / 16777216.0 - 0.5) * 6.0; }
+    for (int i = 0; i < 240; i++)
+    {
+        double ax = -off.X, ay = -off.Y; // the aim point is the site less the offset
+        double gx = want.X + Noise() - (ax + bias.X), gy = want.Y + Noise() - (ay + bias.Y);
+        var next = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, gx, gy, dt);
+        double step = Math.Sqrt((next.X - off.X) * (next.X - off.X) + (next.Y - off.Y) * (next.Y - off.Y));
+        worstStep = Math.Max(worstStep, step / dt);
+        off = next;
+    }
+    double endGap = Math.Sqrt(Math.Pow(want.X - (-off.X + bias.X), 2) + Math.Pow(want.Y - (-off.Y + bias.Y), 2));
+    Console.WriteLine(FormattableString.Invariant($"handover-aim: after 60 s the gap is {endGap:F1} m (noise +/-3 m), offset ({off.X:F1}, {off.Y:F1}), fastest {worstStep:F2} m/s (cap {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs})."));
+    ok &= endGap < 4.0 && worstStep <= AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxRateMs + 1e-9;
+
+    // The cap: touchdown wants 400 m away; the offset stops at MaxOffsetM.
+    off = (0.0, 0.0);
+    for (int i = 0; i < 2000; i++)
+        off = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, 400.0 - (-off.X), 0.0, dt);
+    double r = Math.Sqrt(off.X * off.X + off.Y * off.Y);
+    Console.WriteLine(FormattableString.Invariant($"handover-aim: a 400 m want stops at {r:F1} m (cap {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxOffsetM})."));
+    ok &= Math.Abs(r - AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.MaxOffsetM) < 1e-6;
+
+    // A catch: touchdown wants the aim over on the open side (toward +x from the tower side here); the offset's part along toward stops at the floor, the part across follows.
+    off = (50.0, 0.0);
+    for (int i = 0; i < 400; i++)
+    {
+        var next = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(off.X, off.Y, 40.0 - (-off.X), -30.0 - (-off.Y), dt);
+        off = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.KeepTowerSide(next.X, next.Y, 1.0, 0.0, AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.CatchTowerSideMinM);
+    }
+    Console.WriteLine(FormattableString.Invariant($"handover-aim: a catch whose touchdown wants the open side stops {off.X:F1} m out on the tower's side (floor {AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.CatchTowerSideMinM}), {off.Y:F1} m across (wanted 30)."));
+    ok &= Math.Abs(off.X - AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.CatchTowerSideMinM) < 1e-6 && Math.Abs(off.Y - 30.0) < 1.0;
+
+    // Nothing finite, no time: unchanged. The freeze and staleness gate.
+    var same = AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(10.0, 5.0, double.NaN, 0.0, dt);
+    ok &= same == (10.0, 5.0) && AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.Step(10.0, 5.0, 30.0, 0.0, 0.0) == (10.0, 5.0);
+    ok &= AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.PlanMovesAim(1.0, 20.0) && !AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.PlanMovesAim(1.0, 5.0) && !AdvancedFlightComputer.Features.LandingSites.HandoverAimRules.PlanMovesAim(5.0, 20.0);
+    Console.WriteLine(ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+// AFC_X_LOCK_SETTLE and AFC_X_ADOPT_AGE (IgnitionSearchRules.LockSettleHolds, RestartAge, CatchApproachRules.HandoverDue's ignitionRuleHeld) on the 2026-12-11
+// night harness timelines: the -8 s collapse race (the ignition-lead rule due 1.74-2.31 s after the move, the next search landing 1.91-2.18 s after it) and mode A
+// (a search's plan put in 1.8-2.3 s old, the stale restart 3.0 s from its state). Unset, both are the rules as they were.
+static int LockSettleCheck()
+{
+    bool ok = true;
+    const double Lead = 5.0, ImpactLead = 12.0;
+    double inf = double.PositiveInfinity;
+    // The race: the lock moved -8 s at t = 0, the plan lighting 6.9 s ahead (due at 1.9 s); bellyflop's ground 30 s out.
+    double moved = -8.0, movedAt = 0.0, ignition = 6.9, modeEnd = 30.0;
+    (double Due, AdvancedFlightComputer.Features.LandingSites.HandoverReason Why) Due(double now, bool held)
+        => AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.HandoverDue(now, ignition, Lead, modeEnd, ImpactLead, inf, true, false, ignitionRuleHeld: held);
+    bool Holds(double now, bool landed) => AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(moved, movedAt, now, ignition, landed);
+    // Unset (never held): due at 1.9 s for the ignition, before the next search at 2.1 s.
+    var asWas = Due(1.95, false);
+    ok &= asWas.Why == AdvancedFlightComputer.Features.LandingSites.HandoverReason.Ignition && 1.95 >= asWas.Due;
+    // Set: held at 1.95 s with no search landed; the hold is the ignition rule's alone (the impact rule's due is what is left).
+    var held = Due(1.95, Holds(1.95, false));
+    ok &= Holds(1.95, false) && held.Due == modeEnd - ImpactLead && held.Why == AdvancedFlightComputer.Features.LandingSites.HandoverReason.None;
+    // The next search's answer settles it, whatever it is.
+    ok &= !Holds(2.11, true);
+    // No search: settles by itself 2.5 s after the move.
+    ok &= Holds(2.49, false) && !Holds(2.5, false);
+    // Safety: never within 3 s of the ignition.
+    ok &= !AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(moved, movedAt, 1.0, 3.9, false)
+        && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(moved, movedAt, 1.0, 4.1, false);
+    // Moves under 2 s earlier, later moves and the first lock (NaN) never hold.
+    ok &= !AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(-1.99, 0.0, 1.0, 10.0, false)
+        && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(-2.0, 0.0, 1.0, 10.0, false)
+        && !AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(4.0, 0.0, 1.0, 10.0, false)
+        && !AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(double.NaN, 0.0, 1.0, 10.0, false);
+    // Never past the plan's readiness (review S11 F1): a plan put in 2.0 s old at the move, lighting 4.5 s ahead, is ready to hand over until 0.5 s; the hold ends
+    // 0.3 s before that (0.2 s), well before the 3 s safety (1.5 s), so the hand-over still gets a plan. A NaN time left never holds.
+    double ReadyLeft(double now) => 2.5 - (2.0 + now);
+    bool HoldsReady(double now) => AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(-2.5, 0.0, now, 4.5, false, ReadyLeft(now));
+    ok &= HoldsReady(0.0) && HoldsReady(0.19) && !HoldsReady(0.2) && !HoldsReady(0.21) && !HoldsReady(1.0)
+        && !AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(-8.0, 0.0, 1.0, 10.0, false, double.NaN)
+        && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.LockSettleHolds(-8.0, 0.0, 1.0, 10.0, false, 2.0);
+    double readyRelease = double.NaN;
+    for (double t = 0.0; t < 2.0 && double.IsNaN(readyRelease); t += 0.01)
+        if (!HoldsReady(t)) readyRelease = t;
+    Console.WriteLine(FormattableString.Invariant($"lock-settle: a hold on a plan put in 2.0 s old ends at {readyRelease:F2} s, {ReadyLeft(readyRelease):F2} s before it is too old to hand over (3 s safety at 1.50 s)."));
+    ok &= Math.Abs(readyRelease - 0.2) < 0.011 && ReadyLeft(readyRelease) > 0.0;
+    // The impact rule, the margin and the turn-away are not held.
+    var impact = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.HandoverDue(19.0, 25.0, Lead, 30.0, ImpactLead, inf, true, false, ignitionRuleHeld: true);
+    ok &= impact.Reason == AdvancedFlightComputer.Features.LandingSites.HandoverReason.Impact && impact.Due == 18.0;
+    var margin = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.HandoverDue(10.0, 20.0, Lead, 60.0, ImpactLead, inf, true, true, ignitionRuleHeld: true);
+    ok &= margin.Reason == AdvancedFlightComputer.Features.LandingSites.HandoverReason.CatchMargin;
+    var turn = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.HandoverDue(4.0, 20.0, Lead, 60.0, ImpactLead, 3.0, true, false, ignitionRuleHeld: true);
+    ok &= turn.Reason == AdvancedFlightComputer.Features.LandingSites.HandoverReason.TurnAway;
+    // A walk of the race at 0.01 s: unset hands over at 1.90 s, set waits for the search at 2.11 s, which moved the lock +4 s (then due at 5.9 s).
+    double handUnset = double.NaN, handSet = double.NaN;
+    for (double t = 0.0; t < 8.0 && double.IsNaN(handSet); t += 0.01)
+    {
+        bool landed = t >= 2.11;
+        if (landed) ignition = 10.9;
+        if (double.IsNaN(handUnset) && t >= Due(t, false).Due) handUnset = t;
+        if (t >= Due(t, Holds(t, landed)).Due) handSet = t;
+    }
+    Console.WriteLine(FormattableString.Invariant($"lock-settle: the -8 s race hands over at {handUnset:F2} s unset, {handSet:F2} s with AFC_X_LOCK_SETTLE (next search at 2.11 s moved it +4 s)."));
+    ok &= Math.Abs(handUnset - 1.9) < 0.011 && Math.Abs(handSet - 5.9) < 0.011;
+
+    // AFC_X_ADOPT_AGE: a plan solved 2.1 s before its adoption at t = 0; the probe never ran. Unset, stale (over 3 s) at 0.9 s; set, at 3.0 s.
+    double solve = -2.1, probe = double.NegativeInfinity, adopted = 0.0;
+    double ageUnset = AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(0.95, solve, probe, adopted, false);
+    double ageSet = AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(0.95, solve, probe, adopted, true);
+    Console.WriteLine(FormattableString.Invariant($"adopt-age: 0.95 s after a 2.1 s-old plan was put in, the restart reads {ageUnset:F2} s unset, {ageSet:F2} s with AFC_X_ADOPT_AGE."));
+    ok &= Math.Abs(ageUnset - 3.05) < 1e-9 && Math.Abs(ageSet - 0.95) < 1e-9;
+    // A later solve or probe still counts; no adoption (NaN) and no plan are as before.
+    ok &= AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(2.0, 1.5, probe, adopted, true) == 0.5
+        && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(2.0, 0.0, 1.8, adopted, true) == 2.0 - 1.8
+        && AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(2.0, -1.0, probe, double.NaN, true) == 3.0
+        && double.IsPositiveInfinity(AdvancedFlightComputer.Features.LandingSites.IgnitionSearchRules.RestartAge(2.0, double.NaN, probe, adopted, true));
+    Console.WriteLine(ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+// --lit-aggression: LIT AGGRESSION (LitTimePrice): the burn time's price once lit, in seconds of hover. Nothing before ignition or at 0; the setup's own price kept
+// under it; 1 adds Alpha * g (a Starship-like 330 s engine on Earth: 1 / 330 of the mass a second); clamped to 1; NaN, negative or unusable inputs add nothing.
+static int LitAggressionCheck()
+{
+    const double isp = 330.0, g0 = 9.81, g = 9.81;
+    double alpha = 1.0 / (isp * g0);
+    double hover = LitTimePrice.HoverSecond(alpha, g);
+    bool ok = true;
+    void Expect(string what, double got, double want)
+    {
+        bool pass = Math.Abs(got - want) <= 1e-12 + 1e-9 * Math.Abs(want);
+        ok &= pass;
+        Console.WriteLine(FormattableString.Invariant($"lit-aggression: {what}: {got:G6} (want {want:G6}) {(pass ? "ok" : "FAIL")}"));
+    }
+    Expect("one second of hover, share of the mass", hover, 1.0 / isp);
+    Expect("not lit, aggression 1", LitTimePrice.TimeWeight(0.0, false, 1.0, alpha, g), 0.0);
+    Expect("lit, aggression 0", LitTimePrice.TimeWeight(0.0, true, 0.0, alpha, g), 0.0);
+    Expect("lit, aggression 0.5", LitTimePrice.TimeWeight(0.0, true, 0.5, alpha, g), 0.5 / isp);
+    Expect("lit, aggression 1", LitTimePrice.TimeWeight(0.0, true, 1.0, alpha, g), 1.0 / isp);
+    Expect("lit, aggression 3 (clamped)", LitTimePrice.TimeWeight(0.0, true, 3.0, alpha, g), 1.0 / isp);
+    Expect("lit, aggression NaN", LitTimePrice.TimeWeight(0.0, true, double.NaN, alpha, g), 0.0);
+    Expect("lit, aggression -1", LitTimePrice.TimeWeight(0.0, true, -1.0, alpha, g), 0.0);
+    Expect("the setup's 0.002 kept, not lit", LitTimePrice.TimeWeight(0.002, false, 1.0, alpha, g), 0.002);
+    Expect("the setup's 0.002 kept, lit at 1", LitTimePrice.TimeWeight(0.002, true, 1.0, alpha, g), 0.002 + 1.0 / isp);
+    Expect("no gravity adds nothing", LitTimePrice.TimeWeight(0.0, true, 1.0, alpha, 0.0), 0.0);
+    Expect("Moon, aggression 1", LitTimePrice.TimeWeight(0.0, true, 1.0, alpha, 1.62), 1.62 / (isp * g0));
+    // What it buys: a second at the 0.40 floor of a craft whose floor is 0.93 of its weight burns 0.93 s of hover; at 1 a stretched floor second costs about twice that.
+    double floorSecond = 0.93 * hover;
+    Console.WriteLine(FormattableString.Invariant($"lit-aggression: a stretched floor second costs {floorSecond:G4} free, {floorSecond + LitTimePrice.TimeWeight(0.0, true, 1.0, alpha, g):G4} at 1 ({(floorSecond + hover) / floorSecond:F2}x)."));
+    Console.WriteLine(ok ? "lit-aggression: PASS" : "lit-aggression: FAIL");
+    return ok ? 0 : 1;
+}
+
+// --end-bound: AFC_X_LIT_END_BOUND (S12, LitEndBound) on a toy lit loop shaped like the 2026-12-11 night catches: re-solves every 0.1 s, each wanting the burn's
+// end +0.035 s later than the last (the creep: +0.02 to +0.05 s a solve), from a plan at ignition ending 13.0 s out. Each cycle's burn is the wanted one under the
+// burn's upper bound as Ksa6DofGuidance sets it (setup's 60 s, lower bound 0.5 s), released in the last LateSigmaS (2 s). The bound must hold the end at the anchor
+// plus the slip (growing at the rate) while it holds, leave a shortening plan alone, and its re-anchors must never pull the allowed end earlier.
+static int EndBoundCheck()
+{
+    const double dt = 0.1, late = 2.0, built = 60.0, sigmaMin = 0.5, anchor = 13.0, creep = 0.035;
+    bool ok = true;
+    // One flight: the latest end published while the bound held, the final end, and the end allowed when it let go. drift is how far each solve wants its end moved;
+    // slip NaN flies without a bound.
+    (double HeldMax, double Final, double AllowedAtRelease) Fly(double slip, double rate, double drift)
+    {
+        double end = anchor, heldMax = double.NegativeInfinity, allowedAtRelease = double.NaN;
+        for (double t = 0.0; t < end - 0.05; t += dt)
+        {
+            double want = Math.Max(end + drift - t, 0.05);
+            double allowed = LitEndBound.AllowedEndAt(double.IsNaN(slip) ? double.NaN : anchor, 0.0, slip, rate, t);
+            double most = built;
+            bool holds = LitEndBound.Holds(allowed, t, 0.0, late);
+            if (holds)
+                most = LitEndBound.SigmaMax(built, sigmaMin, allowed, t, 0.0);
+            else if (double.IsNaN(allowedAtRelease))
+                allowedAtRelease = allowed;
+            end = t + Math.Min(want, most);
+            if (holds)
+                heldMax = Math.Max(heldMax, end);
+        }
+        return (heldMax, end, allowedAtRelease);
+    }
+
+    var free = Fly(double.NaN, 0.0, creep);
+    var slip05 = Fly(0.5, 0.0, creep);
+    var slip0 = Fly(0.0, 0.0, creep);
+    var rate = Fly(0.0, 0.1, creep);
+    var shorter = Fly(0.5, 0.0, -0.02);
+    var shorterFree = Fly(double.NaN, 0.0, -0.02);
+    Console.WriteLine(FormattableString.Invariant($"end-bound: creeping +{creep:F3} s a solve from {anchor:F1} s: free ends {free.Final:F2} s; slip 0.5 holds {slip05.HeldMax:F2} (<= {anchor + 0.5:F2}) and ends {slip05.Final:F2}; slip 0 holds {slip0.HeldMax:F2} and ends {slip0.Final:F2}; slip 0 at 0.1 s/s holds {rate.HeldMax:F2}, released at an allowed {rate.AllowedAtRelease:F2} and ends {rate.Final:F2}."));
+    // The free flight (slip NaN here: no anchor) never holds.
+    ok &= free.Final > anchor + 1.0 && double.IsNegativeInfinity(free.HeldMax);
+    ok &= slip05.HeldMax <= anchor + 0.5 + 1e-9 && slip0.HeldMax <= anchor + 1e-9;
+    // Released in the last LateSigmaS, free there: the end recedes creep / dt s a second, so it takes late / (1 - creep / dt) s to reach, creeping all the way.
+    ok &= slip05.Final <= anchor + 0.5 + creep * late / (dt - creep) + creep + 1e-9 && slip05.Final < free.Final;
+    // At 0.1 s/s the slip grows as the clock runs: released where allowed - t = late, i.e. 13 + 0.1 t = t + 2, t = 12.22 s, allowed 14.22 s.
+    ok &= Math.Abs(rate.AllowedAtRelease - (anchor + 0.1 * (anchor - late) / 0.9)) < 0.11 && rate.HeldMax <= rate.AllowedAtRelease + 1e-9 && rate.HeldMax > anchor + 0.5;
+    Console.WriteLine(FormattableString.Invariant($"end-bound: a plan shortening -0.020 s a solve ends {shorter.Final:F2} s under the bound, {shorterFree.Final:F2} s free (shortening is never held)."));
+    ok &= Math.Abs(shorter.Final - shorterFree.Final) < 1e-9;
+
+    // The upper bound never under the lower bound plus MinSpanS, never over the setup's, and the setup's as it is without an anchor.
+    ok &= LitEndBound.SigmaMax(built, 5.0, 3.0, 0.0, 0.0) == 5.0 + LitEndBound.MinSpanS
+        && LitEndBound.SigmaMax(10.0, 0.5, 100.0, 0.0, 0.0) == 10.0
+        && LitEndBound.SigmaMax(built, 0.5, double.NaN, 0.0, 0.0) == built
+        && Math.Abs(LitEndBound.SigmaMax(built, 0.5, 13.0, 4.0, 1.0) - 8.0) < 1e-12;
+    // Holds counts the coast off, and not at LateSigmaS exactly.
+    ok &= LitEndBound.Holds(13.0, 10.0, 0.0, late) && !LitEndBound.Holds(12.0, 10.0, 0.0, late) && !LitEndBound.Holds(13.0, 10.0, 1.5, late) && !LitEndBound.Holds(double.NaN, 0.0, 0.0, late);
+    // The slip grows only after the anchoring; negative slips and rates count as none.
+    ok &= LitEndBound.AllowedEndAt(13.0, 2.0, 0.5, 0.1, 1.0) == 13.5 && Math.Abs(LitEndBound.AllowedEndAt(13.0, 2.0, 0.5, 0.1, 7.0) - 14.0) < 1e-12
+        && LitEndBound.AllowedEndAt(13.0, 0.0, -1.0, -1.0, 5.0) == 13.0;
+
+    // Refusal re-anchors: on a binding plan each buys one slip; on a plan well inside the bound, nothing is taken away; with no slip, nothing at all.
+    double allowedNow = 14.0;
+    double a1 = LitEndBound.RefusalAnchor(14.0, allowedNow, 0.5), a2 = LitEndBound.RefusalAnchor(11.0, allowedNow, 0.5), a3 = LitEndBound.RefusalAnchor(13.9, allowedNow, 0.0);
+    Console.WriteLine(FormattableString.Invariant($"end-bound: refusal re-anchors from an allowed 14.00 s: on a plan ending 14.00 (slip 0.5) allows {a1 + 0.5:F2}; on one ending 11.00 allows {a2 + 0.5:F2}; slip 0 on one ending 13.90 allows {a3:F2}."));
+    ok &= Math.Abs(a1 + 0.5 - 14.5) < 1e-12 && Math.Abs(a2 + 0.5 - allowedNow) < 1e-12 && Math.Abs(a3 - allowedNow) < 1e-12;
+
+    // A target move: over TargetMoveM re-anchors, a cradle's centimetres do not, nothing without a target.
+    ok &= LitEndBound.TargetMoved(0.0, 0.0, 0.8, 0.8) && !LitEndBound.TargetMoved(0.0, 0.0, 0.6, 0.6) && !LitEndBound.TargetMoved(double.NaN, 0.0, 50.0, 0.0);
+    // A retarget moves the SITE, not the end in its frame (every touchdown end is (0, 0) there; 2026-12-12 S12 review, A): a divert 300 m off with the end still at
+    // (0, 0) is a new target; a catch point's few centimetres are not; the larger of the two moves counts, and a site move not known counts as none.
+    bool divert = LitEndBound.TargetMoved(300.0, 0.0, 0.0, 0.0, 0.0), creepCm = LitEndBound.TargetMoved(0.05, 0.0, 0.0, 0.0, 0.0);
+    double both = LitEndBound.TargetMovedM(0.4, 0.0, 0.0, 0.0, 1.2), unknown = LitEndBound.TargetMovedM(double.NaN, 0.0, 0.0, 0.3, 0.4);
+    Console.WriteLine(FormattableString.Invariant($"end-bound: target moves: a divert 300 m off with the end at (0, 0) moves it {divert}; a 5 cm catch point follow {creepCm}; site 0.4 m with the end 1.2 m across counts {both:F2} m; a site not known with the end 0.5 m across {unknown:F2} m."));
+    ok &= divert && !creepCm && Math.Abs(both - 1.2) < 1e-12 && Math.Abs(unknown - 0.5) < 1e-12 && !LitEndBound.TargetMoved(double.NaN, double.NaN, 0.0, 50.0, 0.0);
+    Console.WriteLine(ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
+static int ChangePriceCheck()
+{
+    string path = FindFile("loop_ref.csv") ?? "loop_ref.csv";
+    string[] lines = File.ReadAllLines(path).Where(l => l.Length > 0 && l[0] != '#').ToArray();
+    double[] Row(int i) => lines[i].Split(',').Select(s => double.Parse(s, CultureInfo.InvariantCulture)).ToArray();
+    double[] x0 = Row(0), xf = Row(1), xRef = Row(2);
+    int n = xRef.Length / NX;
+    double m0 = x0[Dynamics6Dof.IM];
+    double[] xSeed = new double[n * NX], uSeed = new double[n * NU];
+    for (int k = 0; k < n; k++)
+    {
+        double t = (double)k / (n - 1);
+        for (int i = 0; i < 3; i++)
+        {
+            xSeed[k * NX + i] = x0[i] + t * (xf[i] - x0[i]);
+            xSeed[k * NX + 3 + i] = x0[3 + i] + t * (xf[3 + i] - x0[3 + i]);
+        }
+        xSeed[k * NX + Dynamics6Dof.IQ] = 1.0;
+        xSeed[k * NX + Dynamics6Dof.IM] = m0 + t * (0.92 * m0 - m0);
+        uSeed[k * NU + Dynamics6Dof.IT] = 1.05 * m0 * 9.81;
+    }
+
+    int fails = 0;
+    var results = new List<(double wdu, double change, double dT, double dR, double mEnd, int conv, double dS)>();
+    // The fifth: both on with the burn's length left free (ChangeSigmaS 0), as built before the 21:35/21:54 flights.
+    foreach ((double wdu, double change, double sigmaS) in new[] { (0.05, 0.0, 3.0), (0.2, 0.0, 3.0), (0.05, 0.05, 3.0), (0.2, 0.05, 3.0), (0.2, 0.05, 0.0) })
+    {
+        var cfg = new Scvx6DofConfig { Nodes = n, WDu = wdu, ChangeWeight = change, ChangeSigmaS = sigmaS };
+        var s = new Scvx6DofSolver(cfg);
+        s.Initialize(x0, xf, xSeed, uSeed, sigmaSeed: 12.0);
+        if (s.Solve(150) != ScvxStatus.Converged) { Console.WriteLine($"  WDu {wdu} change {change}: cold solve failed"); fails++; continue; }
+        double[] x = (double[])s.ReferenceX.Clone(), u = (double[])s.ReferenceU.Clone();
+        double sig = s.Sigma, tStart = 0.0;
+        var rng = new Random(12345);
+        double worstT = 0.0, worstR = 0.0, worstS = 0.0;
+        int conv = 0, cycles = Math.Min(n - 6, 12);
+        for (int c = 0; c < cycles; c++)
+        {
+            double dt = sig / (n - 1);
+            double[] xs = new double[n * NX], us = new double[n * NU];
+            for (int k = 0; k < n; k++)
+            {
+                int src = Math.Min(k + 1, n - 1);
+                Array.Copy(x, src * NX, xs, k * NX, NX);
+                Array.Copy(u, src * NU, us, k * NU, NU);
+            }
+            double[] newX0 = new double[NX];
+            Array.Copy(xs, 0, newX0, 0, NX);
+            for (int i = 0; i < 3; i++)
+            {
+                newX0[i] += (rng.NextDouble() - 0.5) * 2.0;
+                newX0[3 + i] += (rng.NextDouble() - 0.5) * 0.6;
+            }
+            Array.Copy(newX0, 0, xs, 0, NX);
+            double sigNew = Math.Max(sig - dt, cfg.SigmaMin + 1e-3);
+            s.Reseed(newX0, xs, us, sigNew, trustRegion: 0.05);
+            if (s.Solve(1) == ScvxStatus.Converged) conv++;
+            double[] x2 = s.ReferenceX, u2 = s.ReferenceU;
+            double sig2 = s.Sigma, tStart2 = tStart + dt;
+            worstS = Math.Max(worstS, Math.Abs(sig2 - sigNew));
+            // The two plans over the time they share, sampled finely: node k of a plan sits at its start + k * sigma / (n - 1).
+            double tEnd = Math.Min(tStart + sig, tStart2 + sig2);
+            for (int q = 0; q <= 200; q++)
+            {
+                double t = tStart2 + (tEnd - tStart2) * q / 200.0;
+                double Lerp(double[] arr, int stride, int idx, double ts, double sg)
+                {
+                    double f = Math.Clamp((t - ts) / sg * (n - 1), 0.0, n - 1);
+                    int k = Math.Min((int)f, n - 2);
+                    double w = f - k;
+                    return arr[k * stride + idx] * (1 - w) + arr[(k + 1) * stride + idx] * w;
+                }
+                worstT = Math.Max(worstT, Math.Abs(Lerp(u2, NU, Dynamics6Dof.IT, tStart2, sig2) - Lerp(u, NU, Dynamics6Dof.IT, tStart, sig)) / cfg.Tmax);
+                double d2 = 0.0;
+                for (int i = 0; i < 3; i++)
+                {
+                    double d = Lerp(x2, NX, i, tStart2, sig2) - Lerp(x, NX, i, tStart, sig);
+                    d2 += d * d;
+                }
+                worstR = Math.Max(worstR, Math.Sqrt(d2));
+            }
+            x = (double[])x2.Clone(); u = (double[])u2.Clone(); sig = sig2; tStart = tStart2;
+        }
+        double mEnd = x[(n - 1) * NX + Dynamics6Dof.IM];
+        results.Add((wdu, change, worstT, worstR, mEnd, conv, worstS));
+        Console.WriteLine($"  WDu {wdu,4:F2}  change {change,4:F2}  sigma {(change > 0 ? sigmaS : 0.0),3:F1} s:  end moves {worstS,5:F2} s   worst thrust step {worstT * 100,6:F2} % of Tmax   worst path step {worstR,6:F2} m   " +
+                          $"end mass {mEnd,9:F1} kg   {conv}/{cycles} re-solves converged");
+    }
+    if (results.Count == 5)
+    {
+        var off = results[0]; var both = results[3];
+        bool steadier = both.dT <= off.dT + 1e-9;
+        bool fuelOk = both.mEnd >= off.mEnd - 0.002 * m0;
+        Console.WriteLine($"  both on vs both off: thrust step {both.dT / Math.Max(off.dT, 1e-12):F2}x, path step {both.dR / Math.Max(off.dR, 1e-12):F2}x, " +
+                          $"end mass {both.mEnd - off.mEnd:+0.0;-0.0} kg  -> {(steadier && fuelOk ? "PASS" : "FAIL")}");
+        if (!(steadier && fuelOk)) fails++;
+    }
+    return fails == 0 ? 0 : 1;
 }
 
 // Check a converged trajectory against the TRUE nonlinear constraint set - the

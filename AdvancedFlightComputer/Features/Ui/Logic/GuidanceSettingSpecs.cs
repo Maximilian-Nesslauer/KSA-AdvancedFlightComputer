@@ -231,8 +231,12 @@ internal static class GuidanceSettingSpecs
         "Time between two solves while touchdown guidance flies.");
     public static readonly SettingSpec SixDofRateDampShare = new("SixDofRateDampShare", "RATE DAMPING", "fuel share", T, 0.002, 0.0, 10.0, "%.3f",
         "Weight of the rotation rate against the fuel use.");
-    public static readonly SettingSpec SixDofControlSmooth = new("SixDofControlSmooth", "CONTROL SMOOTHING", "weight", T, 0.05, 0.0, 100.0, "%.3f",
+    public static readonly SettingSpec SixDofControlSmooth = new("SixDofControlSmooth", "CONTROL SMOOTHING", "weight", T, 0.2, 0.0, 100.0, "%.3f",
         "Weight on control changes between points.");
+    public static readonly SettingSpec SixDofChangeWeight = new("SixDofChangeWeight", "PLAN CHANGE PRICE", "weight", T, 0.05, 0.0, 100.0, "%.3f",
+        "Weight on a re-solve moving the thrust away from the plan it started from.");
+    public static readonly SettingSpec SixDofAggression = new("SixDofAggression", "LIT AGGRESSION", "", T, 0.5, 0.0, 1.0, "%.2f",
+        "Once the engine is lit, the price of each second of burn, in seconds of hover: 0 lets the burn stretch freely, 1 makes it end sooner and harder on less propellant.");
     public static readonly SettingSpec SixDofProximal = new("SixDofProximal", "PROXIMAL CONDITIONING", "", T, 0.0, 0.0, 100.0, "%.3f",
         "Proximal weight that holds each iteration near the last.");
     public static readonly SettingSpec SixDofTrackKp = new("SixDofTrackKp", "TRACK KP", "1/s^2", T, 0.25, 0.0, 100.0, "%.3f",
@@ -379,6 +383,8 @@ internal static class GuidanceSettingSpecs
         "The aimed burn takes a pass only if the site's crossrange where the plan takes hold, this many times over, is inside what this craft can turn out banking one way all the way, worked out from that pass's start of the air (the planet's turn helps one side and costs the other). 1.1: the craft may use up to 90 % of its reach (the 2026-12-10 17:45 entry met the air 385 km off and closed it). Within 25 % extra delta-v, a Lambert burn can still trim crossrange to the entry point.");
     public static readonly SettingSpec OrbitalEntryAimHorizonH = new("OrbitalEntryAimHorizonH", "AIM HORIZON", "h", E, 24.0, 0.1, 240.0, "%.1f",
         "How far ahead the aimed entry burn is searched for.");
+    public static readonly BoolSpec BellyflopFollowsTouchdown = new("BellyflopFollowsTouchdown", "FOLLOW TOUCHDOWN", P, true,
+        "Once touchdown guidance has a plan for the flip, bellyflop moves its aim toward where that plan lights the engines, at most 100 m from the site; a catch's stays on the tower's side. Off, it keeps BELLYFLOP AIM SHORT (a catch, 50 m out on the tower's side).");
     public static readonly BoolSpec OrbitalEntryAimDeorbit = new("OrbitalEntryAimDeorbit", "AIM AT SITE", P, true,
         "The deorbit burn before an orbital entry is timed so the site sits at AIM IN CORRIDOR of the entry's corridor when the craft reaches the air. Off, it burns at the next chance.");
     /// <summary>The GLIDE row of LAND NOW: FLIP LANDING (bellyflop, then touchdown guidance for the flip and the burn) or RETRO BURN (the engine-first glide and landing burn, then touchdown guidance).</summary>
@@ -488,7 +494,7 @@ internal static class GuidanceSettingSpecs
     {
         SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed, SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth,
         SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS, SixDofReplanSec, SixDofRateDampShare,
-        SixDofControlSmooth, SixDofProximal, SixDofTrackKp, SixDofTrackKd, LandingPlanFloorMargin, SixDofSurfaceShare,
+        SixDofControlSmooth, SixDofChangeWeight, SixDofAggression, SixDofProximal, SixDofTrackKp, SixDofTrackKd, LandingPlanFloorMargin, SixDofSurfaceShare,
         CutSupervisorSinkMs, CutSupervisorShortfallM, CutSupervisorMaxHeightM, CutSupervisorWatchHeightM,
     };
     public static readonly BoolSpec[] TuningSixDofBools =
@@ -506,7 +512,7 @@ internal static class GuidanceSettingSpecs
     public static readonly SettingSpec[] TuningSixDofSolver =
     {
         SixDofNodes, SixDofNodeDtTarget, SixDofSigmaSeed, SixDofSigmaSamples, SixDofColdIntervalS, SixDofRateDampShare,
-        SixDofControlSmooth, SixDofProximal,
+        SixDofControlSmooth, SixDofChangeWeight, SixDofAggression, SixDofProximal,
     };
     public static readonly BoolSpec[] TuningSixDofSolverBools = { SixDofNodeGates, SixDofGfoldSeed, SixDofFixedTime, SixDofThreaded, SixDofSpreadCold, ScvxClarabel };
 
@@ -541,7 +547,7 @@ internal static class GuidanceSettingSpecs
         GfoldIntervalS, GfoldNodes, GfoldKp, GfoldKd, GfoldSmoothTau, GfoldSolveTimeLimitS,
         SixDofNodes, SixDofTiltDeg, SixDofThrottleFloor, SixDofSigmaSeed,
         SixDofSigmaSamples, SixDofGlideSlopeDeg, SixDofFunnelNearDeg, SixDofFunnel300Deg, SixDofFunnel1000Deg, SixDofSideSpeedPerM, SixDofAoaLimitDeg, SixDofLastSecondsSmooth, SixDofVzMaxMs, SixDofNodeDtTarget, SixDofColdIntervalS,
-        SixDofReplanSec, SixDofRateDampShare, SixDofControlSmooth, SixDofProximal, SixDofTrackKp, SixDofTrackKd,
+        SixDofReplanSec, SixDofRateDampShare, SixDofControlSmooth, SixDofChangeWeight, SixDofAggression, SixDofProximal, SixDofTrackKp, SixDofTrackKd,
         CutSupervisorSinkMs, CutSupervisorShortfallM, CutSupervisorMaxHeightM, CutSupervisorWatchHeightM,
         ThreeDofStandbyQkPa, ThreeDofEngageQkPa, ThreeDofEngageTgoS, ThreeDofSixDofTimeS, ThreeDofSmoothTau, ThreeDofTurnAccelDegS2, ThreeDofGlideCeiling,
         ThreeDofBurnCeiling, ThreeDofTrackKp, ThreeDofTrackKd, ThreeDofTrackTiltDeg, ThreeDofRcsDeadbandDeg,
@@ -560,6 +566,7 @@ internal static class GuidanceSettingSpecs
         VehicleHeightAuto, LegsAutoDeploy, ParkIdleEngines, SixDofFloorAuto, SixDofGfoldSeed, SixDofFixedTime, SixDofVzEnabled, SixDofNodeGates,
         SixDofThreaded, SixDofSpreadCold, SixDofBiasEnabled, SixDofTrack, ScvxClarabel, CutSupervisorOn, ThreeDofNewAttitude,
         OrbitalEntryTrimAoa, OrbitalEntryEngageInAir, OrbitalEntryAimDeorbit, OrbitalEntryOwnAttitude, OrbitalEntryUseRcs, LandFlip, EntryFlip,
+        BellyflopFollowsTouchdown,
     };
 
     #endregion

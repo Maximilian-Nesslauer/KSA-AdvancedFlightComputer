@@ -299,8 +299,9 @@ public static partial class GuidanceWindow
             {
                 _s.SixDofCoastPending = false;
                 _s.ThreeDofGlideHandoff = null;
+                // EngineLit = true, and no plan of the standby's flew this ignition (AFC_X_LIT_END_BOUND's anchor; the same flag while it is off).
                 if (_s.SixDofStandby && _s.Guidance != null)
-                    _s.Guidance.EngineLit = true;
+                    _s.Guidance.LitByAnotherGuidance();
             }
             if (_s.SixDofStandbyPredicted)
             {

@@ -226,6 +226,8 @@ public static partial class GuidanceWindow
 
         GaugeRow(Specs.SixDofRateDampShare, ref _s.SixDofRateDampShare);
         GaugeRow(Specs.SixDofControlSmooth, ref _s.SixDofControlSmooth);
+        GaugeRow(Specs.SixDofChangeWeight, ref _s.SixDofChangeWeight);
+        GaugeRow(Specs.SixDofAggression, ref _s.SixDofAggression);
         GaugeRow(Specs.SixDofProximal, ref _s.SixDofProximal);
     }
 }

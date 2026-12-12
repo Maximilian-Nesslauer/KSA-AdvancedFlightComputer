@@ -98,6 +98,24 @@ public static class IgnitionSearch
         /// <summary>Physical in every test but the thrust reserve: what the search falls back to, the earliest, when no candidate meets the reserve.</summary>
         public bool Workable => Solved && (Why.Length == 0 || Why.StartsWith(ReservePrefix, StringComparison.Ordinal));
 
+        /// <summary>
+        /// How deep the hull was inside a keep-out box when the host refused the candidate's plan for it before judging it (Ksa6DofGuidance's keep-out refusal at the
+        /// gate), m; NaN for none. Read only by AFC_X_SEARCH_BRACKET and AFC_X_SEARCH_FALLBACK (Late).
+        /// </summary>
+        public double HullInsideM { get; init; } = double.NaN;
+        /// <summary>Why it is not physical with the corridor's test left out (JudgeButCorridor); null when it was not judged so. Read only by CorridorOnly.</summary>
+        public string? ButCorridor { get; init; }
+
+        /// <summary>The hull inside a keep-out box past the tolerance, in the judged plan or in the host's refusal of it.</summary>
+        public bool HullInside => HullInsideM > KeepOutInsideToleranceM || Excess is { KeepOutInsideM: > KeepOutInsideToleranceM };
+        /// <summary>Refused on the corridor's tightening alone: outside it, every other test of Judge met (mass floor, end, reserve, phantom, gate, the hull kept out).</summary>
+        public bool CorridorOnly => Solved && Why.Length > 0 && Excess is { Worst: > 0.0 } && ButCorridor is { Length: 0 };
+        /// <summary>
+        /// Refused as too LATE an ignition (AFC_X_SEARCH_BRACKET, AFC_X_SEARCH_FALLBACK): its hull inside a keep-out, or outside the corridor alone. Every other refusal
+        /// (phantom, PrimalInfeasible, ends off, the gate, ...) is EARLY: the window of physical ignitions lies between the two kinds.
+        /// </summary>
+        public bool Late => HullInside || CorridorOnly;
+
         /// <summary>The candidate for the events log.</summary>
         public string Text()
         {
@@ -119,7 +137,16 @@ public static class IgnitionSearch
     public const double KeepOutInsideToleranceM = 0.05;
 
     /// <summary>Why <paramref name="c"/> is not physical under <paramref name="limits"/>, or empty when it is: every test the design names, the first failed.</summary>
-    public static string Judge(Candidate c, Limits limits)
+    public static string Judge(Candidate c, Limits limits) => JudgeCore(c, limits, corridor: true);
+
+    /// <summary>
+    /// Judge with the corridor's test left out, the rest in their order (Candidate.ButCorridor): empty when the corridor's tightening is all that refuses
+    /// <paramref name="c"/> (Candidate.CorridorOnly, AFC_X_SEARCH_FALLBACK). Judge stops at its first failed test and the corridor's comes before the mass floor, the
+    /// end and the reserve, so its answer alone cannot say that.
+    /// </summary>
+    public static string JudgeButCorridor(Candidate c, Limits limits) => JudgeCore(c, limits, corridor: false);
+
+    private static string JudgeCore(Candidate c, Limits limits, bool corridor)
     {
         if (!c.Solved)
             return c.Why.Length > 0 ? c.Why : "no plan";
@@ -131,7 +158,7 @@ public static class IgnitionSearch
             return FormattableString.Invariant($"phantom {c.Phantom.VelMs:F2} m/s over {limits.PhantomVelMs:F2}");
         if (c.Excess is { KeepOutInsideM: > KeepOutInsideToleranceM } ko)
             return FormattableString.Invariant($"the hull {ko.KeepOutInsideM:F2} m inside {ko.KeepOutInsideBox}");
-        if (c.Excess is { Worst: > 0.0 } x)
+        if (corridor && c.Excess is { Worst: > 0.0 } x)
             return FormattableString.Invariant($"outside the corridor ({x.Family} {x.Worst:F2})");
         if (limits.MassFloorKg > 0.0 && !(c.EndMassKg >= limits.MassFloorKg))
             return FormattableString.Invariant($"{limits.MassFloorKg - c.EndMassKg:F0} kg under the mass floor");
@@ -152,16 +179,33 @@ public static class IgnitionSearch
         /// <summary>The earliest coast a candidate may have, s: lighting before the answer can land is no answer (IgnitionSearchRules.MinCandidateCoastS).</summary>
         public double MinCoastS { get; init; }
         public double MaxCoastS { get; init; } = double.PositiveInfinity;
+
+        /// <summary>
+        /// AFC_X_SEARCH_BRACKET (S14, an experiment; false is the search as it was): the down steps halve between a LATE refusal and the EARLY one under it
+        /// (Candidate.Late), and skip the first step when the start's hull is inside a keep-out (Run).
+        /// </summary>
+        public bool Bracket { get; init; }
+
+        /// <summary>
+        /// AFC_X_SEARCH_FALLBACK (S13, an experiment; NaN is off, the search as it was): with nothing physical (nor workable) found and the start refused LATE, the
+        /// candidate refused on the corridor alone (Candidate.CorridorOnly) with the least excess under this (normalised: CatchMarginTracker.NotMetAt, which the margin
+        /// tracker reads as not met from), then the latest; none when that is the start itself (the lock stands there already: kept, as unset).
+        /// </summary>
+        public double FallbackCorridorMax { get; init; } = double.NaN;
     }
 
     /// <summary>
     /// What a search found: the latest physical coast (NaN for none), every candidate in the order tried, and whether it stopped on its time. ReserveMet false: none met
-    /// the thrust reserve, and Coast is the EARLIEST workable one (Candidate.Workable): lighting earlier is the safe side.
+    /// the thrust reserve, and Coast is the EARLIEST workable one (Candidate.Workable): lighting earlier is the safe side. Fallback (AFC_X_SEARCH_FALLBACK): nothing
+    /// physical, and Coast is the candidate refused on the corridor alone that Options.FallbackCorridorMax lets through. Bracket (AFC_X_SEARCH_BRACKET): what the
+    /// bracket did, empty when it did nothing.
     /// </summary>
-    public sealed record Result(bool Found, double Coast, double StartCoast, IReadOnlyList<Candidate> Tried, bool OutOfTime, string Note = "", bool ReserveMet = true)
+    public sealed record Result(bool Found, double Coast, double StartCoast, IReadOnlyList<Candidate> Tried, bool OutOfTime, string Note = "", bool ReserveMet = true,
+                                bool Fallback = false, string Bracket = "")
     {
         public int Tests => Tried.Count;
         public Candidate? Best => !Found ? null
+            : Fallback ? Tried.FirstOrDefault(c => c.Coast == Coast)
             : ReserveMet ? Tried.Where(c => c.Physical).MaxBy(c => c.Coast) : Tried.Where(c => c.Workable).MinBy(c => c.Coast);
         public static Result Nothing(double startCoast, string note) => new(false, double.NaN, startCoast, [], false, note);
 
@@ -169,11 +213,14 @@ public static class IgnitionSearch
         public string Text()
         {
             string head = Found
-                ? ReserveMet ? FormattableString.Invariant($"from a {StartCoast:F2} s coast, the latest physical ignition is in {Coast:F2} s")
+                ? Fallback ? FormattableString.Invariant($"from a {StartCoast:F2} s coast, no physical ignition; SEARCH FALLBACK to the least corridor excess, {Best?.Excess?.Worst ?? double.NaN:F2}: ignition in {Coast:F2} s")
+                : ReserveMet ? FormattableString.Invariant($"from a {StartCoast:F2} s coast, the latest physical ignition is in {Coast:F2} s")
                 : FormattableString.Invariant($"from a {StartCoast:F2} s coast, NONE MEETS THE THRUST RESERVE: the earliest workable ignition is in {Coast:F2} s")
                 : FormattableString.Invariant($"from a {StartCoast:F2} s coast, no physical ignition");
             if (Note.Length > 0)
                 head += " (" + Note + ")";
+            if (Bracket.Length > 0)
+                head += " (" + Bracket + ")";
             if (OutOfTime)
                 head += ", OUT OF TIME";
             return head + FormattableString.Invariant($", {Tests} tests: ") + string.Join("; ", Tried.Select(c => c.Text()));
@@ -216,6 +263,11 @@ public static class IgnitionSearch
 
         double c0 = Math.Clamp(startCoast, min, max);
         double lo = double.NaN, hi = double.NaN;
+        // AFC_X_SEARCH_BRACKET: what it did, for the events log; nothing while it is off.
+        var bracketNotes = new List<string>();
+        int bracketTests = 0;
+        var open = new List<(double Late, double Early)>();
+        double skipped = double.NaN;
         Candidate? first = T(c0);
         if (first is { Physical: true })
         {
@@ -240,20 +292,28 @@ public static class IgnitionSearch
         else if (first != null)
         {
             hi = c0;
-            foreach (double step in o.DownStepsS)
-            {
-                double cand = Math.Max(c0 - step, min);
-                if (cand >= hi - 1e-9)
-                    break;
-                Candidate? r = T(cand);
-                if (r == null)
-                    break;
-                if (r.Physical)
+            if (!o.Bracket)
+                foreach (double step in o.DownStepsS)
                 {
-                    lo = cand;
-                    break;
+                    double cand = Math.Max(c0 - step, min);
+                    if (cand >= hi - 1e-9)
+                        break;
+                    Candidate? r = T(cand);
+                    if (r == null)
+                        break;
+                    if (r.Physical)
+                    {
+                        lo = cand;
+                        break;
+                    }
+                    hi = cand;
                 }
-                hi = cand;
+            else
+            {
+                DownBracketed(first);
+                // A LATE start: what lies later than it is later still, so the brackets under it go before the later, cold tries.
+                if (first.Late)
+                    HalveOpen();
             }
             // Nothing physical at the start or under it: try later, cold, and go on up from the first physical one.
             if (!stopped && !double.IsFinite(lo))
@@ -291,6 +351,9 @@ public static class IgnitionSearch
                     }
                     break;
                 }
+            // An EARLY start (the warm seed's PrimalInfeasible, which the cold tries are for): its brackets after them, with what time is left.
+            if (o.Bracket && !first.Late)
+                HalveOpen();
         }
         while (!stopped && double.IsFinite(lo) && double.IsFinite(hi) && hi - lo > o.ToleranceS)
         {
@@ -304,13 +367,152 @@ public static class IgnitionSearch
         foreach (Candidate c in tried)
             if (c.Physical && !(c.Coast <= best))
                 best = c.Coast;
+        string bracketText = bracketNotes.Count > 0 || bracketTests > 0
+            ? "BRACKET: " + string.Join(", ", bracketNotes) + FormattableString.Invariant($"; {bracketTests} tests halving")
+            : "";
         if (double.IsFinite(best))
-            return new Result(true, best, c0, tried, stopped);
+            return new Result(true, best, c0, tried, stopped, Bracket: bracketText);
         // None meets the thrust reserve: the earliest that is physical but for it, never the latest.
         double earliest = double.NaN;
         foreach (Candidate c in tried)
             if (c.Workable && !(c.Coast >= earliest))
                 earliest = c.Coast;
-        return new Result(double.IsFinite(earliest), earliest, c0, tried, stopped, ReserveMet: !double.IsFinite(earliest));
+        // AFC_X_SEARCH_FALLBACK: nothing physical or workable, and the start (the lock's own coast) refused LATE: the candidate refused on the corridor's tightening
+        // alone, its hull kept out, with the least excess within the cap, then the latest.
+        if (!double.IsFinite(earliest) && double.IsFinite(o.FallbackCorridorMax) && first is { Late: true })
+        {
+            Candidate? fallback = null;
+            foreach (Candidate c in tried)
+            {
+                // Under the cap, as the margin tracker counts it: an excess at NotMetAt reads as not met (CatchMarginTracker, CatchApproach's first plan).
+                if (!c.CorridorOnly || c.HullInside || !(c.Excess!.Worst < o.FallbackCorridorMax))
+                    continue;
+                if (fallback == null || c.Excess.Worst < fallback.Excess!.Worst || (c.Excess.Worst == fallback.Excess.Worst && c.Coast > fallback.Coast))
+                    fallback = c;
+            }
+            // The start itself the best: the lock stands on it already, and re-locking it would only put in a plan already seconds old (the adoption backdates the
+            // standby's plan age): kept, as unset, and said.
+            if (fallback != null && ReferenceEquals(fallback, first))
+                return new Result(false, double.NaN, c0, tried, stopped, FormattableString.Invariant(
+                    $"SEARCH FALLBACK kept the lock: its own coast has the least corridor excess, {fallback.Excess!.Worst:F2}"), Bracket: bracketText);
+            if (fallback != null)
+                return new Result(true, fallback.Coast, c0, tried, stopped, Fallback: true, Bracket: bracketText);
+        }
+        return new Result(double.IsFinite(earliest), earliest, c0, tried, stopped, ReserveMet: !double.IsFinite(earliest), Bracket: bracketText);
+
+        // AFC_X_SEARCH_BRACKET's down steps (Options.Bracket). As the steps without it, but:
+        //  - a start whose hull is inside a keep-out skips the first step (1 s): in every no-find ladder of the 2026-12-11 night (mode D, the -8 s race) the step 1 s
+        //    under a start in the hat was in the hat too. A physical coast there is still found by halving between the start and the next step's, and the skipped
+        //    coast is tried last, with what time is left, if nothing physical was found at all;
+        //  - a LATE refusal (Candidate.Late) followed by an EARLY one with nothing physical between them is a bracket of the window of physical ignitions. It is halved
+        //    once at once only on the test the skip saved (a late middle moves its late side, any other refusal its early side, a physical middle is found and refined
+        //    up to the late side); every other bracket waits. So no step down is ever tested later in the search than without the switch, and one that is physical is
+        //    never lost to the budget: the race (hat, hat, corridor, phantom, physical at -8 s) with its start in the hat or outside the corridor alone, and the
+        //    ladders with two brackets (review of 2026-12-12: halving every bracket at once lost them at the 4-6 test budgets flights have).
+        //  Once the steps are done (or one is physical) each bracket still open is halved on with what time is left (HalveOpen).
+        void DownBracketed(Candidate start)
+        {
+            Candidate prev = start;
+            double prevCoast = c0;
+            int saved = 0;
+            bool found = false;
+            for (int i = 0; i < o.DownStepsS.Length && !found; i++)
+            {
+                if (i == 0 && start.HullInside && o.DownStepsS.Length > 1 && Math.Max(c0 - o.DownStepsS[0], min) < c0 - 1e-9)
+                {
+                    skipped = Math.Max(c0 - o.DownStepsS[0], min);
+                    saved++;
+                    bracketNotes.Add(FormattableString.Invariant($"the {o.DownStepsS[0]:F2} s step skipped, the start in a keep-out"));
+                    continue;
+                }
+                double cand = Math.Max(c0 - o.DownStepsS[i], min);
+                if (cand >= hi - 1e-9)
+                    break;
+                Candidate? r = T(cand);
+                if (r == null)
+                    break;
+                if (r.Physical)
+                {
+                    lo = cand;
+                    break;
+                }
+                if (prev.Late && !r.Late)
+                {
+                    double late = prevCoast, early = cand;
+                    if (late - early > o.ToleranceS && saved > 0)
+                    {
+                        saved--;
+                        bracketNotes.Add(FormattableString.Invariant($"{late:F2} s late, {early:F2} s early, halved at once"));
+                        found = Halve(ref late, ref early);
+                        if (found || stopped)
+                            break;
+                    }
+                    else
+                        bracketNotes.Add(FormattableString.Invariant($"{late:F2} s late, {early:F2} s early"));
+                    if (late - early > o.ToleranceS)
+                        open.Add((late, early));
+                }
+                hi = cand;
+                prev = r;
+                prevCoast = cand;
+            }
+        }
+
+        // The brackets still open, then the skipped step. Open brackets are later than any physical coast found under them (a bracket halved to a find is not open),
+        // the latest first: the first found in them is the latest.
+        void HalveOpen()
+        {
+            for (int b = 0; b < open.Count && !stopped; b++)
+            {
+                (double late, double early) = open[b];
+                if (double.IsFinite(lo) && !(late > lo))
+                    continue;
+                bool inThis = false;
+                while (!inThis && !stopped && late - early > o.ToleranceS)
+                    inThis = Halve(ref late, ref early);
+                if (inThis)
+                    break;
+            }
+            open.Clear();
+            // The skipped step, last, and only with nothing physical found: under a find, the time left refines the find instead (the skipped coast lies between
+            // the start and a step down, both LATE, or it was halved to already).
+            if (!stopped && double.IsFinite(skipped) && !double.IsFinite(lo) && !tried.Exists(c => Math.Abs(c.Coast - skipped) < 1e-6))
+            {
+                Candidate? r = T(skipped);
+                if (r != null)
+                {
+                    bracketTests++;
+                    bracketNotes.Add(FormattableString.Invariant($"the skipped {skipped:F2} s tried last"));
+                    if (r.Physical)
+                    {
+                        lo = skipped;
+                        hi = c0;
+                    }
+                }
+            }
+        }
+
+        // One test halfway between a LATE coast and an EARLY one under it: physical, it is the latest physical so far and the late side bounds it (lo, hi); not, the
+        // side of its kind moves to it.
+        bool Halve(ref double late, ref double early)
+        {
+            double mid = 0.5 * (late + early);
+            int before = tried.Count;
+            Candidate? r = T(mid);
+            if (r == null)
+                return false;
+            bracketTests += tried.Count - before;
+            if (r.Physical)
+            {
+                lo = mid;
+                hi = late;
+                return true;
+            }
+            if (r.Late)
+                late = mid;
+            else
+                early = mid;
+            return false;
+        }
     }
 }
