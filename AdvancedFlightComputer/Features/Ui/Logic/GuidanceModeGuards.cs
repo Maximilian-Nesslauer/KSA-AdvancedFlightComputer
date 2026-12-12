@@ -173,23 +173,35 @@ public static class GuidanceModeGuards
     public const int CatchOffArmsReSolves = 1;
 
     /// <summary>
+    /// How far under the rails' top the pins may be and still count as at the rails for the off-arms re-solve with guidance's wave-offs off
+    /// (CatchOffArmsActionNoWaveOff), m. A catch's plan ends with the pins at the rails' top (CatchAimRules.ApproachClearanceM 0) and the plan-end rule takes the ship
+    /// once its centre of mass is at or under that end, so there the pins are a step's sink (about 5 mm) and the lean's drop (12.8 m fitting: 0.05 m at 5 deg) under
+    /// the rails: "above the rails" alone never held that cut. Deeper, the pins are beside the rails, where a plan up and across into the arms is no way back (the
+    /// 2026-11-29 review's finding 4). Not the strips' stroke (CatchAimRules.StripStrokeM), which stands above the rails.
+    ///  WHY (2026-12-12, w3 nf-fixT p1-005653): the plan ended 0.8 mm under its end with the pins 1.96 m off the axis; this rule left it to the drop rule, which cut
+    ///  the engine silently, the no-plan law's one relight lasted a step, and the ship fell past the arms.
+    /// </summary>
+    public const double CatchAtRailsBelowM = 0.10;
+
+    /// <summary>
     /// WHETHER GUIDANCE WAVES A CATCH OFF BY ITSELF. Off since 2026-12-10 (the user: "disable wave offs, they cause more trouble than good"); AFC_CATCH_WAVE_OFF=1
     /// puts every rule back. Off, a catch is flown to the arms whatever its plan, budget or propellant: with no plan touchdown still takes the craft before the ground
-    /// (NoPlanBackstop's forced hand-over), a cold solve goes on until it lands, and pins beside the arms solve again toward the axis for as long as they are above the
-    /// rails. The wave-offs asked for from outside stay: the catcher's report (Api.ExternalContact.WaveOff, the ABORT button), and a catch point or fitting that is gone.
+    /// (NoPlanBackstop's forced hand-over), a cold solve goes on until it lands, and pins beside the arms solve again toward the axis for as long as they are at or above
+    /// the rails (CatchAtRailsBelowM). The wave-offs asked for from outside stay: the catcher's report (Api.ExternalContact.WaveOff, the ABORT button), and a catch point or fitting that is gone.
     /// </summary>
     public static readonly bool CatchWavesOff = Environment.GetEnvironmentVariable("AFC_CATCH_WAVE_OFF") == "1";
 
     /// <summary>
-    /// CatchOffArmsAction with guidance's wave-offs off (CatchWavesOff): solve again toward the axis while the pins are above the rails, however often and whatever it
+    /// CatchOffArmsAction with guidance's wave-offs off (CatchWavesOff): solve again toward the axis while the pins are at or above the rails, however often and whatever it
     /// costs. Past the first re-solve, pins the arms can still take (<paramref name="inReach"/>: off the axis by no more than the catcher's reach, and not twisted) are
-    /// set down rather than solved again and again at the hover. Nothing with the pins at or below the rails: the post-plan rule that asked runs as for a landing.
+    /// set down rather than solved again and again at the hover. Nothing with the pins more than CatchAtRailsBelowM under the rails (or not known): the post-plan rule
+    /// that asked runs as for a landing.
     /// </summary>
     public static CatchOffArms CatchOffArmsActionNoWaveOff(bool cutHeld, bool reSolving, int reSolvesTried, double pinsAboveCatchM, bool inReach)
     {
         if (reSolving)
             return CatchOffArms.Solving;
-        if (!cutHeld || !(pinsAboveCatchM > 0.0) || (inReach && reSolvesTried >= CatchOffArmsReSolves))
+        if (!cutHeld || !(pinsAboveCatchM > -CatchAtRailsBelowM) || (inReach && reSolvesTried >= CatchOffArmsReSolves))
             return CatchOffArms.None;
         return CatchOffArms.ReSolve;
     }

@@ -592,7 +592,7 @@ public static partial class GuidanceWindow
                                    out Dynamics6Dof.Params dyn, out _, LandingAccelLimitMs2,
                                    floorMargin: PlanFloorMarginFor(_s.SixDofStandby), aero: _s.Aero,
                                    keptRollFree: _s.Guidance.TerminalRollFree, bodyAero: _s.SixDofBodyAero,
-                                   gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
+                                   gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS, changeWeight: _s.SixDofChangeWeight,
                                    coastIntervals: coast,
                                    scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
                                    momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,
@@ -1064,6 +1064,9 @@ public static partial class GuidanceWindow
         _s.CatchOffArmsSolving = _s.CatchOffArmsFlying = _s.CatchOffArmsColdPending = false;
         _s.CatchOffArmsFlyEndAt = double.NaN;
         StopIgnitionSearch();
+        // The touchdown experiments say themselves again on the next flight's first act (TouchdownSwitches).
+        TouchdownSwitches.NewFlight();
+        _standbyKeptPlan = null;
         CancelStandbyCatchProbe();
         _s.CatchStandbyProbeRunning = false;
         _s.CatchStandbyProbeSeedNext = 0;
@@ -1499,6 +1502,7 @@ public static partial class GuidanceWindow
             _s.DiagError(why);
             _s.SixDofToContact = true;
             _s.SixDofContactRelights = 0;
+            _s.SixDofContactRelightRefusedSaid = false;
             _s.SixDofContactEngineLit = ManualInputs(vehicle).EngineOn;
             _s.CatchStalledSince = double.NaN;
             StepSixDofToContact(vehicle, parent, siteCci, now, x);
@@ -1534,6 +1538,7 @@ public static partial class GuidanceWindow
     {
         _s.SixDofToContact = true;
         _s.SixDofContactRelights = 0;
+        _s.SixDofContactRelightRefusedSaid = false;
         _s.SixDofContactEngineLit = false;
         _s.CatchStalledSince = double.NaN;
         ref ManualControlInputs manual = ref ManualInputs(vehicle);
@@ -1652,6 +1657,11 @@ public static partial class GuidanceWindow
             LimitContactRelights(vehicle, now);
             return;
         }
+        // Said, every time it takes a lit engine off: this cut was silent, and at w3 p1-005653 (2026-12-12) both the plan-end cut and the final one after the only
+        // relight left no line in the event log. No landing speed claimed: beside a catch's arms the fall does not end at the rails.
+        if (manual.EngineOn && manual.EngineThrottle > 0f)
+            SixDofLog.Event(_s, now, FormattableString.Invariant($"DROP RULE: ENGINE CUT {legs:F2} m OVER THE {(_s.Catch != null ? "RAILS" : "PAD")}, {sink:F2} m/s DOWN")
+                + (_s.SixDofContactRelights >= SixDofMaxContactRelights ? ", NO RELIGHT LEFT: THE CUT IS FINAL." : "."));
         manual.EngineOn = false;
         manual.EngineThrottle = 0f;
         _s.LastThrottle = 0.0;
@@ -1740,7 +1750,7 @@ public static partial class GuidanceWindow
     ///    law with the engine held lit (FlyWithoutPlan); no post-plan cut rule runs until that plan lands;
     ///  - after that, or when that solve gives no plan in SixDofGfoldAfterS, the catch is waved off (DivertFromCatch: a late wave-off climbs off the structure on the
     ///    open side first).
-    /// With guidance's wave-offs off (GuidanceModeGuards.CatchWavesOff) it solves again as often as it takes while the pins are above the rails (CatchOffArmsActionNoWaveOff).
+    /// With guidance's wave-offs off (GuidanceModeGuards.CatchWavesOff) it solves again as often as it takes while the pins are at or above the rails (CatchOffArmsActionNoWaveOff, CatchAtRailsBelowM).
     /// False when nothing is held: the caller's rule runs as before. <paramref name="what"/> names that rule for the log.
     /// </summary>
     private static bool CatchOffTheArms(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, string what)
@@ -2081,10 +2091,22 @@ public static partial class GuidanceWindow
         {
             if (_s.SixDofContactRelights >= SixDofMaxContactRelights)
             {
+                float asked = manual.EngineThrottle;
                 manual.EngineOn = false;
                 manual.EngineThrottle = 0f;
                 _s.LastThrottle = 0.0;
                 lit = false;
+                // SAY WHAT IS FLOWN. The rule that asked for the light has already written what it would fly (FlyWithoutPlan's "STOPPING ON PAD AT n % THROTTLE"),
+                // and this refusal zeroed it silently: at w3 p1-005653 (2026-12-12) the status read 100 % for 50 steps while 0 % was flown and the ship fell past the
+                // arms. No count of relights used: the cut supervisor's and the stall rule's latches refuse here too with none used.
+                string refused = FormattableString.Invariant($"NO RELIGHT LEFT FLYING TO CONTACT: THE POST-PLAN RULES ASKED {asked:P0}, ENGINE HELD OFF, FALLING TO CONTACT.");
+                _s.WarnError(refused);
+                if (!_s.SixDofContactRelightRefusedSaid)
+                {
+                    _s.SixDofContactRelightRefusedSaid = true;
+                    SixDofLog.Event(_s, now, refused);
+                    GuidanceLog.Info(vehicle, "Touchdown guidance: " + refused);
+                }
             }
             else
             {
@@ -2149,6 +2171,14 @@ public static partial class GuidanceWindow
         KsaFrameBridge.SiteFrame frame = KsaFrameBridge.BuildSiteFrame(siteCci);
         double[] x = KsaFrameBridge.ToModelState(vehicle, frame);
         double now = SimNow();
+        // AFC_X_LIT_END_BOUND: the site the frame was just built on, before anything below solves or restarts, so a retarget (LAND AT, a divert, a catch point that
+        // moved) lets the lit end bound go: the end stays at (0, 0) in the frame, only the site moves (nothing while the switch is off).
+        if (TouchdownSwitches.LitEndBound)
+            _s.Guidance?.NoteLandingSite(_s.SiteLatDeg, _s.SiteLonDeg, parent.MeanRadius);
+        // The touchdown experiments' notes (TouchdownSwitches); none while they are unset.
+        SayTouchdownSwitchNotes(vehicle, now);
+        // AFC_X_COAST_ON_PATH: no coast path reference on the guidance flying the craft (nothing while unset).
+        ClearFlyingCoastReference();
 
         // Same trace the descent plot draws for G-FOLD and hover, so the 6-DOF page shows a flown path against its plan too.
         if (_s.Active)
@@ -2611,6 +2641,8 @@ public static partial class GuidanceWindow
         NoteGimbalLag(vehicle);
         // The end height for the next re-solve, as the propellant moves the centre of mass (Ksa6DofGuidance.TargetAltM).
         _s.Guidance.TargetAltM = _s.SixDofTargetComAltM;
+        // LIT AGGRESSION (LitTimePrice): the price on the burn time once lit, read at the next solve's entry.
+        _s.Guidance.LitAggression = Math.Clamp(_s.SixDofAggression, 0.0, 1.0);
         // Across, once a catcher has re-centred on the hull (Api.ExternalContact.Cradled): the end where the craft was then (CatchCradle, Ksa6DofGuidance.TargetHorizontal).
         //  With no cradle, the axis (0, 0) itself, not null: null leaves the end where it is, and a cradle latched by an aim that has since ended (a wave-off, the
         //  craft leaving the body, a rebuild that kept the old end) would otherwise go on ending every warm re-solve at that stale place. Every touchdown end is
@@ -3182,7 +3214,7 @@ public static partial class GuidanceWindow
         {
             _s.Guidance.EngineLit = true;
             _s.SixDofCoastPending = false;
-            SixDofLog.Event(_s, now, $"IGNITION at alt {x[2]:F1} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F1} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from the target");
+            SixDofLog.Event(_s, now, $"IGNITION at alt {x[2]:F1} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F1} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F1} m from the target, LIT AGGRESSION {_s.SixDofAggression:F2}");
             GuidanceLog.Info(vehicle, FormattableString.Invariant($"Touchdown guidance ignition at {x[2]:F0} m, {Math.Sqrt(x[3] * x[3] + x[4] * x[4] + x[5] * x[5]):F0} m/s, {Math.Sqrt(x[0] * x[0] + x[1] * x[1]):F0} m from the target."));
         }
         // A PLAN WITHOUT A COAST BURNS FROM ITS FIRST NODE: this command lights the engine (EngineOn below), so the guidance is lit too, and a catch's re-solves get the
@@ -3307,7 +3339,7 @@ public static partial class GuidanceWindow
                                      _s.SixDofGlideSlopeDeg, _s.SixDofVzEnabled && !CatchWaveOffClimbing ? _s.SixDofVzMaxMs : -1.0,
                                      x, xf, out cfg, out dyn, out error, LandingAccelLimitMs2,
                                      floorMargin: PlanFloorMarginFor(standby), aero: _s.Aero, bodyAero: _s.SixDofBodyAero,
-                                     gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS,
+                                     gimbalRateLimit: _s.SixDofGimbalRateLimit, rcs: PlanRcs(vehicle), rcsWeight: _s.SixDofRcsWeight, rateMaxDegS: _s.SixDofRateMaxDegS, changeWeight: _s.SixDofChangeWeight,
                                      coastIntervals: coast,
                                      scaleFrom: _s.SixDofCoastPending ? _s.SixDofCoastScaleState : null,
                                      momentLimiterPerPa: _s.MomentLimiterPerPa, torqueMargin: SixDofTorqueMarginNow, surfaceShare: _s.SixDofSurfaceShare,

@@ -605,7 +605,8 @@ public static class Ksa6DofSetup
                                 double accelBiasUpMs2 = 0.0, double endMassHint = double.NaN,
                                 bool descentFloor = true, double[] xScale = null,
                                 double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN, double sharedThrustShare = double.NaN,
-                                bool ignitionSearched = false, bool engineLit = false, double aoaLimitDeg = 0.0)
+                                bool ignitionSearched = false, bool engineLit = false, double aoaLimitDeg = 0.0,
+                                double changeWeight = 0.0)
     {
         cfg = null!;
         dyn = null!;
@@ -933,6 +934,8 @@ public static class Ksa6DofSetup
                 ? CoastTurnPriceMs * alpha / ((coastIntervals - 1) * CoastTurnRefRadS * CoastTurnRefRadS)
                 : 0.0,
             WDu = Math.Max(controlSmoothWeight, 0.0),
+            // The price of a re-solve leaving the plan it started from (Scvx6DofConfig.ChangeWeight).
+            ChangeWeight = double.IsFinite(changeWeight) ? Math.Max(changeWeight, 0.0) : 0.0,
             // Restores the conditioning the regularisers previously provide, without the bias. Measured on the reference problem at low weights: 91650 ADMM iterations / 4907 ms at 0, versus 23675 / 1295 ms at 0.05 - 3.8x faster for a burn time within 1.2% and a merit within 0.03%. Do NOT raise this chasing more speed: at 0.2 it is 7x faster but shifts burn time 6% and worsens merit 1%, because SCvx stops at a tolerance rather than exactly at X = Xbar, so a large proximal term leaves a residual pull and starts acting as a second trust region.
             ProximalWeight = Math.Max(proximalWeight, 0.0),
             GlideSlopeDeg = glideSlopeDeg,
@@ -994,6 +997,9 @@ public static class Ksa6DofSetup
                 Math.Max(mass, 1.0),
             ],
         };
+        // AFC_X_COAST_ON_PATH=w (TouchdownSwitches, an experiment): the coast priced against the path the craft flies; an AFC_XCFG_CoastPathWeight below still wins. Unset, nothing.
+        if (TouchdownSwitches.CoastOnPathWeight > 0.0)
+            cfg.CoastPathWeight = TouchdownSwitches.CoastOnPathWeight;
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
         // Before ignition; the guidance raises it to LitShare when the engine lights (Ksa6DofGuidance.EngineLit).

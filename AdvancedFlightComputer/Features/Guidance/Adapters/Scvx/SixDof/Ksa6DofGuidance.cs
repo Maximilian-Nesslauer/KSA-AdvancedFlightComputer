@@ -140,17 +140,49 @@ public sealed class Ksa6DofGuidance : IDisposable
     public bool EngineLit
     {
         get => _engineLit;
-        set => _engineLit = value;
+        set
+        {
+            // AFC_X_LIT_END_BOUND: the plan flying as the engine lights, for the first lit Update to anchor the bound on (one reference read; nothing while it is off).
+            if (value && !_engineLit && TouchdownSwitches.LitEndBound)
+                _planAtIgnition = _published;
+            _engineLit = value;
+        }
+    }
+
+    /// <summary>
+    /// EngineLit set on a standby whose engine another guidance lit (entry guidance's own burn, ThreeDof): the same flag, but its plan was flown by nobody, so it is no
+    /// lit end bound's anchor (AFC_X_LIT_END_BOUND: the bound stays off for that burn). Exactly EngineLit = true while the switch is off.
+    ///  WHY HERE, NOT IN TRACK (2026-12-12 S12 review, E): Track let go of the plan at ignition whenever it ran lit, and a standby Track dispatched before the hand-over
+    ///  could run after it, on the guidance now flying, and take away the anchor of the plan that really was flying when the engine lit.
+    /// </summary>
+    public void LitByAnotherGuidance()
+    {
+        _planAtIgnition = null;
+        _engineLit = true;
     }
 
     private volatile bool _engineLit;
 
-    /// <summary>A lit catch's ceiling (EngineLit): LitShare. Only where nothing solves on this config: a solve's entry (CommitInputs), or a guidance not yet handed out (SeedFrom).</summary>
+    /// <summary>
+    /// A lit catch's ceiling (EngineLit): LitShare; and, for any lit plan, LIT AGGRESSION's price on the burn time (LitTimePrice, from LitAggression). Only where
+    /// nothing solves on this config: a solve's entry (CommitInputs), or a guidance not yet handed out (SeedFrom).
+    /// </summary>
     private void ApplyLitShare()
     {
         if (_engineLit && _cfg is { HasCatch: true })
             _cfg.PlanThrustShare = AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchThrustReserve.Ceiling(1.0 - _cfg.PlanThrustShare, engineLit: true);
+        double g = Math.Sqrt(_baseGravity.X * _baseGravity.X + _baseGravity.Y * _baseGravity.Y + _baseGravity.Z * _baseGravity.Z);
+        _cfg.TimeWeight = LitTimePrice.TimeWeight(_timeWeightBuilt, _engineLit, LitAggression, _dyn.Alpha, g);
     }
+
+    /// <summary>
+    /// LIT AGGRESSION, 0 to 1 (LitTimePrice): once the engine is lit, each second of burn is priced this many seconds of hover, so the re-solves stop stretching the
+    /// end for nothing; 0 for none. Set by the mode each step (the 6-DOF gauge's LIT AGGRESSION); read at the next solve's entry (ApplyLitShare). A rebuild carries it.
+    /// </summary>
+    public double LitAggression { get; set; }
+
+    // The burn time's price as the setup built it (Scvx6DofConfig.TimeWeight), which LIT AGGRESSION adds to once lit.
+    private readonly double _timeWeightBuilt;
 
     /// <summary>Time to ignition, s, under which the ignition time is locked.</summary>
     public double IgnitionLockS { get; set; } = 1.0;
@@ -197,6 +229,298 @@ public sealed class Ksa6DofGuidance : IDisposable
     // NO LATER TOUCHDOWN (Scvx6DofConfig.EndGrowthCapS): the earliest end a published plan has promised since the cap was armed, sim time, and the burn time's upper bound as the setup built it.
     private double _earliestEndAt = double.NaN;
     private double _sigmaMaxBuilt = double.NaN;
+
+    // ------------------------------------------------------------------ THE END PROMISED AT IGNITION (experiments, TouchdownSwitches)
+    //  AFC_X_LIT_FIXED_TIME=1 (S4) and AFC_X_LIT_END_ANCHOR=1 (S5). WHY (2026-12-11 night hunt, P4): once lit nothing held the end. Each burning re-solve published one
+    //  unconverged iteration whose free burn time drifted +0.02 to +0.05 s, about 6 a second, so a clean catch burned +2 to +4 s past the end its plan promised at
+    //  ignition (+6.8 s on 22:12); the change price re-anchored on every re-seed, damping each step but holding nothing over time. The standard fix is a fixed final
+    //  time per solve: S4 pins the burn to the end the first lit plan promised, S5 only prices leaving it.
+
+    /// <summary>The end the first plan published after the engine was lit promised, sim time (AFC_X_LIT_FIXED_TIME, AFC_X_LIT_END_ANCHOR); NaN until then, or with both off.</summary>
+    public double CommittedEndAt => _committedEndAt;
+
+    private double _committedEndAt = double.NaN;
+    // Pinned re-solves refused in a row, and whether the next Update leaves the burn free once to re-commit (AFC_X_LIT_FIXED_TIME).
+    private int _pinnedRefusals;
+    private bool _freeSigmaNext;
+    // The burn time's lower bound as the free re-solves had it, kept while the promised end pins it (PinLitEnd), and whether it is pinned.
+    private double _sigmaMinFree = double.NaN;
+    private bool _litPinned;
+    // Whether the last UpdateCore pinned the burn (AFC_X_LIT_FIXED_TIME): only a pinned re-solve's refusal counts toward the re-commit.
+    private bool _lastUpdatePinned;
+    // Whether the solve in progress began with the engine lit (CommitInputs, at every solve's entry): the end is promised only by a plan solved lit, not by the last
+    // solve before ignition landing just after it on the 0.70 ceiling with the search-era shape (2026-12-11 review, S4-3).
+    private bool _solveBeganLit;
+
+    // ------------------------------------------------------------------ THE LIT END BOUND (AFC_X_LIT_END_BOUND, S12, an experiment; LitEndBound)
+    //  Once lit, a re-solve's burn ends no later than the end of the plan flying when the engine lit plus a slip (that may grow at AFC_X_LIT_END_SLIP_RATE), while
+    //  over LateSigmaS of it is left: S4's end held one way only, shortening free, no pin. The anchor is an ABSOLUTE sim time and the burn's upper bound is worked out
+    //  from it at every Update, rebuild and spread-solve step (ApplyLitEndBound), never carried over as a duration, which is how NO LATER TOUCHDOWN's went stale
+    //  across a restart (2026-12-11 audit). AdoptPlan puts in plans only before ignition, so it never meets the bound; the plan it put in is the anchor's when the
+    //  engine lights on it. Only a plan that planned the ignition (a coast) anchors it: with none the bound stays off that burn. Let go, and re-anchored on the next
+    //  plan published, when the landing target moves (the site or the end in its frame), after two bounded re-solves refused in a row (the next one free, with the
+    //  wide retry) and at a restart (LitEndBound). Inert while AFC_X_LIT_FIXED_TIME is set (S4 wins) and under FixedTime; with both NO LATER TOUCHDOWN and this, the
+    //  lower bound holds. Not meant to be flown with AFC_X_LIT_END_ANCHOR (S5): that prices the burn toward the first plan solved lit (CommittedEndAt), which this
+    //  bound does not use, so the two ends may differ.
+
+    // The plan flying as the engine lit (EngineLit's setter, on the flight thread: one reference), whose end the first lit Update anchors the bound on.
+    private volatile Ksa6DofPlan _planAtIgnition;
+    // The anchor, sim time (NaN before the first lit Update); when its slip began to grow; the landing target it was taken on, site frame (x, y), m, and the site
+    // (NoteLandingSite's latitude, longitude, deg, and radius, m); why the bound is let go until the next plan published (None while it is not), and how far a moved
+    // target moved; bounded re-solves refused in a row; whether the next Update gets the wide retry; whether the burn's upper bound carries the bound now
+    // (ApplyLitEndBound); whether the last Update's did.
+    private double _boundAnchorAt = double.NaN;
+    private double _boundAnchoredAt = double.NaN;
+    private double _boundTargetX = double.NaN, _boundTargetY = double.NaN;
+    private double[] _boundSite;
+    private LitEndLetGo _boundLetGo;
+    private double _boundTargetMovedM;
+    private int _boundRefusals;
+    private bool _boundWideRetry;
+    private bool _boundApplied;
+    private bool _lastUpdateBounded;
+
+    /// <summary>Why the lit end bound is let go until the next plan published re-anchors it.</summary>
+    private enum LitEndLetGo
+    {
+        None,
+        /// <summary>The landing target moved: the new target's first plan's end is the anchor.</summary>
+        TargetMoved,
+        /// <summary>LitEndBound.RefusalsToReanchor bounded re-solves refused in a row: the free plan's end, never earlier than allowed then (LitEndBound.RefusalAnchor).</summary>
+        Refusals,
+        /// <summary>A restart (BeginWarmRestart, BeginCold) lit: as Refusals.</summary>
+        Restart,
+    }
+
+    /// <summary>The lit end bound's anchor, sim time (AFC_X_LIT_END_BOUND): NaN while it is off, before the first lit Update, and while it is let go until the next plan.</summary>
+    public double LitEndBoundAnchorAt => _boundLetGo != LitEndLetGo.None ? double.NaN : _boundAnchorAt;
+
+    /// <summary>
+    /// The landing site the plans' frame is built on (latitude, longitude, deg, and the body's radius, m), noted by the flight each step before anything is solved or
+    /// restarted: AFC_X_LIT_END_BOUND reads it to see the landing target move (NoteLitEndBoundTarget). Published whole, so a re-solve on the worker may read it.
+    /// </summary>
+    public void NoteLandingSite(double latDeg, double lonDeg, double radiusM)
+    {
+        if (!double.IsFinite(latDeg) || !double.IsFinite(lonDeg) || !(radiusM > 0.0))
+            return;
+        double[] was = _siteMark;
+        if (was != null && was[0] == latDeg && was[1] == lonDeg && was[2] == radiusM)
+            return;
+        _siteMark = [latDeg, lonDeg, radiusM];
+    }
+
+    private volatile double[] _siteMark;
+
+    /// <summary>How far the site has moved across the ground since the anchor was taken, m; 0 with either not known.</summary>
+    private double LitEndSiteMovedM()
+    {
+        double[] at = _boundSite, now = _siteMark;
+        return at == null || now == null ? 0.0 : AdvancedFlightComputer.Features.LandingSites.LandingSiteRules.DistanceM(at[0], at[1], now[0], now[1], now[2]);
+    }
+
+    /// <summary>The latest end the lit end bound allows at <paramref name="simNow"/>, sim time; NaN without an anchor.</summary>
+    private double LitEndAllowedAt(double simNow)
+        => LitEndBound.AllowedEndAt(_boundAnchorAt, _boundAnchoredAt, TouchdownSwitches.LitEndBoundSlipS, TouchdownSwitches.LitEndSlipRate, simNow);
+
+    /// <summary>
+    /// The landing target, site frame: a restart's <paramref name="xf"/>; for a warm re-solve (null) the one it follows, TargetHorizontal where the flight set one,
+    /// else the end the plans are solved to. False for none.
+    /// </summary>
+    private bool LitEndBoundTarget(double[] xf, out double x, out double y)
+    {
+        double[] end = xf ?? _targetXy ?? _xf;
+        x = y = double.NaN;
+        if (end is not { Length: >= 2 })
+            return false;
+        x = end[0];
+        y = end[1];
+        return double.IsFinite(x) && double.IsFinite(y);
+    }
+
+    /// <summary>The landing target and site the bound is anchored on now: the target a warm re-solve follows, and the site the flight last noted.</summary>
+    private void TakeLitEndBoundTarget()
+    {
+        LitEndBoundTarget(null, out _boundTargetX, out _boundTargetY);
+        _boundSite = _siteMark;
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_END_BOUND: a landing target moved off the anchor's by more than LitEndBound.TargetMoveM lets the bound go until the first plan published for it,
+    /// whose end is the new anchor (Finish). Moved is the site across the ground (NoteLandingSite: LAND AT, a divert, a catch point that moved) or the end within the
+    /// site frame (<paramref name="xf"/>, a restart's; null for the target a warm re-solve follows: a cradle's re-centre), the larger. Nothing without an anchor.
+    ///  WHY THE SITE (2026-12-12 S12 review, A): every touchdown end is at (0, 0) in the site frame, and a retarget moves the site, so the end alone never moved and a
+    ///  divert hundreds of metres off was held to the old target's anchor.
+    /// </summary>
+    private void NoteLitEndBoundTarget(double[] xf)
+    {
+        if (!TouchdownSwitches.LitEndBound || !EngineLit || _boundLetGo == LitEndLetGo.TargetMoved || !double.IsFinite(_boundAnchorAt))
+            return;
+        bool known = LitEndBoundTarget(xf, out double x, out double y);
+        // An anchor taken with no target or site known yet (a rebuild's, before its end came across) takes these.
+        if (known && (!double.IsFinite(_boundTargetX) || !double.IsFinite(_boundTargetY)))
+            (_boundTargetX, _boundTargetY) = (x, y);
+        _boundSite ??= _siteMark;
+        double moved = LitEndBound.TargetMovedM(LitEndSiteMovedM(), _boundTargetX, _boundTargetY, known ? x : double.NaN, known ? y : double.NaN);
+        if (!(moved > LitEndBound.TargetMoveM))
+            return;
+        // A new target outranks a let-go on refusals or a restart: its first plan is the anchor whatever the old one allowed.
+        _boundLetGo = LitEndLetGo.TargetMoved;
+        _boundTargetMovedM = moved;
+        _boundRefusals = 0;
+        _boundWideRetry = false;
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_END_BOUND: the burn's upper bound so the plan ends no later than the bound allows at <paramref name="simNow"/> with <paramref name="coast"/> s still to
+    /// coast, worked out afresh from the absolute anchor (NO LATER TOUCHDOWN's first, KeepEndNoLater, then the lower of the two). The anchor is taken only where
+    /// <paramref name="mayAnchor"/> (UpdateCore: the first lit re-solve of the guidance flying the craft), never by a standby's restart or a rebuild, which carry the
+    /// flying one's. A bound it set before that no longer holds is taken off (KeepEndNoLater again). True when the bound holds now. With the switch off it does nothing.
+    /// </summary>
+    private bool ApplyLitEndBound(double simNow, double coast, bool mayAnchor = false)
+    {
+        if (!TouchdownSwitches.LitEndBound || FixedTime || !EngineLit || !double.IsFinite(simNow))
+        {
+            ReleaseLitEndBound(simNow, coast);
+            return false;
+        }
+        if (!double.IsFinite(_boundAnchorAt) && _boundLetGo == LitEndLetGo.None && mayAnchor)
+        {
+            // THE ANCHOR: the end of the plan that was flying when the engine lit (sized on the catch's 1 - r ceiling), if that plan planned the ignition (a coast
+            // before it). None otherwise, and the bound stays off this burn: a plan with no coast lit at its first command (a ground landing engaged in its burn, a
+            // wave-off's climb, a divert: the engage plan, possibly a loose cold-gate one), and a standby another guidance lit was flown by nobody
+            // (LitByAnotherGuidance). The slip grows from here, the first lit re-solve, a step or two after the ignition itself.
+            //  WHY (2026-12-12 S12 review, C): the plan in hand stood in for these, so every lit 6-DOF burn was held to whatever plan it was engaged with.
+            Ksa6DofPlan atIgnition = _planAtIgnition;
+            double end = atIgnition is { HasCoast: true } ? atIgnition.SolveTime + atIgnition.Duration : double.NaN;
+            if (!double.IsFinite(end))
+            {
+                TouchdownSwitches.FirstAct(TouchdownSwitches.Act.LitEndBoundOff,
+                    "LIT END BOUND OFF THIS BURN (AFC_X_LIT_END_BOUND): no plan planned this ignition (the engine lit at its plan's first command, or another guidance lit it)");
+                ReleaseLitEndBound(simNow, coast);
+                return false;
+            }
+            _boundAnchorAt = end;
+            _boundAnchoredAt = simNow;
+            TakeLitEndBoundTarget();
+            _boundRefusals = 0;
+            TouchdownSwitches.FirstAct(TouchdownSwitches.Act.LitEndBound, FormattableString.Invariant(
+                $"LIT END BOUND (AFC_X_LIT_END_BOUND={TouchdownSwitches.LitEndBoundSlipS:F2}, AFC_X_LIT_END_SLIP_RATE={TouchdownSwitches.LitEndSlipRate:F3}): the plan flying at ignition ends {end - simNow:F2} s from now; re-solves end no later than that plus the slip while over {LateSigmaS:F1} s of it is left, sooner free"));
+        }
+        double allowed = LitEndAllowedAt(simNow);
+        if (_boundLetGo != LitEndLetGo.None || !LitEndBound.Holds(allowed, simNow, coast, LateSigmaS))
+        {
+            ReleaseLitEndBound(simNow, coast);
+            return false;
+        }
+        KeepEndNoLater(simNow, coast);
+        _cfg.SigmaMax = LitEndBound.SigmaMax(_cfg.SigmaMax, _cfg.SigmaMin, allowed, simNow, coast);
+        _boundApplied = true;
+        return true;
+    }
+
+    /// <summary>The burn's upper bound back to what NO LATER TOUCHDOWN (or the setup) sets, after ApplyLitEndBound lowered it; nothing unless it did.</summary>
+    private void ReleaseLitEndBound(double simNow, double coast)
+    {
+        if (!_boundApplied)
+            return;
+        _boundApplied = false;
+        KeepEndNoLater(simNow, coast);
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_END_BOUND: a restart (BeginWarmRestart, BeginCold) of a lit, anchored guidance lets the bound go until its first plan, which re-anchors it (never so that
+    /// the end allowed then comes earlier), after a moved target in <paramref name="xf"/> had its say (NoteLitEndBoundTarget); the burn's upper bound is put back
+    /// where the bound had lowered it. <paramref name="sigmaSeed"/> as it is: nothing while the switch is off.
+    ///  WHY (2026-12-12 S12 review, B): restarts (the circuit breaker after 15 refusals, drift) stayed held to the same anchor, so a bound the craft could not fly
+    ///  had no way out but the last LateSigmaS, which was S4's defect.
+    /// </summary>
+    private double LitEndBoundRestartSeed(double[] xf, double simNow, double coast, double sigmaSeed)
+    {
+        if (!TouchdownSwitches.LitEndBound && !_boundApplied)
+            return sigmaSeed;
+        if (xf != null)
+            NoteLitEndBoundTarget(xf);
+        _boundRefusals = 0;
+        if (TouchdownSwitches.LitEndBound && EngineLit && double.IsFinite(_boundAnchorAt) && _boundLetGo == LitEndLetGo.None)
+            _boundLetGo = LitEndLetGo.Restart;
+        return ApplyLitEndBound(simNow, coast) ? Math.Min(sigmaSeed, _cfg.SigmaMax) : sigmaSeed;
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_END_BOUND: a plan published lit (Finish, at <paramref name="simNow"/>) while the bound is let go re-anchors it: a moved target's first plan on its own
+    /// end; after refusals or a restart on its end, never so that the end allowed now comes earlier (LitEndBound.RefusalAnchor). The slip counts from now.
+    /// </summary>
+    private void ReanchorLitEndBoundOnPublish(double simNow)
+    {
+        if (_boundLetGo == LitEndLetGo.None || !TouchdownSwitches.LitEndBound || !EngineLit)
+            return;
+        LitEndLetGo why = _boundLetGo;
+        double publishedEnd = simNow + _planCoast + _planSigma;
+        double allowedWas = LitEndAllowedAt(simNow);
+        _boundAnchorAt = why == LitEndLetGo.TargetMoved ? publishedEnd : LitEndBound.RefusalAnchor(publishedEnd, allowedWas, TouchdownSwitches.LitEndBoundSlipS);
+        _boundAnchoredAt = simNow;
+        _boundLetGo = LitEndLetGo.None;
+        _boundRefusals = 0;
+        _boundWideRetry = false;
+        TakeLitEndBoundTarget();
+        double allowed = LitEndAllowedAt(simNow);
+        string after = why switch
+        {
+            LitEndLetGo.TargetMoved => FormattableString.Invariant($"the landing target moved {_boundTargetMovedM:F1} m, and the first plan for it"),
+            LitEndLetGo.Refusals => FormattableString.Invariant($"after {LitEndBound.RefusalsToReanchor} bounded re-solves refused in a row, the free one published"),
+            _ => "after a restart, its first plan",
+        };
+        TouchdownSwitches.Note(FormattableString.Invariant(
+            $"END BOUND RE-ANCHORED {allowed - allowedWas:+0.00;-0.00} s (AFC_X_LIT_END_BOUND): {after} ends {publishedEnd - simNow:F2} s from now; the latest end allowed is {allowed - simNow:F2} s from now"));
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_END_BOUND: after LitEndBound.RefusalsToReanchor bounded re-solves refused in a row the bound is let go: the next re-solve is free and gets the
+    /// wide-trust-region retry (UpdateLitEndBound), and the plan it, or a later one, publishes re-anchors the bound (ReanchorLitEndBoundOnPublish).
+    ///  WHY (2026-12-12 S12 review, B): re-anchoring on the published plan with no free solve in between bought one slip at most, nothing with no slip, and the
+    ///  cycle after it failed fast with no wide retry; a bound the craft cannot fly (a thrust shortfall, an early ignition's overshoot) escaped only in the last
+    ///  LateSigmaS, S4's defect the fixed-end audit's verdict rejected. As S4's re-commit, with the wide retry its verdict asked for.
+    /// </summary>
+    private void LetGoLitEndBoundOnRefusals()
+    {
+        _boundLetGo = LitEndLetGo.Refusals;
+        _boundRefusals = 0;
+        _boundWideRetry = true;
+        TouchdownSwitches.Note(FormattableString.Invariant(
+            $"END BOUND LET GO (AFC_X_LIT_END_BOUND): {LitEndBound.RefusalsToReanchor} bounded re-solves refused in a row; the next re-solve is free, with the wide retry, and the plan it publishes re-anchors the bound"));
+    }
+
+    /// <summary>
+    /// AFC_X_LIT_FIXED_TIME, AFC_X_LIT_END_ANCHOR: whether the promised end still holds the burn at <paramref name="simNow"/> with <paramref name="coast"/> s to coast:
+    /// more than LateSigmaS of it left. Under that the burn is free and unanchored again, as without them: pinned there, a promise already missed (the creep the switches
+    /// are for) asked for a 1 s burn whatever the state, which a craft with a floor thrust near its weight cannot fly, and the last seconds went on ageing plans
+    /// (2026-12-11 review, S4-1, S5-1).
+    /// </summary>
+    private bool LitEndHolds(double simNow, double coast)
+        => double.IsFinite(_committedEndAt) && _committedEndAt - simNow - coast > LateSigmaS;
+
+    /// <summary>AFC_X_LIT_FIXED_TIME: the burn time pinned to <paramref name="sigma"/>, the free bounds kept for when it is let go (UnpinLitEnd).</summary>
+    private void PinLitEnd(double sigma)
+    {
+        if (!_litPinned)
+        {
+            if (double.IsNaN(_sigmaMaxBuilt))
+                _sigmaMaxBuilt = _cfg.SigmaMax;
+            _sigmaMinFree = _cfg.SigmaMin;
+            _litPinned = true;
+        }
+        PinSigma(sigma);
+    }
+
+    /// <summary>The free burn-time bounds back after PinLitEnd: nothing unless it pinned them.</summary>
+    private void UnpinLitEnd()
+    {
+        if (!_litPinned)
+            return;
+        _litPinned = false;
+        _cfg.SigmaMin = _sigmaMinFree;
+        _cfg.SigmaMax = _sigmaMaxBuilt;
+    }
 
     /// <summary>
     /// NO LATER TOUCHDOWN (Scvx6DofConfig.EndGrowthCapS): the burn time's upper bound so the plan ends no later than its anchor plus the cap, from <paramref name="simNow"/> with <paramref name="coast"/> s still to coast; the setup's bound while it is off or unarmed. Called where a warm re-solve or a rebuild sets its free burn time, after KeepSigmaMinUnder.
@@ -383,6 +707,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     private void CommitInputs()
     {
         // The lit ceiling the mode asked for since the last solve (EngineLit), applied here where nothing reads it, whatever the inputs.
+        _solveBeganLit = _engineLit;
         ApplyLitShare();
         Ksa6DofInputs inputs = Inputs;      // one read: it may be replaced at any time
         if (inputs == null || !inputs.IsUsable)
@@ -801,6 +1126,7 @@ public sealed class Ksa6DofGuidance : IDisposable
     public Ksa6DofGuidance(Scvx6DofConfig cfg, Dynamics6Dof.Params dyn, double lateralTorqueLeadS = 0.0)
     {
         _cfg = cfg;
+        _timeWeightBuilt = cfg.TimeWeight;
         _dyn = dyn;
         _baseGravity = new double3(dyn.Gx, dyn.Gy, dyn.Gz);
         _snapshot = SnapshotOf(dyn, default);
@@ -955,6 +1281,79 @@ public sealed class Ksa6DofGuidance : IDisposable
     public bool SeededAlongPath { get; private set; }
 
     /// <summary>
+    /// AFC_X_COAST_ON_PATH (an experiment, Scvx6DofConfig.CoastPathWeight): where the mode flying the craft plans it across, the coast priced against it; null for none.
+    /// The mode sets it on the standby under bellyflop and its ignition searches, fresh from bellyflop's plan at each step, and clears it at the hand-over. Read at each
+    /// standby solve's entry (RefreshCoastPath); the flying loop's Update never prices it.
+    /// </summary>
+    public CoastPathSampler CoastReferencePath
+    {
+        get => _coastPath;
+        set => _coastPath = value;
+    }
+
+    private volatile CoastPathSampler _coastPath;
+
+    /// <summary>Whether this guidance's plans carry the coast path price (Scvx6DofConfig.CoastPathWeight and a coast).</summary>
+    public bool CoastPathPriced => _cfg.CoastPathWeight > 0.0 && _cfg.HasCoast;
+
+    // The reference is sampled this far apart, s, over at most this many seconds of coast: 120 s, past any standby coast under bellyflop, so no coast node is priced
+    // against a sample held at the horizon's end (it was 60; 2026-12-11 review, F8).
+    private const double CoastPathSampleS = 0.2, CoastPathHorizonMaxS = 120.0;
+
+    /// <summary>
+    /// AFC_X_COAST_ON_PATH: the solver's coast path reference from CoastReferencePath as it is now, its times from <paramref name="simNow"/> (node 0's); none once lit,
+    /// without a path or without the price. Nothing at all while the price is off. Called at the entry of every standby solve (StepCold, Track, SeedFrom, SearchIgnition)
+    /// before its reseed, so the reference follows bellyflop's newest plan and the reference's merit is taken with it.
+    /// </summary>
+    private void RefreshCoastPath(double simNow)
+    {
+        if (!CoastPathPriced)
+            return;
+        CoastPathSampler path = _coastPath;
+        if (path == null || EngineLit || !double.IsFinite(simNow))
+        {
+            ClearCoastPath();
+            return;
+        }
+        double most = double.IsFinite(_coastMaxBuilt) ? Math.Max(_coastMaxBuilt, _cfg.CoastSigmaMax) : _cfg.CoastSigmaMax;
+        double horizon = double.IsFinite(most) ? Math.Clamp(most, 1.0, CoastPathHorizonMaxS) : CoastPathHorizonMaxS;
+        int m = (int)Math.Ceiling(horizon / CoastPathSampleS) + 1;
+        var times = new double[m];
+        var xy = new double[2 * m];
+        int got = 0;
+        for (int i = 0; i < m; i++)
+        {
+            double t = horizon * i / (m - 1);
+            if (!path(simNow + t, out double x, out double y) || !double.IsFinite(x) || !double.IsFinite(y))
+                continue;
+            times[got] = t;
+            xy[2 * got] = x;
+            xy[2 * got + 1] = y;
+            got++;
+        }
+        if (got < 2)
+        {
+            ClearCoastPath();
+            return;
+        }
+        if (got < m)
+        {
+            Array.Resize(ref times, got);
+            Array.Resize(ref xy, 2 * got);
+        }
+        _solver.SetCoastPathReference(times, xy);
+        TouchdownSwitches.FirstAct(TouchdownSwitches.Act.CoastOnPath, FormattableString.Invariant(
+            $"COAST ON PATH (AFC_X_COAST_ON_PATH / CoastPathWeight {_cfg.CoastPathWeight:G3}): the standby's coast priced against bellyflop's plan, {_cfg.CoastPathWeight:G3} for {Scvx6DofConfig.CoastPathScaleM:F0} m off it over the whole coast"));
+    }
+
+    /// <summary>AFC_X_COAST_ON_PATH: no coast path reference on the solver (the flying loop, a lit engine); nothing while the price is off.</summary>
+    private void ClearCoastPath()
+    {
+        if (_cfg.CoastPathWeight > 0.0 && _solver.HasCoastPathReference)
+            _solver.SetCoastPathReference(null, null);
+    }
+
+    /// <summary>
     /// Wall-clock budget of one subproblem, ms, when it is longer than the flight budgets. For a guidance whose solves run off the sim thread on a problem that needs more solver iterations than the flight budgets give: there a subproblem cut short is a refused step, and a run of them loses the plan, while a subproblem that takes a second only makes the plan that much older. 0 leaves the flight budgets.
     /// </summary>
     public double LongBudgetMs { get; init; }
@@ -1096,11 +1495,36 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         CommitInputs();
         double coast = CoastNow(simNow, _planCoast - Math.Max(0.0, simNow - _solveTime));
+        // AFC_X_LIT_END_BOUND: the bound worked out now from its anchor, and the seed under it (as it was while the switch is off).
+        sigmaSeed = LitEndBoundRestartSeed(xf, simNow, coast, sigmaSeed);
         BuildShiftedSeed(x0, simNow, sigmaSeed, out double[] xSeed, out double[] uSeed, out _, coast);
         BeginSpreadSolve(x0, xf, xSeed, uSeed, sigmaSeed, coast, simNow);
         _spreadFromPlan = true;
         return true;
     }
+
+    /// <summary>
+    /// AFC_X_STANDBY_KEEP (an experiment): BeginWarmRestart from the published plan, shifted to now, on its own end and burn time, for a standby whose plan has gone
+    /// too stale to keep but whose ignition is still ahead: seeded from what it last planned rather than from the formula. False with no plan (the caller restarts cold).
+    ///  NOTHING PUBLISHED WHILE IT CONVERGES, as a standby started afresh has nothing (StartSixDofStandby builds a new guidance): the plan it restarts from was just judged
+    ///  too stale, and left published a forced hand-over during the restart armed NO LATER IGNITION / TOUCHDOWN on it and flew it, lit at its stale ignition (2026-12-11
+    ///  review, F3). The seed is built from the plan's own arrays first, so dropping it costs the restart nothing.
+    /// </summary>
+    public bool BeginWarmRestartFromPlan(double[] x0, double simNow)
+    {
+        if (!HasPlan || _xf.Length == 0 || !BeginWarmRestart(x0, _xf, _planSigma, simNow))
+            return false;
+        _publishedBefore = null;
+        _published = null;
+        return true;
+    }
+
+    /// <summary>
+    /// AFC_X_STANDBY_KEEP (an experiment): the next Update runs as a recovery cycle, as if the one before had refused: carrying on from the last attempt (the standby's
+    /// Track keeps one) on RecoveryCycleBudgetMs. Set at the hand-over of a kept plan only (PromoteSixDofStandby), so a keep the standby later recovered from leaves no
+    /// sticky flag behind (2026-12-11 review, F4). Track neither reads nor writes the count, so a Track still in flight there does not race it.
+    /// </summary>
+    public void TreatNextUpdateAsRecovery() => _consecutiveFailures = Math.Max(_consecutiveFailures, 1);
 
     /// <summary>
     /// Everything BeginCold and BeginWarmRestart do once their seed is chosen. Shared so the two cannot diverge in the state they leave behind for StepCold.
@@ -1109,6 +1533,12 @@ public sealed class Ksa6DofGuidance : IDisposable
                                   double sigmaSeed, double coast = 0.0, double simNow = double.NaN)
     {
         _xf = (double[])xf.Clone();
+        // AFC_X_LIT_FIXED_TIME / AFC_X_LIT_END_ANCHOR: a restart is a new plan, so the end is promised afresh by its first plan published lit, on the free bounds (nothing
+        // while both are off: none was ever promised or pinned).
+        UnpinLitEnd();
+        _committedEndAt = double.NaN;
+        _pinnedRefusals = 0;
+        _freeSigmaNext = false;
         if (FixedTime) PinSigma(sigmaSeed);
         // Rough first: a cold start or a restart is finding a plan, not refining one.
         _pricingTimeToGo = sigmaSeed + coast;
@@ -1148,6 +1578,8 @@ public sealed class Ksa6DofGuidance : IDisposable
             double left = double.IsFinite(coastSeed) ? coastSeed : _ignitionAt - simNow;
             coast = CoastNow(simNow, left);
         }
+        // AFC_X_LIT_END_BOUND: the bound worked out now from its anchor, and the seed under it (as it was while the switch is off).
+        sigmaSeed = LitEndBoundRestartSeed(xf, simNow, coast, sigmaSeed);
         BuildColdSeed(x0, xf, sigmaSeed, out double[] xSeed, out double[] uSeed, coast);
         BeginSpreadSolve(x0, xf, xSeed, uSeed, sigmaSeed, coast, simNow);
         _spreadFromPlan = false;
@@ -1182,6 +1614,8 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // The flight budget, not a smaller one. An SCvx iteration is indivisible, so cutting it short here would only mean throwing the frame's work away.
         ApplyTimeBudget(SubproblemBudgetMs, EscalatedBudgetMs);
+        // AFC_X_COAST_ON_PATH: the coast priced against bellyflop's plan as it is now (nothing while off).
+        RefreshCoastPath(simNow);
 
         // Re-anchor at the vehicle before iterating, exactly as Update does.
         if (_cfg.HasCoast)
@@ -1191,6 +1625,9 @@ public sealed class Ksa6DofGuidance : IDisposable
             double sigma = _solver.Sigma, coastWas = _solver.CoastSigma;
             double coast = CoastNow(simNow, coastWas - elapsed);
             double burn = Math.Max(sigma - Math.Max(elapsed - coastWas, 0.0), _cfg.SigmaMin);
+            // AFC_X_LIT_END_BOUND: each step's burn under the bound as it stands now, from its absolute anchor (nothing while it is off).
+            if (ApplyLitEndBound(simNow, coast))
+                burn = Math.Min(burn, _cfg.SigmaMax);
             var xs = new double[_n * NX];
             var us = new double[_n * NU];
             ResamplePlan(_solver.ReferenceX, _solver.ReferenceU, _n, _cfg.CoastIntervals, sigma, coastWas, elapsed,
@@ -1204,9 +1641,11 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             double[] xs = (double[])_solver.ReferenceX.Clone();
             double[] us = (double[])_solver.ReferenceU.Clone();
-            ColdReferenceShift.Apply(xs, _n, _solver.Sigma, x0, 0, 0.0, keepEnd: _cfg.HasCatch);
+            // AFC_X_LIT_END_BOUND: the reference's burn under the bound as it stands now (the same states, flown sooner); _solver.Sigma while it is off.
+            double sigmaRef = ApplyLitEndBound(simNow, 0.0) ? Math.Min(_solver.Sigma, _cfg.SigmaMax) : _solver.Sigma;
+            ColdReferenceShift.Apply(xs, _n, sigmaRef, x0, 0, 0.0, keepEnd: _cfg.HasCatch);
             LastBranchFlips = AlignQuaternionBranch(xs, _n);
-            _solver.Reseed(x0, xs, us, _solver.Sigma, trustRegion: _solver.TrustRegion);
+            _solver.Reseed(x0, xs, us, sigmaRef, trustRegion: _solver.TrustRegion);
         }
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
@@ -1384,6 +1823,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         CommitInputs();
         _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
         ApplyTimeBudget(SubproblemBudgetMs, EscalatedBudgetMs);
+        // AFC_X_COAST_ON_PATH: the search's candidates priced against bellyflop's plan as the standby's are (nothing while off).
+        RefreshCoastPath(simNow);
 
         // The plan flown as of now: its coast and burn carried down with the clock, re-anchored at the craft, its end kept.
         double elapsed = Math.Max(simNow - from.SolveTime, 0.0);
@@ -1408,6 +1849,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         double[] seedX = xs, seedU = us;
         double seedSigma = burn0;
         Ksa6DofPlan best = null, earliestWorkable = null;
+        // AFC_X_SEARCH_FALLBACK: the plans refused on the corridor alone, by coast, for the one the search falls back to (none kept while it is off).
+        Dictionary<double, Ksa6DofPlan> corridorOnly = double.IsFinite(options.FallbackCorridorMax) ? new() : null;
         int last = (_n - 1) * NX, ign = _cfg.CoastIntervals * NX;
 
         int tests = 0;
@@ -1452,6 +1895,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                     Coast = coast, Solved = false, Gate = LastGateRefusal ? LastGatedRatio : double.PositiveInfinity,
                     Why = LastGateRefusal && LastGatedRatio > 1.0 ? FormattableString.Invariant($"gate {LastGatedRatio:F2}x on {LastGatedDefectChannelName} at interval {LastGatedDefectNode}") : "no plan: " + Error,
                     Ms = testClock.Elapsed.TotalMilliseconds,
+                    HullInsideM = LastKeepOutRefusalM,
                 };
             Ksa6DofPlan p = _published;
             double[] px = p.X;
@@ -1467,11 +1911,13 @@ public sealed class Ksa6DofGuidance : IDisposable
                 ReserveOver = _cfg.HasCatch ? ReserveOver(px, p.U) : double.NaN,
                 ReserveShare = _cfg.HasCatch ? 1.0 - _cfg.PlanThrustCeilingShare : double.NaN,
             };
-            c = c with { Why = IgnitionSearch.Judge(c, limits), Ms = testClock.Elapsed.TotalMilliseconds };
+            c = c with { Why = IgnitionSearch.Judge(c, limits), ButCorridor = IgnitionSearch.JudgeButCorridor(c, limits), Ms = testClock.Elapsed.TotalMilliseconds };
             if (c.Physical && (best == null || coast > best.Coast))
                 best = p;
             if (c.Workable && (earliestWorkable == null || coast < earliestWorkable.Coast))
                 earliestWorkable = p;
+            if (corridorOnly != null && c.CorridorOnly)
+                corridorOnly[coast] = p;
             return c;
         }
 
@@ -1485,6 +1931,9 @@ public sealed class Ksa6DofGuidance : IDisposable
         // None met the thrust reserve: the earliest workable plan (IgnitionSearch.Result.ReserveMet).
         if (best == null && result.Found && !result.ReserveMet)
             best = earliestWorkable;
+        // AFC_X_SEARCH_FALLBACK: nothing physical; the corridor-only candidate the search fell back to, put in as a physical find's plan is.
+        if (best == null && result.Found && result.Fallback && corridorOnly != null)
+            best = corridorOnly.GetValueOrDefault(result.Coast);
         if (best != null)
             AdoptPlan(best);
         SearchedPlan = best;
@@ -1798,13 +2247,36 @@ public sealed class Ksa6DofGuidance : IDisposable
         double elapsed = Math.Max(0.0, simNow - prev._solveTime);
         // The coast and its lock carry across; a plan rebuilt without a coast (once lit) takes the burn alone.
         EngineLit = prev.EngineLit;
+        LitAggression = prev.LitAggression;
         // This guidance is not handed out yet, so its lit ceiling goes in now, before the solve below (CommitInputs ran before the flag came across).
+        _solveBeganLit = _engineLit;
         ApplyLitShare();
         _lockedIgnition = prev._lockedIgnition;
         _searchedIgnitionAt = prev._searchedIgnitionAt;
         _ignitionCapArmed = prev._ignitionCapArmed;
         _earliestIgnitionAt = prev._earliestIgnitionAt;
         _earliestEndAt = prev._earliestEndAt;
+        // The end promised at ignition and the re-commit's count carry across (AFC_X_LIT_FIXED_TIME, AFC_X_LIT_END_ANCHOR; NaN and nothing with both off), so a rebuilt
+        // guidance keeps the end and does not commit afresh on its first plan.
+        _committedEndAt = prev._committedEndAt;
+        _pinnedRefusals = prev._pinnedRefusals;
+        _freeSigmaNext = prev._freeSigmaNext;
+        // AFC_X_LIT_END_BOUND: the bound's anchor and its state carry across, so a rebuild is held to it too (all NaN, null and nothing while it is off). Whether
+        // the bound is applied does not: this guidance's own burn-time bounds are the setup's until ApplyLitEndBound below.
+        _planAtIgnition = prev._planAtIgnition;
+        _boundAnchorAt = prev._boundAnchorAt;
+        _boundAnchoredAt = prev._boundAnchoredAt;
+        _boundTargetX = prev._boundTargetX;
+        _boundTargetY = prev._boundTargetY;
+        _boundSite = prev._boundSite;
+        _siteMark ??= prev._siteMark;
+        _boundLetGo = prev._boundLetGo;
+        _boundTargetMovedM = prev._boundTargetMovedM;
+        _boundRefusals = prev._boundRefusals;
+        _boundWideRetry = prev._boundWideRetry;
+        // AFC_X_COAST_ON_PATH: a standby's rebuild keeps the path its coast is priced against (nothing while off).
+        _coastPath ??= prev._coastPath;
+        RefreshCoastPath(simNow);
         // A probe's NO LATER TOUCHDOWN carries across a rebuild with the anchor it is on (SetEndCap).
         if (prev._cfg.EndGrowthCapS >= 0.0 && !(_cfg.EndGrowthCapS >= 0.0))
             SetEndCap(prev._cfg.EndGrowthCapS, prev.EndCapUntilIgnition);
@@ -1814,6 +2286,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         {
             KeepSigmaMinUnder(prev._planSigma - intoBurn);
             KeepEndNoLater(simNow, coast);
+            // AFC_X_LIT_END_BOUND: a rebuild ends no later than the bound allows now (nothing while it is off).
+            ApplyLitEndBound(simNow, coast);
         }
         double sigma = Math.Min(Math.Max(_cfg.SigmaMin, prev._planSigma - intoBurn), _cfg.SigmaMax);
         // A rebuild without a coast reads the old plan from its burn on.
@@ -1965,6 +2439,108 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// </param>
     public bool Update(double[] x0, double simNow, int maxIterations = 5)
     {
+        if (TouchdownSwitches.LitEndBound)
+            return UpdateLitEndBound(x0, simNow, maxIterations);
+        if (!TouchdownSwitches.LitFixedTime)
+            return UpdateCore(x0, simNow, maxIterations, pinLitEnd: false);
+        // Both set: S4's pin, and the bound never acts (TouchdownSwitches.LitEndBound), said once a flight.
+        if (EngineLit && !double.IsNaN(TouchdownSwitches.LitEndBoundSlipS))
+            TouchdownSwitches.FirstAct(TouchdownSwitches.Act.LitEndBound,
+                "LIT END BOUND OFF: AFC_X_LIT_END_BOUND is set with AFC_X_LIT_FIXED_TIME, whose pin wins; the bound does nothing");
+
+        // AFC_X_LIT_FIXED_TIME (S4, an experiment): once lit, every re-solve ends where the first plan published lit promised (the burn pinned to it, UpdateCore). Two
+        // pinned re-solves refused in a row let the next one choose its burn once, and the end is re-committed to what that plan promises.
+        if (!EngineLit)
+        {
+            _committedEndAt = double.NaN;
+            _pinnedRefusals = 0;
+            _freeSigmaNext = false;
+        }
+        bool lit = !FixedTime && EngineLit && HasPlan && double.IsFinite(_committedEndAt);
+        bool free = lit && _freeSigmaNext;
+        double endWas = _committedEndAt;
+        bool ok = UpdateCore(x0, simNow, maxIterations, pinLitEnd: lit && !free);
+        if (!lit)
+            return ok;
+        if (free)
+        {
+            // One free re-solve: its end is the new promise if it published; refused, the old promise stands and two more pinned refusals are needed again.
+            _freeSigmaNext = false;
+            _pinnedRefusals = 0;
+            if (ok)
+            {
+                _committedEndAt = _solveTime + _planCoast + _planSigma;
+                TouchdownSwitches.Note(FormattableString.Invariant(
+                    $"TF RECOMMIT {_committedEndAt - endWas:+0.00;-0.00} s (AFC_X_LIT_FIXED_TIME): two pinned re-solves refused, a free one published, its end {_committedEndAt - simNow:F2} s from now is the end from here"));
+            }
+            return ok;
+        }
+        // The last LateSigmaS of the promised burn flies free (LitEndHolds): its refusals are not the pin's, and lead to no re-commit.
+        if (!_lastUpdatePinned)
+        {
+            _pinnedRefusals = 0;
+            return ok;
+        }
+        _pinnedRefusals = ok ? 0 : _pinnedRefusals + 1;
+        if (_pinnedRefusals >= 2)
+            _freeSigmaNext = true;
+        return ok;
+    }
+
+    /// <summary>
+    /// Update with AFC_X_LIT_END_BOUND (S12, an experiment): UpdateCore, whose free burn time is held under the lit end bound (ApplyLitEndBound); before it, a landing
+    /// target moved off the anchor's lets the bound go until its first plan (NoteLitEndBoundTarget); after it, LitEndBound.RefusalsToReanchor bounded re-solves refused
+    /// in a row let it go too (LetGoLitEndBoundOnRefusals): the next re-solve is free, with the wide-trust-region retry, and the plan published re-anchors it.
+    /// Refusals of re-solves the bound did not hold (the last LateSigmaS, or let go) count for nothing.
+    /// </summary>
+    private bool UpdateLitEndBound(double[] x0, double simNow, int maxIterations)
+    {
+        if (!EngineLit)
+        {
+            _boundAnchorAt = double.NaN;
+            _boundLetGo = LitEndLetGo.None;
+            _boundRefusals = 0;
+            _boundWideRetry = false;
+        }
+        else
+            NoteLitEndBoundTarget(null);
+        // The free re-solve after the bound was let go on refusals gets the wide retry (UpdateCore: only the first two failures in a row do), still carrying on from
+        // the refused attempt; the cycles after it fail fast as before.
+        if (_boundWideRetry)
+        {
+            _boundWideRetry = false;
+            if (_boundLetGo == LitEndLetGo.Refusals && _consecutiveFailures > 1)
+                _consecutiveFailures = 1;
+        }
+        // UpdateCore sets it once it has a plan to re-solve; one it returns without is no bounded refusal.
+        _lastUpdateBounded = false;
+        bool ok = UpdateCore(x0, simNow, maxIterations, pinLitEnd: false);
+        if (!_lastUpdateBounded)
+        {
+            _boundRefusals = 0;
+            return ok;
+        }
+        _boundRefusals = ok ? 0 : _boundRefusals + 1;
+        if (_boundRefusals >= LitEndBound.RefusalsToReanchor)
+            LetGoLitEndBoundOnRefusals();
+        return ok;
+    }
+
+    /// <summary>
+    /// AFC_X_CYCLE_MS (S6, an experiment): the warm re-solve's wall budget, ms, in place of CycleBudgetMs, never under it (a smaller one would only cut the one iteration
+    /// short; 2026-12-11 review, S6-5); CycleBudgetMs while it is unset.
+    /// </summary>
+    private double CycleMs => TouchdownSwitches.CycleMs > 0.0 ? Math.Max(TouchdownSwitches.CycleMs, CycleBudgetMs) : CycleBudgetMs;
+
+    /// <summary>The recovery cycle's budget (RecoveryCycleBudgetMs), never under AFC_X_CYCLE_MS's while that is set.</summary>
+    private double RecoveryMs => TouchdownSwitches.CycleMs > 0.0 ? Math.Max(RecoveryCycleBudgetMs, CycleMs) : RecoveryCycleBudgetMs;
+
+    /// <summary>
+    /// Update's re-solve. <paramref name="pinLitEnd"/> (AFC_X_LIT_FIXED_TIME): the burn pinned to end at CommittedEndAt while more than LateSigmaS of it is left
+    /// (LitEndHolds), free under that.
+    /// </summary>
+    private bool UpdateCore(double[] x0, double simNow, int maxIterations, bool pinLitEnd)
+    {
         if (!HasPlan)
             return false;
 
@@ -1975,25 +2551,70 @@ public sealed class Ksa6DofGuidance : IDisposable
 
         // Bounded worst case from here on: this runs inside the guidance loop.
         ApplyTimeBudget(SubproblemBudgetMs, EscalatedBudgetMs);
+        // AFC_X_COAST_ON_PATH: the flying loop never prices the coast against bellyflop's plan; only the standby under it does (nothing while off).
+        ClearCoastPath();
 
         // SIGMA FIRST, because the seed is stretched onto it rather than shifted by whole nodes - BuildShiftedSeed needs the horizon it is resampling to.
         //  FIXED TIME: count the COMMITTED burn time down rather than letting the solver re-choose it every cycle. Re-choosing is what made successive plans change shape instead of merely advancing, and it is what let the regularisers stretch sigma to make themselves cheaper.
         // AFTER A REFUSAL, CARRY ON FROM THE LAST ATTEMPT, as Track does: a refused re-solve's iterations are kept, and the next one starts from where it stopped, shifted to now and re-anchored at the measured state, in the trust region it reached. Seeded again from the published plan each cycle, every attempt started from the same ever older plan with the same few iterations and stopped at the same mismatch: a Starship's re-solves were refused 15 times in a row at 1.2 to 1.6 m against the 1 m gate, with the craft 1 m off its plan, and the restart that followed never converged (2026-11-24). A published plan is the newest again (_workTime is not past _solveTime), so a healthy loop is unchanged.
+        //  With the end promised at ignition pinned (AFC_X_LIT_FIXED_TIME) it carries on too: the attempt was solved on the same pinned end, and the pin, not the
+        //  attempt, sets the burn below. Seeding each pinned attempt from the published plan brought back the 2026-11-24 failure above (2026-12-11 review, F5/S4-2).
         bool fromWork = _consecutiveFailures > 0 && _workX.Length == _planX.Length && _workTime > _solveTime && !FixedTime;
         LastFromWork = fromWork;
         double elapsed = Math.Max(0.0, simNow - (fromWork ? _workTime : _solveTime));
         (double burnLeft, double coast) = fromWork ? Shorten(_workSigma, _workCoast, elapsed, simNow) : Shorten(_planSigma, _planCoast, elapsed, simNow);
+        // AFC_X_LIT_FIXED_TIME pins only while more than LateSigmaS of the promised burn is left (LitEndHolds); the last of it is free, as without the switch.
+        bool pinned = pinLitEnd && !FixedTime && LitEndHolds(simNow, coast);
+        _lastUpdatePinned = pinned;
+        _lastUpdateBounded = false;
         double sigma;
         if (FixedTime)
         {
             sigma = Math.Max(burnLeft, MinimumBurnTime);
             PinSigma(sigma);
         }
+        else if (pinned)
+        {
+            // AFC_X_LIT_FIXED_TIME: the burn ends where the first lit plan promised (over LateSigmaS from now, so never on the 1 s floor).
+            sigma = Math.Max(_committedEndAt - simNow - coast, MinimumBurnTime);
+            PinLitEnd(sigma);
+            TouchdownSwitches.FirstAct(TouchdownSwitches.Act.LitFixedTime, FormattableString.Invariant(
+                $"LIT FIXED END (AFC_X_LIT_FIXED_TIME): re-solves pinned to end {_committedEndAt - simNow:F2} s from now, the end the first plan lit promised"));
+        }
         else
         {
+            // Free again after AFC_X_LIT_FIXED_TIME pinned it (its re-commit's one free re-solve); nothing while it never pinned.
+            UnpinLitEnd();
             KeepSigmaMinUnder(burnLeft);
             KeepEndNoLater(simNow, coast);
+            // AFC_X_LIT_END_BOUND: once lit, no later than the bound allows, from its absolute anchor (nothing while it is off).
+            _lastUpdateBounded = ApplyLitEndBound(simNow, coast, mayAnchor: true);
             sigma = Math.Min(Math.Max(_cfg.SigmaMin, burnLeft), _cfg.SigmaMax);
+        }
+
+        // AFC_X_LIT_END_ANCHOR (S5, an experiment): the change prices measured from the PUBLISHED plan, never from a refused attempt being carried on (fromWork): its
+        // controls resampled onto this re-solve's grid, its burn less the time gone; and once lit, the burn's from the end the first lit plan promised, so ChangeSigmaS
+        // prices the distance from that end rather than from last cycle's. Built before the seed, whose shift and branch counts the log reads.
+        double[] anchorU = null;
+        double anchorSigma = double.NaN;
+        if (TouchdownSwitches.LitEndAnchor && !FixedTime)
+        {
+            if (fromWork)
+            {
+                BuildShiftedSeed(x0, simNow, sigma, out _, out anchorU, out _, coast, fromWork: false);
+                double pubElapsed = Math.Max(0.0, simNow - _solveTime);
+                anchorSigma = _planSigma - (IgnitionHeld && !EngineLit ? 0.0 : Math.Max(pubElapsed - _planCoast, 0.0));
+                TouchdownSwitches.FirstAct(TouchdownSwitches.Act.PublishedAnchor,
+                    "CHANGE PRICE ON THE PUBLISHED PLAN (AFC_X_LIT_END_ANCHOR): a re-solve carrying on from a refused attempt prices leaving the published plan, not the attempt");
+            }
+            // Not in the last LateSigmaS of the promised burn (LitEndHolds): a promise already missed would price the burn toward zero for the rest of the flight
+            // (2026-12-11 review, S5-1); there the anchor is the seed's, as without the switch.
+            if (EngineLit && LitEndHolds(simNow, coast))
+            {
+                anchorSigma = _committedEndAt - simNow - coast;
+                TouchdownSwitches.FirstAct(TouchdownSwitches.Act.LitEndAnchor, FormattableString.Invariant(
+                    $"LIT END ANCHOR (AFC_X_LIT_END_ANCHOR): the burn's change price measured from the end the first lit plan promised, {anchorSigma:F2} s from now"));
+            }
         }
 
         BuildShiftedSeed(x0, simNow, sigma, out double[] xs, out double[] us, out _, coast, fromWork);
@@ -2003,15 +2624,26 @@ public sealed class Ksa6DofGuidance : IDisposable
         //  None while node 0 is a coast node - a plan built with a coast keeps its coast intervals after ignition at zero length, and the coast rows pin node 0's gimbal at zero, so an anchor elsewhere would leave no plan (offline, the two-phase landings' re-solves were refused 83 times in 135).
         _cfg.FirstGimbalAnchor = coast > 0.0 || _cfg.CoastIntervals > 0 ? null : FirstGimbalAnchorAt(simNow);
         // A cycle whose predecessor refused gets the larger budget, so it can take the second and third iterations that let SCvx shrink its way to an accepted step. A healthy cycle never reaches the deadline at all.
-        double budget = _consecutiveFailures > 0 ? RecoveryCycleBudgetMs
-                      : sigma < LateSigmaS ? Math.Max(CycleBudgetMs, LateCycleBudgetMs) : CycleBudgetMs;
+        //  AFC_X_CYCLE_MS (S6): its budget in place of CycleBudgetMs (25 ms, under one Clarabel SCvx iteration's ~43 ms, so every burning re-solve published after one),
+        //  and its recovery's, only while LateSigmaS or more of the burn is left. The last of it keeps LateCycleBudgetMs and RecoveryCycleBudgetMs as without it: a plan
+        //  landing 130 ms or more after its solve time there is the 2026-11-28 failure LateCycleBudgetMs was sized against (plans flown 0.13-0.29 s old, falling at 2.6-4.5
+        //  m/s past 2 m), and a free plan there can be shorter than a refused cycle and its retry (2026-12-11 review, S6-1, S6-2).
+        bool lateCycle = sigma < LateSigmaS;
+        double cycleMs = lateCycle ? CycleBudgetMs : CycleMs;
+        double recoveryMs = lateCycle ? RecoveryCycleBudgetMs : RecoveryMs;
+        double budget = _consecutiveFailures > 0 ? recoveryMs
+                      : lateCycle ? Math.Max(cycleMs, LateCycleBudgetMs) : cycleMs;
+        if (TouchdownSwitches.CycleMs > 0.0)
+            TouchdownSwitches.FirstAct(TouchdownSwitches.Act.CycleMs, FormattableString.Invariant(
+                $"CYCLE BUDGET (AFC_X_CYCLE_MS={TouchdownSwitches.CycleMs:F0}): warm re-solves budgeted {CycleMs:F0} ms a cycle (CycleBudgetMs {CycleBudgetMs:F0}), recovery {RecoveryMs:F0} ms, under {LateSigmaS:F1} s of burn left {Math.Max(CycleBudgetMs, LateCycleBudgetMs):F0} and {RecoveryCycleBudgetMs:F0} ms as without it; ")
+                + (SolveLeadOn ? "AFC_X_SOLVE_LEAD on" : "WARNING: AFC_X_SOLVE_LEAD off, so each plan is flown at least its solve's time old"));
 
         FellBack = false;
         // Carrying on, in the trust region the last attempt reached; a fresh cycle in the warm one.
         double region = fromWork ? Math.Clamp(_solver.TrustRegion, WarmTrustRegion, _solver.TrustRegionMax) : WarmTrustRegion;
         LastTrustRegionStart = region;
         PriceForHorizon(sigma + coast, sigma, coast);
-        _solver.Reseed(x0, xs, us, sigma, trustRegion: region, coastSigma: coast);
+        _solver.Reseed(x0, xs, us, sigma, trustRegion: region, coastSigma: coast, uAnchor: anchorU, sigmaAnchor: anchorSigma);
         if (Finish(x0, simNow, maxIterations, budgetMs: budget))
         {
             _consecutiveFailures = 0;
@@ -2038,8 +2670,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         _consecutiveFailures++;
         LastTrustRegionStart = _solver.TrustRegionMax;
         PriceForHorizon(sigma + coast, sigma, coast);
-        _solver.Reseed(x0, xs, us, sigma, trustRegion: _solver.TrustRegionMax, coastSigma: coast);
-        if (Finish(x0, simNow, maxIterations * 3, budgetMs: RecoveryCycleBudgetMs))
+        _solver.Reseed(x0, xs, us, sigma, trustRegion: _solver.TrustRegionMax, coastSigma: coast, uAnchor: anchorU, sigmaAnchor: anchorSigma);
+        if (Finish(x0, simNow, maxIterations * 3, budgetMs: recoveryMs))
         {
             _consecutiveFailures = 0;
             SetPricingStage(PricingStage + 1);
@@ -2088,6 +2720,9 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>The last Finish refused its plan at the gate (its dynamics outside the tolerances), rather than finding none.</summary>
     public bool LastGateRefusal { get; private set; }
 
+    /// <summary>How deep the hull was inside a catch's keep-out box when the last Finish refused its plan for it, m; NaN when it did not (IgnitionSearch.Candidate.HullInsideM).</summary>
+    public double LastKeepOutRefusalM { get; private set; } = double.NaN;
+
     /// <summary>The last Update carried on from a refused attempt rather than the published plan.</summary>
     public bool LastFromWork { get; private set; }
 
@@ -2109,6 +2744,8 @@ public sealed class Ksa6DofGuidance : IDisposable
         CommitInputs();
         _solver.SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(_dyn, _n);
         ApplyTimeBudget(SubproblemBudgetMs, EscalatedBudgetMs);
+        // AFC_X_COAST_ON_PATH: the coast priced against bellyflop's plan as it is now (nothing while off).
+        RefreshCoastPath(simNow);
 
         // From whichever is newer: the working trajectory, or a plan published since by a cold solve.
         bool fromWork = _workX.Length == _planX.Length && _workTime > _solveTime;
@@ -2190,6 +2827,7 @@ public sealed class Ksa6DofGuidance : IDisposable
                         double budgetMs = 0.0)
     {
         LastGateRefusal = false;
+        LastKeepOutRefusalM = double.NaN;
         var sw = System.Diagnostics.Stopwatch.StartNew();
         // Synchronous cold solves (Plan, PlanFromSeed, PlanSearch) pass budgetMs = 0 and must not be truncated to the warm CycleBudgetMs.
         double effectiveBudget = budgetMs > 0.0
@@ -2300,6 +2938,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         if (_cfg.HasCatch && _solver.CatchExcessOf(flightState) is { KeepOutInsideM: > IgnitionSearch.KeepOutInsideToleranceM } inside)
         {
             LastGateRefusal = true;
+            LastKeepOutRefusalM = inside.KeepOutInsideM;
             Error = FormattableString.Invariant($"plan is not physical - the hull is {inside.KeepOutInsideM:F2} m inside {inside.KeepOutInsideBox} at node {inside.KeepOutInsideNode}");
             return false;
         }
@@ -2319,6 +2958,16 @@ public sealed class Ksa6DofGuidance : IDisposable
         // NO LATER TOUCHDOWN's anchor: the earliest end a published plan has promised since the cap was armed (KeepEndNoLater).
         if (_ignitionCapArmed && !(simNow + _planCoast + _planSigma >= _earliestEndAt))
             _earliestEndAt = simNow + _planCoast + _planSigma;
+        // THE END PROMISED AT IGNITION (AFC_X_LIT_FIXED_TIME, AFC_X_LIT_END_ANCHOR; nothing while both are off): the first plan published by a solve that BEGAN lit
+        // (_solveBeganLit), not the last one before ignition that lands just after it.
+        if ((TouchdownSwitches.LitFixedTime || TouchdownSwitches.LitEndAnchor) && EngineLit && _solveBeganLit && !double.IsFinite(_committedEndAt))
+        {
+            _committedEndAt = simNow + _planCoast + _planSigma;
+            TouchdownSwitches.Note(FormattableString.Invariant(
+                $"END COMMITTED AT IGNITION ({(TouchdownSwitches.LitFixedTime ? "AFC_X_LIT_FIXED_TIME" : "")}{(TouchdownSwitches.LitFixedTime && TouchdownSwitches.LitEndAnchor ? ", " : "")}{(TouchdownSwitches.LitEndAnchor ? "AFC_X_LIT_END_ANCHOR" : "")}): the first plan published lit ends {_planCoast + _planSigma:F2} s from its solve"));
+        }
+        // AFC_X_LIT_END_BOUND: a moved landing target's first plan is the bound's new anchor (nothing while it is off or no target moved).
+        ReanchorLitEndBoundOnPublish(simNow);
         // LAST, after every array is fully built. The reference assignment is what makes the new plan visible to the sim thread, so nothing may still be half-written when it happens.
         _publishedBefore = _published;
         _published = new Ksa6DofPlan(_planX, _planU, _planSigma, simNow, _n, _planCoast, _cfg.CoastIntervals)

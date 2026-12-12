@@ -503,7 +503,7 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             {
                 nextSample = sim + (cs is "Track" or "Close" ? 0.1 : touchdownFlies || state.SixDofStandby || alt < 600.0 ? 0.5 : 5.0);
                 bool entryFlies = state.ThreeDofPhase is GuidanceWindow.ThreeDofPhase.Glide or GuidanceWindow.ThreeDofPhase.Burn;
-                string what = touchdownFlies ? state.Converging ? "6-DOF converging" : "6-DOF flying" : entryFlies ? $"entry {state.ThreeDofPhase}{(state.SixDofStandby ? " (touchdown on standby)" : "")}"
+                string what = touchdownFlies ? state.SixDofToContact ? "post-plan rules (to contact)" : state.Converging ? "6-DOF converging" : "6-DOF flying" : entryFlies ? $"entry {state.ThreeDofPhase}{(state.SixDofStandby ? " (touchdown on standby)" : "")}"
                     : st.Phase != GuidanceWindow.OrbitalEntryPhase.Idle ? st.Phase.ToString() : $"landing {state.LandingPhase}";
                 t.Info($"  t {sim,7:F2}  alt {alt,8:F1} m  off {range,7:F1} m  vz {vz,7:F2}  vh {vh,6:F2} m/s  tilt {tilt,5:F1} deg  throttle {(engineOn ? inputs.EngineThrottle : 0f),4:P0}  " +
                        $"catch {cs} dz {dz,6:F2} ey {ey,6:F2} ez {ez,6:F2}  {what}  [{Trim(touchdownFlies ? state.Error : entryFlies ? state.ThreeDofStatus : st.Status)}]");

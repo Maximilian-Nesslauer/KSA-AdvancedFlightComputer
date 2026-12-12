@@ -226,6 +226,8 @@ public sealed class Mod
     [StarMapAfterGui]
     public void DrawGui(double dt)
     {
+        // DRAW KEEP-OUTS, a debug overlay in the 3D view; nothing unless switched on, and it catches its own faults.
+        GuidanceWindow.DrawKeepOutOverlay();
         try
         {
             AfcConsole.Draw(Program.MainViewport);
