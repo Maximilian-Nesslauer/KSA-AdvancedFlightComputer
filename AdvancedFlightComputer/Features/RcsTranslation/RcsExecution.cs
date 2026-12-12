@@ -40,6 +40,9 @@ internal sealed class RcsExecution
     /// <summary>The burn target the burn-mode hold saw at acquisition. It is not saved, so after a load the loaded target stands in for it.</summary>
     public BurnTarget? HeldBurnTarget;
 
+    /// <summary>The burn target the last driver tick flew. It is not saved, so after a load the first tick takes the loaded target.</summary>
+    public BurnTarget? FlownBurnTarget;
+
     /// <summary>Records whether AFC changed the attitude mode from Manual to Auto.</summary>
     public bool ForcedAttitudeAuto { get; set; }
 
@@ -221,6 +224,7 @@ internal sealed class RcsExecution
         ForcedRcsOn = false;
         ForcedBurnManual = false;
         HeldBurnTarget = null;
+        FlownBurnTarget = null;
         ForcedAttitudeAuto = false;
         AttitudeYielded = false;
         CommandedAttitude = null;

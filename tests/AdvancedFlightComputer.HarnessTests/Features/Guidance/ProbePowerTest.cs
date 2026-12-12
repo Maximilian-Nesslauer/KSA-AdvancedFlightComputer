@@ -156,6 +156,9 @@ public sealed class ProbePowerTest : AfcTest
         var harmony = new Harmony("com.maxi.afc.harnesstests.probe-power");
         var stockWarning = AccessTools.DeclaredMethod(typeof(Vehicle), "UpdateProbePowerWarning",
             [typeof(int), typeof(ProbeCorePower), typeof(UniverseTime), typeof(UniverseTime)]);
+        FieldInfo shownAlerts = typeof(Vehicle).GetField("_shownProbeAlerts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        GameSettings.SimulationSettings simulation = GameSettings.Current.Simulation;
+        bool priorWarpStop = simulation.WarpStopProbePowerLow;
         var moon = typeof(GuidanceWindow).GetMethod("StepMoonWarp", PrivateStatic)!;
         var deorbit = typeof(GuidanceWindow).GetMethod("StepStockDeorbitWarp", PrivateStatic)!;
         VehicleAutopilotState state = VehicleAutopilotState.For(v);
@@ -163,6 +166,7 @@ public sealed class ProbePowerTest : AfcTest
         double target = now + 700.0;
         try
         {
+            simulation.WarpStopProbePowerLow = true;
             GuidanceWindow.ApplyProbePowerWarpPatch(harmony);
             GuidanceWindow.SetModActive(true);
             Program.ControlledVehicle = v;
@@ -189,6 +193,9 @@ public sealed class ProbePowerTest : AfcTest
             state.MoonChainPowerWarp = ProbeWarpRetry.None;
             state.MoonChainWarpTime = double.NaN;
             moon.Invoke(null, [v, target]);
+            WarnLow(burnAtRisk: false);
+            t.Check("a low warning with no burn at risk leaves the moon chain's warp running",
+                Universe.AutoWarpTime == new UniverseTime(target) && state.MoonChainPowerWarp == ProbeWarpRetry.None);
             WarnLow();
             t.Check("the stock warning interrupts the moon chain's own warp",
                 !Universe.IsAutoWarpActive && state.MoonChainPowerWarp == ProbeWarpRetry.Interrupted);
@@ -252,6 +259,7 @@ public sealed class ProbePowerTest : AfcTest
         {
             Universe.AutoWarpStop(false);
             Universe.SetSimulationSpeed(speed, alert: false);
+            simulation.WarpStopProbePowerLow = priorWarpStop;
             limit.SetValue(null, priorLimit);
             Program.ControlledVehicle = focus;
             ambient.SetValue(null, priorAmbient);
@@ -260,10 +268,25 @@ public sealed class ProbePowerTest : AfcTest
             harmony.UnpatchAll(harmony.Id);
         }
 
-        void WarnLow()
+        // Vehicle.RaiseProbeAlert stops warp only when a loaded burn ends after the power runs out (Vehicle.ComputeBurnRisk),
+        // and Vehicle.DecideProbeAlert raises each alert once until the craft is focused again, so each call clears it.
+        void WarnLow(bool burnAtRisk = true)
         {
-            stockWarning.Invoke(v, [0, ProbeCorePower.Powered, UniverseTime.EndOfTime, UniverseTime.EndOfTime]);
-            stockWarning.Invoke(v, [0, ProbeCorePower.Powered, new UniverseTime(299.0), new UniverseTime(500.0)]);
+            FlightComputer fc = v.FlightComputer;
+            BurnTarget? priorBurn = fc.Burn;
+            fc.Burn = burnAtRisk
+                ? new BurnTarget { IgnitionTime = new UniverseTime(Universe.GetElapsedSeconds() + 600.0), BurnDuration = 10f }
+                : null;
+            shownAlerts.SetValue(v, Enum.ToObject(shownAlerts.FieldType, 0));
+            try
+            {
+                stockWarning.Invoke(v, [0, ProbeCorePower.Powered, UniverseTime.EndOfTime, UniverseTime.EndOfTime]);
+                stockWarning.Invoke(v, [0, ProbeCorePower.Powered, new UniverseTime(299.0), new UniverseTime(500.0)]);
+            }
+            finally
+            {
+                fc.Burn = priorBurn;
+            }
         }
     }
 

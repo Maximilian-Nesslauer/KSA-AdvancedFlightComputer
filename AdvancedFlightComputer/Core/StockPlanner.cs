@@ -26,9 +26,8 @@ internal static class StockPlanner
     public static TransferObject SourceBody
         => GameReflection.TransferPlanner_sourceBodyRef is { } accessor ? accessor() : TransferObject.None;
 
-    /// <summary>The source as a Vehicle, or null. Resolving the <see cref="TransferObject"/> goes
-    /// through <see cref="CelestialSystem.GetIndex"/>, which throws for an index past the end of the
-    /// lookup, so this is exactly as safe as the stock field it reads.</summary>
+    /// <summary>The source as a Vehicle, or null. Resolving the <see cref="TransferObject"/> looks its
+    /// hash up in the current system, which gives null for a body that is gone.</summary>
     public static Vehicle? SourceVehicle => SourceBody.Body as Vehicle;
 
     public static OrbitalTransfers.TransferInfo? TransferInfo

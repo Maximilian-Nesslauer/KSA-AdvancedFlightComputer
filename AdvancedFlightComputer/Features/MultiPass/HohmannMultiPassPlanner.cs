@@ -454,7 +454,7 @@ internal static class HohmannMultiPassPlanner
             ImpactMargin: source.BoundingSphereRadiusBody,
             RawInput: raw,
             ParkingPeriod: parkingPeriodSec,
-            Geometry: ShiftGeometry.Capture(info, raw.TFinal + kShift * parkingPeriodSec));
+            Geometry: ShiftGeometry.Capture(info, source, raw.TFinal + kShift * parkingPeriodSec));
     }
 
     private static bool ScanShiftedTransfers(
@@ -597,15 +597,16 @@ internal static class HohmannMultiPassPlanner
         OrbitSnapshot VehicleOrbit, OrbitSnapshot? DepartureOrbit,
         UniverseTime PatchStart, UniverseTime PatchEnd)
     {
-        public static ShiftGeometry Capture(OrbitalTransfers.TransferInfo info, UniverseTime start)
+        public static ShiftGeometry Capture(OrbitalTransfers.TransferInfo info, Vehicle source, UniverseTime start)
         {
+            Vehicle vehicle = info.Vehicle ?? source;
             // OrbitalTransfers.BuildFlightPlan uses the live plan first, then the burn plan.
-            PatchedConic? patch = info.Vehicle.FlightPlan.TryFindPatch(start);
-            if (patch == null) info.Vehicle.FlightComputer.BurnPlan.FindPatchAt(start, out patch);
-            return new ShiftGeometry(info.Vehicle, info.Source, info.Target,
+            PatchedConic? patch = vehicle.FlightPlan.TryFindPatch(start);
+            if (patch == null) vehicle.FlightComputer.BurnPlan.FindPatchAt(start, out patch);
+            return new ShiftGeometry(vehicle, info.Source, info.Target,
                 OrbitSnapshot.Capture(info.Source.Orbit),
                 info.Target == null ? null : OrbitSnapshot.Capture(info.Target.Orbit),
-                OrbitSnapshot.Capture(info.Starting), OrbitSnapshot.Capture(info.Vehicle.Orbit),
+                OrbitSnapshot.Capture(info.Starting), OrbitSnapshot.Capture(vehicle.Orbit),
                 patch == null ? null : OrbitSnapshot.Capture(patch.Orbit),
                 patch?.StartTime ?? default, patch?.EndTime ?? default);
         }

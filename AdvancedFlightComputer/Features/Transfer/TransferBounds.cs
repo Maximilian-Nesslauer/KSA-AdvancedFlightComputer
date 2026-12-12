@@ -23,7 +23,7 @@ internal static class TransferBounds
         try
         {
             IOrbiter? orbiter = source.Parent as IOrbiter;
-            var info = new OrbitalTransfers.TransferInfo(orbiter ?? source, destination, source, usePorkChopData: true);
+            var info = new OrbitalTransfers.TransferInfo(orbiter ?? source, destination, source, usePorkChopData: false);
             Orbit origin = orbiter == null ? info.Starting : orbiter.Orbit;
             if (OrbitalTransfers.SameSoiTransfer(info))
                 origin = info.Starting;
