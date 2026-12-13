@@ -1164,6 +1164,26 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
+    /// A kept plan's own position, velocity and body axis at <paramref name="ignition"/>: the standby's forecast while entry guidance has no guidance to predict with
+    /// (StepEntryTouchdownPrepare, 2026-12-13). The craft's own axis (<paramref name="x14"/>) where the plan has none there.
+    /// </summary>
+    private static double[] KeptPlanAtIgnition(Plan3Dof plan, double ignition, double[] x14, out double[] opening)
+    {
+        Span<double> xs = stackalloc double[PointMass3Dof.NX];
+        Span<double> us = stackalloc double[PointMass3Dof.NU];
+        plan.Sample(ignition, xs, us);
+        double norm = Math.Sqrt(us[0] * us[0] + us[1] * us[1] + us[2] * us[2]);
+        if (norm > 0.5)
+            opening = [us[0] / norm, us[1] / norm, us[2] / norm];
+        else
+        {
+            double qw = x14[6], qx = x14[7], qy = x14[8], qz = x14[9];
+            opening = [2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)];
+        }
+        return xs[..6].ToArray();
+    }
+
+    /// <summary>
     /// TOUCHDOWN GUIDANCE'S HEAD START. From the ignition lock to ignition, its standby solves the burn it will be handed: from the state entry guidance predicts at the committed ignition - the craft carried along the locked plan, at that plan's attitude there - and at the ignition time, re-solved as the prediction closes in. When the engine lights, the plan is converged for the state the craft is in, and touchdown guidance can take the burn from its start.
     ///  WHY. The hand-over is ThreeDofSixDofTimeS (5 s) before the pad and the standby used to start at ignition. A landing burn ran 6.6-7.1 s, so the standby had two seconds and took the burn at 250 m and 104 m/s with a converged plan. KSA 5901's aerodynamics gave the boosters about 60 % more drag: they arrive at 103 m/s where they came at 125, the burn is 4.8-5.0 s, ignition and the hand-over time coincide, and the standby solved from cold through the hardest braking and took over 1-1.6 s in, at half the height (2026-11-18).
     ///  The standby is given the forecast as its state and the ignition time as its clock, so nothing in it knows the difference; only the bias estimator and the drift restart, which read the craft's motion, wait for the real thing (SixDofStandbyPredicted).
@@ -1181,6 +1201,11 @@ public static partial class GuidanceWindow
         bool isCatch = RetroCatch;
         if (isCatch)
             _s.Catch.FromGlide = true;
+        // A CATCH THROUGH ENTRY'S COLD RETRY (CatchApproachRules.RetroPreparePlan, AFC_X_RETRO_KEPT_PLAN=0 off). WHY (2026-12-13, 16:53): each drop of the glide's
+        // guidance left no published plan while its cold retry ran, and this step returned on it: no standby, no catch hand-over, no no-plan backstop, from 3.9 km
+        // to the ground. The glide flies the kept plan meanwhile (Drop3Dof, KeptPlan, to its ignition lock), so the standby and the hand-over go on with it.
+        if (_s.ThreeDofPhase == ThreeDofPhase.Glide)
+            plan = CatchApproachRules.RetroPreparePlan(plan, plan == null ? KeptPlan(now) : null, isCatch, TouchdownSwitches.RetroKeptPlanOff);
         if (!CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofSixDofHandover, isCatch) || !CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofTouchdownPrepare, isCatch) || plan == null
             || now >= plan.IgnitionTime || _s.ThreeDofNominal == null)
             return;
@@ -1205,7 +1230,10 @@ public static partial class GuidanceWindow
         _s.ThreeDofPrepareForecastAt = now;
         Plan3Dof flown = locked ? lockPlan : plan;
         KsaPointMassModel model = plan.Model ?? flown.Model ?? _s.ThreeDofNominal;
-        double[] predicted = g.PredictAlong(model, x, flown, now, ignition - now, out double[] opening, out _);
+        // With no guidance (dropped, its cold retry not yet started), the kept plan's own state and attitude at its ignition stand in for the forecast; the standby
+        // plans from the craft as measured (owns), and this only scales its problem.
+        double[] opening;
+        double[] predicted = g != null ? g.PredictAlong(model, x, flown, now, ignition - now, out opening, out _) : KeptPlanAtIgnition(flown, ignition, x14, out opening);
 
         // The 14-state at ignition: the predicted position and velocity, the attitude turned the shortest way from the thrust axis now onto the plan's there, the body rates and the mass as they are.
         double[] xi = (double[])x14.Clone();
@@ -1265,6 +1293,11 @@ public static partial class GuidanceWindow
             plan = g.LockPlan;
         else if (plan?.Phase != Phase3Dof.Glide)
             plan = null;
+        // A catch through entry's cold retry: the plan the glide keeps flying (Drop3Dof), as StepEntryTouchdownPrepare steps the standby on it
+        // (CatchApproachRules.RetroPreparePlan, AFC_X_RETRO_KEPT_PLAN=0 off). Read here, not through KeptPlan, which drops an expired plan: this only seeds.
+        if (g?.Published == null && _s.ThreeDofPhase == ThreeDofPhase.Glide && double.IsFinite(_s.ThreeDofKeptPlanUntil) && now < _s.ThreeDofKeptPlanUntil
+            && _s.ThreeDofPlan is { Phase: Phase3Dof.Glide } kept)
+            plan = CatchApproachRules.RetroPreparePlan(null, kept, RetroCatch, TouchdownSwitches.RetroKeptPlanOff);
         KsaPointMassModel model = plan?.Model ?? _s.ThreeDofNominal;
         if (plan == null || model == null || !(plan.IgnitionTime > now) || !(plan.SigmaBurn > 0.0))
             return null;

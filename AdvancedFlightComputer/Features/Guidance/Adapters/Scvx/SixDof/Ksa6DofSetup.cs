@@ -870,7 +870,7 @@ public static class Ksa6DofSetup
         }
 
         BodyAero6Dof.FinTable[] finTables = dyn.BodyAero?.Fins ?? [];
-        // A catch flown from a retro glide (Super Heavy's), not a wave-off's climb: the axis cone and the burn-tilt experiment below (2026-12-13).
+        // A catch flown from a retro glide (Super Heavy's), not a wave-off's climb: the axis cone, the coast's roll-free twist and the burn-tilt experiment below (2026-12-13).
         bool glideCatchPlan = glideCatch && descentFloor && catchLayout is { Any: true };
         (double A, double B, double Weight) axisCone = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.GlideCatchAxisConeFor(
             glideCatchPlan, TouchdownSwitches.AxisConeOff, TouchdownSwitches.AxisConeB, TouchdownSwitches.AxisConeWeight);
@@ -1000,9 +1000,15 @@ public static class Ksa6DofSetup
             AxisConeWeight = axisCone.Weight,
             TerminalPhaseTiltWeight = 100.0 * Math.Max(lastSecondsSmooth, 0.0),
             TerminalPhaseRateWeight = 25.0 * Math.Max(lastSecondsSmooth, 0.0),
-            // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast. Catch
+            // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast (none for a glide catch's, below). Catch
             // only (a corridor layout) and never with the end roll free, whose end heading is not held: a ground landing, a booster and every other craft plan as before.
             CatchTwistWeight = catchLayout is { Any: true } && !rollFree ? AdvancedFlightComputer.Features.LandingSites.CatchAimRules.TwistPricePerDeg2S : 0.0,
+            // THE GLIDE CATCH'S COAST, ROLL FREE (CatchApproachRules.TwistCoastShareFor). WHY (2026-12-13): the price, not the roll authority (the plan has the grid fins and the RCS), and
+            // with the quarter share the standby's cold solves for Super Heavy (16:39, 16:41, 16:53) stalled from 16 km on a qz jump at interval 0 paid in virtual
+            // control; offline, of 8 cold solves 15-45 deg off the catch heading, 1 met the gate at the quarter (at iteration 20), 8 in 3-5 iterations with none. The burn keeps the full price; the
+            // Starship's bellyflop catch keeps its quarter. AFC_X_GLIDE_COAST_ROLL_FREE=0 restores the quarter.
+            CatchTwistCoastShare = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.TwistCoastShareFor(
+                glideCatchPlan, TouchdownSwitches.GlideCoastRollFreeOff, Scvx6DofConfig.DefaultCatchTwistCoastShare),
             // Priced per fixed metre and m/s - the ~250 m and ~100 m/s scales of the hand-over these weights were tuned at - so a metre of miss costs the same however far away the plan starts (Scvx6DofConfig.TerminalMissScaleM).
             TerminalMissScaleM = TerminalMissPriceM,
             TerminalSpeedScaleMs = TerminalSpeedPriceMs,

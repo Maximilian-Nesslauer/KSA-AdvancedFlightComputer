@@ -48,6 +48,35 @@ internal static partial class Program
             CatchApproachRules.GlideCatchTiltDegFor(true, nan, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 0.0, 15.0) == 0.0
             && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 15.0) == 8.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 20.0, 15.0) == 15.0
             && CatchApproachRules.GlideCatchTiltDegFor(false, 8.0, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 0.0) == 0.0);
+        CatchGlideCoastRollFree();
+        CatchRetroKeptPlan();
+    }
+
+    // THE GLIDE CATCH'S COAST, ROLL FREE (2026-12-13, the Super Heavy standby's qz stalls): no twist price on a retro-glide catch's coast, the quarter for anything else.
+    private static void CatchGlideCoastRollFree()
+    {
+        const double quarter = 0.25;
+        Check("a glide catch's coast carries none of the catch twist's price",
+            CatchApproachRules.TwistCoastShareFor(true, false, quarter) == 0.0);
+        Check("a bellyflop catch (not from a glide) keeps the config's quarter on its coast",
+            CatchApproachRules.TwistCoastShareFor(false, false, quarter) == quarter && CatchApproachRules.TwistCoastShareFor(false, true, quarter) == quarter);
+        Check("AFC_X_GLIDE_COAST_ROLL_FREE=0 gives a glide catch's coast the quarter back",
+            CatchApproachRules.TwistCoastShareFor(true, true, quarter) == quarter);
+    }
+
+    // A CATCH THROUGH ENTRY'S COLD RETRY (2026-12-13, 16:53): the standby and hand-over step on the plan the glide keeps flying while entry guidance has none published.
+    private static void CatchRetroKeptPlan()
+    {
+        Check("a published glide plan is the one stepped on, catch or not",
+            CatchApproachRules.RetroPreparePlan("published", "kept", true, false) == "published" && CatchApproachRules.RetroPreparePlan("published", "kept", false, false) == "published");
+        Check("a catch with no published plan steps on the kept one",
+            CatchApproachRules.RetroPreparePlan(null, "kept", true, false) == "kept");
+        Check("a landing with no published plan waits, as before",
+            CatchApproachRules.RetroPreparePlan(null, "kept", false, false) == null);
+        Check("AFC_X_RETRO_KEPT_PLAN=0: a catch waits for a published plan, as before",
+            CatchApproachRules.RetroPreparePlan(null, "kept", true, true) == null);
+        Check("no kept plan either (its ignition lock reached): nothing to step on",
+            CatchApproachRules.RetroPreparePlan<string>(null, null, true, false) == null);
     }
 
     // AFC_X_RETRO_KEEP (2026-12-13; AFC_X_STANDBY_KEEP's rule under bellyflop): a catch standby's stale plan, not drifted, is kept with its lock up to 6 s old while it

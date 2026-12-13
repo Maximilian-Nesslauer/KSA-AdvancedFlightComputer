@@ -87,8 +87,10 @@ internal static class TouchdownSwitches
     /// RetroGateSpeedMs and GlideCatchAxisCone*), retro-glide catches only, all ON unless switched off:
     ///  AFC_X_GLIDE_LATE_AOA=deg the late glide's angle-of-attack cap (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m the height it applies in full under.
     ///  AFC_X_GLIDE_GATE=0 no approach gate at the glide's ignition; AFC_X_GLIDE_GATE_MS=v its dead band, AFC_X_GLIDE_GATE_W=w its weight (0 allocates nothing).
-    ///  AFC_X_AXIS_CONE=0 no axis cone on touchdown's lit burn; AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
+    ///  AFC_X_AXIS_CONE=1 the axis cone on touchdown's lit burn (off by default since 2026-12-13, see AxisConeOff); AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
     ///  AFC_X_GLIDE_CATCH_TILT=deg (an experiment, OFF unset): the glide catch's burn held within deg of vertical (CatchApproachRules.GlideCatchTiltDegFor).
+    ///  AFC_X_GLIDE_COAST_ROLL_FREE=0 the catch twist priced on a glide catch's coast again (GlideCoastRollFreeOff); AFC_X_RETRO_KEPT_PLAN=0 no standby or
+    ///  hand-over on the plan entry guidance keeps flying through a cold retry (RetroKeptPlanOff). Both ON unset, since 2026-12-13.
     /// NaN (or 0 where it says so) unset: the rules' own.
     /// </summary>
     internal static readonly double GlideLateAoaDeg = NonNegative("AFC_X_GLIDE_LATE_AOA");
@@ -96,10 +98,26 @@ internal static class TouchdownSwitches
     internal static readonly bool GlideGateOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE") == "0";
     internal static readonly double GlideGateMs = NonNegative("AFC_X_GLIDE_GATE_MS");
     internal static readonly double GlideGateWeight = NonNegative("AFC_X_GLIDE_GATE_W");
-    internal static readonly bool AxisConeOff = Environment.GetEnvironmentVariable("AFC_X_AXIS_CONE") == "0";
+    // OFF by default since 2026-12-13 17:00 (AFC_X_AXIS_CONE=1 turns it on): with it, the Super Heavy standby's cold solves stalled on a qz defect at interval 0 from
+    // 16 km to the hand-over in both flights of 16:39 and 16:41, and touchdown took the burn with no plan; the morning's catch (no cone) converged at 8.2 and 4.0 km.
+    internal static readonly bool AxisConeOff = Environment.GetEnvironmentVariable("AFC_X_AXIS_CONE") != "1";
     internal static readonly double AxisConeB = NonNegative("AFC_X_AXIS_CONE_B");
     internal static readonly double AxisConeWeight = NonNegative("AFC_X_AXIS_CONE_W");
     internal static readonly double GlideCatchTiltDeg = Positive("AFC_X_GLIDE_CATCH_TILT");
+
+    /// <summary>
+    /// AFC_X_GLIDE_COAST_ROLL_FREE=0 (2026-12-13): a retro-glide catch's coast priced on the catch twist again at the quarter share, as before
+    /// (CatchApproachRules.TwistCoastShareFor). Unset: no twist price on that coast. WHY: the Super Heavy standby's cold solves of 16:39, 16:41 and 16:53 stalled on qz
+    /// at interval 0 from 16 km down; the price made a roll jump on interval 0, paid in virtual control, cheaper than rolling 40-50 deg out honestly (on the grid fins and RCS; it stalled offline even with 8-15x the RCS's roll torque).
+    /// </summary>
+    internal static readonly bool GlideCoastRollFreeOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_COAST_ROLL_FREE") == "0";
+
+    /// <summary>
+    /// AFC_X_RETRO_KEPT_PLAN=0 (2026-12-13): a retro-glide catch's standby and hand-over stop while entry guidance cold-retries, as before
+    /// (CatchApproachRules.RetroPreparePlan). Unset: they run on the plan the glide keeps flying (Drop3Dof), and the standby's cold seeds follow it (EntrySeedPath). WHY: at 16:53 the dropped guidance had no published
+    /// plan from 3.9 km down, so the standby, the hand-over and the no-plan backstop never ran, and the booster crashed with no hand-over.
+    /// </summary>
+    internal static readonly bool RetroKeptPlanOff = Environment.GetEnvironmentVariable("AFC_X_RETRO_KEPT_PLAN") == "0";
 
     /// <summary>AFC_X_LIT_END_BOUND (S12): the slip the lit burn's end may take past its anchor, s, 0 or more; NaN unset (or not a number), which is off.</summary>
     internal static readonly double LitEndBoundSlipS = NonNegative("AFC_X_LIT_END_BOUND");

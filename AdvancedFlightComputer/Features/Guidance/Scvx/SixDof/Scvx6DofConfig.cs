@@ -602,7 +602,10 @@ public sealed class Scvx6DofConfig
     public double CatchTwistWeight { get; init; }
 
     /// <summary>The share of <see cref="CatchTwistWeight"/> on the coast's nodes: low, because the air can roll a belly-first craft harder than its RCS can stop (RateLimitIncludesRoll).</summary>
-    public double CatchTwistCoastShare { get; init; } = 0.25;
+    public double CatchTwistCoastShare { get; init; } = DefaultCatchTwistCoastShare;
+
+    /// <summary>The default <see cref="CatchTwistCoastShare"/>, a quarter. A catch from a retro glide prices none (CatchApproachRules.TwistCoastShareFor, 2026-12-13).</summary>
+    public const double DefaultCatchTwistCoastShare = 0.25;
 
     public bool CatchTwistEnabled => CatchTwistWeight > 0.0;
 

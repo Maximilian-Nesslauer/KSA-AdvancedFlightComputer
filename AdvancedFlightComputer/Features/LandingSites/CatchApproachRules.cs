@@ -173,6 +173,22 @@ internal static class CatchApproachRules
         => glideCatch && double.IsFinite(switchDeg) && switchDeg > 0.0 && aoaLimitDeg > 0.0 ? Math.Min(aoaLimitDeg, switchDeg) : 0.0;
 
     /// <summary>
+    /// THE GLIDE CATCH'S COAST, ROLL FREE: the share of the catch twist's price on the coast's nodes (Scvx6DofConfig.CatchTwistCoastShare) - none for a catch flown
+    /// from a retro glide (<paramref name="glideCatch"/>, CatchAim.FromGlide), unless AFC_X_GLIDE_COAST_ROLL_FREE=0 (<paramref name="switchedOff"/>); the config's
+    /// own <paramref name="share"/> (a quarter) for everything else, the Starship's bellyflop catch among them. The burn keeps the full price.
+    ///  WHY (2026-12-13, the Super Heavy catches of 16:39, 16:41 and 16:53). The standby's cold solves stalled from 16 km to the hand-over on a qz defect at
+    ///  interval 0, 4-14x the gate, and touchdown took the glide with no plan. The coast rolls on the grid fins and the RCS (the plan has all three fins, at the catch's 0.6 share; their roll is weak
+    ///  supersonic at 14-16 km, where the stalls began, and the plan's RCS gives about 2 deg/s^2): with 40-60 deg of twist at node 0 the price made a roll jump over interval 0, paid in loosely priced virtual control (~600), cheaper than
+    ///  carrying the twist honestly (~1e4). The roll authority is not the cause: the same offline repro stalls at the quarter share with 8-15x the roll torque (~0.2-0.45 MN m). The morning's flight converged only because the glide was rolling the booster toward
+    ///  the catch heading at 2-6 deg/s. Offline (a tail-first 50-node standby, RCS 0.030 rad/s^2, twist 0-45 deg, roll rate 0 or -0.09 rad/s): of the 8 cases
+    ///  with 15-45 deg of twist, at the quarter share 7 never got under the gate and 1 only at iteration 20 with its coast collapsed to 0 s; with none all 8 did in
+    ///  3-5 iterations, the twist rolled out on RCS over the coast. Shares of 0.05 and 0.02 still stalled at 25-45 deg.
+    ///  A bellyflop catch keeps its quarter, as before (unchanged, not re-tested).
+    /// </summary>
+    public static double TwistCoastShareFor(bool glideCatch, bool switchedOff, double share)
+        => glideCatch && !switchedOff ? 0.0 : share;
+
+    /// <summary>
     /// The unit vector over the ground, site frame, from where a catch's fall is aimed to the catch point: the open direction from the tower's side, against it from the open
     /// side (<paramref name="fromOpenSide"/>, CatchFromOpenSide). The aim (BellyflopAimOffset) lies against it, and the nose (CatchFallRules.NoseHeading) takes the heading
     /// along the catch's line nearest it, or it itself with no line. False with no open side declared: a landing, or a catch that keeps the landing's aim.
@@ -358,6 +374,18 @@ internal static class CatchApproachRules
     /// </summary>
     public static double RetroNoPlanEnd(double glideIgnition, double glideEnd, double leadS, double impactLeadS)
         => double.IsFinite(glideIgnition) ? Math.Min(glideEnd, glideIgnition - Math.Max(leadS, 0.0) + Math.Max(impactLeadS, 0.0)) : glideEnd;
+
+    /// <summary>
+    /// The glide plan a catch's standby and hand-over step on (StepEntryTouchdownPrepare): entry guidance's published plan, or for a catch, while entry guidance
+    /// cold-retries with none, the plan the glide keeps flying (<paramref name="kept"/>, Drop3Dof's, until its ignition lock), unless AFC_X_RETRO_KEPT_PLAN=0
+    /// (<paramref name="switchedOff"/>). A landing waits for a published plan, as before.
+    ///  WHY (2026-12-13, 16:53). Entry guidance's glide re-solves were refused on mass from 4.6 km; each drop left it with no published plan while its cold retry
+    ///  converged or gave up, and the standby, the catch's hand-over and its no-plan backstop all returned early on that. The standby stepped 0.6 s between
+    ///  3.75 km and 1.3 km (20261213-165417-events.log, 551.50-552.07 then 560.56), there was no hand-over at all, and entry guidance lit its own burn at 1.4 km and crashed. At 16:39 and 16:41 the cold retries
+    ///  happened to publish just in time for the backstop. The kept plan is the one being flown; its ignition is the glide's until a new plan publishes.
+    /// </summary>
+    public static T? RetroPreparePlan<T>(T? published, T? kept, bool isCatch, bool switchedOff) where T : class
+        => published ?? (isCatch && !switchedOff ? kept : null);
 
     // ---------------------------------------------------------------- a stale standby plan kept
 
