@@ -43,6 +43,17 @@ internal enum NoPlanAction
     ForceHandover,
 }
 
+/// <summary>What a catch standby does with the plan its stale restart has come for (CatchApproachRules.StandbyKeep).</summary>
+internal enum StandbyKeepAction
+{
+    /// <summary>The restart as it always was: cold, from the formula, the ignition lock dropped with the plan.</summary>
+    Restart,
+    /// <summary>No restart: the plan stays published with its ignition lock, and the re-solves carry on from their own trajectory.</summary>
+    Keep,
+    /// <summary>Restarted from the plan shifted to now, not from the formula (the lock goes, as with any restart).</summary>
+    RestartFromPlan,
+}
+
 /// <summary>
 /// The catch approach's rules that do not need the game (CatchCorridor.cs has the solver's side): where bellyflop aims a catch's fall and which way its nose points, when touchdown guidance takes
 /// the craft, whether a wave-off climbs first, and where it climbs and lands. NO FIXED GATE: a catch is handed over when the standby's own plan says so, its ignition
@@ -259,6 +270,43 @@ internal static class CatchApproachRules
     /// </summary>
     public static double RetroNoPlanEnd(double glideIgnition, double glideEnd, double leadS, double impactLeadS)
         => double.IsFinite(glideIgnition) ? Math.Min(glideEnd, glideIgnition - Math.Max(leadS, 0.0) + Math.Max(impactLeadS, 0.0)) : glideEnd;
+
+    // ---------------------------------------------------------------- a stale standby plan kept
+
+    /// <summary>The oldest stale standby plan kept past the restart (StandbyKeep), and the oldest the hand-over then takes, s (AFC_X_STANDBY_KEEP, AFC_X_RETRO_KEEP).</summary>
+    public const double StandbyKeepMaxAgeS = 6.0;
+
+    /// <summary>The least time to a kept plan's ignition, s: under it the plan is restarted from instead, so the restart comes before the ignition it would run past.</summary>
+    public const double StandbyKeepIgnitionLeadS = 1.0;
+
+    /// <summary>
+    /// What a catch standby whose stale restart is due (<paramref name="stale"/>: nothing published for SixDofStandbyStaleRestartS) does with its published plan,
+    /// where a keep switch applies (<paramref name="applies"/>; otherwise the restart as before): KEEP it, with its ignition lock, while it has a coast, is no older
+    /// than <paramref name="maxAgeS"/> and lights more than <paramref name="leadS"/> from now; past either, RESTART FROM IT while its ignition is still ahead; the
+    /// cold restart otherwise. NEVER A DRIFTED PLAN (<paramref name="drifted"/>): the hand-over's readiness has no drift check, so a kept drifted plan could be flown
+    /// from the wrong place (2026-12-11 review, F1). A NaN age is never kept; a NaN ignition restarts cold.
+    ///  WHY (harness 2026-12-12 night, shfix r6, a Super Heavy retro catch): a plan converged and locked 13.5 s from its ignition was thrown away by the stale
+    ///  restart after 3.1 s of refused warm re-solves, not drifted; the cold solves from 4.9 km never converged again and the hand-over came with no plan.
+    /// </summary>
+    public static StandbyKeepAction StandbyKeep(bool applies, bool stale, bool drifted, bool hasCoast, double ageS, double ignitionInS,
+                                                double maxAgeS = StandbyKeepMaxAgeS, double leadS = StandbyKeepIgnitionLeadS)
+    {
+        if (!applies || !stale || drifted || !hasCoast)
+            return StandbyKeepAction.Restart;
+        if (ageS <= maxAgeS && ignitionInS > leadS)
+            return StandbyKeepAction.Keep;
+        return ignitionInS > 0.0 ? StandbyKeepAction.RestartFromPlan : StandbyKeepAction.Restart;
+    }
+
+    /// <summary>
+    /// The oldest standby plan a retro glide's hand-over (and its claim on the next step) takes, s: <paramref name="standbyAgeS"/> (SixDofStandbyMaxPlanAgeS, 0.5 s)
+    /// as always, unless AFC_X_RETRO_KEEP is on (<paramref name="keepOn"/>) for a catch: then bellyflop's (IgnitionSearchRules.HandoverPlanAgeS, 2.5 s, which a
+    /// search's adopted plan, solved about 2 s back, fits in), or <paramref name="keptAgeS"/> for the plan the keep holds while it is still the one published
+    /// (<paramref name="keptPublished"/>). One rule for both readiness tests: with the claim left at 0.5 s, no kept plan could ever be handed over, and while
+    /// it stayed "ready" for the step the no-plan backstop never ran either (2026-12-13 review).
+    /// </summary>
+    public static double RetroHandoverAgeS(bool keepOn, bool isCatch, bool keptPublished, double standbyAgeS, double keptAgeS = StandbyKeepMaxAgeS)
+        => !keepOn || !isCatch ? standbyAgeS : keptPublished ? keptAgeS : IgnitionSearchRules.HandoverPlanAgeS;
 
     // ---------------------------------------------------------------- no standby plan
 

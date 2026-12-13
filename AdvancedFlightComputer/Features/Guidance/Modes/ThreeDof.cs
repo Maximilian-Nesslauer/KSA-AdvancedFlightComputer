@@ -1280,7 +1280,9 @@ public static partial class GuidanceWindow
             NoteCatchStandbyIgnition(_s.ThreeDofTakeoverBeforeIgnitionS);
         if (_s.ThreeDofGlideHandoff != null)
             return;
-        if (!SixDofStandbyReady(now))
+        // RetroCatchHandoverAgeS: SixDofStandbyMaxPlanAgeS; with AFC_X_RETRO_KEEP (an experiment) a catch's plan up to 2.5 s old, a kept one up to 6 s. The claim
+        // (CheckPendingEntryTouchdownHandoff) asks the same, so a plan this takes is never refused there, and one past it comes to the no-plan backstop below.
+        if (!SixDofStandbyReady(now, RetroCatchHandoverAgeS()))
         {
             // A catch with no plan the hand-over can take: bellyflop's no-plan backstop, on the glide's ground.
             if (isCatch)
@@ -1289,6 +1291,10 @@ public static partial class GuidanceWindow
         }
         // Or before touchdown's plan turns away from the attitude the glide flies (SixDofTurnAwayDue), as bellyflop's hand-over.
         double turnAway = SixDofTurnAwayDue(x14, now);
+        // AFC_X_RETRO_KEEP: the older plans it lets the hand-over take (past SixDofStandbyMaxPlanAgeS) are for the hand-over when it is due, never for an early one
+        // on the turn-away (2026-12-13 night harness, w5: a 1.8 s and a 2.1 s old plan taken at 4.3 and 5.3 km, 12-14 s before ignition, both boosters lost).
+        if (isCatch && TouchdownSwitches.RetroKeep && _s.Guidance?.Published is { } aging && now - aging.SolvedAt > SixDofStandbyMaxPlanAgeS)
+            turnAway = double.PositiveInfinity;
         if (isCatch && _s.Guidance?.Published is { } catchPlan)
         {
             _s.RetroCatchReadyAt = now;
@@ -1505,8 +1511,9 @@ public static partial class GuidanceWindow
                 ResetCatchHandoverHistory();
                 return;
             }
-            // A catch's no-plan backstop (StepRetroCatchNoPlanBackstop) takes the standby as it is, its cold solve running, as bellyflop's does.
-            if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow()))
+            // A catch's no-plan backstop (StepRetroCatchNoPlanBackstop) takes the standby as it is, its cold solve running, as bellyflop's does. Otherwise the plan
+            // age StepEntryTouchdownOwn asked for (RetroCatchHandoverAgeS).
+            if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow(), RetroCatchHandoverAgeS()))
                 return;
             GuidanceLog.Info(vehicle, glide);
             Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);

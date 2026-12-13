@@ -1340,6 +1340,13 @@ public sealed class VehicleAutopilotState
     /// <summary>The standby is running on the predicted ignition state and the ignition time, not on the craft as it is: set through the lock window, cleared at the first burn step.</summary>
     internal bool SixDofStandbyPredicted;
 
+    /// <summary>
+    /// THE HAND-OVER START (BellyflopForecastOrigin): the state bellyflop's plan says the craft will be in at SixDofForecastAt, which the standby solves from in place
+    /// of the craft as it is, and the sim time of the step that set it (SixDofForecastSetAt: honoured on that step alone). NaN while there is none.
+    /// </summary>
+    internal double[] SixDofForecastX;
+    internal double SixDofForecastAt = double.NaN, SixDofForecastSetAt = double.NaN;
+
     /// <summary>Sim time from which the hand-over to touchdown guidance is due, set on the first step of entry guidance's burn (StepEntryTouchdownHandoff); NaN before.</summary>
     internal double ThreeDofHandoverDueAt = double.NaN;
 

@@ -29,6 +29,16 @@ public sealed record Ksa6DofPlan(double[] X, double[] U, double Sigma, double So
     /// <summary>A DIAGNOSTIC (AFC_X_DEFECT_LOG=1): every interval's nonlinear defect, every channel ((Nodes - 1) * 14, Scvx6DofSolver.IntervalDefects); null when off.</summary>
     public double[] IntervalDefects { get; init; }
 
+    /// <summary>
+    /// THE HAND-OVER START (GuidanceWindow.BellyflopForecastOrigin): how far ahead of the clock the state this plan was solved from was forecast, s. Node 0 is the
+    /// craft as bellyflop's plan says it will be at SolveTime, not as it was; 0 for a plan solved from the craft as measured. Such a plan is never handed the craft
+    /// (GuidanceWindow.SixDofStandbyReady), and its age counts from SolvedAt.
+    /// </summary>
+    public double ForecastLeadS { get; init; }
+
+    /// <summary>Sim time the solve that made this plan was dispatched: SolveTime less the forecast's lead (SolveTime itself for a plan from the measured state).</summary>
+    public double SolvedAt => SolveTime - ForecastLeadS;
+
     /// <summary>The whole plan's duration, s: the coast and the burn.</summary>
     public double Duration => Coast + Sigma;
 

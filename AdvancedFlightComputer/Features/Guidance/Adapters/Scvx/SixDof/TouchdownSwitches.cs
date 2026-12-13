@@ -13,6 +13,8 @@ public delegate bool CoastPathSampler(double simTime, out double x, out double y
 /// unset, as in the game: with all of them unset the guidance does what it did before, to the bit.
 ///  AFC_X_STANDBY_KEEP=1 (S1): a catch's standby under bellyflop whose plan went stale (not drifted), under 6 s old with its ignition over 1 s ahead, keeps it and its
 ///   ignition lock instead of restarting cold, and bellyflop's hand-over takes it up to 6 s old; past that it restarts from the plan, not the formula.
+///  AFC_X_RETRO_KEEP=1 (2026-12-13): the same keep for a catch's standby in a retro glide (entry guidance's, a Super Heavy's), and that glide's hand-over and its
+///   claim take a plan up to 2.5 s old as bellyflop's do, the kept plan up to 6 s (CatchApproachRules.StandbyKeep, RetroHandoverAgeS).
 ///  AFC_X_LIT_FIXED_TIME=1 (S4): once lit, every re-solve ends where the first plan solved lit promised (sigma pinned) while over LateSigmaS of it is left,
 ///   re-committed after two pinned refusals.
 ///  AFC_X_LIT_END_ANCHOR=1 (S5): once lit, the burn-length change price is measured from that promised end while over LateSigmaS of it is left; and always, both
@@ -41,6 +43,7 @@ public delegate bool CoastPathSampler(double simTime, out double x, out double y
 internal static class TouchdownSwitches
 {
     internal static readonly bool StandbyKeep = Environment.GetEnvironmentVariable("AFC_X_STANDBY_KEEP") == "1";
+    internal static readonly bool RetroKeep = Environment.GetEnvironmentVariable("AFC_X_RETRO_KEEP") == "1";
     internal static readonly bool LitFixedTime = Environment.GetEnvironmentVariable("AFC_X_LIT_FIXED_TIME") == "1";
     internal static readonly bool LitEndAnchor = Environment.GetEnvironmentVariable("AFC_X_LIT_END_ANCHOR") == "1";
     internal static readonly double CycleMs = Positive("AFC_X_CYCLE_MS");
@@ -49,6 +52,35 @@ internal static class TouchdownSwitches
     internal static readonly bool LockSettle = Environment.GetEnvironmentVariable("AFC_X_LOCK_SETTLE") == "1";
     internal static readonly bool SearchFallback = Environment.GetEnvironmentVariable("AFC_X_SEARCH_FALLBACK") == "1";
     internal static readonly bool SearchBracket = Environment.GetEnvironmentVariable("AFC_X_SEARCH_BRACKET") == "1";
+
+    /// <summary>
+    /// AFC_X_APPROACH_DECEL=a (2026-12-12 night, the creep hunt): the catch's approach speed envelope (CatchCorridorSpec.ApproachDecelMs2, the sink allowed at each height
+    /// over the catch point sqrt(v^2 + 2 a h)) in place of the catch file's approachDecelMs2 (0, off, in KSAStarship's file); AFC_X_APPROACH_END_SPEED=v its end speed
+    /// in place of approachEndSpeedMs. NaN / 0 unset: the file's.
+    /// </summary>
+    internal static readonly double ApproachDecelMs2 = NonNegative("AFC_X_APPROACH_DECEL");
+    internal static readonly double ApproachEndSpeedMs = Positive("AFC_X_APPROACH_END_SPEED");
+
+    /// <summary>
+    /// AFC_X_LATE_TILT_WEIGHT=w, AFC_X_LATE_TILT_BELOW=m, AFC_X_LATE_TILT_DEG=d (2026-12-13 night, the creep hunt): the catch's late tilt price
+    /// (CatchAimRules.WithLateTilt) at this weight, from this height, at this free tilt, in place of LateTiltWeight / LateTiltBelowM / LateTiltDeg; 0 weight for
+    /// none. Unset: the rule's own. The harness ship at 004520 hovered 9 s at 30 m sliding 8 m in at the price's 1 deg.
+    /// </summary>
+    internal static readonly double LateTiltWeight = NonNegative("AFC_X_LATE_TILT_WEIGHT");
+    internal static readonly double LateTiltBelowM = NonNegative("AFC_X_LATE_TILT_BELOW");
+    internal static readonly double LateTiltDeg = Positive("AFC_X_LATE_TILT_DEG");
+
+    /// <summary>AFC_X_FUNNEL_SLOPE=s, AFC_X_FUNNEL_FLARE=f (2026-12-13 night): the catch funnel's slope and open-side flare in place of the file's, to bring the plan onto the axis higher.</summary>
+    internal static readonly double FunnelSlope = Positive("AFC_X_FUNNEL_SLOPE");
+    internal static readonly double FunnelFlare = Positive("AFC_X_FUNNEL_FLARE");
+
+    /// <summary>AFC_X_CATCH_SINK=0 (2026-12-13): a catch's plan without its sink funnel (Ksa6DofSetup, CatchAimRules.CatchSinkPerM), as before that night. Unset: on.</summary>
+    internal static readonly bool CatchSinkOn = Environment.GetEnvironmentVariable("AFC_X_CATCH_SINK") != "0";
+
+    /// <summary>AFC_X_FOLLOW_TOWER_MIN=m (2026-12-13, an experiment): bellyflop's follow of touchdown keeps a catch's aim at least this far out on the tower's side
+    /// (HandoverAimRules.CatchTowerSideMinM, 0). The night's hovers all came after the follow walked the aim from 41 m to ~10 m out and the lit flip threw the ship
+    /// 7-10 m past the axis. Unset: the constant.</summary>
+    internal static readonly double FollowTowerMinM = Positive("AFC_X_FOLLOW_TOWER_MIN");
 
     /// <summary>AFC_X_LIT_END_BOUND (S12): the slip the lit burn's end may take past its anchor, s, 0 or more; NaN unset (or not a number), which is off.</summary>
     internal static readonly double LitEndBoundSlipS = NonNegative("AFC_X_LIT_END_BOUND");

@@ -50,19 +50,22 @@ internal static class CatchAimRules
     /// </summary>
     public const double LateTiltDeg = 1.0, LateTiltBelowM = 30.0, LateTiltRampM = 20.0, LateTiltWeight = 1.0e4;
 
+    /// <summary>THE CATCH SINK FUNNEL, 1/s (Scvx6DofConfig.SinkPerM on a catch's plans, Ksa6DofSetup): speed down at most SinkFloorMs (2 m/s) + this x the height over the plan's end. 2026-12-13 harness: 0.5 against 0.3 - 0.3 arrived at 2-3 m/s but hovered 1-5 s, 0.5 at 3.3-3.9 m/s and 0.5 s.</summary>
+    public const double CatchSinkPerM = 0.5;
+
     /// <summary>
     /// A catch's corridor spec with AFC's late tilt price (<see cref="LateTiltDeg"/>) as its upright window, soft: the spec itself when the catch file declares an
     /// upright window of its own (uprightTiltDeg), which is the catcher's statement of where the hull can reach a box and keeps its old meaning.
     /// </summary>
     public static AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorSpec WithLateTilt(AdvancedFlightComputer.Guidance.Scvx.SixDof.CatchCorridorSpec spec)
-        => double.IsFinite(spec.UprightTiltDeg) ? spec
+        => double.IsFinite(spec.UprightTiltDeg) || AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltWeight == 0.0 ? spec
             : spec with
             {
-                UprightTiltDeg = LateTiltDeg,
-                UprightAboveM = LateTiltBelowM,
+                UprightTiltDeg = AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltDeg > 0.0 ? AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltDeg : LateTiltDeg,
+                UprightAboveM = double.IsNaN(AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltBelowM) ? LateTiltBelowM : AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltBelowM,
                 UprightRampM = LateTiltRampM,
                 UprightSoft = true,
-                UprightWeight = LateTiltWeight,
+                UprightWeight = double.IsNaN(AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltWeight) ? LateTiltWeight : AdvancedFlightComputer.Features.Guidance.TouchdownSwitches.LateTiltWeight,
             };
 
     /// <summary>The farthest a wave-off diverts to the nearest pad, m. Beyond it the craft lands under the catch point instead.</summary>

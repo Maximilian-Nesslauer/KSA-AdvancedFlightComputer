@@ -155,19 +155,22 @@ public static partial class GuidanceWindow
             (double openX, double openY) = SiteOpenSide(parent, frame, aim.Target);
             hull = aim.Hull;
             notes = aim.NotesSaid;
-            if (s == null || (s.Funnel == null && !double.IsFinite(s.UprightTiltDeg) && !(s.ApproachDecelMs2 > 0.0) && boxes.Length == 0) || !aim.HullMeasured && hull.RadiusM <= 0.0)
+            // AFC_X_APPROACH_DECEL / _END_SPEED (harness experiments, TouchdownSwitches): the approach envelope in place of the file's; the file's while unset.
+            double approachDecel = s == null ? 0.0 : double.IsNaN(TouchdownSwitches.ApproachDecelMs2) ? s.ApproachDecelMs2 : TouchdownSwitches.ApproachDecelMs2;
+            double approachEnd = s == null ? 0.0 : TouchdownSwitches.ApproachEndSpeedMs > 0.0 ? TouchdownSwitches.ApproachEndSpeedMs : s.ApproachEndSpeedMs;
+            if (s == null || (s.Funnel == null && !double.IsFinite(s.UprightTiltDeg) && !(approachDecel > 0.0) && boxes.Length == 0) || !aim.HullMeasured && hull.RadiusM <= 0.0)
                 return null;
             // AFC's own late tilt price where the file declares no upright window (CatchAimRules.WithLateTilt).
             return CatchAimRules.WithLateTilt(new CatchCorridorSpec
             {
                 FunnelR0 = s.Funnel?.RadiusM ?? double.NaN,
-                FunnelS0 = s.Funnel?.Slope ?? double.NaN,
+                FunnelS0 = s.Funnel == null ? double.NaN : TouchdownSwitches.FunnelSlope > 0.0 ? TouchdownSwitches.FunnelSlope : s.Funnel.Slope,
                 FunnelNeckM = s.Funnel?.NeckM ?? 0.0,
                 FunnelTopM = s.Funnel?.TopM ?? double.NaN,
                 FunnelRTopM = s.Funnel?.RadiusTopM ?? double.NaN,
                 FunnelOpenX = openX,
                 FunnelOpenY = openY,
-                FunnelOpenFlare = s.Funnel?.OpenFlare ?? 1.0,
+                FunnelOpenFlare = TouchdownSwitches.FunnelFlare > 0.0 ? TouchdownSwitches.FunnelFlare : s.Funnel?.OpenFlare ?? 1.0,
                 CaptureAlongM = s.Capture?.AlongM ?? double.NaN,
                 CaptureAcrossM = s.Capture?.AcrossM ?? double.NaN,
                 CaptureBandBottomM = s.Capture?.BandBottomM ?? double.NaN,
@@ -175,8 +178,8 @@ public static partial class GuidanceWindow
                 UprightTiltDeg = s.UprightTiltDeg,
                 UprightAboveM = s.UprightAboveM,
                 UprightRampM = s.UprightRampM,
-                ApproachDecelMs2 = s.ApproachDecelMs2,
-                ApproachEndSpeedMs = s.ApproachEndSpeedMs,
+                ApproachDecelMs2 = approachDecel,
+                ApproachEndSpeedMs = approachEnd,
                 ApproachBand = aim.FromGlide,
                 Boxes = boxes,
             });
@@ -435,7 +438,7 @@ public static partial class GuidanceWindow
     private static void NoteCatchStandbyIgnition(double beforeIgnitionS)
     {
         if (_s.Catch != null && _s.Guidance?.Published is { } published)
-            _s.CatchStandbyIgnitions.Note(published, published.SolveTime, published.HasCoast ? published.IgnitionTime : published.SolveTime,
+            _s.CatchStandbyIgnitions.Note(published, published.SolvedAt, published.HasCoast ? published.IgnitionTime : published.SolveTime,
                 CatchApproachRules.CommitWindowLeads * Math.Max(beforeIgnitionS, _s.Guidance.IgnitionLockS));
     }
 
@@ -488,6 +491,9 @@ public static partial class GuidanceWindow
         double zf = CatchAimRules.VehicleHeightM(fittingAboveComM);
         CatchCorridorValues values = CatchCorridorBuilder.Build(spec, hull, zf, _s.SixDofTiltDeg, 0.0, 0.0, null, CatchAimRules.ApproachClearanceM);
         KeepOutBox inside = CatchCorridorBuilder.EndInside(values, zf);
+        if (inside != null)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Catch SET check: plan end over {inside.Name}: fitting {fittingAboveComM:F2} m above the CoM, hull {h.DeployedM:F2} m deployed / {h.CurrentM:F2} m now below it, top {h.TopM:F2} m, radius {h.RadiusM:F2} m, end CoM at {zf:F2} m in the site frame."));
         return inside != null ? "THE CATCH POINT IS TOO LOW FOR THIS CRAFT (OVER " + inside.Name.ToUpperInvariant() + ")" : "";
     }
 

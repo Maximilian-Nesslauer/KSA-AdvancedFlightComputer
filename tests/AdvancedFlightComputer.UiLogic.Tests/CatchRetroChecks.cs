@@ -12,7 +12,53 @@ internal static partial class Program
         CatchRetroStandbyStart();
         CatchRetroHandover();
         CatchRetroNoPlan();
+        CatchRetroKeep();
         CatchRetroPathNote();
+    }
+
+    // AFC_X_RETRO_KEEP (2026-12-13; AFC_X_STANDBY_KEEP's rule under bellyflop): a catch standby's stale plan, not drifted, is kept with its lock up to 6 s old while it
+    // lights more than 1 s ahead, restarted from past that; the glide's hand-over and its claim take one age, the kept plan's while it is kept.
+    private static void CatchRetroKeep()
+    {
+        const double standbyAge = 0.5;
+        // Harness 2026-12-12 night, shfix r6, 547.50: nothing published for 3.1 s, the plan lit 13.5 s ahead and physical; the restart threw it away.
+        Check("r6 at 547.50: a stale plan, not drifted, 3.1 s old and lit in 13.5 s, is kept with its lock",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 3.1, 13.5) == StandbyKeepAction.Keep);
+        Check("with no keep switch on, the restart as it always was",
+            CatchApproachRules.StandbyKeep(false, true, false, true, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("never a drifted plan, stale or not: the cold restart",
+            CatchApproachRules.StandbyKeep(true, true, true, true, 3.1, 13.5) == StandbyKeepAction.Restart
+            && CatchApproachRules.StandbyKeep(true, false, true, true, 1.0, 13.5) == StandbyKeepAction.Restart);
+        Check("nothing kept or restarted from for a plan that is not stale",
+            CatchApproachRules.StandbyKeep(true, false, false, true, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("a plan with no coast (lit) is not kept", CatchApproachRules.StandbyKeep(true, true, false, false, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("kept up to 6 s old; past it, restarted from the plan while its ignition is ahead, not from the formula",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 6.0, 10.0) == StandbyKeepAction.Keep
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 6.01, 10.0) == StandbyKeepAction.RestartFromPlan);
+        Check("kept while it lights more than 1 s ahead; within it, restarted from the plan",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 1.01) == StandbyKeepAction.Keep
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 1.0) == StandbyKeepAction.RestartFromPlan);
+        Check("its ignition passed, or no ignition: the cold restart",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 0.0) == StandbyKeepAction.Restart
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, double.NaN) == StandbyKeepAction.Restart);
+
+        Check("the switch off: the glide's hand-over takes 0.5 s, kept plan or not, catch or not",
+            CatchApproachRules.RetroHandoverAgeS(false, true, true, standbyAge) == standbyAge && CatchApproachRules.RetroHandoverAgeS(false, true, false, standbyAge) == standbyAge
+            && CatchApproachRules.RetroHandoverAgeS(false, false, false, standbyAge) == standbyAge);
+        Check("the switch on, not a catch: 0.5 s as before", CatchApproachRules.RetroHandoverAgeS(true, false, true, standbyAge) == standbyAge);
+        Check("the switch on, a catch: bellyflop's 2.5 s, which a search's plan solved about 2 s back fits in",
+            CatchApproachRules.RetroHandoverAgeS(true, true, false, standbyAge) == IgnitionSearchRules.HandoverPlanAgeS && IgnitionSearchRules.HandoverPlanAgeS == 2.5);
+        Check("the switch on, the kept plan: up to the keep's 6 s",
+            CatchApproachRules.RetroHandoverAgeS(true, true, true, standbyAge) == CatchApproachRules.StandbyKeepMaxAgeS && CatchApproachRules.StandbyKeepMaxAgeS == 6.0);
+        // The keep and the hand-over agree at every age: a kept plan is one the hand-over (and its claim) can take, and once it is not kept it is not ready either,
+        // so the no-plan backstop, which runs only without a ready plan, is never left out by a plan nobody can take. Lit 13.5 s ahead at 3.1 s, as r6.
+        bool agree = true;
+        for (double age = 3.0; age <= 8.0; age += 0.05)
+        {
+            bool kept = CatchApproachRules.StandbyKeep(true, true, false, true, age, 16.6 - age) == StandbyKeepAction.Keep;
+            agree &= kept == (age <= CatchApproachRules.RetroHandoverAgeS(true, true, true, standbyAge));
+        }
+        Check("a kept plan is always young enough for the hand-over, and one too old for it is never kept", agree);
     }
 
     private static void CatchRetroNoPlan()

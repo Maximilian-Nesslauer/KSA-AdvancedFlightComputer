@@ -2636,6 +2636,8 @@ public static partial class GuidanceWindow
             .WithMomentBias(UpdateMomentBias(vehicle, x, now))
             // The catch corridor as flown (CatchCorridorNow): the standby's tightening is let go once touchdown guidance flies.
             .WithCatch(CatchCorridorNow(vehicle, parent, 0.0));
+        // Flying, every solve starts from the craft as measured (the standby's hand-over start, BellyflopForecastOrigin, ends at the hand-over).
+        _s.Guidance.ForecastLeadS = 0.0;
         LogAeroCheck(vehicle, x, now, "flying");
         // Where the gimbals are, for a re-solve's first gimbal command to start from (Ksa6DofGuidance.NoteGimbalLag).
         NoteGimbalLag(vehicle);

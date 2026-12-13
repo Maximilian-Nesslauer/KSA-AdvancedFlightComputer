@@ -61,11 +61,16 @@ public static partial class GuidanceWindow
     private const double TurnAwayLeadS = 1.0;
     private const double BrakingHandoffRateRadS = 3.0 * Math.PI / 180.0;
 
-    /// <summary>True when the standby has a converged plan fresh enough to be handed the burn.</summary>
+    /// <summary>
+    /// True when the standby has a converged plan fresh enough to be handed the burn. NEVER A PLAN FROM A FORECAST START (Ksa6DofPlan.ForecastLeadS, BellyflopForecastOrigin):
+    /// its node 0 is where bellyflop's plan puts the craft seconds from now, not the craft; <paramref name="forecastCounts"/> lets one count as a plan for the no-plan
+    /// backstop, which asks only whether the standby has one. Its age counts from when it was solved (Ksa6DofPlan.SolvedAt).
+    /// </summary>
     private static bool SixDofStandbyReady(double now, double maxPlanAgeS = SixDofStandbyMaxPlanAgeS,
-                                          double[] brakingState = null)
+                                          double[] brakingState = null, bool forecastCounts = false)
         => _s.SixDofStandby && !_s.Converging && _s.Guidance?.Published is { } plan
-           && now - plan.SolveTime <= maxPlanAgeS
+           && (forecastCounts || !(plan.ForecastLeadS > 0.0))
+           && now - plan.SolvedAt <= maxPlanAgeS
            && now - plan.SolveTime < plan.Duration
            && (brakingState == null || (GuidanceIdle && Ksa6DofGuidance.MatchesHandoffAttitude(
                plan, brakingState, now, BrakingHandoffAngleRad, BrakingHandoffRateRadS)
@@ -109,6 +114,10 @@ public static partial class GuidanceWindow
         }
 
         _s.SixDofEntrySigmaSeed = sigmaSeed;
+        // THE HAND-OVER START (BellyflopForecastOrigin) is for the warm re-solves and the searches only: a cold solve starts from the craft as it is, now. From the
+        // forecast a cold solve has the flip a short coast ahead to find from a straight-line seed, and stalled every time (2026-12-12 night harness, 900 m, 7 s coast,
+        // 25 restarts from 2245 m to the hand-over); from now its long coast along bellyflop's path converges in a few iterations, and the re-solves move its start on.
+        double origin = now, forecastLead = 0.0;
         if (!TryConfigure6Dof(vehicle, parent, siteCci, x, out double[] xf, out int engageNodes,
                               out var cfg, out var dyn, out string error, nodes, standby: true))
         {
@@ -119,8 +128,9 @@ public static partial class GuidanceWindow
         // Capture all live vehicle and state inputs on the main thread before handing ownership to the worker.
         bool braking = _s.LandingPhase == LandingPhase.Burn;
         double leadS = Ksa6DofSetup.LateralTorqueLead(vehicle);
-        SeedPath seedPath = _s.SixDofCoastPending ? EntrySeedPath(now) ?? BellyflopSeedPath(now) : null;
-        double coastSeed = _s.SixDofCoastPending ? _s.SixDofCoastSeedS : double.NaN;
+        // The coast seed is from now (SixDofCoastSeedS): from a forecast start, what is left of it there.
+        double coastSeed = _s.SixDofCoastPending ? Math.Max(_s.SixDofCoastSeedS - forecastLead, StandbyForecastMinCoastS) : double.NaN;
+        SeedPath seedPath = _s.SixDofCoastPending ? EntrySeedPath(now) ?? BellyflopSeedPath(origin, coastSeed) : null;
         // AFC_X_COAST_ON_PATH (an experiment): the cold solve's coast priced against bellyflop's plan from its first iteration; null while unset.
         CoastPathSampler coastReference = TouchdownSwitches.CoastPathAny ? StandbyCoastReference() : null;
         double[] xfCopy = (double[])xf.Clone();
@@ -145,7 +155,8 @@ public static partial class GuidanceWindow
         _s.DiagError("standby: converging...");
 
         string what = $"BURN-TIME SEED {sigmaSeed:F1} s, {engageNodes} NODES"
-                      + (cfg.HasCoast ? FormattableString.Invariant($", COAST {_s.SixDofCoastSeedS:F1} s TO IGNITION OVER {cfg.CoastIntervals} INTERVALS") : "");
+                      + (cfg.HasCoast ? FormattableString.Invariant($", COAST {coastSeed:F1} s TO IGNITION OVER {cfg.CoastIntervals} INTERVALS") : "")
+                      + (forecastLead > 0.0 ? FormattableString.Invariant($", FROM BELLYFLOP'S FORECAST {forecastLead:F1} s AHEAD AT {x[2]:F0} m") : "");
         if (_s.SixDofLogging)
         {
             SixDofLog.Start(_s, vehicle.ToString(), parent.ToString());
@@ -175,6 +186,7 @@ public static partial class GuidanceWindow
         {
             var g = new Ksa6DofGuidance(cfg, dyn, leadS)
             {
+                ForecastLeadS = forecastLead,
                 FixedTime = false,
                 ColdIterationIntervalS = 0.0,
                 BrakingSeed = braking,
@@ -185,7 +197,7 @@ public static partial class GuidanceWindow
             };
             g.BeginCold(sx, xfCopy, sigmaSeed, coastSeed, st);
             return g;
-        }, x, now);
+        }, x, origin);
         return true;
     }
 
@@ -387,15 +399,25 @@ public static partial class GuidanceWindow
         if (!GuidanceIdle)
             return;
 
+        // THE HAND-OVER START (BellyflopForecastOrigin): every solve dispatched from here starts from bellyflop's forecast of the craft at its time, while there is
+        // one; the craft as it is otherwise. The bias, the moment estimate and the aero check below read the craft as measured.
+        double[] xo = StandbyOrigin(x, now, out double origin);
+
+        if (_s.Converging)
+        {
+            // A cold solve runs from the craft as it is (StartSixDofStandby).
+            _s.Guidance.ForecastLeadS = 0.0;
+            if (TouchdownSwitches.CoastPathAny)
+                _s.Guidance.CoastReferencePath = StandbyCoastReference();
+            _s.Worker.TryDispatchStepCold(_s.Guidance, x, now);
+            return;
+        }
+        _s.Guidance.ForecastLeadS = origin - now;
+
         // AFC_X_COAST_ON_PATH (an experiment): every standby solve, cold or warm, prices its coast against bellyflop's plan as it is now. Unset, nothing.
         if (TouchdownSwitches.CoastPathAny)
             _s.Guidance.CoastReferencePath = StandbyCoastReference();
 
-        if (_s.Converging)
-        {
-            _s.Worker.TryDispatchStepCold(_s.Guidance, x, now);
-            return;
-        }
 
         // Leave a checked publication in place through the first command after handover.
         if ((_s.LandingPhase == LandingPhase.Burn && SixDofStandbyReady(now, BrakingStandbyMaxPlanAgeS, x))
@@ -411,10 +433,13 @@ public static partial class GuidanceWindow
             GuidanceLog.Info(vehicle, $"Touchdown guidance standby not publishing at {x[2]:F0} m: plan {age:F1} s old, {_s.SixDofStandbyRefusals} refused, "
                 + $"last solve {_s.Worker.LastSolveMs:F0} ms at {_s.Guidance.Nodes} nodes; {_s.Error}");
         }
-        double drift = _s.Guidance.MeasureDrift(x, now);
+        // A start that moved back behind the plan's (a forecast renewed earlier, or the craft as measured after a forecast) has nothing of the plan to measure against:
+        // the re-solve moves the start back and lengthens the coast (Ksa6DofGuidance.SinceBase).
+        double drift = published != null && origin < published.SolveTime ? 0.0 : _s.Guidance.MeasureDrift(xo, origin);
         double driftLimit = SixDofRestartDriftLimit(x[2]);
         // AFC_X_STANDBY_KEEP (an experiment, KeepStandbyPlan): a catch's stale plan, not drifted, under 6 s old with its ignition over 1 s ahead is kept with its lock
-        // instead; a stale one past that restarts from itself (WarmRestartStandbyFromPlan). A drifted plan restarts as before. Unset, as before.
+        // instead; a stale one past that restarts from itself (WarmRestartStandbyFromPlan). A drifted plan restarts as before. Unset, as before. AFC_X_RETRO_KEEP
+        // (2026-12-13) the same for a catch's standby in a retro glide.
         // AFC_X_ADOPT_AGE (an experiment, StandbyRestartAge): the restart alone ages an ignition search's adopted plan from its adoption. Unset, the age above.
         double restartAge = StandbyRestartAge(published, x, now, age);
         bool stale = restartAge > SixDofStandbyStaleRestartS, drifted = drift > driftLimit;
@@ -458,13 +483,31 @@ public static partial class GuidanceWindow
         if (!_s.SixDofStandbyPredicted)
             LogAeroCheck(vehicle, x, now, "standby");
         // THE FEASIBILITY-FIRST IGNITION (StepIgnitionSearch): a catch's search for its latest physical ignition, on a worker of its own, on the inputs just set.
-        StepIgnitionSearch(vehicle, parent, siteCci, x, now);
+        StepIgnitionSearch(vehicle, parent, siteCci, x, now, xo, origin);
         // A CATCH PROBE ON THE STANDBY in place of this re-solve when one is due (TryDispatchStandbyCatchProbe), on the inputs just set. Not with the feasibility-first
         // ignition, which replaces it.
         if (TryDispatchStandbyCatchProbe(vehicle, parent, siteCci, x, now))
             return;
         // Back to back, not on the flying cadence: the craft is not following this plan, so the solve has to keep moving to keep up.
-        _s.Worker.TryDispatchTrack(_s.Guidance, x, now, SixDofStandbyTrackIterations);
+        _s.Worker.TryDispatchTrack(_s.Guidance, xo, origin, SixDofStandbyTrackIterations);
+    }
+
+    /// <summary>Shortest coast a forecast start leaves the standby's seed, s.</summary>
+    private const double StandbyForecastMinCoastS = 0.5;
+
+    /// <summary>
+    /// Where the standby's next solve starts (BellyflopForecastOrigin): bellyflop's forecast of the craft and its time when the step set one now, the craft as it is
+    /// and now otherwise.
+    /// </summary>
+    private static double[] StandbyOrigin(double[] x, double now, out double origin)
+    {
+        if (_s.SixDofForecastX is { } xf && _s.SixDofForecastSetAt == now && _s.SixDofForecastAt > now)
+        {
+            origin = _s.SixDofForecastAt;
+            return xf;
+        }
+        origin = now;
+        return x;
     }
 
     private static EngineController[] CaptureStandbyEngines(Vehicle vehicle)
@@ -585,6 +628,11 @@ public static partial class GuidanceWindow
         Ksa6DofPlan plan = _s.Guidance.Published;
         _s.SixDofStandby = false;
         _s.Active = true;
+        // Touchdown flies the craft from here: every solve from the craft as measured (a forecast plan still out moves its start back, Ksa6DofGuidance.SinceBase).
+        _s.SixDofForecastAt = double.NaN;
+        _s.SixDofForecastX = null;
+        if (GuidanceIdle)
+            _s.Guidance.ForecastLeadS = 0.0;
         // AFC_X_COAST_ON_PATH: touchdown flies the craft from here, so nothing prices its coast against bellyflop's plan any more (null already while unset).
         _s.Guidance.CoastReferencePath = null;
         // AFC_X_STANDBY_KEEP: a kept plan's first re-solve runs as a recovery cycle (nothing unset).

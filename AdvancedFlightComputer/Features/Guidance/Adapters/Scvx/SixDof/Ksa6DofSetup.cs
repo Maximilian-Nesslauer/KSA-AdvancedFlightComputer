@@ -975,6 +975,12 @@ public static class Ksa6DofSetup
             // THE DESCENT FLOOR (Scvx6DofConfig.DescentFloorMs), 0.5 m/s tapering to the plan's end sink: the last metres flown descending, never hovering. Headless 2026-11-27: the lunar lander 13 of 13 with every leg (it hovered at 1-5 m to take out a 0.4 m miss and the stall cut dropped it, 6 of 8 without), the booster 8 of 8 and the Starship 4 of 4 unchanged.
             //  Off (descentFloor false) for a plan meant to climb, a catch wave-off's climb to its hover (SixDof, CatchWaveOffClimbing): a floor on the sink would price every metre of it, as the climb-rate limit it also drops.
             DescentFloorMs = descentFloor ? 0.5 : 0.0,
+            // THE CATCH SINK FUNNEL (Scvx6DofConfig.SinkPerM, CatchAimRules.CatchSinkPerM): a catch's speed down at most 2 m/s + 0.5 per metre over the plan's end, soft -
+            //  12 m/s at 20 m, 27 at 50. WHY (2026-12-13 night harness, 8 ship catches from bellyflop_catch_high against 6 without): with the hand-over start the plans
+            //  coasted at the floor to ~120 m and braked at 90 %, ~20 m/s at 20 m and 8.5-8.9 m/s at the arms; with it 3.3-3.9 m/s at the arms, 0.5 s of hover, 0.7 t
+            //  more propellant. The user's "slow down further out, a gentler, more controlled final approach". Off on a wave-off's climb (descentFloor false), and with
+            //  AFC_X_CATCH_SINK=0 (TouchdownSwitches); an AFC_XCFG_SinkPerM below still wins.
+            SinkPerM = descentFloor && catchLayout is { Any: true } && TouchdownSwitches.CatchSinkOn ? AdvancedFlightComputer.Features.LandingSites.CatchAimRules.CatchSinkPerM : 0.0,
             TerminalPhaseTiltWeight = 100.0 * Math.Max(lastSecondsSmooth, 0.0),
             TerminalPhaseRateWeight = 25.0 * Math.Max(lastSecondsSmooth, 0.0),
             // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast. Catch

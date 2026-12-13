@@ -268,6 +268,10 @@ public sealed class BellyflopState
     public bool NoPlanWavedOff;
     /// <summary>The hand-over asked for is the no-plan backstop's: taken without a ready plan, touchdown guidance carrying on with its cold solve (CheckPendingBellyflopTouchdownHandoff).</summary>
     public bool TouchdownHandoffForced;
+    /// <summary>THE HAND-OVER START (GuidanceWindow.BellyflopForecastOrigin): the forecast time touchdown's standby solves from, sim time, NaN for none; and whether
+    /// the forecasts have ended for this approach (once ended, never again: from then on every solve is from the craft as measured).</summary>
+    public double ForecastAt = double.NaN;
+    public bool ForecastEnded;
 
     public void Reset()
     {
@@ -304,5 +308,7 @@ public sealed class BellyflopState
         TouchdownStandbyAt = StandbyReadyAt = double.NaN;
         NoPlanWavedOff = false;
         TouchdownHandoffForced = false;
+        ForecastAt = double.NaN;
+        ForecastEnded = false;
     }
 }
