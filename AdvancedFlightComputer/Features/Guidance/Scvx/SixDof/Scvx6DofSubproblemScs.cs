@@ -45,6 +45,10 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     private readonly int _nCoast;
     private readonly double _dtauC, _dtauB;
     private readonly int _nGs, _nVz, _nTm, _nTmPos, _nTmVel, _nTmAtt, _nTmRate, _nAc, _nRr, _nGf, _nSv, _nAnchor, _nTip, _nDz, _nDf, _nAoa;
+    // THE AXIS CONE (Scvx6DofConfig.AxisConeB): one slack per lit node c+1..n-1, after the angle-of-attack slacks and before the catch's columns; 0 without it.
+    private readonly int _oAx, _nAx;
+    // Where the axis cone's SOC rows start, for AxisConeZeroStepCost.
+    private int _rAx;
     // The first node with an acceleration row: the rows run over nodes _acFirst.._n-1 (Scvx6DofConfig.AccelFirstNode).
     private readonly int _acFirst;
     private readonly int _nEq, _lDim, _nCone;   // _nCone = total rows = nEq + lDim + sum(soc)
@@ -218,6 +222,11 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         _nAoa = cfg.AoaLimitEnabled ? _n - 1 : 0;
         _oAoa = _nVars;
         _nVars += _nAoa;
+        // THE AXIS CONE's slacks, one per lit node from the one after ignition, after the angle-of-attack slacks (Scvx6DofConfig.AxisConeB). The coast's length is
+        // fixed for the solver's life, so the count is too.
+        _nAx = cfg.AxisConeEnabled ? _n - 1 - _nCoast : 0;
+        _oAx = _nVars;
+        _nVars += _nAx;
         int nBase = _nVars;
         // The catch corridor's columns, after everything else, the descent floor's included (see the fields).
         _cl = cfg.HasCatch ? cfg.CatchLayout : null;
@@ -254,12 +263,12 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         // + two rows per node for each fin's range, and two per interval for its rate, after the RCS's.
         _lDim = _n * 5 + 2 * _n * NX + 2 * _n * NU + 4 + _nVz + _nGs + _nVz + _nTm + 2 * _nAc + _nSlew
                 + 2 * _n * Dynamics6Dof.NRCS + 2 * _n * _cfg.FinCount + 2 * (_n - 1) * _cfg.FinCount
-                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf + _nAoa
+                + _nPin + _nRr + (_nCoast > 0 ? 4 : 0) + 2 * _nGf + _nSv + _nAnchor + (_nTip > 0 ? 2 : 0) + 2 * _nDz + 2 * _nDf + _nAoa + _nAx
                 // The catch corridor: keep-out half-spaces, the envelope's linear rows, the mass floor, and the slacks' non-negativity (t has none: its cone bounds it).
                 + _nKoRows + _nEnv + _nMf + _nFun + _nUp + _nBox * (_n - 1) + _nEnv + _nMf
                 // The approach band: two rows a node (either side of the line) and its slack's non-negativity.
                 + 3 * _nBand;
-        int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + _nAoa;
+        int catchSoc = _n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + _nAoa + _nAx;
         _socDims = new int[catchSoc + _nFun + _nUp + _nEnv];
         for (int k = catchSoc; k < _socDims.Length; k++) _socDims[k] = 3;   // funnel, upright, envelope cones, LAST: after the sideways-speed and tip-over cones
         for (int k = 0; k < _n; k++) _socDims[k] = 3;             // gimbal cone per node
@@ -273,6 +282,8 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         for (int k = 0; k < (_nTip > 0 ? 3 : 0); k++) _socDims[_n + _nGs + _n + _nRr + _nSv + k] = 3;
         // ...and the angle-of-attack cones after the tip-over line's, before the catch's.
         for (int k = 0; k < _nAoa; k++) _socDims[_n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + k] = 3;
+        // ...and the axis cones after the angle-of-attack cones, before the catch's.
+        for (int k = 0; k < _nAx; k++) _socDims[_n + _nGs + _n + _nRr + _nSv + (_nTip > 0 ? 3 : 0) + _nAoa + k] = 3;
         _nCone = _nEq + _lDim + _socDims.Sum();
 
         _A = new CcsAssembler(_nCone, _nVars);
@@ -306,6 +317,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         for (int k = 0; k < _nDf; k++) _colScale[IDf(k)] = _xs[Dynamics6Dof.IV];
         // The angle-of-attack slack is a half-angle sine, as the quaternion's parts are: about six degrees for its scale.
         for (int k = 0; k < _nAoa; k++) _colScale[IAoa(k)] = 0.1;
+        for (int k = 0; k < _nAx; k++) _colScale[_oAx + k] = _xs[Dynamics6Dof.IR];
         for (int i = 0; i < _nTmPos; i++) _colScale[_oTm + i] = _xs[Dynamics6Dof.IR];
         for (int i = 0; i < _nTmVel; i++) _colScale[_oTm + _nTmPos + i] = _xs[Dynamics6Dof.IV];
         for (int i = 0; i < _nTmAtt; i++) _colScale[_oTm + _nTmPos + _nTmVel + i] = _xs[Dynamics6Dof.IQ + 1];
@@ -592,7 +604,25 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     internal double RateSlackCost => SlackCost(_oRr, _nRr);
 
     /// <summary>The glideslope, climb-rate and terminal-miss slacks' cost in the last solution, as the objective pays it.</summary>
-    internal double PathSlackCost => SlackCost(_oGs, _nGs) + SlackCost(_oGf, _nGf) + SlackCost(_oSv, _nSv) + SlackCost(_oVz, _nVz) + SlackCost(_oTm, _nTm) + SlackCost(_oDz, _nDz) + SlackCost(_oDf, _nDf);
+    internal double PathSlackCost => SlackCost(_oGs, _nGs) + SlackCost(_oGf, _nGf) + SlackCost(_oSv, _nSv) + SlackCost(_oVz, _nVz) + SlackCost(_oTm, _nTm) + SlackCost(_oDz, _nDz) + SlackCost(_oDf, _nDf)
+                                   + SlackCost(_oAx, _nAx);
+
+    /// <summary>The axis cone's slacks' cost in the last solve (Scvx6DofConfig.AxisConeWeight), merit units; 0 without the cone. For the checks.</summary>
+    internal double AxisConeSlackCost => SlackCost(_oAx, _nAx);
+
+    /// <summary>
+    /// How far outside the axis cone (Scvx6DofConfig.AxisConeB) the measured state <paramref name="x0"/> starts, m: the cone's allowance at the coast's end, fading over
+    /// the burn as the glideslope's does (GlideSlopeAllowanceAt over the burn's nodes). Fixed per solve, so the merit (Scvx6DofSolver.PathViolationCost) prices the slack exactly.
+    /// </summary>
+    internal static double AxisConeEntry(Scvx6DofConfig cfg, ReadOnlySpan<double> x0, ReadOnlySpan<double> xf)
+    {
+        double dx = x0[Dynamics6Dof.IR] - xf[Dynamics6Dof.IR], dy = x0[Dynamics6Dof.IR + 1] - xf[Dynamics6Dof.IR + 1];
+        double h = x0[Dynamics6Dof.IR + 2] - xf[Dynamics6Dof.IR + 2];
+        return Math.Max(0.0, Math.Sqrt(dx * dx + dy * dy) - cfg.AxisConeRadiusAt(h));
+    }
+
+    /// <summary>The axis cone's allowance at trajectory node <paramref name="node"/> (c+1..n-1) of <paramref name="n"/> with a coast of <paramref name="coast"/> intervals, m.</summary>
+    internal static double AxisConeAllowanceAt(double entry, int node, int n, int coast) => GlideSlopeAllowanceAt(entry, node - coast, n - coast);
 
     private double SlackCost(int offset, int count)
     {
@@ -764,6 +794,9 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             double speed = Math.Sqrt(xbar[iv] * xbar[iv] + xbar[iv + 1] * xbar[iv + 1] + xbar[iv + 2] * xbar[iv + 2]);
             _c[IAoa(k)] += _cfg.AoaLimitNodeWeight(k + 1, _n, _nCoast, sigBar, speed) * _colScale[IAoa(k)] / Scvx6DofConfig.AoaScaleQuat;
         }
+        // The axis cone's slack, per AxisConePriceScaleM a node (Scvx6DofConfig.AxisConeWeight).
+        for (int k = 0; k < _nAx; k++)
+            _c[_oAx + k] += _cfg.AxisConeWeight * _colScale[_oAx + k] / Scvx6DofConfig.AxisConePriceScaleM;
         // The tip-over line's slack, a degree of it at TipWeight (Scvx6DofConfig.TipLimit).
         if (_nTip > 0)
             _c[_oTip + 3] += _cfg.TipWeight * _colScale[_oTip + 3] / (Math.PI / 180.0);
@@ -1282,6 +1315,13 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
             _b[row++] = 0.0;
         }
 
+        // So are the axis cone's.
+        for (int k = 0; k < _nAx; k++)
+        {
+            AddA(row, _oAx + k, -1.0);
+            _b[row++] = 0.0;
+        }
+
         // The catch corridor's orthant rows, the last of them (none without a layout).
         if (_cl != null)
             AssembleCatchOrthants(x0, xf, xbar, tr);
@@ -1453,6 +1493,27 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
                 for (int i = 0; i < 4; i++)
                     AddA(row, IX(node, Dynamics6Dof.IQ + i), -rb[i]);
                 _b[row++] = 0.0;
+            }
+        }
+
+        // THE AXIS CONE, lit nodes c+1..n-1: ||r_xy[k] - target_xy|| <= A + B (r_z[k] - target_z) + allowance_k + s_k (Scvx6DofConfig.AxisConeB), the glideslope's form
+        // on its own slack. Exact in the state; the allowance is x0's own excess, fixed per solve (AxisConeEntry), so the merit is exact too.
+        if (_nAx > 0)
+        {
+            double axisEntry = AxisConeEntry(_cfg, x0, xf);
+            _rAx = row;
+            for (int k = 0; k < _nAx; k++)
+            {
+                int node = _nCoast + 1 + k;
+                AddA(row, IX(node, Dynamics6Dof.IR + 2), -_cfg.AxisConeB);
+                AddA(row, _oAx + k, -1.0);
+                _b[row++] = _cfg.AxisConeA - _cfg.AxisConeB * xf[Dynamics6Dof.IR + 2] + AxisConeAllowanceAt(axisEntry, node, _n, _nCoast);
+
+                AddA(row, IX(node, Dynamics6Dof.IR + 0), -1.0);
+                _b[row++] = -xf[Dynamics6Dof.IR + 0];
+
+                AddA(row, IX(node, Dynamics6Dof.IR + 1), -1.0);
+                _b[row++] = -xf[Dynamics6Dof.IR + 1];
             }
         }
 
@@ -1693,6 +1754,33 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
     /// faces and values, after row equilibration): each slack's least value from its own rows, times its price. At x = the reference this is the catch part of the
     /// subproblem's cost at zero step, which Scvx6DofSolver.CatchCostAt must equal; at any other x it is at least that (the rows are conservative). For the checks.
     /// </summary>
+    public double AxisConeZeroStepCost(double[] x)
+    {
+        if (_nAx == 0)
+            return 0.0;
+        var z = new double[_nVars];
+        for (int i = 0; i < _n * NX; i++) z[_oX + i] = x[i] / _colScale[_oX + i];
+        double[] az = MultiplyCcs(_A, z, _nCone);
+        double S(int r) => _b[r] - az[r];
+        int[] jc = _A.ColumnPointers, ir = _A.RowIndices;
+        double[] pr = _A.Values;
+        double cost = 0.0;
+        for (int k = 0; k < _nAx; k++)
+        {
+            int col = _oAx + k, r0 = _rAx + 3 * k;
+            double coef = 0.0;
+            for (int e = jc[col]; e < jc[col + 1]; e++)
+                if (ir[e] == r0) coef = pr[e];
+            double need = Math.Sqrt(S(r0 + 1) * S(r0 + 1) + S(r0 + 2) * S(r0 + 2)) - S(r0);
+            cost += _c[col] * Math.Max(0.0, need / -coef);
+        }
+        return cost;
+    }
+
+    /// <summary>
+    /// The catch slacks' least cost at <paramref name="x"/> (n x NX) under the subproblem as last assembled (the AXIS CONE's, Scvx6DofConfig.AxisConeB, likewise:
+    /// AxisConeZeroStepCost, against Scvx6DofSolver.AxisConeCostAt).
+    /// </summary>
     public double CatchZeroStepCost(double[] x)
     {
         if (_cl == null)
@@ -1915,6 +2003,7 @@ public sealed class Scvx6DofSubproblemScs : IDisposable
         if (_nBox > 0 && col >= _oKap && col < _oKap + _nBox * (_n - 1)) return $"keep-out slack interval {(col - _oKap) / _nBox} box {(col - _oKap) % _nBox}";
         if (_nUp > 0 && col >= _oTau && col < _oTau + _nUp) return $"upright slack {col - _oTau}";
         if (_nFun > 0 && col >= _oPhi && col < _oPhi + _nFun) return $"funnel slack {col - _oPhi}";
+        if (col >= _oAx && _nAx > 0) return $"axis cone slack {col - _oAx}";
         if (col >= _oAoa && _nAoa > 0) return $"angle-of-attack slack {col - _oAoa}";
         if (col >= _oDf && _nDf > 0) return $"descent-floor slack {col - _oDf}";
         if (col >= _oDz && _nDz > 0) return $"sink-rate slack {col - _oDz}";

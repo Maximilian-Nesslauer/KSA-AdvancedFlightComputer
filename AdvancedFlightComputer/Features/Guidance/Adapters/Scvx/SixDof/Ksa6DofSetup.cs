@@ -606,7 +606,7 @@ public static class Ksa6DofSetup
                                 bool descentFloor = true, double[] xScale = null,
                                 double reserveBrakeSpeedMs = double.NaN, double reserveBrakeMassKg = double.NaN, double sharedThrustShare = double.NaN,
                                 bool ignitionSearched = false, bool engineLit = false, double aoaLimitDeg = 0.0,
-                                double changeWeight = 0.0)
+                                double changeWeight = 0.0, bool glideCatch = false)
     {
         cfg = null!;
         dyn = null!;
@@ -870,6 +870,10 @@ public static class Ksa6DofSetup
         }
 
         BodyAero6Dof.FinTable[] finTables = dyn.BodyAero?.Fins ?? [];
+        // A catch flown from a retro glide (Super Heavy's), not a wave-off's climb: the axis cone and the burn-tilt experiment below (2026-12-13).
+        bool glideCatchPlan = glideCatch && descentFloor && catchLayout is { Any: true };
+        (double A, double B, double Weight) axisCone = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.GlideCatchAxisConeFor(
+            glideCatchPlan, TouchdownSwitches.AxisConeOff, TouchdownSwitches.AxisConeB, TouchdownSwitches.AxisConeWeight);
         cfg = new Scvx6DofConfig
         {
             Nodes = nodes,
@@ -949,6 +953,11 @@ public static class Ksa6DofSetup
             // deg, overshot the pad by 100 m and spiralled in on its throttle floor; 15 deg by default (VehicleAutopilotState.SixDofAoaLimitDeg has the harness numbers). Only in air (an aero table), and never for a belly-flopper, which
             // lights belly first, 90 deg off its air, and turns upright on the engines (AoaLimitApplies; the caller passes 0 through a flip, SixDof.AoaLimitDegNow).
             AoaMaxDeg = AoaLimitApplies(aero) ? Math.Max(aoaLimitDeg, 0.0) : 0.0,
+            // THE GLIDE CATCH'S BURN TILT (an experiment, OFF unless AFC_X_GLIDE_CATCH_TILT=deg; 2026-12-13, the user: "it should approach / burn almost entirely along
+            // the catch axis"): the same limit with the air fixed straight up (a blend speed far over any flown), so a retro-glide catch's burn leans at most that from
+            // vertical (CatchApproachRules.GlideCatchTiltDegFor), set below. Not by default: from the day's hand-overs, 55 m/s sideways at ignition, it can only be met by
+            // trading the miss; it is for once the glide's gate hands over at 20 m/s or less.
+
             VzMax = vzMaxMs,
             // Terminal position and speed are SOFT, heavily penalised. A hard terminal says "arrive exactly there, exactly at rest", and when that is not achievable the honest answer is a plan that misses rather than no plan at all - a descending booster cannot decline to land. The weights are high enough that both slacks sit at zero whenever the target is genuinely reachable, so this changes nothing on a normal descent.
             //  POSITION ABOVE SPEED. Both are normalised by the problem's scales (here ~250 m and ~100 m/s at a hand-over), so the weights alone do not say what trades for what. With speed at 1e5 and the miss at 1e3, 1 m/s cost as much as ~270 m of miss, and a squeezed plan stopped at rest 20-30 m over the pad - where a booster that cannot throttle below its weight floats and then climbs (2026-10-08, 17:42 and 17:53). At 1e5 and 1e4, 1 m of miss costs about as much as 4 m/s: a squeezed plan arrives a little fast rather than high, as Falcon 9 lands at ~2 m/s rather than stopping short.
@@ -981,6 +990,14 @@ public static class Ksa6DofSetup
             //  more propellant. The user's "slow down further out, a gentler, more controlled final approach". Off on a wave-off's climb (descentFloor false), and with
             //  AFC_X_CATCH_SINK=0 (TouchdownSwitches); an AFC_XCFG_SinkPerM below still wins.
             SinkPerM = descentFloor && catchLayout is { Any: true } && TouchdownSwitches.CatchSinkOn ? AdvancedFlightComputer.Features.LandingSites.CatchAimRules.CatchSinkPerM : 0.0,
+            // THE AXIS CONE (Scvx6DofConfig.AxisConeB; CatchApproachRules.GlideCatchAxisCone*), a retro-glide catch's lit burn within 5 m + 0.10 per metre of height of
+            // the catch's vertical, soft at CatchApproachRules.GlideCatchAxisConeWeight, the hand-over's own excess allowed and fading over the burn. WHY (2026-12-13, the user after
+            // flying Super Heavy catches: "can we please increase the constraints on sh for the glide and touchdown? it should approach / burn almost entirely along the
+            // catch axis for catches"): the day's caught flight planned 88 m off at 736 m and swung an S across the tower. Glide catches only (glideCatch: the caller's
+            // CatchAim.FromGlide), never a wave-off's climb (descentFloor false); AFC_X_AXIS_CONE=0 off. The Starship's bellyflop catch is unchanged.
+            AxisConeA = axisCone.A,
+            AxisConeB = axisCone.B,
+            AxisConeWeight = axisCone.Weight,
             TerminalPhaseTiltWeight = 100.0 * Math.Max(lastSecondsSmooth, 0.0),
             TerminalPhaseRateWeight = 25.0 * Math.Max(lastSecondsSmooth, 0.0),
             // THE CATCH TWIST (Scvx6DofConfig.CatchTwistWeight): a catch's pins held on the catch's line at every node, not only at the end; a quarter of it in the coast. Catch
@@ -1006,6 +1023,13 @@ public static class Ksa6DofSetup
         // AFC_X_COAST_ON_PATH=w (TouchdownSwitches, an experiment): the coast priced against the path the craft flies; an AFC_XCFG_CoastPathWeight below still wins. Unset, nothing.
         if (TouchdownSwitches.CoastOnPathWeight > 0.0)
             cfg.CoastPathWeight = TouchdownSwitches.CoastOnPathWeight;
+        // THE GLIDE CATCH'S BURN TILT (AFC_X_GLIDE_CATCH_TILT, see AoaMaxDeg above): the angle-of-attack cone about straight up, at most the switch's degrees.
+        double glideTilt = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.GlideCatchTiltDegFor(glideCatchPlan, TouchdownSwitches.GlideCatchTiltDeg, cfg.AoaMaxDeg);
+        if (glideTilt > 0.0)
+        {
+            cfg.AoaMaxDeg = glideTilt;
+            cfg.AoaBlendSpeedMs = 1e4;
+        }
         // Harness experiments (TouchdownExperiment): nothing unless an AFC_XCFG_ variable is set.
         TouchdownExperiment.Apply(cfg);
         // Before ignition; the guidance raises it to LitShare when the engine lights (Ksa6DofGuidance.EngineLit).

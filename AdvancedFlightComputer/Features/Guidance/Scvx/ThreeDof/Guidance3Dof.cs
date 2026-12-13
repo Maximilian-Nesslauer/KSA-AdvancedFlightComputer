@@ -222,8 +222,12 @@ public sealed class Guidance3Dof : IDisposable
     /// <summary>
     /// The line the glide ends on, for a catch flown in along its open side (Scvx3DofConfig.ApproachLineWeight): at ignition the craft on the horizontal line
     /// n . r = <paramref name="offset"/> (site frame, m) and moving along it. Off with <paramref name="on"/> false. Read at the next assembly; set between solves.
+    ///  THE GATE (2026-12-13, Scvx3DofConfig.ApproachGateWeight): with <paramref name="gateOn"/> the speed along the line, the unit direction (<paramref name="alongX"/>,
+    ///  <paramref name="alongY"/>), is held to <paramref name="gateSpeedMs"/> at ignition as well (NaN keeps the config's dead band), so the glide hands the burn a
+    ///  near-vertical approach down the catch's axis. Off with the line.
     /// </summary>
-    public void SetApproachLine(bool on, double normalX, double normalY, double offset)
+    public void SetApproachLine(bool on, double normalX, double normalY, double offset,
+                                bool gateOn = false, double alongX = 0.0, double alongY = 0.0, double gateSpeedMs = double.NaN)
     {
         foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
         {
@@ -231,11 +235,37 @@ public sealed class Guidance3Dof : IDisposable
             cfg.ApproachNormalX = normalX;
             cfg.ApproachNormalY = normalY;
             cfg.ApproachOffset = offset;
+            cfg.ApproachGateOn = on && gateOn;
+            cfg.ApproachAlongX = on && gateOn ? alongX : 0.0;
+            cfg.ApproachAlongY = on && gateOn ? alongY : 0.0;
+            if (double.IsFinite(gateSpeedMs) && gateSpeedMs >= 0.0)
+                cfg.ApproachGateSpeedMs = gateSpeedMs;
         }
     }
 
     /// <summary>Whether the plans end on an approach line (SetApproachLine).</summary>
     public bool ApproachLineOn => _two.Config.ApproachOn;
+
+    /// <summary>Whether the approach gate binds (SetApproachLine's gateOn) and the glide's config allocates it.</summary>
+    public bool ApproachGateOn => _two.Config.ApproachGateOn && _two.Config.ApproachGateWeight > 0.0;
+
+    /// <summary>
+    /// The late glide's angle-of-attack cap (Scvx3DofConfig.LateAlphaMaxDeg, 2026-12-13): <paramref name="deg"/> on glide nodes at or under <paramref name="belowM"/>
+    /// (site frame), widening to the glide's own limit over <paramref name="rampM"/> above it; 0 for none. Both configs; the burn-only one has no glide nodes, so it is
+    /// vacuous there. Read at the next assembly; set between solves.
+    /// </summary>
+    public void SetLateAlpha(double deg, double belowM, double rampM)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.LateAlphaMaxDeg = double.IsFinite(deg) ? Math.Max(deg, 0.0) : 0.0;
+            if (double.IsFinite(belowM)) cfg.LateAlphaBelowM = belowM;
+            if (double.IsFinite(rampM)) cfg.LateAlphaRampM = Math.Max(rampM, 0.0);
+        }
+    }
+
+    /// <summary>The late glide's angle-of-attack cap in use, deg, 0 for none (SetLateAlpha).</summary>
+    public double LateAlphaDeg => _two.Config.LateAlphaMaxDeg;
 
     public void Retarget(double[] xf)
     {

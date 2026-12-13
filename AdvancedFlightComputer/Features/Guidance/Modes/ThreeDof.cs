@@ -995,6 +995,11 @@ public static partial class GuidanceWindow
     /// along the open side and moving along it (Guidance3Dof.SetApproachLine), so the burn flies in down that line and touchdown takes the craft lined up with the arms.
     /// Nothing held the approach before: Super Heavy came back from where the boostback left it, 30-45 deg off the open side, and reached the arms across them. Soft,
     /// so a glide that cannot line up fully still lands where it is aimed. Off without a catch or an open side.
+    ///  ALONG THE CATCH AXIS (2026-12-13, the user after the day's Super Heavy catches: "it should approach / burn almost entirely along the catch axis for catches").
+    ///  With the line, the speed ALONG it at ignition is held to a dead band (the gate, CatchApproachRules.RetroGateSpeedMs), so the glide hands touchdown a booster near
+    ///  the vertical over the arms with little speed sideways, not the 50-94 m/s it handed over that day; and the glide's angle of attack is capped where the fins cannot
+    ///  hold it, under 5 km (CatchApproachRules.RetroLateAlphaDeg), where all three flights' plans had asked their full 7.5 deg and pinned the fins. Only retro glides fly
+    ///  this mode, so the Starship's bellyflop catch is untouched. Off with the line.
     /// </summary>
     private static void KeepApproachLine(Vehicle vehicle, Guidance3Dof g, IParentBody parent, KsaFrameBridge.SiteFrame frame)
     {
@@ -1003,18 +1008,32 @@ public static partial class GuidanceWindow
         {
             if (g.ApproachLineOn)
                 g.SetApproachLine(false, 0.0, 0.0, 0.0);
+            if (g.LateAlphaDeg > 0.0)
+                g.SetLateAlpha(0.0, double.NaN, double.NaN);
             return;
         }
         CatchOpenLocal(parent, frame, out double3 o);
         double ox = o.X, oy = o.Y, len = Math.Sqrt(ox * ox + oy * oy);
         ox /= len;
         oy /= len;
-        // The line through the catch point (the site frame's origin) along the open side; its normal is the open direction turned a quarter.
-        bool was = g.ApproachLineOn;
-        g.SetApproachLine(true, -oy, ox, 0.0);
+        // The line through the catch point (the site frame's origin) along the open side; its normal is the open direction turned a quarter, and the gate measures the
+        // speed along the open direction itself.
+        bool was = g.ApproachLineOn, gateWas = g.ApproachGateOn;
+        (bool gateOn, double gateMs) = CatchApproachRules.RetroGateFor(_s.Catch != null, TouchdownSwitches.GlideGateOff, TouchdownSwitches.GlideGateMs);
+        g.SetApproachLine(true, -oy, ox, 0.0, gateOn, ox, oy, gateMs);
+        double lateDeg = CatchApproachRules.RetroLateAlphaDegFor(_s.Catch != null, TouchdownSwitches.GlideLateAoaDeg);
+        double lateBelow = CatchApproachRules.RetroLateAlphaBelowMFor(TouchdownSwitches.GlideLateAoaBelowM);
+        bool lateWas = g.LateAlphaDeg > 0.0;
+        g.SetLateAlpha(lateDeg, lateBelow, CatchApproachRules.RetroLateAlphaRampM);
         if (!was)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Entry guidance: the glide comes in along the catch's open side, {Math.Atan2(oy, ox) * 180.0 / Math.PI:F0} deg from east, on that line at ignition."));
+        if (!gateWas && g.ApproachGateOn)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide hands the catch over near its axis, at most {gateMs:F0} m/s along the approach at ignition."));
+        if (!lateWas && lateDeg > 0.0)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide's angle of attack held to {lateDeg:F1} deg under {lateBelow / 1000.0:F1} km, where the fins cannot hold more."));
     }
 
     private static void StartThreeDofCold(Vehicle vehicle, double[] x, double now, double2 aimOut)

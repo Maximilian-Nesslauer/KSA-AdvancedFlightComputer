@@ -92,6 +92,12 @@ if (args.Contains("--3dof-far"))
     int nodesAt = Array.IndexOf(args, "--nodes"), glideAt = Array.IndexOf(args, "--glide");
     if (nodesAt >= 0) ThreeDofFarCheck.Nodes = int.Parse(args[nodesAt + 1], CultureInfo.InvariantCulture);
     if (glideAt >= 0) ThreeDofFarCheck.GlideIntervals = int.Parse(args[glideAt + 1], CultureInfo.InvariantCulture);
+    double FarNum(string name, double fallback) => Array.IndexOf(args, name) is int at && at >= 0 && at + 1 < args.Length ? double.Parse(args[at + 1], CultureInfo.InvariantCulture) : fallback;
+    ThreeDofFarCheck.CatchGate = args.Contains("--catch-gate");
+    ThreeDofFarCheck.GateWeight = FarNum("--gate-w", 1e3);
+    ThreeDofFarCheck.LateAoa = FarNum("--late-aoa", 0.0);
+    ThreeDofFarCheck.AlphaMax = FarNum("--alpha-max", 15.0);
+    ThreeDofFarCheck.LiftScale = FarNum("--lift-scale", 1.0);
     return ThreeDofFarCheck.Run();
 }
 
@@ -164,6 +170,9 @@ if (args.Contains("--orbital-entry"))
 
 if (args.Contains("--3dof-mpc"))
     return ThreeDofMpcCheck.Run(verbose);
+
+if (args.Contains("--3dof-ksa") && args.Contains("--gate-sweep"))
+    return ThreeDofKsaCheck.GateSweep();
 
 if (args.Contains("--3dof-ksa"))
     return ThreeDofKsaCheck.Run(verbose);

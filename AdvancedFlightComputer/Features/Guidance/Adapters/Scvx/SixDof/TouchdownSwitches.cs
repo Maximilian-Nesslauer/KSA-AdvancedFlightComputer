@@ -82,6 +82,25 @@ internal static class TouchdownSwitches
     /// 7-10 m past the axis. Unset: the constant.</summary>
     internal static readonly double FollowTowerMinM = Positive("AFC_X_FOLLOW_TOWER_MIN");
 
+    /// <summary>
+    /// ALONG THE CATCH AXIS (2026-12-13, the user: "it should approach / burn almost entirely along the catch axis for catches"; CatchApproachRules' RetroLateAlphaDeg,
+    /// RetroGateSpeedMs and GlideCatchAxisCone*), retro-glide catches only, all ON unless switched off:
+    ///  AFC_X_GLIDE_LATE_AOA=deg the late glide's angle-of-attack cap (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m the height it applies in full under.
+    ///  AFC_X_GLIDE_GATE=0 no approach gate at the glide's ignition; AFC_X_GLIDE_GATE_MS=v its dead band, AFC_X_GLIDE_GATE_W=w its weight (0 allocates nothing).
+    ///  AFC_X_AXIS_CONE=0 no axis cone on touchdown's lit burn; AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
+    ///  AFC_X_GLIDE_CATCH_TILT=deg (an experiment, OFF unset): the glide catch's burn held within deg of vertical (CatchApproachRules.GlideCatchTiltDegFor).
+    /// NaN (or 0 where it says so) unset: the rules' own.
+    /// </summary>
+    internal static readonly double GlideLateAoaDeg = NonNegative("AFC_X_GLIDE_LATE_AOA");
+    internal static readonly double GlideLateAoaBelowM = Positive("AFC_X_GLIDE_LATE_AOA_BELOW");
+    internal static readonly bool GlideGateOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE") == "0";
+    internal static readonly double GlideGateMs = NonNegative("AFC_X_GLIDE_GATE_MS");
+    internal static readonly double GlideGateWeight = NonNegative("AFC_X_GLIDE_GATE_W");
+    internal static readonly bool AxisConeOff = Environment.GetEnvironmentVariable("AFC_X_AXIS_CONE") == "0";
+    internal static readonly double AxisConeB = NonNegative("AFC_X_AXIS_CONE_B");
+    internal static readonly double AxisConeWeight = NonNegative("AFC_X_AXIS_CONE_W");
+    internal static readonly double GlideCatchTiltDeg = Positive("AFC_X_GLIDE_CATCH_TILT");
+
     /// <summary>AFC_X_LIT_END_BOUND (S12): the slip the lit burn's end may take past its anchor, s, 0 or more; NaN unset (or not a number), which is off.</summary>
     internal static readonly double LitEndBoundSlipS = NonNegative("AFC_X_LIT_END_BOUND");
 

@@ -14,6 +14,40 @@ internal static partial class Program
         CatchRetroNoPlan();
         CatchRetroKeep();
         CatchRetroPathNote();
+        CatchAlongAxis();
+    }
+
+    // ALONG THE CATCH AXIS (2026-12-13, the user: "it should approach / burn almost entirely along the catch axis for catches"): the late glide's cap, the approach
+    // gate at the glide's ignition and touchdown's axis cone, retro-glide catches only, each with its harness switch; the burn-tilt experiment off unless asked.
+    private static void CatchAlongAxis()
+    {
+        double nan = double.NaN;
+        Check("the late glide cap: 2.5 deg for a retro catch, none for a glide that is not a catch",
+            CatchApproachRules.RetroLateAlphaDegFor(true, nan) == 2.5 && CatchApproachRules.RetroLateAlphaDegFor(false, nan) == 0.0
+            && CatchApproachRules.RetroLateAlphaDegFor(false, 4.0) == 0.0);
+        Check("AFC_X_GLIDE_LATE_AOA sets it, 0 turns it off; _BELOW sets where it applies in full (5 km unset or 0)",
+            CatchApproachRules.RetroLateAlphaDegFor(true, 4.0) == 4.0 && CatchApproachRules.RetroLateAlphaDegFor(true, 0.0) == 0.0
+            && CatchApproachRules.RetroLateAlphaBelowMFor(nan) == 5000.0 && CatchApproachRules.RetroLateAlphaBelowMFor(0.0) == 5000.0
+            && CatchApproachRules.RetroLateAlphaBelowMFor(6500.0) == 6500.0);
+        Check("the approach gate: on for a retro catch at 15 m/s, off for anything else or with AFC_X_GLIDE_GATE=0",
+            CatchApproachRules.RetroGateFor(true, false, nan) == (true, 15.0) && !CatchApproachRules.RetroGateFor(false, false, nan).On
+            && !CatchApproachRules.RetroGateFor(true, true, nan).On);
+        Check("AFC_X_GLIDE_GATE_MS sets the dead band; _W the weight (1e3 unset, 0 allocates nothing)",
+            CatchApproachRules.RetroGateFor(true, false, 25.0).SpeedMs == 25.0 && CatchApproachRules.RetroGateWeightFor(nan) == 1e3
+            && CatchApproachRules.RetroGateWeightFor(0.0) == 0.0 && CatchApproachRules.RetroGateWeightFor(300.0) == 300.0);
+        Check("the axis cone: 5 m + 0.10 a metre at 1e3 for a glide catch, (0, 0, 0) for a bellyflop catch or a landing",
+            CatchApproachRules.GlideCatchAxisConeFor(true, false, nan, nan) == (5.0, 0.10, 1e3)
+            && CatchApproachRules.GlideCatchAxisConeFor(false, false, nan, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(false, false, 0.2, 500.0) == (0.0, 0.0, 0.0));
+        Check("AFC_X_AXIS_CONE=0 turns it off; _B and _W set it, either at 0 is none",
+            CatchApproachRules.GlideCatchAxisConeFor(true, true, nan, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, 0.05, 300.0) == (5.0, 0.05, 300.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, 0.0, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, nan, 0.0) == (0.0, 0.0, 0.0));
+        Check("the burn-tilt experiment: off unless AFC_X_GLIDE_CATCH_TILT is set, and never over the AOA LIMIT it replaces",
+            CatchApproachRules.GlideCatchTiltDegFor(true, nan, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 0.0, 15.0) == 0.0
+            && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 15.0) == 8.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 20.0, 15.0) == 15.0
+            && CatchApproachRules.GlideCatchTiltDegFor(false, 8.0, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 0.0) == 0.0);
     }
 
     // AFC_X_RETRO_KEEP (2026-12-13; AFC_X_STANDBY_KEEP's rule under bellyflop): a catch standby's stale plan, not drifted, is kept with its lock up to 6 s old while it

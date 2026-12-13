@@ -168,6 +168,58 @@ public sealed class Scvx3DofConfig
     public double ApproachOffset { get; set; }
     public bool ApproachOn { get; set; }
 
+    /// <summary>
+    /// THE APPROACH GATE (2026-12-13, the user after flying Super Heavy tower catches: "it should approach / burn almost entirely along the catch axis for catches"):
+    /// at the ignition node the speed ALONG the approach line, |o . v_K|, is held to <see cref="ApproachGateSpeedMs"/> by one L1 slack with a dead band,
+    /// s >= |o . v_K| - V, priced at this weight per <see cref="ApproachGateScaleMs"/>. With the line's own rows pricing |n . v_K| from zero, the whole sideways speed at
+    /// ignition is about V, so the burn comes down near the vertical through the catch point and needs only a small final divert.
+    ///  WHY. The line priced only the position and the speed ACROSS it; the speed along it was free, and a retrograde-tied burn's propellant depends on the speed's size,
+    ///  not its direction, so the glide handed Super Heavy over 50-90 m/s sideways (2026-12-13 flights, 2026-12-12 night harness) and the burn flew an S across the
+    ///  tower. The glide's lift can take that out cheaply: about 15 m/s^2 at 9-11 km, 150 m/s in 25 s even at the 0.7 of the model's lift the game gives.
+    ///  ON A FIXED SCALE, NOT XScale: the guidance resizes XScale to the range left (Guidance3Dof.Rescale), and a price on it would rise as the range closes and move the
+    ///  ignition. Zero allocates nothing; with a weight, the rows are always there and <see cref="ApproachGateOn"/> says whether they bind this solve (vacuous otherwise).
+    /// </summary>
+    public double ApproachGateWeight { get; init; }
+    /// <summary>Whether the approach gate binds this solve. Settable between solves; read with the ignition node, so a burn-only solve leaves it vacuous.</summary>
+    public bool ApproachGateOn { get; set; }
+    /// <summary>The approach line's horizontal unit direction (o, site frame x and y), along which the gate measures the speed. Settable between solves.</summary>
+    public double ApproachAlongX { get; set; }
+    public double ApproachAlongY { get; set; }
+    /// <summary>The gate's dead band, m/s: speed along the line up to this costs nothing.</summary>
+    public double ApproachGateSpeedMs { get; set; } = 15.0;
+    /// <summary>The speed the gate's price is per, m/s: fixed (see <see cref="ApproachGateWeight"/>).</summary>
+    public const double ApproachGateScaleMs = 10.0;
+
+    /// <summary>
+    /// THE LATE GLIDE'S ANGLE-OF-ATTACK CAP, degrees, or 0 for none (2026-12-13, the same ask): on GLIDE nodes (k &lt; K; the burn keeps <see cref="AlphaMaxDeg"/>) the
+    /// angle-of-attack radius is min(sin(AlphaMax), <see cref="LateSinAlphaAt"/>(z)), z the node's height in the site frame: sin(LateAlphaMaxDeg) at or under
+    /// <see cref="LateAlphaBelowM"/>, sin(AlphaMax) from <see cref="LateAlphaRampM"/> above it, linear in the sine between. Soft with the other path limits.
+    ///  WHY. In all three of the day's Super Heavy retro catches the glide plan's ask jumped to its full 7.5 deg at about 4 km (Mach 1.0-1.05, 10 s before the glide's
+    ///  ignition): the model's lift is about 1.4x the game's for this booster, the shortfall piles up in the transonic end, and there the fins hold only 2-3 deg. Asked
+    ///  for 7.5, fins pinned at 45 deg; one run rolled up to 67 deg/s and reached the hand-over with no plan (navbox 20261213-153749/154238-entry.csv). The plan must not
+    ///  count on lift the booster cannot fly; the lining up (<see cref="ApproachGateWeight"/>) is then asked for higher up, where the fins hold their angle.
+    ///  Only b-vector values change with the height, never the pattern. Settable between solves.
+    /// </summary>
+    public double LateAlphaMaxDeg { get; set; }
+    /// <summary>The height, site frame, m, at and under which the late cap applies in full.</summary>
+    public double LateAlphaBelowM { get; set; } = 5000.0;
+    /// <summary>The height over <see cref="LateAlphaBelowM"/>, m, through which the cap widens to <see cref="AlphaMaxDeg"/>.</summary>
+    public double LateAlphaRampM { get; set; } = 2000.0;
+    public bool LateAlphaOn => LateAlphaMaxDeg > 0.0;
+
+    /// <summary>The late cap's sine at height <paramref name="heightM"/> (site frame, m); <see cref="SinAlphaMax"/> with the cap off or where it is no tighter.</summary>
+    public double LateSinAlphaAt(double heightM)
+    {
+        double sinMax = SinAlphaMax;
+        if (!LateAlphaOn || !double.IsFinite(heightM))
+            return sinMax;
+        double sinLate = Math.Sin(LateAlphaMaxDeg * Math.PI / 180.0);
+        if (sinLate >= sinMax)
+            return sinMax;
+        double share = LateAlphaRampM > 0.0 ? Math.Clamp((heightM - LateAlphaBelowM) / LateAlphaRampM, 0.0, 1.0) : heightM > LateAlphaBelowM ? 1.0 : 0.0;
+        return sinLate + share * (sinMax - sinLate);
+    }
+
     public double SinAlphaMax => Math.Sin(AlphaMaxDeg * Math.PI / 180.0);
     public bool SoftTerminal => TerminalMissWeight > 0.0 || TerminalSpeedWeight > 0.0;
 

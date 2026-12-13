@@ -194,6 +194,9 @@ public static class Ksa3DofSetup
             TerminalSpeedWeight = 1e4,
             // The approach line's rows are always there and bind only for a catch (Guidance3Dof.SetApproachLine): a tenth of the miss's weight, so lining up never moves the landing.
             ApproachLineWeight = 1e4,
+            // The approach gate's rows likewise (2026-12-13, CatchApproachRules.RetroGateWeight): the speed along the line at ignition over its dead band, bound only for a
+            // retro catch (ThreeDof.KeepApproachLine). AFC_X_GLIDE_GATE_W=0 allocates nothing.
+            ApproachGateWeight = AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.RetroGateWeightFor(TouchdownSwitches.GlideGateWeight),
             GlideSigmaMax = 400,
             BurnSigmaMin = 1,
             BurnSigmaMax = 120,

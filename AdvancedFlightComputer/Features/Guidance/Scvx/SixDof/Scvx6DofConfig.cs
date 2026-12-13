@@ -796,6 +796,34 @@ public sealed class Scvx6DofConfig
     public bool SinkFunnelEnabled => SinkPerM > 0.0;
 
     /// <summary>
+    /// THE AXIS CONE (2026-12-13, the user after flying Super Heavy tower catches: "it should approach / burn almost entirely along the catch axis for catches"): on every
+    /// LIT node, from the one after ignition (c + 1, c = <see cref="CoastIntervals"/>) to the last, the horizontal offset from the target within
+    /// <see cref="AxisConeA"/> + <see cref="AxisConeB"/> (h), h the node's height over the target, plus the hand-over's own excess as an allowance fading over the burn
+    /// (Scvx6DofSubproblemScs.GlideSlopeAllowanceAt) and an L1 slack at <see cref="AxisConeWeight"/> per <see cref="AxisConePriceScaleM"/>. A second-order cone in the
+    /// state, exact; the allowance is fixed per solve from the measured state, so the merit prices exactly what the slack does. Never on the coast or the ignition node:
+    /// it shapes the burn, never the search for the ignition or the coast the model cannot fly well.
+    ///  WHY. 0.10 is 15 m at 100 m, 55 m at 500 m: the burn comes down near the vertical through the catch point, as a real Super Heavy catch does. The flown burn of the
+    ///  day's catch planned 88 m off at 736 m against the 77 m this allows; once the glide hands over near the axis (Scvx3DofConfig.ApproachGateWeight) it binds, and a
+    ///  hand-over far off it starts with an allowance as wide as its own excess. Retro-glide catches only (Ksa6DofSetup.TryBuild's glideCatch); zero for every other
+    ///  plan, which then assembles exactly the problem it did. Not in the catch's excess (CatchExcessOf), so neither the ignition search nor the margin hand-over reads it.
+    /// </summary>
+    public double AxisConeA { get; set; }
+
+    /// <summary>The axis cone's widening per metre of height, m/m; 0 for none.</summary>
+    public double AxisConeB { get; set; }
+
+    /// <summary>The price of a metre outside the axis cone, per <see cref="AxisConePriceScaleM"/> per node; 0 for none. Set by CatchApproachRules.GlideCatchAxisConeWeight (1e3, ten times the approach band's: see there for the offline sweep).</summary>
+    public double AxisConeWeight { get; set; }
+
+    /// <summary>The length the axis cone's price is per, m: fixed, as the funnel's is (<see cref="GlideFunnelPriceScaleM"/>).</summary>
+    public const double AxisConePriceScaleM = 250.0;
+
+    public bool AxisConeEnabled => AxisConeB > 0.0 && AxisConeWeight > 0.0;
+
+    /// <summary>The axis cone's radius at <paramref name="heightM"/> over the target, m, before any allowance: A + B h (linear, so the cone is exact).</summary>
+    public double AxisConeRadiusAt(double heightM) => AxisConeA + AxisConeB * heightM;
+
+    /// <summary>
     /// THE DESCENT FLOOR, m/s, or 0 for none: the plan's speed DOWN at each node from node 1 is at least min(this, max(the plan's end sink, <see cref="DescentFloorPerM"/> x its height over the target)) (<see cref="DescentFloorAt"/>) - 0.5 by default (Ksa6DofSetup) - the last metres are flown descending, never hovering, as Apollo's P66 and MSL's constant-descent segment fly them. Soft, its slack at <see cref="DescentFloorWeight"/> per <see cref="SideSpeedPriceScaleMs"/> per node. Linear in the state, with the branch of the min taken at the reference (re-linearised every iteration).
     ///  WHY (2026-11-27, the in-game lunar landing at 20:49). Nothing in the plan said not to hover near the ground, and a hover cost only a little fuel: a lander that drifted 0.3 m off its plan re-planned a 3 s hover at 5.4 m to move the 0.3-0.5 m back at 1-4 deg (leaning in the last 3 s is priced by LAST SECONDS SMOOTH), its end jumping from 5.1 to 8.2 s away; the cut supervisor read the stall and cut it 1.2 m up.
     /// </summary>

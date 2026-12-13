@@ -84,6 +84,94 @@ internal static class CatchApproachRules
     /// </summary>
     public const double RetroAimOutM = 0.0;
 
+    // ALONG THE CATCH AXIS (2026-12-13, the user after flying Super Heavy tower catches with that day's build: "SH ONLY WORKED ON THE LAST RUN, BUT CAUGHT WELL. can we
+    // please increase the constraints on sh for the glide and touchdown? it should approach / burn almost entirely along the catch axis for catches"). The axis is the
+    // vertical through the catch point, as real Super Heavy catches fly it: the glide brings the booster over the tower high up with little speed sideways, and the
+    // burn comes nearly straight down with a small final divert. Three rules, retro-glide catches only (CatchAim.FromGlide; the Starship's bellyflop catch is unchanged):
+    //  1. the late glide's angle of attack capped where the fins cannot hold it (Scvx3DofConfig.LateAlphaMaxDeg), 2. the speed along the approach line at the glide's
+    //  ignition held to a dead band (Scvx3DofConfig.ApproachGateWeight), 3. touchdown's lit burn kept inside a cone about the axis (Scvx6DofConfig.AxisConeB).
+
+    /// <summary>
+    /// The late glide's angle-of-attack cap for a retro catch, deg (Scvx3DofConfig.LateAlphaMaxDeg), at and under <see cref="RetroLateAlphaBelowM"/>, widening to the glide's
+    /// own limit over <see cref="RetroLateAlphaRampM"/> above it. In the day's three flights the plan asked its full 7.5 deg at about 4 km (Mach 1.0-1.05), where the fins
+    /// held only 2-3 deg; above 7 km they held 7.5 to within 0.3 deg. AFC_X_GLIDE_LATE_AOA=deg (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m.
+    /// </summary>
+    public const double RetroLateAlphaDeg = 2.5;
+    public const double RetroLateAlphaBelowM = 5000.0;
+    public const double RetroLateAlphaRampM = 2000.0;
+
+    /// <summary>
+    /// The approach gate's dead band for a retro catch, m/s (Scvx3DofConfig.ApproachGateSpeedMs): the speed along the approach line at the glide's ignition, over which it is
+    /// priced at <see cref="RetroGateWeight"/>. With the line's rows on the speed across it, the burn starts with about this much sideways and, the terminal miss and the
+    /// retrograde-tied burn placing it, about v sigma_B / 2 out (105 m at 1.4 km for 15 m/s and a 14 s burn, 4 deg off the vertical). The flights' hand-overs: 50-94 m/s.
+    /// AFC_X_GLIDE_GATE=0 off, AFC_X_GLIDE_GATE_MS=v, AFC_X_GLIDE_GATE_W=w.
+    /// </summary>
+    public const double RetroGateSpeedMs = 15.0;
+
+    /// <summary>
+    /// The approach gate's weight (Scvx3DofConfig.ApproachGateWeight), per 10 m/s over the dead band: 100 a m/s, about 3x the line's speed across it (1e4 / XScale), and late
+    /// in the glide 0.15-0.4 m of terminal miss (1e5 / XScale) a m/s, so it never moves the landing; high up about 5 m a m/s, which lines up early, where the lift is.
+    /// </summary>
+    public const double RetroGateWeight = 1e3;
+
+    /// <summary>
+    /// TOUCHDOWN'S AXIS CONE for a glide catch (Scvx6DofConfig.AxisConeB): every lit node's horizontal offset from the catch point within A + B (height over it), 15 m at
+    /// 100 m, 55 m at 500 m, 130 m at 1250 m, soft at <see cref="GlideCatchAxisConeWeight"/>, with the hand-over's own excess as a fading allowance so it never fights a
+    /// hand-over that cannot meet it. Flight 4 of 2026-12-13 planned 88 m off at 736 m against the 77 m this allows. AFC_X_AXIS_CONE=0 off, AFC_X_AXIS_CONE_B=b,
+    /// AFC_X_AXIS_CONE_W=w.
+    /// </summary>
+    public const double GlideCatchAxisConeA = 5.0;
+    public const double GlideCatchAxisConeB = 0.10;
+
+    /// <summary>
+    /// The axis cone's weight, per 250 m a node. Offline (--catch --band-only --axis-cone 0.10 --axis-w w, 2026-12-13) a hand-over at 2.5 km, 100 m out, 18 m/s in,
+    /// -250 m/s (what the glide's gate hands over) went from 15.7 m off the axis at 736 m and 26.6 m at 300 m without the cone to 7.6-8.1 m and 9.9-11.1 m at 300, 1e3
+    /// and 3e3, for 60 kg, the burn's worst lean 18 -> 14 deg; at 1e2 (the approach band's weight, first proposed) it converged worse than without it (25 m, the end
+    /// 5 m/s off), at 1e4 the ignition moved 330 m. Unlike the band's rows it never stopped a plan converging at 1e3-1e4.
+    /// </summary>
+    public const double GlideCatchAxisConeWeight = 1e3;
+
+    /// <summary>The late glide's cap for a retro catch, deg, from its switch (AFC_X_GLIDE_LATE_AOA, NaN unset): the switch where set (0 is off), <see cref="RetroLateAlphaDeg"/> otherwise; 0 when not a catch.</summary>
+    public static double RetroLateAlphaDegFor(bool catchGlide, double switchDeg)
+        => !catchGlide ? 0.0 : double.IsFinite(switchDeg) && switchDeg >= 0.0 ? switchDeg : RetroLateAlphaDeg;
+
+    /// <summary>The height the late cap applies in full under, m, from its switch (AFC_X_GLIDE_LATE_AOA_BELOW, 0 or NaN unset).</summary>
+    public static double RetroLateAlphaBelowMFor(double switchM)
+        => double.IsFinite(switchM) && switchM > 0.0 ? switchM : RetroLateAlphaBelowM;
+
+    /// <summary>
+    /// The approach gate for a retro catch from its switches: on unless AFC_X_GLIDE_GATE=0 (<paramref name="switchedOff"/>) or not a catch, its dead band
+    /// AFC_X_GLIDE_GATE_MS where set (NaN unset).
+    /// </summary>
+    public static (bool On, double SpeedMs) RetroGateFor(bool catchGlide, bool switchedOff, double switchSpeedMs)
+        => (catchGlide && !switchedOff, double.IsFinite(switchSpeedMs) && switchSpeedMs >= 0.0 ? switchSpeedMs : RetroGateSpeedMs);
+
+    /// <summary>The approach gate's weight a glide config is built with (Scvx3DofConfig.ApproachGateWeight), from AFC_X_GLIDE_GATE_W (NaN unset; 0 allocates nothing).</summary>
+    public static double RetroGateWeightFor(double switchWeight)
+        => double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : RetroGateWeight;
+
+    /// <summary>
+    /// Touchdown's axis cone for a build (Scvx6DofConfig.AxisConeA, AxisConeB, AxisConeWeight): only for a catch flown from a retro glide (<paramref name="glideCatch"/>,
+    /// CatchAim.FromGlide), not with AFC_X_AXIS_CONE=0 (<paramref name="switchedOff"/>); B and the weight from AFC_X_AXIS_CONE_B and AFC_X_AXIS_CONE_W where set (NaN
+    /// unset). (0, 0, 0) is none, which assembles exactly the problem without it.
+    /// </summary>
+    public static (double A, double B, double Weight) GlideCatchAxisConeFor(bool glideCatch, bool switchedOff, double switchB, double switchWeight)
+    {
+        if (!glideCatch || switchedOff)
+            return (0.0, 0.0, 0.0);
+        double b = double.IsFinite(switchB) && switchB >= 0.0 ? switchB : GlideCatchAxisConeB;
+        double w = double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : GlideCatchAxisConeWeight;
+        return b > 0.0 && w > 0.0 ? (GlideCatchAxisConeA, b, w) : (0.0, 0.0, 0.0);
+    }
+
+    /// <summary>
+    /// THE GLIDE CATCH'S BURN TILT, deg from vertical, or 0 for none (an experiment, OFF by default, AFC_X_GLIDE_CATCH_TILT=deg, 0 or NaN unset): touchdown's angle-of-attack
+    /// limit with the air fixed straight up (Ksa6DofSetup.TryBuild), so a glide catch's burn leans at most this from vertical, never more than the AOA LIMIT
+    /// <paramref name="aoaLimitDeg"/> it replaces. Only meant on once the gate hands over at 20 m/s or less sideways.
+    /// </summary>
+    public static double GlideCatchTiltDegFor(bool glideCatch, double switchDeg, double aoaLimitDeg)
+        => glideCatch && double.IsFinite(switchDeg) && switchDeg > 0.0 && aoaLimitDeg > 0.0 ? Math.Min(aoaLimitDeg, switchDeg) : 0.0;
+
     /// <summary>
     /// The unit vector over the ground, site frame, from where a catch's fall is aimed to the catch point: the open direction from the tower's side, against it from the open
     /// side (<paramref name="fromOpenSide"/>, CatchFromOpenSide). The aim (BellyflopAimOffset) lies against it, and the nose (CatchFallRules.NoseHeading) takes the heading

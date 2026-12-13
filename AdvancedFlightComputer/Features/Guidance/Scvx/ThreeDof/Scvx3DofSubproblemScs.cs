@@ -64,6 +64,8 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
     private readonly int _oX, _oU, _oW, _iSigB, _iSigG, _oTm, _nTmPos, _nTmVel, _nTm, _nVars;
     // The approach line's two slacks (Scvx3DofConfig.ApproachLineWeight): position off the line, velocity across it, at the ignition node.
     private readonly int _oAp, _nAp;
+    // The approach gate's slack (Scvx3DofConfig.ApproachGateWeight): speed along the line over its dead band, at the ignition node.
+    private readonly int _oAg, _nAg;
     private readonly int _oSa, _oSr, _oSb, _oSw, _oSn, _oSc, _oSt, _nSa, _nSr, _nSb, _nSw, _nSn, _nSc, _nSt, _nSlack;
     private readonly int _nAc;
     // The burn's tilt limit: one row per burn node but the last, which the terminal attitude holds, and its slack when soft.
@@ -153,7 +155,10 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         _oSi = _oSt + _nSt;
         _nAp = cfg.ApproachLineWeight > 0.0 ? 2 : 0;
         _oAp = _oSi + _nSi;
-        _nVars = _oAp + _nAp;
+        // The approach gate's one slack LAST, after the line's, so every earlier column keeps its offset.
+        _nAg = cfg.ApproachGateWeight > 0.0 ? 1 : 0;
+        _oAg = _oAp + _nAp;
+        _nVars = _oAg + _nAg;
 
         int sigmas = _k > 0 ? 2 : 1;
         _nEq = NX + 6 + (_terminalAttitude ? 3 : 0) + (_n - 1) * NX
@@ -167,7 +172,8 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
               + 4 * sigmas
               + (cfg.AttitudeAnchor ? 1 : 0)
               + _nTm + _nSlack
-              + 2 * _nAp;
+              + 2 * _nAp
+              + 3 * _nAg;
         int rateCones = _rateLimit ? _n - 1 : 0;
         int accelCones = _accelLimit ? _n : 0;
         _socDims = new int[_n + rateCones + accelCones];
@@ -203,6 +209,8 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
             _colScale[_oAp] = _xs[PointMass3Dof.IR];
             _colScale[_oAp + 1] = _xs[PointMass3Dof.IV];
         }
+        if (_nAg > 0)
+            _colScale[_oAg] = _xs[PointMass3Dof.IV];
         int perNode = _minChannels.Length + _maxChannels.Length;
         for (int i = 0; i < _nSb; i++)
         {
@@ -366,11 +374,15 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
             _c[_oAp] += _cfg.ApproachLineWeight * _colScale[_oAp] / _xs[PointMass3Dof.IR];
             _c[_oAp + 1] += _cfg.ApproachLineWeight * _colScale[_oAp + 1] / _xs[PointMass3Dof.IV];
         }
+        // The approach gate's slack, on its fixed speed scale (Scvx3DofConfig.ApproachGateScaleMs), not XScale.
+        if (_nAg > 0)
+            _c[_oAg] += _cfg.ApproachGateWeight * _colScale[_oAg] / Scvx3DofConfig.ApproachGateScaleMs;
     }
 
-    /// <summary>The objective's approach-line penalty at a solution, so the merit can price it the same way.</summary>
+    /// <summary>The objective's approach-line and approach-gate penalty at a solution, so the merit can price it the same way.</summary>
     public double ApproachSlackCost(double[] z)
-        => _nAp == 0 ? 0.0 : _cfg.ApproachLineWeight * (z[_oAp] / _xs[PointMass3Dof.IR] + z[_oAp + 1] / _xs[PointMass3Dof.IV]);
+        => (_nAp == 0 ? 0.0 : _cfg.ApproachLineWeight * (z[_oAp] / _xs[PointMass3Dof.IR] + z[_oAp + 1] / _xs[PointMass3Dof.IV]))
+         + (_nAg == 0 ? 0.0 : _cfg.ApproachGateWeight * z[_oAg] / Scvx3DofConfig.ApproachGateScaleMs);
 
     /// <summary>The objective's path-slack penalty at a solution, so the merit can price the same terms.</summary>
     public double PathSlackCost(double[] z)
@@ -629,6 +641,24 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
                     _b[row++] = -sign * off;
                 }
             }
+        }
+
+        // THE APPROACH GATE at the ignition node (Scvx3DofConfig.ApproachGateWeight): s >= |o . v_k| - V as two rows (b - A z = V - sign o . v + s >= 0) and s >= 0.
+        // Off, or with no glide: zero coefficients and b = V, the same pattern, so s >= 0 alone binds.
+        if (_nAg > 0)
+        {
+            bool on = _cfg.ApproachGateOn && _k > 0;
+            double ox = on ? _cfg.ApproachAlongX : 0.0, oy = on ? _cfg.ApproachAlongY : 0.0;
+            double dead = Math.Max(_cfg.ApproachGateSpeedMs, 0.0);
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                AddA(row, IX(_k, PointMass3Dof.IV), sign * ox);
+                AddA(row, IX(_k, PointMass3Dof.IV + 1), sign * oy);
+                AddA(row, _oAg, -1.0);
+                _b[row++] = dead;
+            }
+            AddA(row, _oAg, -1.0);
+            _b[row++] = 0.0;
         }
 
         // ANGLE OF ATTACK, as a second-order cone on the linearised projection:

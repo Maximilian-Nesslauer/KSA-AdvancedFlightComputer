@@ -942,6 +942,8 @@ public sealed class Scvx6DofSolver : IDisposable
                 double over = -x[node * NX + Dynamics6Dof.IV + 2] - (_cfg.SinkPerM * height + _cfg.SinkFloorMs);
                 gs += _cfg.SinkWeight * Math.Max(0.0, over) / Scvx6DofConfig.SideSpeedPriceScaleMs;
             }
+        // THE AXIS CONE (Scvx6DofConfig.AxisConeB) on the lit nodes after ignition, with the allowance the subproblem gives from the measured state.
+        gs += AxisConeCost(x);
         if (_cfg.VzLimitEnabled)
             for (int node = 1; node < _n; node++)
                 vz += _cfg.VzWeight * Math.Max(0.0, x[node * NX + Dynamics6Dof.IV + 2] - _cfg.VzMax) / _xs[Dynamics6Dof.IV];
@@ -980,6 +982,34 @@ public sealed class Scvx6DofSolver : IDisposable
     /// clearance (the best face's min over the row's nodes), the envelope and the mass floor are exact. 0 without a catch or its values.
     /// </summary>
     public double CatchCostAt(double[] x) => CatchCorridorCost(x);
+
+    /// <summary>
+    /// THE AXIS CONE's price at <paramref name="x"/> (n x NX), merit units: AxisConeWeight per AxisConePriceScaleM of each lit node's distance outside the cone and its
+    /// allowance (Scvx6DofConfig.AxisConeB, Scvx6DofSubproblemScs.AxisConeEntry). PathViolationCost's share; 0 without the cone.
+    /// </summary>
+    public double AxisConeCostAt(double[] x) => AxisConeCost(x);
+
+    /// <summary>The axis cone's slacks' cost in the last subproblem solved, merit units (Scvx6DofSubproblemScs.AxisConeSlackCost). For the checks.</summary>
+    public double AxisConeSlackCost => _sub.AxisConeSlackCost;
+
+    /// <summary>The axis cone's slacks' least cost at <paramref name="x"/> under the subproblem as last assembled (Scvx6DofSubproblemScs.AxisConeZeroStepCost); at the reference it must equal AxisConeCostAt. For the checks.</summary>
+    public double AxisConeZeroStepCost(double[] x) => _sub.AxisConeZeroStepCost(x);
+
+    private double AxisConeCost(ReadOnlySpan<double> x)
+    {
+        if (!_cfg.AxisConeEnabled)
+            return 0.0;
+        double cost = 0.0, entry = Scvx6DofSubproblemScs.AxisConeEntry(_cfg, _x0, _xf);
+        for (int node = _nCoast + 1; node < _n; node++)
+        {
+            double dx = x[node * NX + Dynamics6Dof.IR] - _xf[Dynamics6Dof.IR];
+            double dy = x[node * NX + Dynamics6Dof.IR + 1] - _xf[Dynamics6Dof.IR + 1];
+            double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+            double over = Math.Sqrt(dx * dx + dy * dy) - (_cfg.AxisConeRadiusAt(height) + Scvx6DofSubproblemScs.AxisConeAllowanceAt(entry, node, _n, _nCoast));
+            cost += _cfg.AxisConeWeight * Math.Max(0.0, over) / Scvx6DofConfig.AxisConePriceScaleM;
+        }
+        return cost;
+    }
 
     /// <summary>The catch part of the merit at the reference as the ratio test holds it: what the last accepted subproblem's catch slacks cost, or the reference's own value after a seed. For the checks.</summary>
     public double CatchMeritPart { get; private set; }

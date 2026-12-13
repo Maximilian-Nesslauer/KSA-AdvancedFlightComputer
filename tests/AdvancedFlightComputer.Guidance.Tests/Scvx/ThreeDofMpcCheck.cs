@@ -85,6 +85,19 @@ internal static class ThreeDofMpcCheck
         // --budget / --recovery-budget: the game's wall-clock caps per warm cycle and after a refusal, ms (60 and 200 in flight); 0, the default, for none, so the flight does not depend on the machine.
         // --burn-tilt: the burn's tilt limit, degrees per second of burn left (Scvx3DofConfig.BurnTiltPerS), 0 for none.
         BurnTilt = Num("--burn-tilt", 0.0);
+        // ALONG THE CATCH AXIS (2026-12-13): --alpha-max the glide's angle-of-attack limit (the scenario's 15 unless given; the game's Super Heavy flies 7.5),
+        // --late-aoa the late glide's cap under 5 km (Scvx3DofConfig.LateAlphaMaxDeg, 0 off), --catch-gate the approach line along the start's bearing with the gate
+        // (Scvx3DofConfig.ApproachGateWeight) at --gate-w (1e3; 0 for the line alone, the comparator) and --gate-ms (15), on the game's line weight 1e4 and, unless
+        // --miss-w says otherwise, its miss weight 1e5; --lift-scale multiplies the model's and the truth's lift (8 gives about Super Heavy's 15 m/s^2 at 7.5 deg).
+        // With none of them the flight is the one it always was, to the bit.
+        AlphaMax = Num("--alpha-max", 15.0);
+        LateAoa = Num("--late-aoa", 0.0);
+        CatchGate = args.Contains("--catch-gate");
+        GateWeight = Num("--gate-w", 1e3);
+        GateMs = Num("--gate-ms", 15.0);
+        MissWeight = Num("--miss-w", CatchGate ? 1e5 : 1e3);
+        LiftScaleAll = Num("--lift-scale", 1.0);
+        AxisReport = CatchGate || LateAoa > 0.0 || args.Contains("--axis-report");
         CycleBudget = Num("--budget", 0.0);
         RecoveryBudget = Num("--recovery-budget", 0.0);
         Console.WriteLine($"burn tracking {(flight.Tracker is { } k ? $"Kp {k.Kp:F2} Kd {k.Kd:F2} tilt {k.MaxTiltRad * 180.0 / Math.PI:F0} deg" : "off")}, " +
@@ -125,6 +138,8 @@ internal static class ThreeDofMpcCheck
     private static double BodySide = double.NaN, BodyUp;
     private static bool BodyTruthOnly;
     private static double CycleBudget, RecoveryBudget, BurnTilt;
+    private static double AlphaMax = 15.0, LateAoa, GateWeight = 1e3, GateMs = 15.0, MissWeight = 1e3, LiftScaleAll = 1.0;
+    private static bool CatchGate, AxisReport;
 
     private sealed record Result(bool Pass, bool Flown, double Miss, double Vz, int Refused, double AdmmPerCycle, double P50, double Max);
 
@@ -142,6 +157,8 @@ internal static class ThreeDofMpcCheck
     private static Result Fly(Case c, ScalingMode mode, Flight flight, bool verbose)
     {
         KsaPointMassModel scenario = ThreeDofScenario.Model();
+        if (LiftScaleAll != 1.0)
+            scenario = scenario with { LiftScale = LiftScaleAll };
         KsaPointMassModel? truthBase = null;
         KsaPointMassModel nominal = scenario with
         {
@@ -166,11 +183,13 @@ internal static class ThreeDofMpcCheck
         KsaPointMassModel truth = (truthBase ?? nominal) with
         {
             DragScale = c.Drag,
-            LiftScale = c.Lift,
+            LiftScale = c.Lift * LiftScaleAll,
             VacuumThrust = nominal.VacuumThrust * c.Thrust,
         };
-        Scvx3DofConfig glide = ThreeDofScenario.Config(anchor: true, accelMax: new Guidance3Dof.Settings().GlideAccelMax(flight.AccelMax), turnAccel: flight.TurnAccel, vcVelocity: flight.VcVelocity, burnTiltPerSDeg: BurnTilt);
-        Scvx3DofConfig burn = ThreeDofScenario.Config(nodes: 20, glideIntervals: 0, anchor: true, accelMax: flight.AccelMax, turnAccel: flight.TurnAccelBurn, vcVelocity: flight.VcVelocity, burnTiltPerSDeg: BurnTilt);
+        Scvx3DofConfig glide = ThreeDofScenario.Config(alphaMaxDeg: AlphaMax, anchor: true, accelMax: new Guidance3Dof.Settings().GlideAccelMax(flight.AccelMax), turnAccel: flight.TurnAccel, vcVelocity: flight.VcVelocity, burnTiltPerSDeg: BurnTilt,
+                                                       approachLineWeight: CatchGate ? 1e4 : 0.0, terminalMissWeight: MissWeight, approachGateWeight: CatchGate ? GateWeight : 0.0);
+        Scvx3DofConfig burn = ThreeDofScenario.Config(nodes: 20, glideIntervals: 0, alphaMaxDeg: AlphaMax, anchor: true, accelMax: flight.AccelMax, turnAccel: flight.TurnAccelBurn, vcVelocity: flight.VcVelocity, burnTiltPerSDeg: BurnTilt,
+                                                      approachLineWeight: CatchGate ? 1e4 : 0.0, terminalMissWeight: MissWeight, approachGateWeight: CatchGate ? GateWeight : 0.0);
         // No wall-clock deadlines offline: they make the iteration count, and so the flight, depend on the machine's speed. The iteration caps still bound every cycle.
         // Anchored on the last command, tight, as the game flies it.
         var guidance = new Guidance3Dof(glide, burn, nominal, new Guidance3Dof.Settings
@@ -180,6 +199,17 @@ internal static class ThreeDofMpcCheck
             GlideThrottleCeiling = flight.GlideCeiling, BurnThrottleCeiling = flight.BurnCeiling,
         });
         var estimator = new AeroScaleEstimator();
+        // The catch's open side along the start's bearing from the site, as ThreeDof.KeepApproachLine sets it from the catch file.
+        double[] start0 = c.Start ?? X0;
+        double sl = Math.Sqrt(start0[0] * start0[0] + start0[1] * start0[1]);
+        double ox = start0[0] / sl, oy = start0[1] / sl;
+        if (CatchGate)
+            guidance.SetApproachLine(true, -oy, ox, 0.0, GateWeight > 0.0, ox, oy, GateMs);
+        if (LateAoa > 0.0)
+            guidance.SetLateAlpha(LateAoa, 5000.0, 2000.0);
+        double lateAlphaPlanned = 0.0;
+        double[]? atLock = null, atLead = null;
+        double zIgnition = double.NaN;
 
         double[] x = (double[])(c.Start ?? X0).Clone();
         double[] att = Retro(x);
@@ -231,6 +261,10 @@ internal static class ThreeDofMpcCheck
                 admm += guidance.LastAdmmIterations;
                 if (!ok) refused++;
                 if (ok && double.IsNaN(firstIgnition)) firstIgnition = guidance.Published!.IgnitionTime;
+                if (ok && AxisReport && guidance.Phase == Phase3Dof.Glide && guidance.Published is { } gp)
+                    lateAlphaPlanned = Math.Max(lateAlphaPlanned, LateGlideAlpha(gp, 5000.0));
+                if (before == Phase3Dof.Glide && guidance.Phase == Phase3Dof.Locked)
+                    atLock = (double[])x.Clone();
                 if (before == Phase3Dof.Glide && guidance.Phase == Phase3Dof.Locked)
                 {
                     lockIgnition = guidance.CommittedIgnition;
@@ -251,6 +285,11 @@ internal static class ThreeDofMpcCheck
             double[] xp = new double[NX], up = new double[4];
             plan.Sample(t, xp, up);
             engine = t >= plan.IgnitionTime;
+            // The glide's hand-over backstop in the game: touchdown takes a catch 5 s before the glide's ignition (CatchApproachRules.RetroCatchHandoverDue).
+            if (atLead == null && t >= plan.IgnitionTime - 5.0)
+                atLead = (double[])x.Clone();
+            if (engine && double.IsNaN(zIgnition))
+                zIgnition = x[2];
             if (engine && double.IsNaN(commanded))
             {
                 commanded = t;
@@ -320,7 +359,28 @@ internal static class ThreeDofMpcCheck
         double admmPerCycle = solveMs.Count > 0 ? (double)admm / solveMs.Count : double.NaN;
         Console.WriteLine($"{c.Name,-18} {miss,7:F1} {vh,7:F2} {vz,7:F2} {prop,8:F0} {drift,11:F2} {refused,7} {admmPerCycle,8:F0} {p50,8:F0}/{max,-8:F0} {swapJump,11:F1} {(cut ? cutHeight.ToString("F1") : "-"),6} {peakAccel / 9.80665,6:F2} {t - commanded,6:F1}  slant {ignitionSlant,4:F1} deg {ignitionSideways,4:F0} m/s, tilt@2s {tiltAt2,4:F1}  " +
                           $"{(pass ? "ok" : landed ? "OFF TARGET" : $"FAILED at {x[2]:F0} m: {guidance.Error}")}");
+        if (AxisReport)
+        {
+            string At(double[]? s) => s == null ? "-" : FormattableString.Invariant(
+                $"{Math.Sqrt(s[3] * s[3] + s[4] * s[4]),5:F1} m/s sideways, {Math.Abs(-oy * s[0] + ox * s[1]),5:F1} m off the line, {ox * s[3] + oy * s[4],6:F1} m/s along, {ox * s[0] + oy * s[1],6:F0} m out at {s[2],5:F0} m");
+            Console.WriteLine($"{"",18}   at K-5 s {At(atLead)}; at the lock {At(atLock)}; lit at {zIgnition,5:F0} m; planned glide alpha under 5 km {lateAlphaPlanned,4:F2} deg");
+        }
         return new Result(pass, true, miss, vz, refused, admmPerCycle, p50, max);
+    }
+
+    /// <summary>The largest angle of attack a plan asks on its glide nodes at or under <paramref name="belowM"/>, deg (the late cap's measure).</summary>
+    private static double LateGlideAlpha(Plan3Dof p, double belowM)
+    {
+        double worst = 0.0;
+        for (int i = 0; i < p.GlideIntervals; i++)
+        {
+            if (p.X[i * NX + 2] > belowM) continue;
+            double vx = p.X[i * NX + 3], vy = p.X[i * NX + 4], vz = p.X[i * NX + 5], sp = Math.Sqrt(vx * vx + vy * vy + vz * vz);
+            if (!(sp > 5.0)) continue;
+            double cos = -(p.U[i * 4] * vx + p.U[i * 4 + 1] * vy + p.U[i * 4 + 2] * vz) / sp;
+            worst = Math.Max(worst, Math.Acos(Math.Clamp(cos, -1.0, 1.0)) * 180.0 / Math.PI);
+        }
+        return worst;
     }
 
     /// <summary>Thrust at the throttle floor over the weight, where the craft is.</summary>
