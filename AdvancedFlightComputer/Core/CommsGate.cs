@@ -3,6 +3,7 @@ using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Ui.Logic;
 using Brutal.ImGuiApi;
+using Brutal.Logging;
 using KSA;
 
 namespace AdvancedFlightComputer.Core;
@@ -122,6 +123,55 @@ internal static class CommsGate
 
     #endregion
 
+    #region Authority log
+
+    // The last authority seen of each craft that AFC flies, so a change is logged once and not on every frame.
+    private static readonly Dictionary<Vehicle, ControlAuthority> _authoritySeen = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The number of authority changes logged since the last reset, and the last line. Read by the harness tests.</summary>
+    internal static int AuthorityChangesLogged { get; private set; }
+
+    internal static string LastAuthorityLine { get; private set; } = "";
+
+    /// <summary>
+    /// Logs one line when the authority of a craft changes while AFC holds a claim on it or stock Auto flies a burn of an armed program.
+    /// Called once per vehicle tick on the main thread, after the vehicle solvers.
+    /// </summary>
+    internal static void NoteAuthority(Vehicle vehicle)
+    {
+        ControlAuthority now = vehicle.Authority;
+        // Compared before the watch ends, because a split in the input drain can change the authority and a later hook of the same frame can end the claim before the next tick.
+        if (_authoritySeen.TryGetValue(vehicle, out ControlAuthority was) && was != now)
+            LogAuthorityChange(vehicle, was, now);
+        if (AfcFlies(vehicle))
+            _authoritySeen[vehicle] = now;
+        else
+            _authoritySeen.Remove(vehicle);
+    }
+
+    private static void LogAuthorityChange(Vehicle vehicle, ControlAuthority was, ControlAuthority now)
+    {
+        string outcome = now == ControlAuthority.Full ? "AFC takes new commands again"
+            : ProgramHolds(vehicle) ? "armed program keeps flying, new AFC commands wait for full control"
+            : "AFC takes no new commands";
+        LastAuthorityLine = $"[AFC] {vehicle.Id}: authority {was} -> {now} (signal {vehicle.Signal.Status}); {outcome}";
+        AuthorityChangesLogged++;
+        DefaultCategory.Log.Info(LastAuthorityLine);
+    }
+
+    // ProgramHolds answers false at authority None and in safe mode, so a drop to None would end the watch before its line.
+    private static bool AfcFlies(Vehicle vehicle)
+    {
+        if (VehicleControlOwnership.HolderOf(vehicle) != ControlClaimant.None)
+            return true;
+        FlightComputer fc = vehicle.FlightComputer;
+        return fc.BurnMode == FlightComputerBurnMode.Auto && IsProgramBurn(vehicle, fc.BurnPlan.FindFirstExecutableBurn());
+    }
+
+    internal static void OnVehicleDisposed(Vehicle vehicle) => _authoritySeen.Remove(vehicle);
+
+    #endregion
+
     #region Programs
 
     private sealed class ProgramBurn(UniverseTime time, Brutal.Numerics.double3 deltaVVlf)
@@ -229,5 +279,8 @@ internal static class CommsGate
         _refusalVehicle = null;
         _refusal = "";
         _programPress = 0;
+        _authoritySeen.Clear();
+        AuthorityChangesLogged = 0;
+        LastAuthorityLine = "";
     }
 }

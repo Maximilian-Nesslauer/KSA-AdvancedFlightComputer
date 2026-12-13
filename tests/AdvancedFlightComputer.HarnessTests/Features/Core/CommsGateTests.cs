@@ -90,15 +90,34 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
             driver.Step(0.02, 2);
             t.Check("with signal the engine stays lit", CommsTestSupport.Inputs(probe).EngineOn);
 
+            int logged = CommsGate.AuthorityChangesLogged;
             if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
                 return;
             Hold(probe);
             driver.Step(0.02, 5);
+            t.Check("the loss of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 1
+                && CommsGate.LastAuthorityLine.Contains("authority Full -> AttitudeOnly") && CommsGate.LastAuthorityLine.Contains("keeps flying"),
+                $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
             t.Check("the stock signal hold leaves the armed program alone", CommsGate.ProgramHolds(probe));
             t.Check("the engine stays lit without signal", CommsTestSupport.Inputs(probe).EngineOn);
             t.Check("the track target stays", fc.AttitudeTrackTarget == FlightComputerAttitudeTrackTarget.Custom,
                 $"{fc.AttitudeMode}/{fc.AttitudeTrackTarget}");
             t.Check("guidance still holds the probe", VehicleControlOwnership.HolderOf(probe) == ControlClaimant.Guidance);
+
+            // The signal comes back and goes again: one line for each change, none for the frames between.
+            comms.LinkUp();
+            t.Check("the signal comes back", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString());
+            driver.Step(0.02, 5);
+            t.Check("the return of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 2
+                && CommsGate.LastAuthorityLine.Contains("authority AttitudeOnly -> Full"),
+                $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
+                return;
+            Hold(probe);
+            driver.Step(0.02, 3);
+            t.Check("the second loss is logged once", CommsGate.AuthorityChangesLogged == logged + 3
+                && CommsGate.LastAuthorityLine.Contains("authority Full -> AttitudeOnly"),
+                $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
 
             // An armed guidance state passes the fly gate; a state engaged without signal does not.
             VehicleAutopilotState armed = VehicleAutopilotState.For(probe);

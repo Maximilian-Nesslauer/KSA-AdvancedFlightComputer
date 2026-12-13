@@ -90,6 +90,7 @@ internal static class SharedVehicleHooks
             if (RcsEnabled)
                 RcsDriverPatch.TickVehicle(vehicle);
             FlybyCourse.TickVehicle(vehicle);
+            CommsGate.NoteAuthority(vehicle);
         }
 
         // After the solvers applied, so the guard reads the alignment start of this step.
@@ -139,6 +140,7 @@ internal static class SharedVehicleHooks
     internal static void OnDisposed(Vehicle vehicle)
     {
         VehicleControlOwnership.ReleaseAll(vehicle);
+        CommsGate.OnVehicleDisposed(vehicle);
 
         // A failed feature can still have loaded entries that the save observer will persist.
         VehicleDisposePatch.Remove(vehicle);
