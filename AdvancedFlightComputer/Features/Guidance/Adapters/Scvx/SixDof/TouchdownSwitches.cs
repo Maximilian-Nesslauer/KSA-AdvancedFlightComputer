@@ -87,7 +87,7 @@ internal static class TouchdownSwitches
     /// RetroGateSpeedMs and GlideCatchAxisCone*), retro-glide catches only, all ON unless switched off:
     ///  AFC_X_GLIDE_LATE_AOA=deg the late glide's angle-of-attack cap (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m the height it applies in full under.
     ///  AFC_X_GLIDE_GATE=0 no approach gate at the glide's ignition; AFC_X_GLIDE_GATE_MS=v its dead band, AFC_X_GLIDE_GATE_W=w its weight (0 allocates nothing).
-    ///  AFC_X_AXIS_CONE=1 the axis cone on touchdown's lit burn (off by default since 2026-12-13, see AxisConeOff); AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
+    ///  AFC_X_AXIS_CONE=1 the axis cone on touchdown's lit burn (off by default, see AxisConeOff); AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
     ///  AFC_X_GLIDE_CATCH_TILT=deg (an experiment, OFF unset): the glide catch's burn held within deg of vertical (CatchApproachRules.GlideCatchTiltDegFor).
     ///  AFC_X_GLIDE_COAST_ROLL_FREE=0 the catch twist priced on a glide catch's coast again (GlideCoastRollFreeOff); AFC_X_RETRO_KEPT_PLAN=0 no standby or
     ///  hand-over on the plan entry guidance keeps flying through a cold retry (RetroKeptPlanOff). Both ON unset, since 2026-12-13.
@@ -98,8 +98,21 @@ internal static class TouchdownSwitches
     internal static readonly bool GlideGateOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE") == "0";
     internal static readonly double GlideGateMs = NonNegative("AFC_X_GLIDE_GATE_MS");
     internal static readonly double GlideGateWeight = NonNegative("AFC_X_GLIDE_GATE_W");
-    // OFF by default since 2026-12-13 17:00 (AFC_X_AXIS_CONE=1 turns it on): with it, the Super Heavy standby's cold solves stalled on a qz defect at interval 0 from
-    // 16 km to the hand-over in both flights of 16:39 and 16:41, and touchdown took the burn with no plan; the morning's catch (no cone) converged at 8.2 and 4.0 km.
+    // The glide's line and gate from the hand-over (2026-12-14, CatchApproachRules.RetroGateLeadSFor): OFF by default (AFC_X_GLIDE_GATE_LEAD=1 turns it on). Flown
+    // 2026-12-14 10:55 with the axis cone: the glide's cold solves hit their 150-iteration limit at 17.7, 15.0 and 12.4 km and re-solves were refused on mass from
+    // 19.7 km, so it flew an old plan most of the way down (offline it took 29 iterations against 18).
+    internal static readonly bool GlideGateLeadOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE_LEAD") != "1";
+    // The glide's approach funnel (2026-12-13, CatchApproachRules.RetroFunnelFor): OFF by default since 2026-12-14 (AFC_X_GLIDE_FUNNEL=1 turns it on); _MS, _BASE,
+    // _PER_KM, _W its speed, base height, widening and weight. In the flight of 2026-12-13 21:27 it asked braking the air could not give: the plan's burn grew to
+    // 18.6 s, re-solves were refused on mass from 38 km down and the glide handed over at 2967 m with no plan.
+    internal static readonly bool GlideFunnelOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_FUNNEL") != "1";
+    internal static readonly double GlideFunnelMs = NonNegative("AFC_X_GLIDE_FUNNEL_MS");
+    internal static readonly double GlideFunnelBaseM = NonNegative("AFC_X_GLIDE_FUNNEL_BASE");
+    internal static readonly double GlideFunnelPerKm = NonNegative("AFC_X_GLIDE_FUNNEL_PER_KM");
+    internal static readonly double GlideFunnelWeight = NonNegative("AFC_X_GLIDE_FUNNEL_W");
+    // OFF by default (AFC_X_AXIS_CONE=1 turns it on). With it, the Super Heavy standby's cold solves stalled on a qz defect at interval 0 in the flights of
+    // 2026-12-13 16:39 and 16:41; turned back on 2026-12-14, the 10:55 flight's standby lost its plan at 6.8 km (ry refused at interval 2) and its cold solves
+    // stalled on wx/wz nine times down to 3.9 km. It is still the only rule that prices the burn swinging wide of the axis.
     internal static readonly bool AxisConeOff = Environment.GetEnvironmentVariable("AFC_X_AXIS_CONE") != "1";
     internal static readonly double AxisConeB = NonNegative("AFC_X_AXIS_CONE_B");
     internal static readonly double AxisConeWeight = NonNegative("AFC_X_AXIS_CONE_W");

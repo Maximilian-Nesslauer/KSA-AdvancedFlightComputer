@@ -35,6 +35,16 @@ internal static partial class Program
         Check("AFC_X_GLIDE_GATE_MS sets the dead band; _W the weight (1e3 unset, 0 allocates nothing)",
             CatchApproachRules.RetroGateFor(true, false, 25.0).SpeedMs == 25.0 && CatchApproachRules.RetroGateWeightFor(nan) == 1e3
             && CatchApproachRules.RetroGateWeightFor(0.0) == 0.0 && CatchApproachRules.RetroGateWeightFor(300.0) == 300.0);
+        Check("the gate and line from the hand-over: the hand-over's lead for a retro catch; 0 (ignition alone) for anything else, with AFC_X_GLIDE_GATE_LEAD=0 or no lead",
+            CatchApproachRules.RetroGateLeadSFor(true, false, 5.0) == 5.0 && CatchApproachRules.RetroGateLeadSFor(false, false, 5.0) == 0.0
+            && CatchApproachRules.RetroGateLeadSFor(true, true, 5.0) == 0.0 && CatchApproachRules.RetroGateLeadSFor(true, false, nan) == 0.0
+            && CatchApproachRules.RetroGateLeadSFor(true, false, -1.0) == 0.0);
+        Check("the approach funnel (off by default since 2026-12-14, the caller's switch): when switched on, 15 m/s under 3.5 km, 25 m/s a km above; off for anything else",
+            CatchApproachRules.RetroFunnelFor(true, false, nan, nan, nan) == (true, 15.0, 3500.0, 0.025)
+            && !CatchApproachRules.RetroFunnelFor(false, false, nan, nan, nan).On && !CatchApproachRules.RetroFunnelFor(true, true, nan, nan, nan).On);
+        Check("AFC_X_GLIDE_FUNNEL_MS, _BASE, _PER_KM set it; _W the weight (3e2 unset, 0 allocates nothing)",
+            CatchApproachRules.RetroFunnelFor(true, false, 20.0, 3000.0, 10.0) == (true, 20.0, 3000.0, 0.01)
+            && CatchApproachRules.RetroFunnelWeightFor(nan) == 3e2 && CatchApproachRules.RetroFunnelWeightFor(0.0) == 0.0);
         Check("the axis cone: 5 m + 0.10 a metre at 1e3 for a glide catch, (0, 0, 0) for a bellyflop catch or a landing",
             CatchApproachRules.GlideCatchAxisConeFor(true, false, nan, nan) == (5.0, 0.10, 1e3)
             && CatchApproachRules.GlideCatchAxisConeFor(false, false, nan, nan) == (0.0, 0.0, 0.0)

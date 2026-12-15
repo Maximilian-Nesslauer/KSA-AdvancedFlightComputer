@@ -107,7 +107,8 @@ internal static class ThreeDofScenario
     public static Scvx3DofConfig Config(int nodes = 30, int glideIntervals = 12, double alphaMaxDeg = 15.0, bool anchor = false,
                                         double accelMax = 0.0, double turnAccel = 0.0, double vcVelocity = 0.0,
                                         double burnTiltPerSDeg = 0.0, bool useAugmentedLagrangian = true, double approachLineWeight = 0.0,
-                                        double terminalMissWeight = 1e3, double approachGateWeight = 0.0)
+                                        double terminalMissWeight = 1e3, double approachGateWeight = 0.0,
+                                        double approachFunnelWeight = 0.0)
     {
         var min = Enumerable.Repeat(double.NegativeInfinity, 7).ToArray();
         var max = Enumerable.Repeat(double.PositiveInfinity, 7).ToArray();
@@ -135,6 +136,7 @@ internal static class ThreeDofScenario
             TerminalSpeedWeight = 1e4,
             ApproachLineWeight = approachLineWeight,
             ApproachGateWeight = approachGateWeight,
+            ApproachFunnelWeight = approachFunnelWeight,
             GlideSigmaMax = 200,
             BurnSigmaMin = 2,
             BurnSigmaMax = 60,

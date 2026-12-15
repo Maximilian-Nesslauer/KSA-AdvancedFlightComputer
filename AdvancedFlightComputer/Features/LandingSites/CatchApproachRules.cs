@@ -146,9 +146,53 @@ internal static class CatchApproachRules
     public static (bool On, double SpeedMs) RetroGateFor(bool catchGlide, bool switchedOff, double switchSpeedMs)
         => (catchGlide && !switchedOff, double.IsFinite(switchSpeedMs) && switchSpeedMs >= 0.0 ? switchSpeedMs : RetroGateSpeedMs);
 
+    /// <summary>
+    /// How long before the glide's ignition the approach line and gate start to hold for a retro catch (Scvx3DofConfig.ApproachLeadS, 2026-12-14, the user: "the
+    /// booster finds it cheaper to swerve at the last moment to kill speed. we want to discourage that"): the hand-over's lead <paramref name="handoverLeadS"/>
+    /// (THREE-DOF TAKEOVER BEFORE IGNITION), so the glide is lined up and slowed along the axis when touchdown takes it. Held at the ignition node alone, the glide's
+    /// cheapest plan lined up in its last seconds, after the hand-over, and touchdown inherited the swerve. 0 (ignition alone) without a catch or switched
+    /// off (<paramref name="switchedOff"/>): OFF by default since its flight of 2026-12-14 10:55 (the glide's solves failed from 20 km); AFC_X_GLIDE_GATE_LEAD=1 on.
+    /// </summary>
+    public static double RetroGateLeadSFor(bool catchGlide, bool switchedOff, double handoverLeadS)
+        => catchGlide && !switchedOff && double.IsFinite(handoverLeadS) && handoverLeadS > 0.0 ? handoverLeadS : 0.0;
+
     /// <summary>The approach gate's weight a glide config is built with (Scvx3DofConfig.ApproachGateWeight), from AFC_X_GLIDE_GATE_W (NaN unset; 0 allocates nothing).</summary>
     public static double RetroGateWeightFor(double switchWeight)
         => double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : RetroGateWeight;
+
+    /// <summary>
+    /// THE APPROACH FUNNEL for a retro catch (Scvx3DofConfig.ApproachFunnelWeight, 2026-12-13, the user: "it still overflies the tower. it should come in from the arm
+    /// direction the whole way down, after positioning itself earlier on in its glide"): the speed along the catch's approach line on every glide node held under
+    /// <see cref="RetroFunnelSpeedMs"/> at and under <see cref="RetroFunnelBaseM"/>, widening <see cref="RetroFunnelPerKm"/> m/s a km above it: 15 m/s at the
+    /// hand-over (2.6-3.5 km), 52 at 5 km, 127 at 8 km. The evening's four flights closed on the site at about 220 m/s at 9-15 km and 160 at 5-6 and were handed
+    /// over at 2.6-2.7 km 110-150 m out on the open side still moving 44-52 m/s toward the tower; the burn then carried them 84-114 m past the axis over the tower
+    /// and back. The glide's plan had put its braking in its last ~5 s before ignition (62 m/s at 4.5 km, 36 at 3.3, 15 at 2.1 in the offline case), and the
+    /// hand-over 5 s before that ignition cut it off. The funnel ends at the hand-over's height, not the ignition's, so the braking is planned higher.
+    ///  Offline (--3dof-ksa --funnel-sweep, case 7 with the gate and the 2.5 deg late cap): at lift x8 the plan brakes at 4.8-7.4 km and is 300 m out at 16 m/s by
+    ///  3.5 km (without: 290 m out at 36 m/s at 3.3 km), +0.7 % propellant, 16 iterations (18 without); at lift x5.8 (the game's 0.72) -3.3 %, 23 iterations; x4
+    ///  -1.4 %, 13. Funnelled from 1.5 km at 12 m/s a km instead, it was too tight for the distance the glide must cover: the plan lit at 5.5 km 2.2 km out, +39 %,
+    ///  never converged.
+    ///  OFF BY DEFAULT since 2026-12-14: in the flight of 2026-12-13 21:27 the glide was already at its angle-of-attack and fin limits, the funnel asked braking the air
+    ///  could not give, the plan's burn grew to 18.6 s (14-15 s before), re-solves were refused on mass from 38 km down and the glide handed over at 2967 m with no plan.
+    /// AFC_X_GLIDE_FUNNEL=1 on, AFC_X_GLIDE_FUNNEL_MS=v, AFC_X_GLIDE_FUNNEL_BASE=m, AFC_X_GLIDE_FUNNEL_PER_KM=s, AFC_X_GLIDE_FUNNEL_W=w (0 allocates nothing).
+    /// </summary>
+    public const double RetroFunnelSpeedMs = 15.0;
+    public const double RetroFunnelBaseM = 3500.0;
+    public const double RetroFunnelPerKm = 25.0;
+
+    /// <summary>The funnel's weight a node, per 10 m/s over it (the gate's scale): about a third of the gate's, on each of the glide's 12 nodes. Offline the plan is the same from 1e2 to 1e3.</summary>
+    public const double RetroFunnelWeight = 3e2;
+
+    /// <summary>The approach funnel for a glide (on, speed m/s, base m, widening m/s a metre), from its switches (NaN unset): on for a retro catch unless switched off.</summary>
+    public static (bool On, double SpeedMs, double BaseM, double PerM) RetroFunnelFor(bool catchGlide, bool switchedOff, double switchSpeedMs, double switchBaseM, double switchPerKm)
+        => (catchGlide && !switchedOff,
+            double.IsFinite(switchSpeedMs) && switchSpeedMs >= 0.0 ? switchSpeedMs : RetroFunnelSpeedMs,
+            double.IsFinite(switchBaseM) && switchBaseM >= 0.0 ? switchBaseM : RetroFunnelBaseM,
+            (double.IsFinite(switchPerKm) && switchPerKm >= 0.0 ? switchPerKm : RetroFunnelPerKm) / 1000.0);
+
+    /// <summary>The funnel's weight a glide config is built with (Scvx3DofConfig.ApproachFunnelWeight), from AFC_X_GLIDE_FUNNEL_W (NaN unset; 0 allocates nothing).</summary>
+    public static double RetroFunnelWeightFor(double switchWeight)
+        => double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : RetroFunnelWeight;
 
     /// <summary>
     /// Touchdown's axis cone for a build (Scvx6DofConfig.AxisConeA, AxisConeB, AxisConeWeight): only for a catch flown from a retro glide (<paramref name="glideCatch"/>,

@@ -171,6 +171,8 @@ if (args.Contains("--orbital-entry"))
 if (args.Contains("--3dof-mpc"))
     return ThreeDofMpcCheck.Run(verbose);
 
+if (args.Contains("--3dof-ksa") && args.Contains("--funnel-sweep"))
+    return ThreeDofKsaCheck.FunnelSweep();
 if (args.Contains("--3dof-ksa") && args.Contains("--gate-sweep"))
     return ThreeDofKsaCheck.GateSweep();
 

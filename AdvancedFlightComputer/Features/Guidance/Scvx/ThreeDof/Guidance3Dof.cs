@@ -236,12 +236,48 @@ public sealed class Guidance3Dof : IDisposable
             cfg.ApproachNormalY = normalY;
             cfg.ApproachOffset = offset;
             cfg.ApproachGateOn = on && gateOn;
-            cfg.ApproachAlongX = on && gateOn ? alongX : 0.0;
-            cfg.ApproachAlongY = on && gateOn ? alongY : 0.0;
+            // The direction whenever the line is on: the funnel (SetApproachFunnel) measures along it too; the gate's rows read it only with the gate on.
+            cfg.ApproachAlongX = on ? alongX : 0.0;
+            cfg.ApproachAlongY = on ? alongY : 0.0;
+            if (!on)
+                cfg.ApproachFunnelOn = false;
             if (double.IsFinite(gateSpeedMs) && gateSpeedMs >= 0.0)
                 cfg.ApproachGateSpeedMs = gateSpeedMs;
         }
     }
+
+    /// <summary>
+    /// The approach funnel (Scvx3DofConfig.ApproachFunnelWeight, 2026-12-13): with <paramref name="on"/> (and the line on, which gives its direction) the speed along the
+    /// approach line on every glide node is held under <paramref name="speedMs"/> at and under <paramref name="baseM"/>, widening <paramref name="perM"/> m/s a metre
+    /// above it. Both configs; vacuous in a burn-only solve. Read at the next assembly; set between solves.
+    /// </summary>
+    public void SetApproachFunnel(bool on, double speedMs, double baseM, double perM)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.ApproachFunnelOn = on && cfg.ApproachOn;
+            if (double.IsFinite(speedMs) && speedMs >= 0.0) cfg.ApproachFunnelSpeedMs = speedMs;
+            if (double.IsFinite(baseM)) cfg.ApproachFunnelBaseM = baseM;
+            if (double.IsFinite(perM) && perM >= 0.0) cfg.ApproachFunnelPerM = perM;
+        }
+    }
+
+    /// <summary>
+    /// How long before the glide's ignition the approach line and gate start to hold (Scvx3DofConfig.ApproachLeadS, 2026-12-14): the hand-over's lead, so the glide is
+    /// lined up when touchdown takes it, not only at its own ignition. Zero or NaN holds them at ignition alone. Both configs; read at the next assembly.
+    /// </summary>
+    public void SetApproachLead(double leadS)
+    {
+        double lead = double.IsFinite(leadS) && leadS > 0.0 ? leadS : 0.0;
+        _two.Config.ApproachLeadS = lead;
+        _burn.Config.ApproachLeadS = lead;
+    }
+
+    /// <summary>The approach line's and gate's lead before ignition, s (SetApproachLead).</summary>
+    public double ApproachLeadS => _two.Config.ApproachLeadS;
+
+    /// <summary>Whether the approach funnel binds (SetApproachFunnel) and the glide's config allocates it.</summary>
+    public bool ApproachFunnelOn => _two.Config.ApproachFunnelOn && _two.Config.ApproachFunnelWeight > 0.0;
 
     /// <summary>Whether the plans end on an approach line (SetApproachLine).</summary>
     public bool ApproachLineOn => _two.Config.ApproachOn;

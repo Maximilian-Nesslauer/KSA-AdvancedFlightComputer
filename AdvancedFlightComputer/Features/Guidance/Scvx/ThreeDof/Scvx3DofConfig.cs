@@ -191,6 +191,51 @@ public sealed class Scvx3DofConfig
     public const double ApproachGateScaleMs = 10.0;
 
     /// <summary>
+    /// FROM THE HAND-OVER, NOT ONLY AT IGNITION (2026-12-14, the user: "the booster finds it cheaper to swerve at the last moment to kill speed. we want to discourage
+    /// that"): the line and the gate hold on every glide node from the one at or before <see cref="ApproachLeadS"/> ahead of ignition through the ignition node K,
+    /// each with its one slack as the worst node's (ApproachFirstNode). Zero holds them at K alone, as before.
+    ///  WHY. Touchdown guidance takes a catch THREE-DOF TAKEOVER BEFORE IGNITION (5 s) ahead of the glide's ignition. Held at K alone, the cheapest glide lined up in
+    ///  its last few seconds, which the hand-over cut off: touchdown was handed a swerve half done, 110-150 m out on the open side still moving 44-52 m/s toward the
+    ///  tower, and finished it in the burn (flights of 2026-12-13 evening). Settable between solves.
+    /// </summary>
+    public double ApproachLeadS { get; set; }
+
+    /// <summary>The first glide node the line and the gate hold on: the last node at or before <paramref name="leadS"/> ahead of ignition, on a glide of
+    /// <paramref name="sigmaGlide"/> seconds over <paramref name="glideIntervals"/> intervals; never under node 1. K itself with no lead or no glide.</summary>
+    public static int ApproachFirstNode(int glideIntervals, double sigmaGlide, double leadS)
+    {
+        if (glideIntervals <= 0 || !(leadS > 0.0) || !(sigmaGlide > 0.0) || !double.IsFinite(sigmaGlide) || !double.IsFinite(leadS))
+            return glideIntervals;
+        double back = Math.Ceiling(leadS * glideIntervals / sigmaGlide - 1e-9);
+        return (int)Math.Clamp(glideIntervals - back, 1.0, glideIntervals);
+    }
+
+    /// <summary>
+    /// THE APPROACH FUNNEL (2026-12-13, the user after the evening's Super Heavy catches: "it still overflies the tower. it should come in from the arm direction the
+    /// whole way down, after positioning itself earlier on in its glide"): on every glide node k = 1..K the speed along the approach line, |o . v_k|, is held under
+    /// <see cref="ApproachFunnelSpeedAt"/>(z_k) - <see cref="ApproachFunnelSpeedMs"/> at and under <see cref="ApproachFunnelBaseM"/>, rising
+    /// <see cref="ApproachFunnelPerM"/> a metre above it - one L1 slack a node, priced at this weight per <see cref="ApproachGateScaleMs"/> as the gate is.
+    /// The bound is linear in z on the reference's side of the base, so each row is exact on that piece.
+    ///  WHY. The gate priced only the ignition node, so the glide kept its speed toward the tower until it was low: the evening's four flights closed on the site at
+    ///  about 220 m/s at 9-15 km and 160 at 5-6, and were handed over at 2.6-2.7 km only 110-150 m out on the open side still moving 44-52 m/s toward the tower; under
+    ///  5 km the late angle-of-attack cap leaves too little lift to take that out, and the burn carried the booster 84-114 m past the axis over the tower and back
+    ///  (navbox 20261213-205333/205523/205657-cycle.csv). The funnel asks the glide to shed it high up, where the lift is, so it is over the catch's open side early and
+    ///  comes down along the axis. Zero allocates nothing; with a weight the rows are always there and <see cref="ApproachFunnelOn"/> says whether they bind.
+    /// </summary>
+    public double ApproachFunnelWeight { get; init; }
+    /// <summary>Whether the approach funnel binds this solve (it uses the gate's direction, ApproachAlongX/Y). Settable between solves.</summary>
+    public bool ApproachFunnelOn { get; set; }
+    /// <summary>The funnel's speed at and under <see cref="ApproachFunnelBaseM"/>, m/s.</summary>
+    public double ApproachFunnelSpeedMs { get; set; } = 15.0;
+    /// <summary>The height over the site under which the funnel holds <see cref="ApproachFunnelSpeedMs"/>, m.</summary>
+    public double ApproachFunnelBaseM { get; set; } = 3500.0;
+    /// <summary>How fast the funnel widens above its base, m/s a metre.</summary>
+    public double ApproachFunnelPerM { get; set; } = 0.025;
+    /// <summary>The funnel's speed at height <paramref name="heightM"/> over the site, m/s.</summary>
+    public double ApproachFunnelSpeedAt(double heightM)
+        => Math.Max(ApproachFunnelSpeedMs, 0.0) + Math.Max(ApproachFunnelPerM, 0.0) * Math.Max((double.IsFinite(heightM) ? heightM : 0.0) - ApproachFunnelBaseM, 0.0);
+
+    /// <summary>
     /// THE LATE GLIDE'S ANGLE-OF-ATTACK CAP, degrees, or 0 for none (2026-12-13, the same ask): on GLIDE nodes (k &lt; K; the burn keeps <see cref="AlphaMaxDeg"/>) the
     /// angle-of-attack radius is min(sin(AlphaMax), <see cref="LateSinAlphaAt"/>(z)), z the node's height in the site frame: sin(LateAlphaMaxDeg) at or under
     /// <see cref="LateAlphaBelowM"/>, sin(AlphaMax) from <see cref="LateAlphaRampM"/> above it, linear in the sine between. Soft with the other path limits.

@@ -661,29 +661,56 @@ public sealed class Scvx3DofSolver : IDisposable
     {
         if (_k <= 0)
             return 0.0;
-        int at = _k * NX;
         double cost = 0.0;
         if (_cfg.ApproachLineWeight > 0.0 && _cfg.ApproachOn)
         {
-            double nx = _cfg.ApproachNormalX, ny = _cfg.ApproachNormalY;
-            double off = nx * x[at + PointMass3Dof.IR] + ny * x[at + PointMass3Dof.IR + 1] - _cfg.ApproachOffset;
-            double across = nx * x[at + PointMass3Dof.IV] + ny * x[at + PointMass3Dof.IV + 1];
-            cost += _cfg.ApproachLineWeight * (Math.Abs(off) / _xs[PointMass3Dof.IR] + Math.Abs(across) / _xs[PointMass3Dof.IV]);
+            // Each slack is the worst node's from the first held node through K (Scvx3DofConfig.ApproachLeadS), on the reference's glide time as the subproblem's rows are.
+            double nx = _cfg.ApproachNormalX, ny = _cfg.ApproachNormalY, worstOff = 0.0, worstAcross = 0.0;
+            for (int k = ApproachFirstNode; k <= _k; k++)
+            {
+                int at = k * NX;
+                worstOff = Math.Max(worstOff, Math.Abs(nx * x[at + PointMass3Dof.IR] + ny * x[at + PointMass3Dof.IR + 1] - _cfg.ApproachOffset));
+                worstAcross = Math.Max(worstAcross, Math.Abs(nx * x[at + PointMass3Dof.IV] + ny * x[at + PointMass3Dof.IV + 1]));
+            }
+            cost += _cfg.ApproachLineWeight * (worstOff / _xs[PointMass3Dof.IR] + worstAcross / _xs[PointMass3Dof.IV]);
         }
         if (_cfg.ApproachGateWeight > 0.0 && _cfg.ApproachGateOn)
             cost += _cfg.ApproachGateWeight * ApproachGateExcess(x) / Scvx3DofConfig.ApproachGateScaleMs;
+        if (_cfg.ApproachFunnelWeight > 0.0 && _cfg.ApproachFunnelOn)
+            cost += _cfg.ApproachFunnelWeight * ApproachFunnelExcess(x) / Scvx3DofConfig.ApproachGateScaleMs;
         return cost;
     }
 
-    /// <summary>How far the speed along the approach line at the ignition node of <paramref name="x"/> is over the gate's dead band, m/s (Scvx3DofConfig.ApproachGateWeight); 0 inside it or with no glide.</summary>
+    /// <summary>The approach funnel's excess summed over glide nodes 1..K of <paramref name="x"/>, m/s (Scvx3DofConfig.ApproachFunnelWeight); 0 with no glide.</summary>
+    public double ApproachFunnelExcess(double[] x)
+    {
+        double sum = 0.0;
+        for (int k = 1; k <= _k; k++)
+        {
+            int at = k * NX;
+            double along = _cfg.ApproachAlongX * x[at + PointMass3Dof.IV] + _cfg.ApproachAlongY * x[at + PointMass3Dof.IV + 1];
+            sum += Math.Max(0.0, Math.Abs(along) - _cfg.ApproachFunnelSpeedAt(x[at + PointMass3Dof.IR + 2]));
+        }
+        return sum;
+    }
+
+    /// <summary>How far the speed along the approach line, at the worst node from the first held one through ignition (ApproachFirstNode), of <paramref name="x"/> is over the gate's dead band, m/s (Scvx3DofConfig.ApproachGateWeight); 0 inside it or with no glide.</summary>
     public double ApproachGateExcess(double[] x)
     {
         if (_k <= 0)
             return 0.0;
-        int at = _k * NX;
-        double along = _cfg.ApproachAlongX * x[at + PointMass3Dof.IV] + _cfg.ApproachAlongY * x[at + PointMass3Dof.IV + 1];
-        return Math.Max(0.0, Math.Abs(along) - Math.Max(_cfg.ApproachGateSpeedMs, 0.0));
+        double worst = 0.0;
+        for (int k = ApproachFirstNode; k <= _k; k++)
+        {
+            int at = k * NX;
+            double along = _cfg.ApproachAlongX * x[at + PointMass3Dof.IV] + _cfg.ApproachAlongY * x[at + PointMass3Dof.IV + 1];
+            worst = Math.Max(worst, Math.Abs(along) - Math.Max(_cfg.ApproachGateSpeedMs, 0.0));
+        }
+        return Math.Max(0.0, worst);
     }
+
+    /// <summary>The first glide node the approach line and gate hold on, on the reference's glide time (Scvx3DofConfig.ApproachFirstNode); K with no lead.</summary>
+    public int ApproachFirstNode => Scvx3DofConfig.ApproachFirstNode(_k, _sigGBar, _cfg.ApproachLeadS);
 
     private double VirtualControlCost(double[] wv)
     {

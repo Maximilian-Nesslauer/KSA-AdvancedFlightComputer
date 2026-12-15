@@ -1008,6 +1008,10 @@ public static partial class GuidanceWindow
         {
             if (g.ApproachLineOn)
                 g.SetApproachLine(false, 0.0, 0.0, 0.0);
+            if (g.ApproachFunnelOn)
+                g.SetApproachFunnel(false, double.NaN, double.NaN, double.NaN);
+            if (g.ApproachLeadS > 0.0)
+                g.SetApproachLead(0.0);
             if (g.LateAlphaDeg > 0.0)
                 g.SetLateAlpha(0.0, double.NaN, double.NaN);
             return;
@@ -1021,6 +1025,17 @@ public static partial class GuidanceWindow
         bool was = g.ApproachLineOn, gateWas = g.ApproachGateOn;
         (bool gateOn, double gateMs) = CatchApproachRules.RetroGateFor(_s.Catch != null, TouchdownSwitches.GlideGateOff, TouchdownSwitches.GlideGateMs);
         g.SetApproachLine(true, -oy, ox, 0.0, gateOn, ox, oy, gateMs);
+        // FROM THE HAND-OVER (2026-12-14, Scvx3DofConfig.ApproachLeadS): the line and gate hold from THREE-DOF TAKEOVER BEFORE IGNITION ahead of ignition, when touchdown
+        // takes the catch, so the glide finishes lining up before it, not in seconds the hand-over cuts off. Off by default since its 2026-12-14 flight; AFC_X_GLIDE_GATE_LEAD=1 on.
+        bool leadWas = g.ApproachLeadS > 0.0;
+        g.SetApproachLead(CatchApproachRules.RetroGateLeadSFor(_s.Catch != null, TouchdownSwitches.GlideGateLeadOff, _s.ThreeDofTakeoverBeforeIgnitionS));
+        if (!leadWas && g.ApproachLeadS > 0.0)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide is lined up on the approach from {g.ApproachLeadS:F1} s before ignition, when touchdown takes the catch."));
+        bool funnelWas = g.ApproachFunnelOn;
+        var funnel = CatchApproachRules.RetroFunnelFor(_s.Catch != null, TouchdownSwitches.GlideFunnelOff, TouchdownSwitches.GlideFunnelMs,
+                                                       TouchdownSwitches.GlideFunnelBaseM, TouchdownSwitches.GlideFunnelPerKm);
+        g.SetApproachFunnel(funnel.On, funnel.SpeedMs, funnel.BaseM, funnel.PerM);
         double lateDeg = CatchApproachRules.RetroLateAlphaDegFor(_s.Catch != null, TouchdownSwitches.GlideLateAoaDeg);
         double lateBelow = CatchApproachRules.RetroLateAlphaBelowMFor(TouchdownSwitches.GlideLateAoaBelowM);
         bool lateWas = g.LateAlphaDeg > 0.0;
@@ -1031,6 +1046,9 @@ public static partial class GuidanceWindow
         if (!gateWas && g.ApproachGateOn)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Entry guidance: the glide hands the catch over near its axis, at most {gateMs:F0} m/s along the approach at ignition."));
+        if (!funnelWas && g.ApproachFunnelOn)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide sheds its speed along the approach early: at most {funnel.SpeedMs:F0} m/s under {funnel.BaseM / 1000.0:F1} km, {funnel.PerM * 1000.0:F0} m/s more a km above."));
         if (!lateWas && lateDeg > 0.0)
             GuidanceLog.Info(vehicle, FormattableString.Invariant(
                 $"Entry guidance: the glide's angle of attack held to {lateDeg:F1} deg under {lateBelow / 1000.0:F1} km, where the fins cannot hold more."));

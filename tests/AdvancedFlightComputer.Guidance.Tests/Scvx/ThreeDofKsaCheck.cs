@@ -61,6 +61,10 @@ internal static class ThreeDofKsaCheck
         ok &= CatchGate(model, verbose);
 
         Console.WriteLine();
+        Console.WriteLine("8. the gate and line from the hand-over, 5 s before ignition (2026-12-14): lined up and slowed when touchdown takes it");
+        ok &= CatchGateLead(model, verbose);
+
+        Console.WriteLine();
         Console.WriteLine(ok ? "PASS - glide-and-burn and burn-only solves on the KSA model" : "FAIL");
         return ok ? 0 : 1;
     }
@@ -148,6 +152,68 @@ internal static class ThreeDofKsaCheck
         return ok;
     }
 
+    /// <summary>
+    /// FROM THE HAND-OVER (2026-12-14, the user: "the booster finds it cheaper to swerve at the last moment to kill speed"): case 7's problem with the late cap, the
+    /// line and gate held from the node at or before 5 s ahead of ignition (Scvx3DofConfig.ApproachLeadS) against at ignition alone. At Super Heavy's lift (x8) the
+    /// held node's speed along the line within the dead band (+1 m/s) and its across speed small, converged, the miss within +2 m, the propellant within +10 %; at
+    /// x5.8 (the game's 0.72 of the model) and x4 the same lines are printed for information.
+    /// </summary>
+    private static bool CatchGateLead(KsaPointMassModel scenario, bool verbose)
+    {
+        double ox = X0[0], oy = X0[1], ol = Math.Sqrt(ox * ox + oy * oy);
+        ox /= ol;
+        oy /= ol;
+        double nx = -oy, ny = ox;
+        const double gateMs = 15.0, leadS = 5.0;
+        Scvx3DofConfig Cfg(double lead)
+        {
+            Scvx3DofConfig c = ThreeDofScenario.Config(alphaMaxDeg: 7.5, approachLineWeight: 1e4, terminalMissWeight: 1e5, approachGateWeight: 1e3);
+            c.ApproachOn = true;
+            c.ApproachNormalX = nx;
+            c.ApproachNormalY = ny;
+            c.ApproachGateOn = true;
+            c.ApproachAlongX = ox;
+            c.ApproachAlongY = oy;
+            c.ApproachGateSpeedMs = gateMs;
+            c.LateAlphaMaxDeg = 2.5;
+            c.ApproachLeadS = lead;
+            return c;
+        }
+        bool ok = true;
+        foreach (double lift in new[] { SuperHeavyLiftScale, 5.8, 4.0 })
+        {
+            KsaPointMassModel model = scenario with { LiftScale = lift };
+            Console.WriteLine($"  lift x{lift:F1}:");
+            (bool pass0, Scvx3DofSolver at) = SolveCold(model, Cfg(0.0), verbose);
+            (bool pass, Scvx3DofSolver s) = SolveCold(model, Cfg(leadS), verbose);
+            int first = s.ApproachFirstNode, k = s.GlideIntervals;
+            double dt = s.SigmaGlide / Math.Max(k, 1);
+            Gate g0 = GateAt(at, ox, oy, nx, ny), g = GateAt(s, ox, oy, nx, ny);
+            (double along0, double across0, double off0, double h0) = AtNode(at, first, ox, oy, nx, ny);
+            (double along, double across, double off, double h) = AtNode(s, first, ox, oy, nx, ny);
+            Console.WriteLine($"    at ignition alone: {g0}; iterations {at.IterationCount}");
+            Console.WriteLine($"      {(k - first) * dt:F1} s before ignition (node {first} of {k}): along {along0:F1} m/s, across {across0:F1} m/s, off {off0:F1} m at {h0:F0} m");
+            Console.WriteLine($"    from the hand-over: {g}; iterations {s.IterationCount}");
+            Console.WriteLine($"      {(k - first) * dt:F1} s before ignition (node {first} of {k}): along {along:F1} m/s, across {across:F1} m/s, off {off:F1} m at {h:F0} m; " +
+                              $"propellant {100.0 * (g.Prop / g0.Prop - 1.0):+0.0;-0.0} %");
+            if (lift != SuperHeavyLiftScale)
+                continue;
+            bool held = first < k && Math.Abs(along) <= gateMs + 1.0 && Math.Abs(across) <= 3.0 && Math.Abs(off) <= 10.0;
+            bool costOk = g.Miss <= g0.Miss + 2.0 && g.Prop <= 1.10 * g0.Prop;
+            bool caseOk = pass0 && pass && held && costOk;
+            Console.WriteLine($"    {(caseOk ? "ok" : $"FAIL (converged {pass0}/{pass}, held {held}, cost {costOk})")}");
+            ok &= caseOk;
+        }
+        return ok;
+    }
+
+    private static (double along, double across, double off, double height) AtNode(Scvx3DofSolver s, int k, double ox, double oy, double nx, double ny)
+    {
+        double[] x = s.ReferenceX;
+        double rx = x[k * NX], ry = x[k * NX + 1], vx = x[k * NX + 3], vy = x[k * NX + 4];
+        return (ox * vx + oy * vy, nx * vx + ny * vy, nx * rx + ny * ry, x[k * NX + 2] - Xf[2]);
+    }
+
     /// <summary>The lift scale that gives the scenario's booster Super Heavy's lift at 7.5 deg, about 15 m/s^2 at 9-11 km (case 7).</summary>
     private const double SuperHeavyLiftScale = 8.0;
 
@@ -194,6 +260,61 @@ internal static class ThreeDofKsaCheck
                         }
                         Console.WriteLine($"alpha {alpha,4} late {late,3} w {w,6:G3} {(pass ? "ok  " : "FAIL")} it {s.IterationCount,3}  peak alpha {peak,5:F1}  late alpha {LateGlideAlpha(s, 5000.0),5:F1}  {g}");
                     }
+        return 0;
+    }
+
+    /// <summary>
+    /// --3dof-ksa --funnel-sweep [--lift s] [--per-km s] [--base m] [--v0 v]: case 7's problem (gate 1e3 with the late cap 2.5 deg) with the approach funnel
+    /// (Scvx3DofConfig.ApproachFunnelWeight) off and at a few weights; for each, the glide nodes' height, distance out along the line and speed along it against the
+    /// funnel, then the gate's line, propellant and iterations (information, 2026-12-13).
+    /// </summary>
+    public static int FunnelSweep()
+    {
+        string[] argv = Environment.GetCommandLineArgs();
+        double Arg(string name, double dflt) { int i = Array.IndexOf(argv, name); return i >= 0 ? double.Parse(argv[i + 1], System.Globalization.CultureInfo.InvariantCulture) : dflt; }
+        double liftScale = Arg("--lift", SuperHeavyLiftScale);
+        double perKm = Arg("--per-km", 12.0), baseM = Arg("--base", 1500.0), v0 = Arg("--v0", 15.0), late = Arg("--late", 2.5);
+        KsaPointMassModel model = ThreeDofScenario.Model() with { LiftScale = liftScale };
+        double ox = X0[0], oy = X0[1], ol = Math.Sqrt(ox * ox + oy * oy);
+        ox /= ol;
+        oy /= ol;
+        double nx = -oy, ny = ox;
+        Console.WriteLine($"lift x{liftScale}, late cap {late} deg, funnel {v0} m/s under {baseM} m, +{perKm} m/s a km");
+        double prop0 = double.NaN;
+        foreach (double w in new[] { 0.0, 1e2, 3e2, 1e3 })
+        {
+            Scvx3DofConfig c = ThreeDofScenario.Config(alphaMaxDeg: 7.5, approachLineWeight: 1e4, terminalMissWeight: 1e5, approachGateWeight: 1e3,
+                                                       approachFunnelWeight: Math.Max(w, 1e-9));
+            c.ApproachOn = true;
+            c.ApproachNormalX = nx;
+            c.ApproachNormalY = ny;
+            c.ApproachGateOn = true;
+            c.ApproachAlongX = ox;
+            c.ApproachAlongY = oy;
+            c.ApproachGateSpeedMs = 15.0;
+            c.LateAlphaMaxDeg = late;
+            c.ApproachFunnelOn = w > 0.0;
+            c.ApproachFunnelSpeedMs = v0;
+            c.ApproachFunnelBaseM = baseM;
+            c.ApproachFunnelPerM = perKm / 1000.0;
+            var buffer = new StringWriter();
+            TextWriter keep = Console.Out;
+            Console.SetOut(buffer);
+            (bool pass, Scvx3DofSolver s) = SolveCold(model, c, false);
+            Console.SetOut(keep);
+            if (s == null) { Console.WriteLine($"w {w}: no seed"); continue; }
+            Gate g = GateAt(s, ox, oy, nx, ny);
+            if (w == 0.0) prop0 = g.Prop;
+            double[] x = s.ReferenceX;
+            Console.WriteLine($"funnel w {w,6:G3} {(pass ? "ok  " : "FAIL")} it {s.IterationCount,3} excess {s.ApproachFunnelExcess(x),6:F1} m/s  propellant {100.0 * (g.Prop / prop0 - 1.0):+0.0;-0.0} %  {g}");
+            var line = new System.Text.StringBuilder("   h km / out m / along m/s (funnel):");
+            for (int k = 0; k <= s.GlideIntervals; k++)
+            {
+                double h = x[k * NX + 2], outM = ox * x[k * NX] + oy * x[k * NX + 1], along = ox * x[k * NX + 3] + oy * x[k * NX + 4];
+                line.Append(FormattableString.Invariant($" {h / 1000.0:F1}/{outM:F0}/{along:F0}({c.ApproachFunnelSpeedAt(h):F0})"));
+            }
+            Console.WriteLine(line.ToString());
+        }
         return 0;
     }
 

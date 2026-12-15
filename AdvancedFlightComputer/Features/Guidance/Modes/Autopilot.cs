@@ -2429,7 +2429,9 @@ public static partial class GuidanceWindow
         {
             UpdateGlideRoll(vehicle, parent, dir);
             rollRef = ReturnRollRefCci(vehicle, parent);
-            if (!_s.Running && !OrbitalEntryLive)
+            // Super Heavy's tower catch only (2026-12-13, the user: "that change was for super heavy glide - bellyflop and starship should use the same as they did
+            // before"): a booster gliding to a ground landing holds its level wing as before 2026-12-12.
+            if (!_s.Running && !OrbitalEntryLive && _s.Catch != null)
                 rollRef = BankedGlideWing(vehicle, parent, dir, rollRef.Value);
         }
         doubleQuat target = rollRef.HasValue
@@ -2474,8 +2476,9 @@ public static partial class GuidanceWindow
                 RcsAngleBandDeg = _s.ThreeDofRcsDeadbandDeg,
             };
         }
-        // A RETURNING BOOSTER'S GLIDE weighs its roll by how far it is off (GlideBankRules.RollPriority): first while it is going, bellyflop's 4 while it holds.
-        if (!ascent && !OrbitalEntryLive && heldRoll)
+        // A RETURNING BOOSTER'S GLIDE TO A TOWER CATCH weighs its roll by how far it is off (GlideBankRules.RollPriority): first while it is going, bellyflop's 4 while it
+        // holds. Catches only since 2026-12-13 (as the banked wing above): a booster gliding to a ground landing keeps the rocket's 0.3, as before 2026-12-12.
+        if (!ascent && !OrbitalEntryLive && heldRoll && _s.Catch != null)
             settings = settings with { RollPriority = GlideBankRules.RollPriority(RollErrorDeg(vehicle, target)) };
         KsaAeroSweep.Result aero = OrbitalEntryLive ? _s.OrbitalEntry.Aero : _s.Aero;
         if (ascent)
