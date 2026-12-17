@@ -406,13 +406,42 @@ public sealed class TransferSessionTest : AfcTest
             t.Check("PrepareCalculationOrigin completes without throwing on same-SOI or OrbitingStar origins",
                 error == null, error?.ToString() ?? "ok");
             if (OrbitalTransfers.SameSoiTransfer(new OrbitalTransfers.TransferInfo(sourceOrbiter, target, vehicle, usePorkChopData: false)))
+            {
                 t.Check("PrepareCalculationOrigin switches same-SOI Source to Vehicle", ReferenceEquals(info.Source, vehicle));
+                t.Check("PrepareCalculationOrigin marks a same-SOI transfer as departing from the start orbit", info.FromStartOrbit);
+                CheckSameSoiLambert(t, info, target);
+            }
         }
         finally
         {
             if (vehicle != null)
                 VehicleSpawner.Despawn(vehicle);
         }
+    }
+
+    // The multi-pass planner calls the stock Lambert solver on the session's window. On a same-SOI
+    // window that solver has to take the start-orbit branch, which does not throw.
+    private static void CheckSameSoiLambert(TestContext t, OrbitalTransfers.TransferInfo info, IOrbiter target)
+    {
+        var data = new OrbitalTransfers.TransferData
+        {
+            Start = Universe.GetElapsedTime(),
+            Transit = OrbitalTransfers.HohmannFlight(info.Starting, target.Orbit),
+            ClosestApproachDistance = double.MaxValue,
+        };
+        Exception? error = null;
+        bool solved = false;
+        try
+        {
+            solved = OrbitalTransfers.SolveLambert(info, ref data);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+        t.Check("the stock Lambert solver solves a same-SOI window from the start orbit",
+            error == null && solved && double.IsFinite(data.TransferDvVlf.Length()),
+            error?.Message ?? $"{data.TransferDvVlf.Length():F1} m/s");
     }
 
     private static void CheckCancelReportsNothing(TestContext t)

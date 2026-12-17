@@ -19,15 +19,18 @@
     harness, and the mod under test all resolve at runtime (StarMap's load context plus the
     harness's mods-folder resolution), so every reference is Private=false and nothing is copied
     into the output. The HeadlessHarness HintPath expects its repo checked out as a sibling of this
-    one and follows $(Configuration), so build the harness in the same configuration; adjust the
-    path to your local clone.
+    one and follows $(Configuration), so build the harness in the same configuration. Set
+    HeadlessHarnessDir to build against another clone of it.
   -->
+  <PropertyGroup>
+    <HeadlessHarnessDir Condition="'$(HeadlessHarnessDir)' == ''">../../../HeadlessHarness</HeadlessHarnessDir>
+  </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../AdvancedFlightComputer/AdvancedFlightComputer.csproj">
       <Private>false</Private>
     </ProjectReference>
     <Reference Include="HeadlessHarness">
-      <HintPath>../../../HeadlessHarness/HeadlessHarness/bin/$(Configuration)/net10.0/HeadlessHarness.dll</HintPath>
+      <HintPath>$(HeadlessHarnessDir)/HeadlessHarness/bin/$(Configuration)/net10.0/HeadlessHarness.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="KSA">

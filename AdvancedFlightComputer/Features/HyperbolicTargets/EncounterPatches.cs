@@ -38,7 +38,7 @@ internal static class Patch_TryFindIntercept
                 return true;
 
             double3 dv = selectedEntry.TransferData.TransferDvVlf;
-            FlightPlan flightPlan = FlightPlan.CreateUninitialized(transferInfo.Vehicle.Hash);
+            FlightPlan flightPlan = FlightPlan.CreateUninitialized(transferInfo.IdHash);
 
             if (OrbitalTransfers.BuildFlightPlan(ref flightPlan, transferInfo,
                     selectedEntry.TransferData.Start, dv,

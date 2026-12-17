@@ -52,6 +52,8 @@ internal static class MultiPassPreviewCache
         AddPartInputs(source.Parts, ref hc);
         AddMoleInputs(source.Parts, ref hc);
         AddTankInputs(source.Parts, ref hc);
+        // The mole masses above follow a running resource transfer in their steps, this starts and stops with it.
+        hc.Add(source.Parts.Transfer.Running);
         return hc.ToHashCode();
     }
 

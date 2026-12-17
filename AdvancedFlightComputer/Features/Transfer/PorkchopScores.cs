@@ -14,6 +14,7 @@ internal sealed class PorkchopScores
     }
 
     private readonly OrbitalTransfers.TransferInfo _snapshot;
+    private readonly Vehicle _vehicle;
     private readonly Orbit _sourceOrbit;
     private readonly Orbit _targetOrbit;
     private readonly UniverseTime _start;
@@ -30,6 +31,7 @@ internal sealed class PorkchopScores
     internal PorkchopScores(OrbitalTransfers.TransferInfo info, int size, UniverseTime start,
                             UniverseTime minTransit, UniverseTime startStep, UniverseTime transitStep, CancellationToken stop)
     {
+        _vehicle = info.Vehicle ?? throw new ArgumentException("The transfer window has no craft.", nameof(info));
         _snapshot = new OrbitalTransfers.TransferInfo(info, usePorkChopData: false);
         _snapshot.Starting = info.Starting;
         _sourceOrbit = info.Source.Orbit;
@@ -85,7 +87,7 @@ internal sealed class PorkchopScores
     }
 
     internal bool StillCurrent(UniverseTime now)
-        => !_snapshot.Vehicle.IsDisposed && SameOrbit(_snapshot.Starting, _snapshot.Vehicle.Orbit, now)
+        => !_vehicle.IsDisposed && SameOrbit(_snapshot.Starting, _vehicle.Orbit, now)
             && SameOrbit(_sourceOrbit, _snapshot.Source.Orbit, now)
             && SameOrbit(_targetOrbit, _snapshot.Target?.Orbit, now);
 
@@ -106,7 +108,7 @@ internal sealed class PorkchopScores
     private bool Solve(ref OrbitalTransfers.TransferData transfer)
     {
         transfer.Impacts = false;
-        if (!ReferenceEquals(_snapshot.Source, _snapshot.Vehicle))
+        if (!ReferenceEquals(_snapshot.Source, _vehicle))
             return OrbitalTransfers.SolveLambert(_snapshot, ref transfer);
 
         // A same-sphere transfer uses the captured orbits because the live vehicle's orbit can change during scoring.

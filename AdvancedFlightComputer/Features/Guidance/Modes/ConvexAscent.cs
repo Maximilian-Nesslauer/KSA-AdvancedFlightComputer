@@ -1300,7 +1300,7 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// A planned pad roll follows elapsed solid burn time in the first phase. After that, the profile advances by air speed within each mass band so a separation can bring it back in step with the vehicle.
+    /// A planned pad roll follows elapsed solid burn time in the first phase. After that, the profile advances by air speed within the stage the vehicle's mass and thrust say it burns (ConvexAscentProfile.StageOf), so a separation or an engine change can bring it back in step with the vehicle.
     /// </summary>
     private static double3 ConvexProfileDirection(Vehicle vehicle, double3 r, double3 v, IParentBody parent)
     {
@@ -1312,7 +1312,9 @@ public static partial class GuidanceWindow
         double dt = double.IsFinite(_s.ConvexLastTime) ? Math.Max(0.0, now - _s.ConvexLastTime) : 0.0;
         _s.ConvexLastTime = now;
         double mass = LaunchClamps.FlyingMass(vehicle);
-        if (plan.PlansPadRoll && _s.ConvexStage == 0 && profile.StageOfMass(mass) == 0)
+        // Uncapped, as the plan's full thrust is: the plan holds the acceleration limit itself.
+        double thrust = KsaEnginePerf.UncappedAtPressure(vehicle, KsaEnginePerf.AmbientPressureAt(parent, r.Length() - parent.MeanRadius)).thrust;
+        if (plan.PlansPadRoll && _s.ConvexStage == 0 && profile.StageOf(mass, thrust, 0) == 0)
         {
             // A solid grain burns during the vertical flight, but not while guidance waits for ignition.
             if (!double.IsFinite(_s.ConvexSolidIgnitionTime) && HasBurningSolid(vehicle))
@@ -1322,7 +1324,7 @@ public static partial class GuidanceWindow
         }
         else
         {
-            _s.ConvexPlanTime = profile.Advance(_s.ConvexPlanTime, AirSpeed(r, v, parent), mass, dt,
+            _s.ConvexPlanTime = profile.Advance(_s.ConvexPlanTime, AirSpeed(r, v, parent), mass, thrust, dt,
                 ref _s.ConvexStage, ref _s.ConvexStageSpeed, ref _s.ConvexFastest);
         }
         return profile.Direction(r, _s.ConvexPlanTime, _s.ConvexStage);
