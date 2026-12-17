@@ -123,6 +123,10 @@ public sealed class Mod
                 AutoRemoveFeature.Disable();
         }
 
+        // Launch clamps are soft: without them a craft built on a launch mount stages as it always did.
+        if (coreReady)
+            _patches.TryApply("LaunchClamps", LaunchClamps.ApplyPatches);
+
         // The planner key routing is soft: without the setter prefix the console's frame check routes the key alone.
         _patches.TryApply("PlannerRoute", PlannerRoute.ApplyPatch);
 
@@ -138,6 +142,7 @@ public sealed class Mod
         {
             LandingSiteRegistry.Load();
             CatchPointRegistry.Load();
+            LaunchClamps.Load();
         }
         catch (Exception ex)
         {

@@ -304,16 +304,19 @@ internal static class JettisonAnalysis
         return Separation.Predicted;
     }
 
+    // Launch clamps never leave with a stage: on the pad the mount hangs under the bottom stage of a craft rooted on its rocket (LaunchClamps), and stays.
     private static void AddSubtree(Part root, HashSet<Part> into)
     {
-        into.Add(root);
+        if (!LaunchClamps.IsClamp(root))
+            into.Add(root);
         PartTreeChildrenIterator iterator = new PartTreeChildrenIterator(root);
         while (true)
         {
             Part? node = iterator.GetNextNode();
             if (node == null)
                 break;
-            into.Add(node);
+            if (!LaunchClamps.IsClamp(node))
+                into.Add(node);
         }
     }
 }

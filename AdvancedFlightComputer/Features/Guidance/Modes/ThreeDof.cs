@@ -750,12 +750,16 @@ public static partial class GuidanceWindow
         if (g == null && !burning)
         {
             if (!burning && now - _s.ThreeDofColdTime >= ThreeDofColdRetryS)
-                StartThreeDofCold(vehicle, x, now);
+                StartThreeDofCold(vehicle, x, now, ReturnAimLocal(parent, frame));
             // A dropped guidance's plan carries on through the wait for the cold solve (Drop3Dof).
             if (KeptPlan(now) == null)
                 return false;
             g = _s.ThreeDofGuidance;
         }
+        if (g != null && !ThreeDofBusy && _s.Catch != null)
+            KeepReturnAim(g, ReturnAimLocal(parent, frame));
+        if (g != null && !ThreeDofBusy)
+            KeepApproachLine(vehicle, g, parent, frame);
 
         // The command a new plan should open on: the one last sent, or the vehicle's own attitude before the first.
         double3 anchor = _s.ThreeDofCommandLocal.Length() > 0.5 ? _s.ThreeDofCommandLocal : new double3(att[0], att[1], att[2]);
@@ -971,7 +975,86 @@ public static partial class GuidanceWindow
         _s.ThreeDofCommandLocal = frame.VecToLocal(slewed);
     }
 
-    private static void StartThreeDofCold(Vehicle vehicle, double[] x, double now)
+    /// <summary>
+    /// Keeps the plans of a catch ending out on its open side (ReturnAimCcf): a catch armed after entry guidance started, or one whose catch point moved, re-aims
+    /// the plans without a cold solve (Guidance3Dof.Retarget keeps the end's height and floor). A wave-off's divert re-aims at the divert itself (RetargetEntryAfterWaveOff).
+    /// </summary>
+    private static void KeepReturnAim(Guidance3Dof g, double2 aimOut)
+    {
+        double[] end = g.End;
+        if (Math.Abs(end[0] - aimOut.X) + Math.Abs(end[1] - aimOut.Y) < 1.0)
+            return;
+        end[0] = aimOut.X;
+        end[1] = aimOut.Y;
+        g.Retarget(end);
+        _s.DiagEntry(FormattableString.Invariant($"ENTRY GUIDANCE AIMED {Math.Sqrt(aimOut.X * aimOut.X + aimOut.Y * aimOut.Y):F0} m OUT ON THE CATCH'S OPEN SIDE."));
+    }
+
+    /// <summary>
+    /// THE CATCH'S APPROACH AZIMUTH (2026-12-12). A catch comes in along its open side, toward the tower: the glide ends at ignition on the line through the catch point
+    /// along the open side and moving along it (Guidance3Dof.SetApproachLine), so the burn flies in down that line and touchdown takes the craft lined up with the arms.
+    /// Nothing held the approach before: Super Heavy came back from where the boostback left it, 30-45 deg off the open side, and reached the arms across them. Soft,
+    /// so a glide that cannot line up fully still lands where it is aimed. Off without a catch or an open side.
+    ///  ALONG THE CATCH AXIS (2026-12-13, the user after the day's Super Heavy catches: "it should approach / burn almost entirely along the catch axis for catches").
+    ///  With the line, the speed ALONG it at ignition is held to a dead band (the gate, CatchApproachRules.RetroGateSpeedMs), so the glide hands touchdown a booster near
+    ///  the vertical over the arms with little speed sideways, not the 50-94 m/s it handed over that day; and the glide's angle of attack is capped where the fins cannot
+    ///  hold it, under 5 km (CatchApproachRules.RetroLateAlphaDeg), where all three flights' plans had asked their full 7.5 deg and pinned the fins. Only retro glides fly
+    ///  this mode, so the Starship's bellyflop catch is untouched. Off with the line.
+    /// </summary>
+    private static void KeepApproachLine(Vehicle vehicle, Guidance3Dof g, IParentBody parent, KsaFrameBridge.SiteFrame frame)
+    {
+        bool on = _s.Catch != null && CatchOpenLocal(parent, frame, out double3 open) && new double2(open.X, open.Y).Length() > 0.5;
+        if (!on)
+        {
+            if (g.ApproachLineOn)
+                g.SetApproachLine(false, 0.0, 0.0, 0.0);
+            if (g.ApproachFunnelOn)
+                g.SetApproachFunnel(false, double.NaN, double.NaN, double.NaN);
+            if (g.ApproachLeadS > 0.0)
+                g.SetApproachLead(0.0);
+            if (g.LateAlphaDeg > 0.0)
+                g.SetLateAlpha(0.0, double.NaN, double.NaN);
+            return;
+        }
+        CatchOpenLocal(parent, frame, out double3 o);
+        double ox = o.X, oy = o.Y, len = Math.Sqrt(ox * ox + oy * oy);
+        ox /= len;
+        oy /= len;
+        // The line through the catch point (the site frame's origin) along the open side; its normal is the open direction turned a quarter, and the gate measures the
+        // speed along the open direction itself.
+        bool was = g.ApproachLineOn, gateWas = g.ApproachGateOn;
+        (bool gateOn, double gateMs) = CatchApproachRules.RetroGateFor(_s.Catch != null, TouchdownSwitches.GlideGateOff, TouchdownSwitches.GlideGateMs);
+        g.SetApproachLine(true, -oy, ox, 0.0, gateOn, ox, oy, gateMs);
+        // FROM THE HAND-OVER (2026-12-14, Scvx3DofConfig.ApproachLeadS): the line and gate hold from THREE-DOF TAKEOVER BEFORE IGNITION ahead of ignition, when touchdown
+        // takes the catch, so the glide finishes lining up before it, not in seconds the hand-over cuts off. Off by default since its 2026-12-14 flight; AFC_X_GLIDE_GATE_LEAD=1 on.
+        bool leadWas = g.ApproachLeadS > 0.0;
+        g.SetApproachLead(CatchApproachRules.RetroGateLeadSFor(_s.Catch != null, TouchdownSwitches.GlideGateLeadOff, _s.ThreeDofTakeoverBeforeIgnitionS));
+        if (!leadWas && g.ApproachLeadS > 0.0)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide is lined up on the approach from {g.ApproachLeadS:F1} s before ignition, when touchdown takes the catch."));
+        bool funnelWas = g.ApproachFunnelOn;
+        var funnel = CatchApproachRules.RetroFunnelFor(_s.Catch != null, TouchdownSwitches.GlideFunnelOff, TouchdownSwitches.GlideFunnelMs,
+                                                       TouchdownSwitches.GlideFunnelBaseM, TouchdownSwitches.GlideFunnelPerKm);
+        g.SetApproachFunnel(funnel.On, funnel.SpeedMs, funnel.BaseM, funnel.PerM);
+        double lateDeg = CatchApproachRules.RetroLateAlphaDegFor(_s.Catch != null, TouchdownSwitches.GlideLateAoaDeg);
+        double lateBelow = CatchApproachRules.RetroLateAlphaBelowMFor(TouchdownSwitches.GlideLateAoaBelowM);
+        bool lateWas = g.LateAlphaDeg > 0.0;
+        g.SetLateAlpha(lateDeg, lateBelow, CatchApproachRules.RetroLateAlphaRampM);
+        if (!was)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide comes in along the catch's open side, {Math.Atan2(oy, ox) * 180.0 / Math.PI:F0} deg from east, on that line at ignition."));
+        if (!gateWas && g.ApproachGateOn)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide hands the catch over near its axis, at most {gateMs:F0} m/s along the approach at ignition."));
+        if (!funnelWas && g.ApproachFunnelOn)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide sheds its speed along the approach early: at most {funnel.SpeedMs:F0} m/s under {funnel.BaseM / 1000.0:F1} km, {funnel.PerM * 1000.0:F0} m/s more a km above."));
+        if (!lateWas && lateDeg > 0.0)
+            GuidanceLog.Info(vehicle, FormattableString.Invariant(
+                $"Entry guidance: the glide's angle of attack held to {lateDeg:F1} deg under {lateBelow / 1000.0:F1} km, where the fins cannot hold more."));
+    }
+
+    private static void StartThreeDofCold(Vehicle vehicle, double[] x, double now, double2 aimOut)
     {
         // Anchored tight on the last command, so consecutive plans start where the command is; see the file summary.
         var settings = new Guidance3Dof.Settings
@@ -1002,8 +1085,10 @@ public static partial class GuidanceWindow
                                                    burnTiltPerSDeg: _s.ThreeDofBurnTiltPerSDeg, sitePressurePa: sitePressure);
         var g = new Guidance3Dof(glide, burn, _s.ThreeDofEstimator.Apply(_s.ThreeDofNominal), settings);
         _s.ThreeDofWorker ??= new Ksa3DofWorker();
-        // Zero/zero: the legs on the pad, at rest. The plan flies the CoM, VehicleHeightM above the legs.
-        double[] xf = [0, 0, _s.VehicleHeightM, 0, 0, 0];
+        // Zero/zero: the legs on the pad, at rest. The plan flies the CoM, VehicleHeightM above the legs. A catch is aimed CatchApproachRules.RetroAimOutM out on its
+        // open side (ReturnAimLocal), and touchdown guidance, which takes the craft before ignition, flies the rest onto the arms.
+        double[] xf = [aimOut.X, aimOut.Y, _s.VehicleHeightM, 0, 0, 0];
+        KeepApproachLine(vehicle, g, vehicle.Orbit.Parent, KsaFrameBridge.BuildSiteFrame(SiteDirCciAt(vehicle.Orbit.Parent, 0) * (vehicle.Orbit.Parent.MeanRadius + SiteTerrainHeight(vehicle.Orbit.Parent))));
         _s.DiagEntry("PID glide while the entry guidance cold solve runs.");
         GuidanceLog.Info(vehicle, $"Entry guidance cold solve at {x[2] / 1000:F1} km.");
         // Seed the glide the boostback planned: the nominal angle, lifting up the trajectory. Positive C_L lifts towards the engine end's tilt, so the engine end tilts up and the thrust axis down; the other way round for an airframe that lifts the other way.
@@ -1097,6 +1182,26 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
+    /// A kept plan's own position, velocity and body axis at <paramref name="ignition"/>: the standby's forecast while entry guidance has no guidance to predict with
+    /// (StepEntryTouchdownPrepare, 2026-12-13). The craft's own axis (<paramref name="x14"/>) where the plan has none there.
+    /// </summary>
+    private static double[] KeptPlanAtIgnition(Plan3Dof plan, double ignition, double[] x14, out double[] opening)
+    {
+        Span<double> xs = stackalloc double[PointMass3Dof.NX];
+        Span<double> us = stackalloc double[PointMass3Dof.NU];
+        plan.Sample(ignition, xs, us);
+        double norm = Math.Sqrt(us[0] * us[0] + us[1] * us[1] + us[2] * us[2]);
+        if (norm > 0.5)
+            opening = [us[0] / norm, us[1] / norm, us[2] / norm];
+        else
+        {
+            double qw = x14[6], qx = x14[7], qy = x14[8], qz = x14[9];
+            opening = [2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy)];
+        }
+        return xs[..6].ToArray();
+    }
+
+    /// <summary>
     /// TOUCHDOWN GUIDANCE'S HEAD START. From the ignition lock to ignition, its standby solves the burn it will be handed: from the state entry guidance predicts at the committed ignition - the craft carried along the locked plan, at that plan's attitude there - and at the ignition time, re-solved as the prediction closes in. When the engine lights, the plan is converged for the state the craft is in, and touchdown guidance can take the burn from its start.
     ///  WHY. The hand-over is ThreeDofSixDofTimeS (5 s) before the pad and the standby used to start at ignition. A landing burn ran 6.6-7.1 s, so the standby had two seconds and took the burn at 250 m and 104 m/s with a converged plan. KSA 5901's aerodynamics gave the boosters about 60 % more drag: they arrive at 103 m/s where they came at 125, the burn is 4.8-5.0 s, ignition and the hand-over time coincide, and the standby solved from cold through the hardest braking and took over 1-1.6 s in, at half the height (2026-11-18).
     ///  The standby is given the forecast as its state and the ignition time as its clock, so nothing in it knows the difference; only the bias estimator and the drift restart, which read the craft's motion, wait for the real thing (SixDofStandbyPredicted).
@@ -1112,6 +1217,13 @@ public static partial class GuidanceWindow
         Plan3Dof lockPlan = g?.LockPlan;
         // A CATCH FROM A RETRO BURN (CatchApproachRules.RetroTouchdownTakes): touchdown guidance always takes it, before ignition, whatever the switches say.
         bool isCatch = RetroCatch;
+        if (isCatch)
+            _s.Catch.FromGlide = true;
+        // A CATCH THROUGH ENTRY'S COLD RETRY (CatchApproachRules.RetroPreparePlan, AFC_X_RETRO_KEPT_PLAN=0 off). WHY (2026-12-13, 16:53): each drop of the glide's
+        // guidance left no published plan while its cold retry ran, and this step returned on it: no standby, no catch hand-over, no no-plan backstop, from 3.9 km
+        // to the ground. The glide flies the kept plan meanwhile (Drop3Dof, KeptPlan, to its ignition lock), so the standby and the hand-over go on with it.
+        if (_s.ThreeDofPhase == ThreeDofPhase.Glide)
+            plan = CatchApproachRules.RetroPreparePlan(plan, plan == null ? KeptPlan(now) : null, isCatch, TouchdownSwitches.RetroKeptPlanOff);
         if (!CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofSixDofHandover, isCatch) || !CatchApproachRules.RetroTouchdownTakes(_s.ThreeDofTouchdownPrepare, isCatch) || plan == null
             || now >= plan.IgnitionTime || _s.ThreeDofNominal == null)
             return;
@@ -1136,7 +1248,10 @@ public static partial class GuidanceWindow
         _s.ThreeDofPrepareForecastAt = now;
         Plan3Dof flown = locked ? lockPlan : plan;
         KsaPointMassModel model = plan.Model ?? flown.Model ?? _s.ThreeDofNominal;
-        double[] predicted = g.PredictAlong(model, x, flown, now, ignition - now, out double[] opening, out _);
+        // With no guidance (dropped, its cold retry not yet started), the kept plan's own state and attitude at its ignition stand in for the forecast; the standby
+        // plans from the craft as measured (owns), and this only scales its problem.
+        double[] opening;
+        double[] predicted = g != null ? g.PredictAlong(model, x, flown, now, ignition - now, out opening, out _) : KeptPlanAtIgnition(flown, ignition, x14, out opening);
 
         // The 14-state at ignition: the predicted position and velocity, the attitude turned the shortest way from the thrust axis now onto the plan's there, the body rates and the mass as they are.
         double[] xi = (double[])x14.Clone();
@@ -1196,6 +1311,11 @@ public static partial class GuidanceWindow
             plan = g.LockPlan;
         else if (plan?.Phase != Phase3Dof.Glide)
             plan = null;
+        // A catch through entry's cold retry: the plan the glide keeps flying (Drop3Dof), as StepEntryTouchdownPrepare steps the standby on it
+        // (CatchApproachRules.RetroPreparePlan, AFC_X_RETRO_KEPT_PLAN=0 off). Read here, not through KeptPlan, which drops an expired plan: this only seeds.
+        if (g?.Published == null && _s.ThreeDofPhase == ThreeDofPhase.Glide && double.IsFinite(_s.ThreeDofKeptPlanUntil) && now < _s.ThreeDofKeptPlanUntil
+            && _s.ThreeDofPlan is { Phase: Phase3Dof.Glide } kept)
+            plan = CatchApproachRules.RetroPreparePlan(null, kept, RetroCatch, TouchdownSwitches.RetroKeptPlanOff);
         KsaPointMassModel model = plan?.Model ?? _s.ThreeDofNominal;
         if (plan == null || model == null || !(plan.IgnitionTime > now) || !(plan.SigmaBurn > 0.0))
             return null;
@@ -1230,7 +1350,9 @@ public static partial class GuidanceWindow
             NoteCatchStandbyIgnition(_s.ThreeDofTakeoverBeforeIgnitionS);
         if (_s.ThreeDofGlideHandoff != null)
             return;
-        if (!SixDofStandbyReady(now))
+        // RetroCatchHandoverAgeS: SixDofStandbyMaxPlanAgeS; with AFC_X_RETRO_KEEP (an experiment) a catch's plan up to 2.5 s old, a kept one up to 6 s. The claim
+        // (CheckPendingEntryTouchdownHandoff) asks the same, so a plan this takes is never refused there, and one past it comes to the no-plan backstop below.
+        if (!SixDofStandbyReady(now, RetroCatchHandoverAgeS()))
         {
             // A catch with no plan the hand-over can take: bellyflop's no-plan backstop, on the glide's ground.
             if (isCatch)
@@ -1239,6 +1361,10 @@ public static partial class GuidanceWindow
         }
         // Or before touchdown's plan turns away from the attitude the glide flies (SixDofTurnAwayDue), as bellyflop's hand-over.
         double turnAway = SixDofTurnAwayDue(x14, now);
+        // AFC_X_RETRO_KEEP: the older plans it lets the hand-over take (past SixDofStandbyMaxPlanAgeS) are for the hand-over when it is due, never for an early one
+        // on the turn-away (2026-12-13 night harness, w5: a 1.8 s and a 2.1 s old plan taken at 4.3 and 5.3 km, 12-14 s before ignition, both boosters lost).
+        if (isCatch && TouchdownSwitches.RetroKeep && _s.Guidance?.Published is { } aging && now - aging.SolvedAt > SixDofStandbyMaxPlanAgeS)
+            turnAway = double.PositiveInfinity;
         if (isCatch && _s.Guidance?.Published is { } catchPlan)
         {
             _s.RetroCatchReadyAt = now;
@@ -1455,8 +1581,9 @@ public static partial class GuidanceWindow
                 ResetCatchHandoverHistory();
                 return;
             }
-            // A catch's no-plan backstop (StepRetroCatchNoPlanBackstop) takes the standby as it is, its cold solve running, as bellyflop's does.
-            if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow()))
+            // A catch's no-plan backstop (StepRetroCatchNoPlanBackstop) takes the standby as it is, its cold solve running, as bellyflop's does. Otherwise the plan
+            // age StepEntryTouchdownOwn asked for (RetroCatchHandoverAgeS).
+            if (forced ? _s.Guidance == null : !SixDofStandbyReady(SimNow(), RetroCatchHandoverAgeS()))
                 return;
             GuidanceLog.Info(vehicle, glide);
             Engage6Dof(vehicle, fromBrakingBurn: true, tookBurn: false);

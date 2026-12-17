@@ -9,6 +9,17 @@ using Brutal.Numerics;
 using KSA;
 
 /// <summary>
+/// The catch a booster is sent to from RETURN TO > TOWERS: the catcher, the part that carries the point and its declaration. Lat/lon alone would not do: the
+/// catch is found again by these when the booster separates (CatchPointRegistry.TryLocate).
+/// </summary>
+internal sealed record StageCatch(Vehicle Catcher, uint PartId, CatchPointSpec Spec, string Name)
+{
+    /// <summary>Whether this is the catch point <paramref name="target"/> stands for: the same part and declaration, on whichever craft holds the part now (a tower on the launch mount leaves the rocket's craft at lift-off).</summary>
+    public bool Is(CatchTarget target)
+        => target != null && PartId == target.PartId && ReferenceEquals(Spec, target.Spec);
+}
+
+/// <summary>
 /// A landing aimed at a catch point: the catcher (a vehicle and the part that carries the point), where the point stands now, and what the craft's own fitting
 /// gives the touchdown. Set by SET on a CATCHES row of the TARGETS window, kept by StepCatchAim every guidance step, dropped when the LAND AT site is moved,
 /// the catcher is gone, or a wave-off diverts the craft.
@@ -38,6 +49,12 @@ internal sealed class CatchAim
 
     /// <summary>The nose heading bellyflop flies so the fitting line lies along the catch's line (CatchFallRules.NoseHeading), chosen when bellyflop takes the craft and kept; NaN until then.</summary>
     public double BellyflopNose = double.NaN;
+
+    /// <summary>
+    /// The catch comes from a glide (entry guidance's retro burn, the booster's), not from bellyflop: the touchdown plan keeps to the approach band along the open
+    /// side (ApproachBand). Set when entry guidance prepares the catch's touchdown, cleared when bellyflop takes the craft.
+    /// </summary>
+    public bool FromGlide;
 
     /// <summary>The heading (as YawTarget's) the craft will have once bellyflop's turn to BellyflopNose is done (CatchAimRules.TurnedHeading), refreshed every bellyflop step: the touchdown plan's end heading is chosen nearest it, so both choose the same of the two directions. NaN without one.</summary>
     public double BellyflopTurnedYaw = double.NaN;

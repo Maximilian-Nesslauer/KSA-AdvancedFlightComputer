@@ -102,6 +102,8 @@ internal static class KsaAeroTorqueControl
         try
         {
             ControlSurfaces.Collect(vehicle, slot.LiveScratch);
+            // A surface its provider holds (KSAero's park below a dynamic pressure) will not move: never allocated, so nothing counts on it.
+            slot.LiveScratch.RemoveAll(s => s.Held);
             double divisor = 1.0 + (double.IsFinite(momentLimiterPerPa) && momentLimiterPerPa > 0.0 ? momentLimiterPerPa * q : 0.0);
             float3 comNow = vehicle.CenterOfMassAsmbF;
             double3 shift = aero.BodyMomentComAsmb - new double3(comNow.X, comNow.Y, comNow.Z);

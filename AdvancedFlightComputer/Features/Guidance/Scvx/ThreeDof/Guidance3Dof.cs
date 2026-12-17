@@ -216,6 +216,93 @@ public sealed class Guidance3Dof : IDisposable
     ///  back, but the guidance kept the end it was begun with, the catch's CoM a fitting's height BELOW its site (about -30 m for a Super Heavy), and its floor
     ///  there: every re-solve after the wave-off aimed the glide and its burn about 30 m under the divert's ground.
     /// </summary>
+    /// <summary>The terminal position and velocity the plans end at, site frame (a copy).</summary>
+    public double[] End => (double[])_xf.Clone();
+
+    /// <summary>
+    /// The line the glide ends on, for a catch flown in along its open side (Scvx3DofConfig.ApproachLineWeight): at ignition the craft on the horizontal line
+    /// n . r = <paramref name="offset"/> (site frame, m) and moving along it. Off with <paramref name="on"/> false. Read at the next assembly; set between solves.
+    ///  THE GATE (2026-12-13, Scvx3DofConfig.ApproachGateWeight): with <paramref name="gateOn"/> the speed along the line, the unit direction (<paramref name="alongX"/>,
+    ///  <paramref name="alongY"/>), is held to <paramref name="gateSpeedMs"/> at ignition as well (NaN keeps the config's dead band), so the glide hands the burn a
+    ///  near-vertical approach down the catch's axis. Off with the line.
+    /// </summary>
+    public void SetApproachLine(bool on, double normalX, double normalY, double offset,
+                                bool gateOn = false, double alongX = 0.0, double alongY = 0.0, double gateSpeedMs = double.NaN)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.ApproachOn = on;
+            cfg.ApproachNormalX = normalX;
+            cfg.ApproachNormalY = normalY;
+            cfg.ApproachOffset = offset;
+            cfg.ApproachGateOn = on && gateOn;
+            // The direction whenever the line is on: the funnel (SetApproachFunnel) measures along it too; the gate's rows read it only with the gate on.
+            cfg.ApproachAlongX = on ? alongX : 0.0;
+            cfg.ApproachAlongY = on ? alongY : 0.0;
+            if (!on)
+                cfg.ApproachFunnelOn = false;
+            if (double.IsFinite(gateSpeedMs) && gateSpeedMs >= 0.0)
+                cfg.ApproachGateSpeedMs = gateSpeedMs;
+        }
+    }
+
+    /// <summary>
+    /// The approach funnel (Scvx3DofConfig.ApproachFunnelWeight, 2026-12-13): with <paramref name="on"/> (and the line on, which gives its direction) the speed along the
+    /// approach line on every glide node is held under <paramref name="speedMs"/> at and under <paramref name="baseM"/>, widening <paramref name="perM"/> m/s a metre
+    /// above it. Both configs; vacuous in a burn-only solve. Read at the next assembly; set between solves.
+    /// </summary>
+    public void SetApproachFunnel(bool on, double speedMs, double baseM, double perM)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.ApproachFunnelOn = on && cfg.ApproachOn;
+            if (double.IsFinite(speedMs) && speedMs >= 0.0) cfg.ApproachFunnelSpeedMs = speedMs;
+            if (double.IsFinite(baseM)) cfg.ApproachFunnelBaseM = baseM;
+            if (double.IsFinite(perM) && perM >= 0.0) cfg.ApproachFunnelPerM = perM;
+        }
+    }
+
+    /// <summary>
+    /// How long before the glide's ignition the approach line and gate start to hold (Scvx3DofConfig.ApproachLeadS, 2026-12-14): the hand-over's lead, so the glide is
+    /// lined up when touchdown takes it, not only at its own ignition. Zero or NaN holds them at ignition alone. Both configs; read at the next assembly.
+    /// </summary>
+    public void SetApproachLead(double leadS)
+    {
+        double lead = double.IsFinite(leadS) && leadS > 0.0 ? leadS : 0.0;
+        _two.Config.ApproachLeadS = lead;
+        _burn.Config.ApproachLeadS = lead;
+    }
+
+    /// <summary>The approach line's and gate's lead before ignition, s (SetApproachLead).</summary>
+    public double ApproachLeadS => _two.Config.ApproachLeadS;
+
+    /// <summary>Whether the approach funnel binds (SetApproachFunnel) and the glide's config allocates it.</summary>
+    public bool ApproachFunnelOn => _two.Config.ApproachFunnelOn && _two.Config.ApproachFunnelWeight > 0.0;
+
+    /// <summary>Whether the plans end on an approach line (SetApproachLine).</summary>
+    public bool ApproachLineOn => _two.Config.ApproachOn;
+
+    /// <summary>Whether the approach gate binds (SetApproachLine's gateOn) and the glide's config allocates it.</summary>
+    public bool ApproachGateOn => _two.Config.ApproachGateOn && _two.Config.ApproachGateWeight > 0.0;
+
+    /// <summary>
+    /// The late glide's angle-of-attack cap (Scvx3DofConfig.LateAlphaMaxDeg, 2026-12-13): <paramref name="deg"/> on glide nodes at or under <paramref name="belowM"/>
+    /// (site frame), widening to the glide's own limit over <paramref name="rampM"/> above it; 0 for none. Both configs; the burn-only one has no glide nodes, so it is
+    /// vacuous there. Read at the next assembly; set between solves.
+    /// </summary>
+    public void SetLateAlpha(double deg, double belowM, double rampM)
+    {
+        foreach (Scvx3DofConfig cfg in new[] { _two.Config, _burn.Config })
+        {
+            cfg.LateAlphaMaxDeg = double.IsFinite(deg) ? Math.Max(deg, 0.0) : 0.0;
+            if (double.IsFinite(belowM)) cfg.LateAlphaBelowM = belowM;
+            if (double.IsFinite(rampM)) cfg.LateAlphaRampM = Math.Max(rampM, 0.0);
+        }
+    }
+
+    /// <summary>The late glide's angle-of-attack cap in use, deg, 0 for none (SetLateAlpha).</summary>
+    public double LateAlphaDeg => _two.Config.LateAlphaMaxDeg;
+
     public void Retarget(double[] xf)
     {
         if (xf == null || xf.Length != 6)

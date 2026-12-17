@@ -125,7 +125,7 @@ public static partial class GuidanceWindow
         BellyflopPlan own = bf.Plan;
         int k = plan?.CoastIntervals ?? 0;
         if (plan == null || own == null || plan.X == null || plan.X.Length < (k + 1) * 14
-            || !HandoverAimRules.PlanMovesAim(now - plan.SolveTime, plan.IgnitionTime - now))
+            || !HandoverAimRules.PlanMovesAim(now - plan.SolvedAt, plan.IgnitionTime - now))
             return bf.TouchdownAim;
         // Where bellyflop's plan has the craft at touchdown's ignition. Its states are about the aim it was solved for, the offset it was last given: back to the site.
         Span<double> b = stackalloc double[6];
@@ -138,7 +138,7 @@ public static partial class GuidanceWindow
         (double nx, double ny) = HandoverAimRules.Step(bf.TouchdownAim.X, bf.TouchdownAim.Y, fx, fy, dt);
         if (_s.Catch != null && CatchOpenLocal(parent, frame, out double3 open)
             && CatchApproachRules.TowardCatch(open.X, open.Y, CatchApproachRules.CatchFromOpenSide, out double towardX, out double towardY))
-            (nx, ny) = HandoverAimRules.KeepTowerSide(nx, ny, towardX, towardY, HandoverAimRules.CatchTowerSideMinM);
+            (nx, ny) = HandoverAimRules.KeepTowerSide(nx, ny, towardX, towardY, TouchdownSwitches.FollowTowerMinM > 0.0 ? TouchdownSwitches.FollowTowerMinM : HandoverAimRules.CatchTowerSideMinM);
         bf.TouchdownAim = new double3(nx, ny, 0.0);
         if (now >= bf.TouchdownAimLogAt)
         {
@@ -151,7 +151,7 @@ public static partial class GuidanceWindow
 
     /// <summary>Touchdown guidance's standby plan, for BellyflopAimOffsetNow: a two-phase plan published by the standby and fresh (HandoverAimRules.PlanStaleS); null otherwise.</summary>
     private static Ksa6DofPlan StandbyPlanForBellyflopAim(double now)
-        => _s.SixDofStandby && !_s.Converging && _s.Guidance?.Published is { HasCoast: true } p && now - p.SolveTime <= HandoverAimRules.PlanStaleS ? p : null;
+        => _s.SixDofStandby && !_s.Converging && _s.Guidance?.Published is { HasCoast: true } p && now - p.SolvedAt <= HandoverAimRules.PlanStaleS ? p : null;
 
     /// <summary>BELLYFLOP AIM SHORT, m, never negative.</summary>
     private static double BellyflopAimShortM() => Math.Max(_s.OrbitalEntryBellyflopAimUprangeM, 0.0);
@@ -463,7 +463,7 @@ public static partial class GuidanceWindow
     /// <summary>
     /// Bellyflop's plan as a path for touchdown guidance's cold seed (ColdSeed6Dof.BuildAlongPath), as the glide's is (EntrySeedPath): the coast from now to the ignition touchdown seeds (SixDofCoastSeedS) along bellyflop's plan, its position and velocity in the site frame and its nose as the body z axis wanted, so touchdown's coast holds the attitude bellyflop flies; the burn a straight braking burn from the coast's end, thrust against the velocity, slowing evenly to rest over the burn's seed, which the seed's own end correction lays onto the target. Without it touchdown planned a coast of its own, belly first but wandering 60 to 106 deg off vertical; while bellyflop flew the craft every standby re-solve was refused on the attitude at its first node, and the standby never had a plan when the hand-over came due (harness, Starship, 2026-11-24). Null while bellyflop has no plan. The plan and model are immutable, so the worker can sample them.
     /// </summary>
-    internal static AdvancedFlightComputer.Guidance.Scvx.SixDof.SeedPath BellyflopSeedPath(double now)
+    internal static AdvancedFlightComputer.Guidance.Scvx.SixDof.SeedPath BellyflopSeedPath(double now, double coastS = double.NaN)
     {
         var st = _s.OrbitalEntry;
         var bf = st.Bellyflop;
@@ -471,7 +471,8 @@ public static partial class GuidanceWindow
         BellyflopModel model = bf.Model;
         if (st.Phase != OrbitalEntryPhase.Bellyflop || plan == null || model == null)
             return null;
-        double coast = Math.Max(_s.SixDofCoastSeedS, 0.0);
+        // From a forecast start (BellyflopForecastOrigin) the caller's coast, from there.
+        double coast = Math.Max(double.IsFinite(coastS) ? coastS : _s.SixDofCoastSeedS, 0.0);
         double burn = Math.Max(_s.SixDofEntrySigmaSeed, SixDofStandbyMinSeedS);
         // The aim point's offset (BellyflopAimOffset): BELLYFLOP AIM SHORT along the bearing, or on the tower's side of a catch.
         double3 offset = bf.AimOffsetLocal;
@@ -521,6 +522,99 @@ public static partial class GuidanceWindow
             thrustN = Math.Max(model.Mass, 1.0) * (vi / burn + gSurface);
             return true;
         };
+    }
+
+    /// <summary>The hand-over start's time before the hand-over the ignition-lead rule makes due, s: the standby solves from the craft as measured for the last of it.</summary>
+    private const double ForecastBeforeHandoverS = 2.0;
+
+    /// <summary>The forecasts end once their start is this close, s; from then on, for the rest of the approach, every solve starts from the craft as measured.</summary>
+    private const double ForecastEndLeadS = 1.0;
+
+    /// <summary>A forecast start is kept until the time wanted for it moves by more than this, s, so the plan's start does not jitter with each ignition.</summary>
+    private const double ForecastMoveS = 0.3;
+
+    /// <summary>
+    /// THE HAND-OVER START for a catch's touchdown standby under bellyflop (the user's choice, 2026-12-12): the standby solves from where BELLYFLOP'S PLAN puts the craft
+    /// ForecastBeforeHandoverS before the ignition-lead hand-over (THREE-DOF TAKEOVER BEFORE IGNITION before the standby's ignition: its search's lock, else its
+    /// plan's, else the seed's), at that time, not from the craft as it is now; set into the state for this step (SixDofForecastX/At/SetAt), read by the standby
+    /// (StandbyOrigin) and its ignition search. Once that start is ForecastEndLeadS away the forecasts end for the approach, and the standby solves from the craft as
+    /// measured, as before, for the last seconds before the hand-over; a plan from a forecast is never handed the craft (SixDofStandbyReady).
+    ///  The forecast: the craft's position and velocity now, moved on by what bellyflop's plan does between now and then (so the plan's own offset from the craft
+    ///  cancels); the attitude turned the shortest way from the craft's thrust axis now onto bellyflop's nose there; no body rates; the mass as it is.
+    ///  WHY (2026-12-12 20:06 catch, caught after a swing, a hold at 18 m and a slow sink): planning from now, the standby's coast glided sideways on the air toward where
+    ///  its flip wanted to light, but bellyflop flew straight on until the hand-over, so each ignition search 2 s later found the same ignition worse (0.19, 1.13, 1.21,
+    ///  then 1.83 m/s off the catch and "no physical ignition"), the lock stood on the edge, and the flip's throw had no room left. Offline on 2026-12-11 a rough start at
+    ///  the predicted hand-over stopped the ignition creeping. AFC_XBF_ForecastStart=0 turns it off.
+    /// </summary>
+    private static void BellyflopForecastOrigin(Vehicle vehicle, BellyflopState bf, BellyflopPlan plan, double[] x14, double now)
+    {
+        _s.SixDofForecastX = null;
+        _s.SixDofForecastAt = double.NaN;
+        _s.SixDofForecastSetAt = double.NaN;
+        BellyflopModel model = bf.Model;
+        if (bf.ForecastEnded || !IgnitionSearchApplies || BellyflopExperiment.Number("ForecastStart", 1.0) <= 0.0 || model == null || x14 == null || x14.Length < 14)
+            return;
+        double ignition = double.IsFinite(_s.IgnitionSearchLockedAt) ? _s.IgnitionSearchLockedAt
+            : _s.SixDofStandby && _s.Guidance?.Published is { HasCoast: true } td ? td.IgnitionTime
+            : now + _s.SixDofCoastSeedS;
+        double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
+        double wanted = ignition - beforeIgnition - BellyflopExperiment.Number("ForecastBeforeHandoverS", ForecastBeforeHandoverS);
+        double at = double.IsFinite(bf.ForecastAt) && Math.Abs(wanted - bf.ForecastAt) <= ForecastMoveS ? bf.ForecastAt : wanted;
+        if (!double.IsFinite(at) || at - now < ForecastEndLeadS || at >= plan.EndTime)
+        {
+            // Ended for good once it had begun: the forecasts run out as the hand-over nears, and never start again from a later ignition.
+            if (double.IsFinite(bf.ForecastAt))
+            {
+                bf.ForecastEnded = true;
+                bf.ForecastAt = double.NaN;
+                string end = FormattableString.Invariant($"HAND-OVER START ENDS at {x14[2]:F0} m: touchdown's standby solves from the craft as measured, ignition {ignition - now:F1} s from now");
+                GuidanceLog.Info(vehicle, "Touchdown guidance: " + end.ToLowerInvariant() + ".");
+                SixDofLog.Event(_s, now, end);
+            }
+            return;
+        }
+        // Bellyflop's plan now and then; the plan's states are about its aim point, which the difference takes off.
+        Span<double> p0 = stackalloc double[6], p1 = stackalloc double[6];
+        plan.StateAt(Math.Clamp(now, plan.StartTime, plan.EndTime), p0);
+        plan.StateAt(Math.Clamp(at, plan.StartTime, plan.EndTime), p1);
+        var (a, b, psi) = plan.ControlAt(Math.Min(at, plan.EndTime));
+        if (!model.Axes(p1, a, b, psi, out V3 nose, out _, out _, out _))
+            return;
+        var xo = (double[])x14.Clone();
+        for (int i = 0; i < 6; i++)
+            xo[i] = x14[i] + (p1[i] - p0[i]);
+        double qw = x14[6], qx = x14[7], qy = x14[8], qz = x14[9];
+        var axis = new double3(2.0 * (qx * qz + qw * qy), 2.0 * (qy * qz - qw * qx), 1.0 - 2.0 * (qx * qx + qy * qy));
+        var target = new double3(nose.X, nose.Y, nose.Z);
+        double targetLen = target.Length();
+        if (!(targetLen > 1e-9))
+            return;
+        target /= targetLen;
+        double3 turn = double3.Cross(axis, target);
+        double sin = turn.Length(), cos = double3.Dot(axis, target);
+        if (sin > 1e-9)
+        {
+            double half = 0.5 * Math.Atan2(sin, cos);
+            double3 n = turn / sin * Math.Sin(half);
+            double dw = Math.Cos(half);
+            // q_then = q_turn (x) q_now, both taking body axes to the site frame (as StepEntryTouchdownPrepare's forecast).
+            xo[6] = dw * qw - n.X * qx - n.Y * qy - n.Z * qz;
+            xo[7] = dw * qx + n.X * qw + n.Y * qz - n.Z * qy;
+            xo[8] = dw * qy - n.X * qz + n.Y * qw + n.Z * qx;
+            xo[9] = dw * qz + n.X * qy - n.Y * qx + n.Z * qw;
+        }
+        xo[10] = xo[11] = xo[12] = 0.0;
+        if (!double.IsFinite(bf.ForecastAt))
+        {
+            string begin = FormattableString.Invariant(
+                $"HAND-OVER START at {x14[2]:F0} m: touchdown's standby solves from bellyflop's forecast {at - now:F1} s ahead ({xo[2]:F0} m, {Math.Sqrt(xo[3] * xo[3] + xo[4] * xo[4] + xo[5] * xo[5]):F0} m/s), {ignition - at:F1} s before ignition {ignition - now:F1} s from now");
+            GuidanceLog.Info(vehicle, "Touchdown guidance: " + begin.ToLowerInvariant() + ".");
+            SixDofLog.Event(_s, now, begin);
+        }
+        bf.ForecastAt = at;
+        _s.SixDofForecastX = xo;
+        _s.SixDofForecastAt = at;
+        _s.SixDofForecastSetAt = now;
     }
 
     /// <summary>Share of the engines' full thrust the burn-time seed assumes on average, less gravity.</summary>
@@ -622,9 +716,12 @@ public static partial class GuidanceWindow
             ResetCatchStandby();
         }
         _s.SixDofCoastSeedS = coast;
+        // THE HAND-OVER START: the standby solves from where bellyflop's plan puts the craft shortly before the hand-over, while that is still ahead.
+        BellyflopForecastOrigin(vehicle, bf, plan, x14, now);
         StepSixDofStandby(vehicle, parent, siteCci, x14, now, burn);
         // BellyflopHandoverAgeS: BellyflopHandoverPlanAgeS, or longer for a plan AFC_X_STANDBY_KEEP kept (an experiment; unset, as before).
-        if (SixDofStandbyReady(now, BellyflopHandoverAgeS()))
+        // A plan from the hand-over start counts here (the no-plan backstop asks only whether the standby has a plan), never for the hand-over itself.
+        if (SixDofStandbyReady(now, BellyflopHandoverAgeS(), forecastCounts: true))
             bf.StandbyReadyAt = now;
         // The hand-over's lead before the ignition (BellyflopExperiment, AFC_XBF_HandoverBeforeIgnitionS, for an experiment; unset, the setting).
         double beforeIgnition = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
@@ -718,7 +815,7 @@ public static partial class GuidanceWindow
     {
         if (_s.Catch == null && !bf.NoPlanWavedOff)
             return;
-        bool ready = SixDofStandbyReady(now, BellyflopHandoverAgeS());
+        bool ready = SixDofStandbyReady(now, BellyflopHandoverAgeS(), forecastCounts: true);
         double noPlanFor = now - Math.Max(double.IsFinite(bf.StandbyReadyAt) ? bf.StandbyReadyAt : double.NegativeInfinity,
                                           double.IsFinite(bf.TouchdownStandbyAt) ? bf.TouchdownStandbyAt : now);
         double beforeImpact = BellyflopExperiment.Number("HandoverBeforeImpactS", _s.ThreeDofTakeoverBeforeImpactS);

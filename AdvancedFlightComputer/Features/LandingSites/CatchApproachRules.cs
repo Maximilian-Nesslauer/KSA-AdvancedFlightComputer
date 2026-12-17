@@ -43,6 +43,17 @@ internal enum NoPlanAction
     ForceHandover,
 }
 
+/// <summary>What a catch standby does with the plan its stale restart has come for (CatchApproachRules.StandbyKeep).</summary>
+internal enum StandbyKeepAction
+{
+    /// <summary>The restart as it always was: cold, from the formula, the ignition lock dropped with the plan.</summary>
+    Restart,
+    /// <summary>No restart: the plan stays published with its ignition lock, and the re-solves carry on from their own trajectory.</summary>
+    Keep,
+    /// <summary>Restarted from the plan shifted to now, not from the formula (the lock goes, as with any restart).</summary>
+    RestartFromPlan,
+}
+
 /// <summary>
 /// The catch approach's rules that do not need the game (CatchCorridor.cs has the solver's side): where bellyflop aims a catch's fall and which way its nose points, when touchdown guidance takes
 /// the craft, whether a wave-off climbs first, and where it climbs and lands. NO FIXED GATE: a catch is handed over when the standby's own plan says so, its ignition
@@ -62,6 +73,164 @@ internal static class CatchApproachRules
     ///  THE PRICE: a fall with no ignition comes down on the tower, not clear of it.
     /// </summary>
     public static readonly bool CatchFromOpenSide = Environment.GetEnvironmentVariable("AFC_CATCH_OPEN_SIDE") == "1";
+
+    /// <summary>
+    /// How far out on the catch's open side boostback, its glide and entry guidance aim a catch, m (the user's rule, 2026-12-12: "aim the glide 100m uprange of the
+    /// pad, on the open arms side. then touchdown takes over for the final landing", "we are always planning on catching from open side as this is an rtls scenario").
+    /// The glide then comes down short of the tower, never onto it, and touchdown guidance flies the last 100 m to the arms through the funnel's open side. Unlike
+    /// bellyflop's fall, which aims on the tower's side (CatchFromOpenSide), an engine-first booster arrives from the open side.
+    ///  0 SINCE 2026-12-12 17:30 (the user: "aim the retro glide at the target, remove the 100m offset"): the glide now comes in along the open side by its own
+    ///  approach line (ThreeDof.KeepApproachLine), so it no longer needs aiming short to arrive from that side. The offset is kept as a knob at zero.
+    /// </summary>
+    public const double RetroAimOutM = 0.0;
+
+    // ALONG THE CATCH AXIS (2026-12-13, the user after flying Super Heavy tower catches with that day's build: "SH ONLY WORKED ON THE LAST RUN, BUT CAUGHT WELL. can we
+    // please increase the constraints on sh for the glide and touchdown? it should approach / burn almost entirely along the catch axis for catches"). The axis is the
+    // vertical through the catch point, as real Super Heavy catches fly it: the glide brings the booster over the tower high up with little speed sideways, and the
+    // burn comes nearly straight down with a small final divert. Three rules, retro-glide catches only (CatchAim.FromGlide; the Starship's bellyflop catch is unchanged):
+    //  1. the late glide's angle of attack capped where the fins cannot hold it (Scvx3DofConfig.LateAlphaMaxDeg), 2. the speed along the approach line at the glide's
+    //  ignition held to a dead band (Scvx3DofConfig.ApproachGateWeight), 3. touchdown's lit burn kept inside a cone about the axis (Scvx6DofConfig.AxisConeB).
+
+    /// <summary>
+    /// The late glide's angle-of-attack cap for a retro catch, deg (Scvx3DofConfig.LateAlphaMaxDeg), at and under <see cref="RetroLateAlphaBelowM"/>, widening to the glide's
+    /// own limit over <see cref="RetroLateAlphaRampM"/> above it. In the day's three flights the plan asked its full 7.5 deg at about 4 km (Mach 1.0-1.05), where the fins
+    /// held only 2-3 deg; above 7 km they held 7.5 to within 0.3 deg. AFC_X_GLIDE_LATE_AOA=deg (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m.
+    /// </summary>
+    public const double RetroLateAlphaDeg = 2.5;
+    public const double RetroLateAlphaBelowM = 5000.0;
+    public const double RetroLateAlphaRampM = 2000.0;
+
+    /// <summary>
+    /// The approach gate's dead band for a retro catch, m/s (Scvx3DofConfig.ApproachGateSpeedMs): the speed along the approach line at the glide's ignition, over which it is
+    /// priced at <see cref="RetroGateWeight"/>. With the line's rows on the speed across it, the burn starts with about this much sideways and, the terminal miss and the
+    /// retrograde-tied burn placing it, about v sigma_B / 2 out (105 m at 1.4 km for 15 m/s and a 14 s burn, 4 deg off the vertical). The flights' hand-overs: 50-94 m/s.
+    /// AFC_X_GLIDE_GATE=0 off, AFC_X_GLIDE_GATE_MS=v, AFC_X_GLIDE_GATE_W=w.
+    /// </summary>
+    public const double RetroGateSpeedMs = 15.0;
+
+    /// <summary>
+    /// The approach gate's weight (Scvx3DofConfig.ApproachGateWeight), per 10 m/s over the dead band: 100 a m/s, about 3x the line's speed across it (1e4 / XScale), and late
+    /// in the glide 0.15-0.4 m of terminal miss (1e5 / XScale) a m/s, so it never moves the landing; high up about 5 m a m/s, which lines up early, where the lift is.
+    /// </summary>
+    public const double RetroGateWeight = 1e3;
+
+    /// <summary>
+    /// TOUCHDOWN'S AXIS CONE for a glide catch (Scvx6DofConfig.AxisConeB): every lit node's horizontal offset from the catch point within A + B (height over it), 15 m at
+    /// 100 m, 55 m at 500 m, 130 m at 1250 m, soft at <see cref="GlideCatchAxisConeWeight"/>, with the hand-over's own excess as a fading allowance so it never fights a
+    /// hand-over that cannot meet it. Flight 4 of 2026-12-13 planned 88 m off at 736 m against the 77 m this allows. AFC_X_AXIS_CONE=0 off, AFC_X_AXIS_CONE_B=b,
+    /// AFC_X_AXIS_CONE_W=w.
+    /// </summary>
+    public const double GlideCatchAxisConeA = 5.0;
+    public const double GlideCatchAxisConeB = 0.10;
+
+    /// <summary>
+    /// The axis cone's weight, per 250 m a node. Offline (--catch --band-only --axis-cone 0.10 --axis-w w, 2026-12-13) a hand-over at 2.5 km, 100 m out, 18 m/s in,
+    /// -250 m/s (what the glide's gate hands over) went from 15.7 m off the axis at 736 m and 26.6 m at 300 m without the cone to 7.6-8.1 m and 9.9-11.1 m at 300, 1e3
+    /// and 3e3, for 60 kg, the burn's worst lean 18 -> 14 deg; at 1e2 (the approach band's weight, first proposed) it converged worse than without it (25 m, the end
+    /// 5 m/s off), at 1e4 the ignition moved 330 m. Unlike the band's rows it never stopped a plan converging at 1e3-1e4.
+    /// </summary>
+    public const double GlideCatchAxisConeWeight = 1e3;
+
+    /// <summary>The late glide's cap for a retro catch, deg, from its switch (AFC_X_GLIDE_LATE_AOA, NaN unset): the switch where set (0 is off), <see cref="RetroLateAlphaDeg"/> otherwise; 0 when not a catch.</summary>
+    public static double RetroLateAlphaDegFor(bool catchGlide, double switchDeg)
+        => !catchGlide ? 0.0 : double.IsFinite(switchDeg) && switchDeg >= 0.0 ? switchDeg : RetroLateAlphaDeg;
+
+    /// <summary>The height the late cap applies in full under, m, from its switch (AFC_X_GLIDE_LATE_AOA_BELOW, 0 or NaN unset).</summary>
+    public static double RetroLateAlphaBelowMFor(double switchM)
+        => double.IsFinite(switchM) && switchM > 0.0 ? switchM : RetroLateAlphaBelowM;
+
+    /// <summary>
+    /// The approach gate for a retro catch from its switches: on unless AFC_X_GLIDE_GATE=0 (<paramref name="switchedOff"/>) or not a catch, its dead band
+    /// AFC_X_GLIDE_GATE_MS where set (NaN unset).
+    /// </summary>
+    public static (bool On, double SpeedMs) RetroGateFor(bool catchGlide, bool switchedOff, double switchSpeedMs)
+        => (catchGlide && !switchedOff, double.IsFinite(switchSpeedMs) && switchSpeedMs >= 0.0 ? switchSpeedMs : RetroGateSpeedMs);
+
+    /// <summary>
+    /// How long before the glide's ignition the approach line and gate start to hold for a retro catch (Scvx3DofConfig.ApproachLeadS, 2026-12-14, the user: "the
+    /// booster finds it cheaper to swerve at the last moment to kill speed. we want to discourage that"): the hand-over's lead <paramref name="handoverLeadS"/>
+    /// (THREE-DOF TAKEOVER BEFORE IGNITION), so the glide is lined up and slowed along the axis when touchdown takes it. Held at the ignition node alone, the glide's
+    /// cheapest plan lined up in its last seconds, after the hand-over, and touchdown inherited the swerve. 0 (ignition alone) without a catch or switched
+    /// off (<paramref name="switchedOff"/>): OFF by default since its flight of 2026-12-14 10:55 (the glide's solves failed from 20 km); AFC_X_GLIDE_GATE_LEAD=1 on.
+    /// </summary>
+    public static double RetroGateLeadSFor(bool catchGlide, bool switchedOff, double handoverLeadS)
+        => catchGlide && !switchedOff && double.IsFinite(handoverLeadS) && handoverLeadS > 0.0 ? handoverLeadS : 0.0;
+
+    /// <summary>The approach gate's weight a glide config is built with (Scvx3DofConfig.ApproachGateWeight), from AFC_X_GLIDE_GATE_W (NaN unset; 0 allocates nothing).</summary>
+    public static double RetroGateWeightFor(double switchWeight)
+        => double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : RetroGateWeight;
+
+    /// <summary>
+    /// THE APPROACH FUNNEL for a retro catch (Scvx3DofConfig.ApproachFunnelWeight, 2026-12-13, the user: "it still overflies the tower. it should come in from the arm
+    /// direction the whole way down, after positioning itself earlier on in its glide"): the speed along the catch's approach line on every glide node held under
+    /// <see cref="RetroFunnelSpeedMs"/> at and under <see cref="RetroFunnelBaseM"/>, widening <see cref="RetroFunnelPerKm"/> m/s a km above it: 15 m/s at the
+    /// hand-over (2.6-3.5 km), 52 at 5 km, 127 at 8 km. The evening's four flights closed on the site at about 220 m/s at 9-15 km and 160 at 5-6 and were handed
+    /// over at 2.6-2.7 km 110-150 m out on the open side still moving 44-52 m/s toward the tower; the burn then carried them 84-114 m past the axis over the tower
+    /// and back. The glide's plan had put its braking in its last ~5 s before ignition (62 m/s at 4.5 km, 36 at 3.3, 15 at 2.1 in the offline case), and the
+    /// hand-over 5 s before that ignition cut it off. The funnel ends at the hand-over's height, not the ignition's, so the braking is planned higher.
+    ///  Offline (--3dof-ksa --funnel-sweep, case 7 with the gate and the 2.5 deg late cap): at lift x8 the plan brakes at 4.8-7.4 km and is 300 m out at 16 m/s by
+    ///  3.5 km (without: 290 m out at 36 m/s at 3.3 km), +0.7 % propellant, 16 iterations (18 without); at lift x5.8 (the game's 0.72) -3.3 %, 23 iterations; x4
+    ///  -1.4 %, 13. Funnelled from 1.5 km at 12 m/s a km instead, it was too tight for the distance the glide must cover: the plan lit at 5.5 km 2.2 km out, +39 %,
+    ///  never converged.
+    ///  OFF BY DEFAULT since 2026-12-14: in the flight of 2026-12-13 21:27 the glide was already at its angle-of-attack and fin limits, the funnel asked braking the air
+    ///  could not give, the plan's burn grew to 18.6 s (14-15 s before), re-solves were refused on mass from 38 km down and the glide handed over at 2967 m with no plan.
+    /// AFC_X_GLIDE_FUNNEL=1 on, AFC_X_GLIDE_FUNNEL_MS=v, AFC_X_GLIDE_FUNNEL_BASE=m, AFC_X_GLIDE_FUNNEL_PER_KM=s, AFC_X_GLIDE_FUNNEL_W=w (0 allocates nothing).
+    /// </summary>
+    public const double RetroFunnelSpeedMs = 15.0;
+    public const double RetroFunnelBaseM = 3500.0;
+    public const double RetroFunnelPerKm = 25.0;
+
+    /// <summary>The funnel's weight a node, per 10 m/s over it (the gate's scale): about a third of the gate's, on each of the glide's 12 nodes. Offline the plan is the same from 1e2 to 1e3.</summary>
+    public const double RetroFunnelWeight = 3e2;
+
+    /// <summary>The approach funnel for a glide (on, speed m/s, base m, widening m/s a metre), from its switches (NaN unset): on for a retro catch unless switched off.</summary>
+    public static (bool On, double SpeedMs, double BaseM, double PerM) RetroFunnelFor(bool catchGlide, bool switchedOff, double switchSpeedMs, double switchBaseM, double switchPerKm)
+        => (catchGlide && !switchedOff,
+            double.IsFinite(switchSpeedMs) && switchSpeedMs >= 0.0 ? switchSpeedMs : RetroFunnelSpeedMs,
+            double.IsFinite(switchBaseM) && switchBaseM >= 0.0 ? switchBaseM : RetroFunnelBaseM,
+            (double.IsFinite(switchPerKm) && switchPerKm >= 0.0 ? switchPerKm : RetroFunnelPerKm) / 1000.0);
+
+    /// <summary>The funnel's weight a glide config is built with (Scvx3DofConfig.ApproachFunnelWeight), from AFC_X_GLIDE_FUNNEL_W (NaN unset; 0 allocates nothing).</summary>
+    public static double RetroFunnelWeightFor(double switchWeight)
+        => double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : RetroFunnelWeight;
+
+    /// <summary>
+    /// Touchdown's axis cone for a build (Scvx6DofConfig.AxisConeA, AxisConeB, AxisConeWeight): only for a catch flown from a retro glide (<paramref name="glideCatch"/>,
+    /// CatchAim.FromGlide), not with AFC_X_AXIS_CONE=0 (<paramref name="switchedOff"/>); B and the weight from AFC_X_AXIS_CONE_B and AFC_X_AXIS_CONE_W where set (NaN
+    /// unset). (0, 0, 0) is none, which assembles exactly the problem without it.
+    /// </summary>
+    public static (double A, double B, double Weight) GlideCatchAxisConeFor(bool glideCatch, bool switchedOff, double switchB, double switchWeight)
+    {
+        if (!glideCatch || switchedOff)
+            return (0.0, 0.0, 0.0);
+        double b = double.IsFinite(switchB) && switchB >= 0.0 ? switchB : GlideCatchAxisConeB;
+        double w = double.IsFinite(switchWeight) && switchWeight >= 0.0 ? switchWeight : GlideCatchAxisConeWeight;
+        return b > 0.0 && w > 0.0 ? (GlideCatchAxisConeA, b, w) : (0.0, 0.0, 0.0);
+    }
+
+    /// <summary>
+    /// THE GLIDE CATCH'S BURN TILT, deg from vertical, or 0 for none (an experiment, OFF by default, AFC_X_GLIDE_CATCH_TILT=deg, 0 or NaN unset): touchdown's angle-of-attack
+    /// limit with the air fixed straight up (Ksa6DofSetup.TryBuild), so a glide catch's burn leans at most this from vertical, never more than the AOA LIMIT
+    /// <paramref name="aoaLimitDeg"/> it replaces. Only meant on once the gate hands over at 20 m/s or less sideways.
+    /// </summary>
+    public static double GlideCatchTiltDegFor(bool glideCatch, double switchDeg, double aoaLimitDeg)
+        => glideCatch && double.IsFinite(switchDeg) && switchDeg > 0.0 && aoaLimitDeg > 0.0 ? Math.Min(aoaLimitDeg, switchDeg) : 0.0;
+
+    /// <summary>
+    /// THE GLIDE CATCH'S COAST, ROLL FREE: the share of the catch twist's price on the coast's nodes (Scvx6DofConfig.CatchTwistCoastShare) - none for a catch flown
+    /// from a retro glide (<paramref name="glideCatch"/>, CatchAim.FromGlide), unless AFC_X_GLIDE_COAST_ROLL_FREE=0 (<paramref name="switchedOff"/>); the config's
+    /// own <paramref name="share"/> (a quarter) for everything else, the Starship's bellyflop catch among them. The burn keeps the full price.
+    ///  WHY (2026-12-13, the Super Heavy catches of 16:39, 16:41 and 16:53). The standby's cold solves stalled from 16 km to the hand-over on a qz defect at
+    ///  interval 0, 4-14x the gate, and touchdown took the glide with no plan. The coast rolls on the grid fins and the RCS (the plan has all three fins, at the catch's 0.6 share; their roll is weak
+    ///  supersonic at 14-16 km, where the stalls began, and the plan's RCS gives about 2 deg/s^2): with 40-60 deg of twist at node 0 the price made a roll jump over interval 0, paid in loosely priced virtual control (~600), cheaper than
+    ///  carrying the twist honestly (~1e4). The roll authority is not the cause: the same offline repro stalls at the quarter share with 8-15x the roll torque (~0.2-0.45 MN m). The morning's flight converged only because the glide was rolling the booster toward
+    ///  the catch heading at 2-6 deg/s. Offline (a tail-first 50-node standby, RCS 0.030 rad/s^2, twist 0-45 deg, roll rate 0 or -0.09 rad/s): of the 8 cases
+    ///  with 15-45 deg of twist, at the quarter share 7 never got under the gate and 1 only at iteration 20 with its coast collapsed to 0 s; with none all 8 did in
+    ///  3-5 iterations, the twist rolled out on RCS over the coast. Shares of 0.05 and 0.02 still stalled at 25-45 deg.
+    ///  A bellyflop catch keeps its quarter, as before (unchanged, not re-tested).
+    /// </summary>
+    public static double TwistCoastShareFor(bool glideCatch, bool switchedOff, double share)
+        => glideCatch && !switchedOff ? 0.0 : share;
 
     /// <summary>
     /// The unit vector over the ground, site frame, from where a catch's fall is aimed to the catch point: the open direction from the tower's side, against it from the open
@@ -249,6 +418,55 @@ internal static class CatchApproachRules
     /// </summary>
     public static double RetroNoPlanEnd(double glideIgnition, double glideEnd, double leadS, double impactLeadS)
         => double.IsFinite(glideIgnition) ? Math.Min(glideEnd, glideIgnition - Math.Max(leadS, 0.0) + Math.Max(impactLeadS, 0.0)) : glideEnd;
+
+    /// <summary>
+    /// The glide plan a catch's standby and hand-over step on (StepEntryTouchdownPrepare): entry guidance's published plan, or for a catch, while entry guidance
+    /// cold-retries with none, the plan the glide keeps flying (<paramref name="kept"/>, Drop3Dof's, until its ignition lock), unless AFC_X_RETRO_KEPT_PLAN=0
+    /// (<paramref name="switchedOff"/>). A landing waits for a published plan, as before.
+    ///  WHY (2026-12-13, 16:53). Entry guidance's glide re-solves were refused on mass from 4.6 km; each drop left it with no published plan while its cold retry
+    ///  converged or gave up, and the standby, the catch's hand-over and its no-plan backstop all returned early on that. The standby stepped 0.6 s between
+    ///  3.75 km and 1.3 km (20261213-165417-events.log, 551.50-552.07 then 560.56), there was no hand-over at all, and entry guidance lit its own burn at 1.4 km and crashed. At 16:39 and 16:41 the cold retries
+    ///  happened to publish just in time for the backstop. The kept plan is the one being flown; its ignition is the glide's until a new plan publishes.
+    /// </summary>
+    public static T? RetroPreparePlan<T>(T? published, T? kept, bool isCatch, bool switchedOff) where T : class
+        => published ?? (isCatch && !switchedOff ? kept : null);
+
+    // ---------------------------------------------------------------- a stale standby plan kept
+
+    /// <summary>The oldest stale standby plan kept past the restart (StandbyKeep), and the oldest the hand-over then takes, s (AFC_X_STANDBY_KEEP, AFC_X_RETRO_KEEP).</summary>
+    public const double StandbyKeepMaxAgeS = 6.0;
+
+    /// <summary>The least time to a kept plan's ignition, s: under it the plan is restarted from instead, so the restart comes before the ignition it would run past.</summary>
+    public const double StandbyKeepIgnitionLeadS = 1.0;
+
+    /// <summary>
+    /// What a catch standby whose stale restart is due (<paramref name="stale"/>: nothing published for SixDofStandbyStaleRestartS) does with its published plan,
+    /// where a keep switch applies (<paramref name="applies"/>; otherwise the restart as before): KEEP it, with its ignition lock, while it has a coast, is no older
+    /// than <paramref name="maxAgeS"/> and lights more than <paramref name="leadS"/> from now; past either, RESTART FROM IT while its ignition is still ahead; the
+    /// cold restart otherwise. NEVER A DRIFTED PLAN (<paramref name="drifted"/>): the hand-over's readiness has no drift check, so a kept drifted plan could be flown
+    /// from the wrong place (2026-12-11 review, F1). A NaN age is never kept; a NaN ignition restarts cold.
+    ///  WHY (harness 2026-12-12 night, shfix r6, a Super Heavy retro catch): a plan converged and locked 13.5 s from its ignition was thrown away by the stale
+    ///  restart after 3.1 s of refused warm re-solves, not drifted; the cold solves from 4.9 km never converged again and the hand-over came with no plan.
+    /// </summary>
+    public static StandbyKeepAction StandbyKeep(bool applies, bool stale, bool drifted, bool hasCoast, double ageS, double ignitionInS,
+                                                double maxAgeS = StandbyKeepMaxAgeS, double leadS = StandbyKeepIgnitionLeadS)
+    {
+        if (!applies || !stale || drifted || !hasCoast)
+            return StandbyKeepAction.Restart;
+        if (ageS <= maxAgeS && ignitionInS > leadS)
+            return StandbyKeepAction.Keep;
+        return ignitionInS > 0.0 ? StandbyKeepAction.RestartFromPlan : StandbyKeepAction.Restart;
+    }
+
+    /// <summary>
+    /// The oldest standby plan a retro glide's hand-over (and its claim on the next step) takes, s: <paramref name="standbyAgeS"/> (SixDofStandbyMaxPlanAgeS, 0.5 s)
+    /// as always, unless AFC_X_RETRO_KEEP is on (<paramref name="keepOn"/>) for a catch: then bellyflop's (IgnitionSearchRules.HandoverPlanAgeS, 2.5 s, which a
+    /// search's adopted plan, solved about 2 s back, fits in), or <paramref name="keptAgeS"/> for the plan the keep holds while it is still the one published
+    /// (<paramref name="keptPublished"/>). One rule for both readiness tests: with the claim left at 0.5 s, no kept plan could ever be handed over, and while
+    /// it stayed "ready" for the step the no-plan backstop never ran either (2026-12-13 review).
+    /// </summary>
+    public static double RetroHandoverAgeS(bool keepOn, bool isCatch, bool keptPublished, double standbyAgeS, double keptAgeS = StandbyKeepMaxAgeS)
+        => !keepOn || !isCatch ? standbyAgeS : keptPublished ? keptAgeS : IgnitionSearchRules.HandoverPlanAgeS;
 
     // ---------------------------------------------------------------- no standby plan
 

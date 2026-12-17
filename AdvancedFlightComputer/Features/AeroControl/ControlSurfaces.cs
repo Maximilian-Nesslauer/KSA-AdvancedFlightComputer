@@ -31,6 +31,15 @@ public sealed class ControlSurface
     /// <summary>The deflection the surface has reached, degrees. Main thread.</summary>
     public double DeflectionDeg => Provider.Deflection(Part);
 
+    /// <summary>
+    /// The deflection the provider holds the surface at whatever it is asked, degrees, or NaN when it follows commands (<see cref="ControlSurfaces.RegisterHold"/>):
+    /// KSAero's park, a grid fin zeroed or a flap folded below a dynamic pressure its parts file sets. Main thread.
+    /// </summary>
+    public double HeldDeg => ControlSurfaces.Held(this);
+
+    /// <summary>Whether the provider holds the surface now (<see cref="HeldDeg"/>): steering leaves it out.</summary>
+    public bool Held => double.IsFinite(HeldDeg);
+
     /// <summary>Asks for a deflection, degrees, clamped to the range; the provider moves the surface at its rate. Main thread.</summary>
     public void Command(double deg) => Provider.Command(Part, Math.Clamp(deg, MinDeg, MaxDeg));
 }
@@ -80,6 +89,38 @@ public static class ControlSurfaces
                     list.Add(p);
             list.Add(provider);
             _providers = list.ToArray();
+        }
+    }
+
+    private static Dictionary<string, Func<Part, double>> _holds = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Registers, for a provider registered by <paramref name="name"/> (before or after <see cref="Register"/>), which of its surfaces it holds whatever they are
+    /// asked: <paramref name="held"/> gives a surface part's held deflection, degrees, or NaN where it follows commands (KSAero's park: a parts file's
+    /// ParkBelowKPa). AFC's attitude control leaves a held surface out of its allocation, so it never counts on a surface that will not move. A second
+    /// registration under the name replaces the first. Optional; public, and in KSA and .NET types only, for reflection.
+    /// </summary>
+    public static void RegisterHold(string name, Func<Part, double> held)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(held);
+        lock (Gate)
+            _holds = new Dictionary<string, Func<Part, double>>(_holds, StringComparer.Ordinal) { [name] = held };
+    }
+
+    internal static double Held(ControlSurface surface)
+    {
+        if (!_holds.TryGetValue(surface.Provider.Name, out Func<Part, double>? held))
+            return double.NaN;
+        try
+        {
+            return held(surface.Part);
+        }
+        catch (Exception e)
+        {
+            AdvancedFlightComputer.Core.LogHelper.WarnOnce("afc-surfaces-held:" + surface.Provider.Name,
+                $"[AFC] Control surface provider '{surface.Provider.Name}' failed to say whether '{surface.Name}' is held: {e.Message}");
+            return double.NaN;
         }
     }
 

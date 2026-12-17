@@ -263,7 +263,9 @@ public sealed class Scvx3DofSolver : IDisposable
         double sigG = _sub.SigmaGlideOf(z), sigB = _sub.SigmaBurnOf(z);
 
         // Predicted reduction prices the defect by the virtual control, actual by the true nonlinear defect; both carry the same fuel, smoothing and slack terms or the ratio means nothing.
-        double jLin = Fuel(x) + Smoothing(u) + _sub.TerminalSlackCost(z) + _sub.PathSlackCost(z)
+        // The approach line's and gate's slacks too (2026-12-13): ApproachLineCost is in jTrue, so without them here a step that left the line or the gate unmet
+        // was predicted to save their whole price, and near the optimum rho fell towards zero and steps were refused on a merit that had not moved.
+        double jLin = Fuel(x) + Smoothing(u) + _sub.TerminalSlackCost(z) + _sub.PathSlackCost(z) + _sub.ApproachSlackCost(z)
                     + VirtualControlCost(wv);
         double jTrue = TrueCost(x, u, sigG, sigB, out double defectNorm, out int defectChannel, out int defectNode, null);
 
@@ -341,7 +343,6 @@ public sealed class Scvx3DofSolver : IDisposable
                 _lin.F0Burn.AsSpan(k * NX, NX), _lin.ABurn.AsSpan(k * NX * NX, NX * NX),
                 _lin.BBurn.AsSpan(k * NX * NU, NX * NU));
 
-        double sinMax = _cfg.SinAlphaMax;
         for (int k = 0; k < _n; k++)
         {
             ReadOnlySpan<double> xk = _xbar.AsSpan(k * NX, NX);
@@ -352,16 +353,28 @@ public sealed class Scvx3DofSolver : IDisposable
                 _alphaRadius[k] = 0.0;
                 continue;
             }
-            double radius = sinMax;
-            if (_cfg.QAlphaMax > 0.0)
-            {
-                double q = _model.DynamicPressure(xk);
-                if (q > 0.0) radius = Math.Min(radius, _cfg.QAlphaMax / q);
-            }
-            _alphaRadius[k] = Math.Max(radius, 1e-6);
+            _alphaRadius[k] = Math.Max(AlphaRadiusAt(k, xk), 1e-6);
             PointMass3Dof.ProjectionJacobian(xk, _ubar.AsSpan(k * NU, NU),
                 _lin.P0.AsSpan(k * 3, 3), _lin.DpDv.AsSpan(k * 9, 9), _lin.DpDb.AsSpan(k * 9, 9));
         }
+    }
+
+    /// <summary>
+    /// The angle-of-attack cone's radius at node <paramref name="k"/> with state <paramref name="xk"/>: sin(AlphaMax), under QAlphaMax / q where that is set, and on
+    /// glide nodes under the late cap at the node's height (Scvx3DofConfig.LateAlphaMaxDeg). ONE RULE for the subproblem, which reads it at the reference, and the
+    /// merit, which reads it at the candidate, as QAlphaMax always was: so the two cannot disagree on what the cap is.
+    /// </summary>
+    private double AlphaRadiusAt(int k, ReadOnlySpan<double> xk)
+    {
+        double radius = _cfg.SinAlphaMax;
+        if (_cfg.QAlphaMax > 0.0)
+        {
+            double q = _model.DynamicPressure(xk);
+            if (q > 0.0) radius = Math.Min(radius, _cfg.QAlphaMax / q);
+        }
+        if (k < _k && _cfg.LateAlphaOn)
+            radius = Math.Min(radius, _cfg.LateSinAlphaAt(xk[PointMass3Dof.IR + 2]));
+        return radius;
     }
 
     /// <summary>
@@ -440,7 +453,7 @@ public sealed class Scvx3DofSolver : IDisposable
         }
 
         defectNorm = worst;
-        return Fuel(x) + Smoothing(u) + TerminalMissCost(x) + PathViolationCost(x, u, sigG, sigB) + vcCost;
+        return Fuel(x) + Smoothing(u) + TerminalMissCost(x) + ApproachLineCost(x) + PathViolationCost(x, u, sigG, sigB) + vcCost;
     }
 
     /// <summary>
@@ -541,7 +554,6 @@ public sealed class Scvx3DofSolver : IDisposable
     {
         if (!_cfg.SoftPath) return 0.0;
         double cost = 0.0;
-        double sinMax = _cfg.SinAlphaMax;
         for (int k = 0; k < _n; k++)
         {
             ReadOnlySpan<double> xk = x.AsSpan(k * NX, NX);
@@ -550,12 +562,7 @@ public sealed class Scvx3DofSolver : IDisposable
             double speed = Math.Sqrt(vx * vx + vy * vy + vz * vz);
             if (speed > _cfg.AlphaSpeedThreshold)
             {
-                double radius = sinMax;
-                if (_cfg.QAlphaMax > 0.0)
-                {
-                    double q = _model.DynamicPressure(xk);
-                    if (q > 0.0) radius = Math.Min(radius, _cfg.QAlphaMax / q);
-                }
+                double radius = AlphaRadiusAt(k, xk);
                 double vm = Math.Sqrt(speed * speed + PointMass3Dof.VEps2);
                 double bv = (bx * vx + by * vy + bz * vz) / vm;
                 double px = bx - bv * vx / vm, py = by - bv * vy / vm, pz = bz - bv * vz / vm;
@@ -648,6 +655,62 @@ public sealed class Scvx3DofSolver : IDisposable
                 cost += _cfg.TerminalSpeedWeight * Math.Abs(x[last + i] - _xf[i]) / _xs[i];
         return cost;
     }
+
+    /// <summary>The approach line's and the approach gate's penalty measured on the trajectory (Scvx3DofConfig.ApproachLineWeight, ApproachGateWeight), which is what the subproblem's slacks equal at its solution.</summary>
+    private double ApproachLineCost(double[] x)
+    {
+        if (_k <= 0)
+            return 0.0;
+        double cost = 0.0;
+        if (_cfg.ApproachLineWeight > 0.0 && _cfg.ApproachOn)
+        {
+            // Each slack is the worst node's from the first held node through K (Scvx3DofConfig.ApproachLeadS), on the reference's glide time as the subproblem's rows are.
+            double nx = _cfg.ApproachNormalX, ny = _cfg.ApproachNormalY, worstOff = 0.0, worstAcross = 0.0;
+            for (int k = ApproachFirstNode; k <= _k; k++)
+            {
+                int at = k * NX;
+                worstOff = Math.Max(worstOff, Math.Abs(nx * x[at + PointMass3Dof.IR] + ny * x[at + PointMass3Dof.IR + 1] - _cfg.ApproachOffset));
+                worstAcross = Math.Max(worstAcross, Math.Abs(nx * x[at + PointMass3Dof.IV] + ny * x[at + PointMass3Dof.IV + 1]));
+            }
+            cost += _cfg.ApproachLineWeight * (worstOff / _xs[PointMass3Dof.IR] + worstAcross / _xs[PointMass3Dof.IV]);
+        }
+        if (_cfg.ApproachGateWeight > 0.0 && _cfg.ApproachGateOn)
+            cost += _cfg.ApproachGateWeight * ApproachGateExcess(x) / Scvx3DofConfig.ApproachGateScaleMs;
+        if (_cfg.ApproachFunnelWeight > 0.0 && _cfg.ApproachFunnelOn)
+            cost += _cfg.ApproachFunnelWeight * ApproachFunnelExcess(x) / Scvx3DofConfig.ApproachGateScaleMs;
+        return cost;
+    }
+
+    /// <summary>The approach funnel's excess summed over glide nodes 1..K of <paramref name="x"/>, m/s (Scvx3DofConfig.ApproachFunnelWeight); 0 with no glide.</summary>
+    public double ApproachFunnelExcess(double[] x)
+    {
+        double sum = 0.0;
+        for (int k = 1; k <= _k; k++)
+        {
+            int at = k * NX;
+            double along = _cfg.ApproachAlongX * x[at + PointMass3Dof.IV] + _cfg.ApproachAlongY * x[at + PointMass3Dof.IV + 1];
+            sum += Math.Max(0.0, Math.Abs(along) - _cfg.ApproachFunnelSpeedAt(x[at + PointMass3Dof.IR + 2]));
+        }
+        return sum;
+    }
+
+    /// <summary>How far the speed along the approach line, at the worst node from the first held one through ignition (ApproachFirstNode), of <paramref name="x"/> is over the gate's dead band, m/s (Scvx3DofConfig.ApproachGateWeight); 0 inside it or with no glide.</summary>
+    public double ApproachGateExcess(double[] x)
+    {
+        if (_k <= 0)
+            return 0.0;
+        double worst = 0.0;
+        for (int k = ApproachFirstNode; k <= _k; k++)
+        {
+            int at = k * NX;
+            double along = _cfg.ApproachAlongX * x[at + PointMass3Dof.IV] + _cfg.ApproachAlongY * x[at + PointMass3Dof.IV + 1];
+            worst = Math.Max(worst, Math.Abs(along) - Math.Max(_cfg.ApproachGateSpeedMs, 0.0));
+        }
+        return Math.Max(0.0, worst);
+    }
+
+    /// <summary>The first glide node the approach line and gate hold on, on the reference's glide time (Scvx3DofConfig.ApproachFirstNode); K with no lead.</summary>
+    public int ApproachFirstNode => Scvx3DofConfig.ApproachFirstNode(_k, _sigGBar, _cfg.ApproachLeadS);
 
     private double VirtualControlCost(double[] wv)
     {

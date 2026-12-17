@@ -261,7 +261,7 @@ public static partial class GuidanceWindow
             return;
 
         // The miss, in the frame J's ROWS are written in - the co-rotating frame, which is the current body-fixed frame turned back into CCI axes. The site is body-fixed, so it converts with Ccf2Cci; getting this backwards would give a correction that is right in magnitude and wrong by the body's rotation.
-        double3 siteCcf = SiteDirCcf() * siteRadius;
+        double3 siteCcf = ReturnAimCcf(parent, siteRadius);   // a catch is aimed out on its open side
         double3 siteF = siteCcf.Transform(parent.GetCcf2Cci());
         double3 hitF = new double3(nom.Fx.V, nom.Fy.V, nom.Fz.V);
         double3 missF = hitF - siteF;
@@ -460,7 +460,7 @@ public static partial class GuidanceWindow
         }
 
         // A line from the landing site to the predicted impact: the miss distance is what a boostback is trying to drive to zero, and seeing it is worth more than reading it. Body-fixed at both ends, so it does not swing about.
-        double3 siteCcf = SiteDirCcf() * (parent.MeanRadius + SiteTerrainHeight(parent));
+        double3 siteCcf = ReturnAimCcf(parent, parent.MeanRadius + SiteTerrainHeight(parent));
         if (TryProjectCcf(siteCcf, out float2 a1) && TryProjectCcf(hit, out float2 a2))
             ScreenLine(dl, a1, a2, siteCol, 1.4f);
 

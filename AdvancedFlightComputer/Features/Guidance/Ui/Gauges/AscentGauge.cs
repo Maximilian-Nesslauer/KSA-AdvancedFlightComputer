@@ -515,6 +515,7 @@ public static partial class GuidanceWindow
                 if (ConsoleWidgets.Button(Optimal.AsSpan(), $"AfcStageOptimal{stage.RootId}".AsSpan(), default))
                 {
                     _s.StageTargets.Remove(stage.RootId);
+                    _s.StageCatches.Remove(stage.RootId);
                     _s.StageOptimalReturn.Add(stage.RootId);
                     _s.StageModelDirty = true;
                 }
@@ -528,7 +529,9 @@ public static partial class GuidanceWindow
             ConsoleUi.EndRow();
             DrawStageSiteRow(vehicle, stage);
 
-            string siteName = stage.HasTarget && LandingSiteRegistry.Holding(vehicle.Orbit?.Parent, stage.TargetLatDeg, stage.TargetLonDeg) is { } named ? named.Name : "";
+            string siteName = !stage.HasTarget ? ""
+                : _s.StageCatches.TryGetValue(stage.RootId, out StageCatch towerCatch) ? "CATCH " + towerCatch.Name
+                : LandingSiteRegistry.Holding(vehicle.Orbit?.Parent, stage.TargetLatDeg, stage.TargetLonDeg) is { } named ? named.Name : "";
             string site = home ? PageText.StageReturn(stage.HasTarget, stage.OptimalReturn, stage.TargetLatDeg, stage.TargetLonDeg, siteName)
                 : "WILL NOT COME HOME. SET A SITE.";
             bool pending = home && !_s.Running && _s.AscentPlan is { } plan && !PlanHasBoosterSite(plan, stage);

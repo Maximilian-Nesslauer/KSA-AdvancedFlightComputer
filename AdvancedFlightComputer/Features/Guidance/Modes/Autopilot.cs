@@ -12,6 +12,7 @@ using HarmonyLib;
 using KSA;
 using AdvancedFlightComputer.Features.RcsTorque;
 using AdvancedFlightComputer.Features.AutoStage;
+using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.Guidance.Upfg;
 using AscentRecoveryResult = AdvancedFlightComputer.Guidance.Scvx.Ascent.AscentRecoveryResult;
 
@@ -245,6 +246,9 @@ public static partial class GuidanceWindow
 
         // The stack the booster is being dropped from, which it must clear before it lights, see TryAdoptBooster.
         internal Vehicle From;
+
+        // The tower the booster is sent to (RETURN TO > TOWERS), armed on it before its boostback (StepBoosterHandover), or null for a landing on the ground.
+        internal StageCatch Catch;
     }
 
     private static readonly List<BoosterHandover> _handovers = new List<BoosterHandover>();
@@ -298,12 +302,13 @@ public static partial class GuidanceWindow
             SiteLonDeg = site.Y,
             ExpiresAt = now + HandoverWindowS,
             From = vehicle,
+            Catch = glideOnly ? null : s.StageCatches.GetValueOrDefault(root.InstanceId),
             GlideOnly = glideOnly,
             EngineGroups = groups,
             LandingEngineBindings = groups.Groups.Length == 0 ? null : LandingEngineGroups.Controllers(vehicle, root, leaving),
         });
         GuidanceLog.Info(vehicle, FormattableString.Invariant(
-            $"booster hand-over armed for '{root.DisplayName}' on sequence {decoupler.Sequence}, site lat {site.X:F3} lon {site.Y:F3}, landing engines {(groups.Chosen is { } chosen ? $"'{chosen.Name}' ({chosen.Engines.Length})" : "as staged")}."));
+            $"booster hand-over armed for '{root.DisplayName}' on sequence {decoupler.Sequence}, site lat {site.X:F3} lon {site.Y:F3}{(s.StageCatches.TryGetValue(root.InstanceId, out StageCatch sent) && !glideOnly ? $" (catch '{sent.Name}')" : "")}, landing engines {(groups.Chosen is { } chosen ? $"'{chosen.Name}' ({chosen.Engines.Length})" : "as staged")}."));
     }
 
     // The player's staging key and AutoStage can both announce one row, so a root already recorded from this stack is not recorded twice.
@@ -375,6 +380,7 @@ public static partial class GuidanceWindow
         _s.SiteLatDeg = mine.SiteLatDeg;
         _s.SiteLonDeg = mine.SiteLonDeg;
         _s.BoostbackGlideOnly = mine.GlideOnly;
+        _s.PendingStageCatch = mine.Catch;
         if (mine.EngineGroups.Groups.Length > 0)
             _s.EngineGroups[LandingEngineGroups.CraftScope] = mine.EngineGroups.Rebase(mine.LandingEngineBindings, tree);
         GuidanceLog.Info(vehicle, $"adopted as a separated booster, boostback engages within {HandoverWindowS:F0} s.");
@@ -432,12 +438,43 @@ public static partial class GuidanceWindow
         IParentBody parent = orbit?.Parent;
         if (parent == null)
             return;
+        ArmStageCatch(vehicle);
         ExecuteBoostback(vehicle, orbit, parent);
         if (!BoostbackLive)
             _s.HandoverNextAttempt = now + HandoverRetryS;
     }
 
+    /// <summary>
+    /// The tower a booster was sent to (RETURN TO > TOWERS), armed once its part tree has settled and before its boostback plans, as SET on a TARGETS catch arms it:
+    /// boostback, the glide and entry guidance then aim at the catch (out on its open side, ReturnAimCcf) and touchdown guidance flies it onto the arms. A catch that
+    /// cannot be armed (the tower gone, no fitting, too low) leaves the booster going to the catch point's place as a landing site, and says so.
+    /// </summary>
+    private static void ArmStageCatch(Vehicle vehicle)
+    {
+        StageCatch sent = _s.PendingStageCatch;
+        if (sent == null)
+            return;
+        _s.PendingStageCatch = null;
+        string why = !CatchPointRegistry.TryLocateAnywhere(sent.Catcher, sent.PartId, sent.Spec, out CatchTarget target)
+            ? "THE TOWER IS GONE"
+            : SetCatchFromTargets(vehicle, target);
+        if (why.Length > 0)
+        {
+            _s.WarnLanding($"CATCH NOT ARMED ({why}): LANDING AT THE CATCH POINT'S PLACE");
+            GuidanceLog.Info(vehicle, $"separated booster: catch '{sent.Name}' not armed ({why}); it flies to the catch point's place as a landing site.");
+        }
+        else
+            GuidanceLog.Info(vehicle, $"separated booster: catch '{sent.Name}' armed before the boostback.");
+    }
+
     private const double HandoverRetryS = 0.5;
+
+    /// <summary>Asks for the stage model of <paramref name="vehicle"/> to be built again at once (a craft rerooted onto its rocket, LaunchClamps).</summary>
+    internal static void InvalidateStageModelFor(Vehicle vehicle)
+    {
+        if (vehicle != null && VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState state))
+            state.StageModelDirty = true;
+    }
 
     /// <summary>Centre-of-mass distance between two craft, m.</summary>
     private static double SeparationDistance(Vehicle a, Vehicle b)
@@ -453,12 +490,16 @@ public static partial class GuidanceWindow
         Part b = conn.Connectors[1].ConnectionPart;
         if (a == null || b == null)
             return null;
+        // A launch clamp is never a stage: what it leaves behind is the pad (LaunchClamps).
+        if (LaunchClamps.IsClampDecoupler(decoupler))
+            return null;
         return !a.TreeChildren.Contains(b) ? a : b;
     }
 
+    // Launch clamps never leave with a stage: on the pad the mount hangs under the bottom stage of a craft rooted on its rocket (LaunchClamps), and stays.
     private static void CollectSubtree(Part root, HashSet<Part> into)
     {
-        if (!into.Add(root))
+        if (LaunchClamps.IsClamp(root) || !into.Add(root))
             return;
         foreach (Part child in root.TreeChildren)
             CollectSubtree(child, into);
@@ -597,7 +638,7 @@ public static partial class GuidanceWindow
         if (thrust <= 0 || exhaustVel <= 0)
             return null;
 
-        double mass = vehicle.TotalMass;
+        double mass = LaunchClamps.FlyingMass(vehicle);   // a rocket on its launch mount lifts without it
         upfgVehicle.Stages.Add(new UpfgStage
         {
             Mode = 1,
@@ -2190,6 +2231,9 @@ public static partial class GuidanceWindow
         double3 want = live.Length() > 1e-6 ? double3.Cross(up, double3.Normalize(live)).NormalizeOrZero() : default;
         if (!held)
         {
+            _s.CatchWingHeld = CatchGlideWing(parent, up, want, want, out double3 catchFirst);
+            if (_s.CatchWingHeld)
+                want = catchFirst;
             _s.ReturnRollRefCcf = want.Transform(cci2Ccf);
             return;
         }
@@ -2198,6 +2242,9 @@ public static partial class GuidanceWindow
         last = (last - double3.Dot(last, up) * up).NormalizeOrZero();
         if (last.Length() < 0.5)
             last = want;
+        _s.CatchWingHeld = CatchGlideWing(parent, up, last, want, out double3 catchWing);
+        if (_s.CatchWingHeld)
+            want = catchWing;
         if (want.Length() > 0.5 && last.Length() > 0.5)
         {
             double turn = Math.Atan2(double3.Dot(double3.Cross(last, want), up), double3.Dot(last, want));
@@ -2207,6 +2254,44 @@ public static partial class GuidanceWindow
         if (last.Length() > 0.5)
             _s.ReturnRollRefCcf = last.Transform(cci2Ccf);
     }
+
+    /// <summary>
+    /// THE PINS ALONG THE CATCH'S LINE IN THE GLIDE (2026-12-12). While entry guidance glides a booster to a catch (ThreeDofLive), the held wing direction is the heading
+    /// the touchdown plan ends at (CatchAim.YawTarget, chosen here nearest the wing held now if touchdown has not chosen it yet), not square to the track: the wing,
+    /// body +Y, is the touchdown model's +X, whose heading the plan's end yaw is. Super Heavy's first catches reached the hand-over 27-30 deg off the catch's line with its
+    /// wings square to the track, and every touchdown plan broke at its ignition node on the roll (qz, wz) it could not make in the coast, flying its unconverged iterate
+    /// meanwhile (2026-12-12 15:25 and 15:28). The wing turns there at ReturnRollTurnDegS like any other change of the held roll. False without a catch line.
+    ///  ONLY THE LAST FEW DEGREES (2026-12-12 16:15). Forced from the glide's start, 27-30 deg off the track, it was a roll the booster could not hold at 20-90 kPa: the
+    ///  hold error grew 11 -> 47 deg between 45 and 17 km. The glide now comes in along the catch's open side (ThreeDof.KeepApproachLine), where the wing square to the
+    ///  track already lies along the catch's line; the catch's wing is taken only within CatchGlideWingMaxDeg of <paramref name="natural"/>, that wing, to trim the rest.
+    /// </summary>
+    private static bool CatchGlideWing(IParentBody parent, double3 up, double3 current, double3 natural, out double3 wing)
+    {
+        wing = default;
+        if (!ThreeDofLive || _s.Catch is not { } aim || !double.IsFinite(aim.YawBase) || current.Length() < 0.5)
+            return false;
+        double3 siteCci = SiteDirCciAt(parent, 0) * (parent.MeanRadius + SiteTerrainHeight(parent));
+        KsaFrameBridge.SiteFrame frame = KsaFrameBridge.BuildSiteFrame(siteCci);
+        double3 c = frame.VecToLocal(current);
+        double yaw = CatchAimRules.NearestLineYaw(double.IsFinite(aim.YawTarget) ? aim.YawTarget : Math.Atan2(c.Y, c.X), aim.YawBase);
+        if (!double.IsFinite(yaw))
+            return false;
+        double3 w = frame.VecToCci(new double3(Math.Cos(yaw), Math.Sin(yaw), 0.0));
+        w = (w - double3.Dot(w, up) * up).NormalizeOrZero();
+        double3 n = natural.NormalizeOrZero();
+        if (w.Length() < 0.5 || n.Length() < 0.5
+            || Math.Acos(Math.Clamp(double3.Dot(w, n), -1.0, 1.0)) > CatchGlideWingMaxDeg * Math.PI / 180.0)
+            return false;
+        aim.YawTarget = yaw;
+        wing = w;
+        return true;
+    }
+
+    private const double CatchGlideWingMaxDeg = 20.0;
+
+
+    /// <summary>Whether the glide's held wing is the catch's (CatchGlideWing), which the least-rolling-moment offset must not turn away from.</summary>
+    private static bool CatchHoldsGlideWing => _s.CatchWingHeld && ThreeDofLive && _s.Catch is { } aim && double.IsFinite(aim.YawBase);
 
     /// <summary>The engine-first axis of a glide, CCI: the reverse of the craft's velocity through the air. Zero when it is not moving through it.</summary>
     private static double3 GlideRollAxisCci(Vehicle vehicle, IParentBody parent)
@@ -2247,6 +2332,9 @@ public static partial class GuidanceWindow
         // Only for a real gain: the least moment is shallow and moves with the flight, and chasing every move of it swung the roll 40 deg each way in the harness (2026-11-20).
         if (Math.Abs(nowNm) - Math.Abs(bestNm) < Math.Max(GlideRollMinGainNm, GlideRollMinGainShare * Math.Abs(nowNm)))
             delta = 0.0;
+        // A catch holds the wing on its line (CatchGlideWing): the offset winds back to none at the same rate.
+        if (CatchHoldsGlideWing)
+            delta = -_s.ReturnRollOffsetRad;
         double step = GlideRollRateDegS * Math.PI / 180.0 * dt;
         double phi = _s.ReturnRollOffsetRad + Math.Clamp(delta, -step, step);
         _s.ReturnRollOffsetRad = Math.IEEERemainder(phi, 2.0 * Math.PI);
@@ -2282,6 +2370,45 @@ public static partial class GuidanceWindow
     /// </summary>
     private const double BellyflopRollPriority = 4.0;
 
+    /// <summary>The roll error, deg, of the craft from a target attitude (body to CCI): its body +Y against the target's, about its own axis. NaN without a defined one.</summary>
+    private static double RollErrorDeg(Vehicle vehicle, doubleQuat target)
+    {
+        doubleQuat body = KsaFrameBridge.BodyToCci(vehicle);
+        double3 nose = KsaFrameBridge.BodyNoseCci(vehicle).NormalizeOrZero();
+        double3 y = double3.UnitY.Transform(body);
+        double3 want = double3.UnitY.Transform(target);
+        y = (y - double3.Dot(y, nose) * nose).NormalizeOrZero();
+        want = (want - double3.Dot(want, nose) * nose).NormalizeOrZero();
+        if (nose.Length() < 0.5 || y.Length() < 0.5 || want.Length() < 0.5)
+            return double.NaN;
+        return Math.Atan2(double3.Dot(double3.Cross(want, y), nose), double3.Dot(want, y)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>
+    /// The glide's held wing banked into the plane of its angle of attack (GlideBankRules): square to the commanded axis and the airflow, on the level wing's side,
+    /// turned at no more than GlideBankRules.RateDegS. Every other reader of the held roll (entry guidance's model, the catch's wing, touchdown's end attitude)
+    /// keeps the level wing; only the steering banks.
+    /// </summary>
+    private static double3 BankedGlideWing(Vehicle vehicle, IParentBody parent, double3 dir, double3 level)
+    {
+        doubleQuat cci2Ccf = parent.GetCci2Ccf();
+        double now = SimNow();
+        double3 r = vehicle.Orbit.StateVectors.PositionCci;
+        double3 vAir = vehicle.Orbit.StateVectors.VelocityCci - double3.Cross(parent.GetAngularVelocityCci(), r);
+        var want = GlideBankRules.Wing((dir.X, dir.Y, dir.Z), (vAir.X, vAir.Y, vAir.Z), (level.X, level.Y, level.Z));
+        bool fresh = !(_s.GlideBankWingCcf.Length() > 0.5) || !(now - _s.GlideBankAt <= 1.0);
+        double3 lastCci = fresh ? new double3(want.X, want.Y, want.Z) : _s.GlideBankWingCcf.Transform(doubleQuat.Inverse(cci2Ccf));
+        double dt = fresh ? 0.0 : Math.Clamp(now - _s.GlideBankAt, 0.0, 1.0);
+        var wing = GlideBankRules.Slew((dir.X, dir.Y, dir.Z), (lastCci.X, lastCci.Y, lastCci.Z), want, GlideBankRules.RateDegS * Math.PI / 180.0 * dt);
+        double3 w = new double3(wing.X, wing.Y, wing.Z);
+        if (!(w.Length() > 0.5))
+            return level;
+        _s.GlideBankWingCcf = w.Transform(cci2Ccf);
+        _s.GlideBankAt = now;
+        return w;
+    }
+
+
     private static void FlyOwnAttitude(Vehicle vehicle, IParentBody parent, double3? rollRef, bool heldRoll)
     {
         using var _perf = new PerfTracker.Scope("Guidance.FlyOwnAttitude");
@@ -2302,6 +2429,10 @@ public static partial class GuidanceWindow
         {
             UpdateGlideRoll(vehicle, parent, dir);
             rollRef = ReturnRollRefCci(vehicle, parent);
+            // Super Heavy's tower catch only (2026-12-13, the user: "that change was for super heavy glide - bellyflop and starship should use the same as they did
+            // before"): a booster gliding to a ground landing holds its level wing as before 2026-12-12.
+            if (!_s.Running && !OrbitalEntryLive && _s.Catch != null)
+                rollRef = BankedGlideWing(vehicle, parent, dir, rollRef.Value);
         }
         doubleQuat target = rollRef.HasValue
             ? SteerBody2Cci(dir, rollRef.Value)
@@ -2345,6 +2476,10 @@ public static partial class GuidanceWindow
                 RcsAngleBandDeg = _s.ThreeDofRcsDeadbandDeg,
             };
         }
+        // A RETURNING BOOSTER'S GLIDE TO A TOWER CATCH weighs its roll by how far it is off (GlideBankRules.RollPriority): first while it is going, bellyflop's 4 while it
+        // holds. Catches only since 2026-12-13 (as the banked wing above): a booster gliding to a ground landing keeps the rocket's 0.3, as before 2026-12-12.
+        if (!ascent && !OrbitalEntryLive && heldRoll && _s.Catch != null)
+            settings = settings with { RollPriority = GlideBankRules.RollPriority(RollErrorDeg(vehicle, target)) };
         KsaAeroSweep.Result aero = OrbitalEntryLive ? _s.OrbitalEntry.Aero : _s.Aero;
         if (ascent)
         {

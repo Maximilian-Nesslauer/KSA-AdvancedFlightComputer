@@ -26,6 +26,10 @@ internal static class ThreeDofFarCheck
     internal static int Run()
     {
         KsaPointMassModel model = ThreeDofScenario.Model();
+        if (LiftScale != 1.0)
+            model = model with { LiftScale = LiftScale };
+        if (CatchGate || LateAoa > 0.0 || AlphaMax != 15.0 || LiftScale != 1.0)
+            Console.WriteLine($"catch gate {(CatchGate ? $"on, weight {GateWeight:G3}" : "off")}, late cap {LateAoa:F1} deg, alpha {AlphaMax:F1} deg, lift x{LiftScale:F1}");
         Console.WriteLine($"3-DOF COLD SOLVE FROM FAR OUT - a flown booster's 29 km state flown backwards, then cold-solved ({Nodes} nodes, {GlideIntervals} in the glide)");
         Console.WriteLine($"  {"back s",6} {"alt km",7} {"speed",6} {"range km",8}  {"result",-10} {"iters",5} {"ms",6}  glide/burn s");
 
@@ -63,10 +67,20 @@ internal static class ThreeDofFarCheck
     /// <summary>The cold duration scale as it was before 2026-10-07, the seed's whole duration unclamped (--old-rule).</summary>
     internal static bool OldRule;
 
+    /// <summary>
+    /// ALONG THE CATCH AXIS (2026-12-13): --catch-gate the approach line along the start's bearing with the gate (Scvx3DofConfig.ApproachGateWeight) at --gate-w (1e3;
+    /// 0 the line alone) on the game's line and miss weights (1e4, 1e5), --late-aoa the late glide's cap (Scvx3DofConfig.LateAlphaMaxDeg), --alpha-max the glide's
+    /// limit (15 unless given), --lift-scale the model's lift (8 about Super Heavy's). None of them: the check as it always was.
+    /// </summary>
+    internal static bool CatchGate;
+    internal static double GateWeight = 1e3, LateAoa, AlphaMax = 15.0, LiftScale = 1.0;
+
     private static (bool done, int iters, double ms, string what) Cold(KsaPointMassModel model, double[] x0, double minScale, double maxScale)
     {
-        Scvx3DofConfig glide = ThreeDofScenario.Config(nodes: Nodes, glideIntervals: GlideIntervals, anchor: true);
-        Scvx3DofConfig burn = ThreeDofScenario.Config(nodes: 20, glideIntervals: 0, anchor: true);
+        Scvx3DofConfig glide = ThreeDofScenario.Config(nodes: Nodes, glideIntervals: GlideIntervals, alphaMaxDeg: AlphaMax, anchor: true,
+            approachLineWeight: CatchGate ? 1e4 : 0.0, terminalMissWeight: CatchGate ? 1e5 : 1e3, approachGateWeight: CatchGate ? GateWeight : 0.0);
+        Scvx3DofConfig burn = ThreeDofScenario.Config(nodes: 20, glideIntervals: 0, alphaMaxDeg: AlphaMax, anchor: true,
+            approachLineWeight: CatchGate ? 1e4 : 0.0, terminalMissWeight: CatchGate ? 1e5 : 1e3, approachGateWeight: CatchGate ? GateWeight : 0.0);
         var g = new Guidance3Dof(glide, burn, model, new Guidance3Dof.Settings
         {
             CycleBudgetMs = 0, RecoveryBudgetMs = 0,
@@ -74,6 +88,11 @@ internal static class ThreeDofFarCheck
             MinColdSigmaScale = minScale > 0 ? minScale : new Guidance3Dof.Settings().MinColdSigmaScale,
             MaxColdSigmaScale = maxScale > 0 ? maxScale : new Guidance3Dof.Settings().MaxColdSigmaScale,
         });
+        double sl = Math.Sqrt(x0[0] * x0[0] + x0[1] * x0[1]), ox = x0[0] / sl, oy = x0[1] / sl;
+        if (CatchGate)
+            g.SetApproachLine(true, -oy, ox, 0.0, GateWeight > 0.0, ox, oy, 15.0);
+        if (LateAoa > 0.0)
+            g.SetLateAlpha(LateAoa, 5000.0, 2000.0);
         var sw = System.Diagnostics.Stopwatch.StartNew();
         if (!g.BeginCold(x0, Xf, 0.0, new Seed3Dof.Options()))
             return (false, 0, 0, "no seed");

@@ -30,6 +30,8 @@
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CustomTargetFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchPointFile.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchAimRules.cs" LinkBase="Logic" />
+    <!-- CatchAimRules.WithLateTilt reads the AFC_X_LATE_TILT_* harness switches (2026-12-13). -->
+    <Compile Include="../../AdvancedFlightComputer/Features/Guidance/Adapters/Scvx/SixDof/TouchdownSwitches.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchApproachRules.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/CatchProbeSchedule.cs" LinkBase="Logic" />
     <Compile Include="../../AdvancedFlightComputer/Features/LandingSites/IgnitionSearchRules.cs" LinkBase="Logic" />

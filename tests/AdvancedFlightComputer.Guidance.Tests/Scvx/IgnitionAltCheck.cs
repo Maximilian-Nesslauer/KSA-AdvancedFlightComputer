@@ -46,6 +46,10 @@ internal static partial class CatchCorridorCheck
         public bool Ffi;
         public double PreIgnitionShare = 1.0;
         public bool PhysHandover;
+        /// <summary>FS: THE HAND-OVER START (GuidanceWindow.BellyflopForecastOrigin): the standby solves from the track itself (a perfect forecast, body rates zeroed)
+        /// ForecastBeforeHandoverS before the ignition-lead hand-over, at that time, until that start is ForecastEndLeadS away; then from the craft as before.</summary>
+        public bool Forecast;
+        public double ForecastBeforeHandoverS = 2.0, ForecastEndLeadS = 1.0, ForecastMoveS = 0.3;
         // Flight's (IgnitionSearchRules): the period, a candidate's iterations; and the search's wall time at 1x, which sets how early a candidate may light.
         public double FfiPeriodS = IgnitionSearchRules.PeriodS;
         public int FfiIterations = IgnitionSearchRules.IterationsPerTest;
@@ -64,6 +68,7 @@ internal static partial class CatchCorridorCheck
                 case "F": o.CoastFix = true; o.Probe = false; o.Hold = false; o.Ffi = true; break;
                 case "FM": o.CoastFix = true; o.Probe = false; o.Hold = false; o.Ffi = true; o.PreIgnitionShare = share; break;
                 case "FB": o.CoastFix = false; o.Probe = false; o.Hold = false; o.Ffi = true; break;
+                case "FS": o.CoastFix = true; o.Probe = false; o.Hold = false; o.Ffi = true; o.Forecast = true; break;
                 case "M": o.CoastFix = true; o.PreIgnitionShare = share; break;
                 case "P": o.CoastFix = true; o.PhysHandover = true; break;
                 default: throw new ArgumentException("variant " + name);
@@ -183,10 +188,13 @@ internal static partial class CatchCorridorCheck
     /// solver left on the search's plan; LockAt, the ignition to lock (NaN: the lock in force stands); the solver otherwise left on what it had.
     /// </summary>
     private static (FlownPlan? Adopted, double LockAt) FfiSearch(Scvx6DofSolver s, Scvx6DofConfig cfg, FlightPricing pr, double[] x0, double now, FlownPlan cur,
-                                                                  AltOptions o, AltResult r)
+                                                                  AltOptions o, AltResult r, double realNow = double.NaN)
     {
         const int n = ReplayNodes, c = ReplayCoastIntervals;
         var clock = Stopwatch.StartNew();
+        // From a forecast start (FS) the plans start at now, ahead of the clock (realNow): candidates' coasts count from now, the answer is put in on the clock.
+        if (!double.IsFinite(realNow)) realNow = now;
+        double forecastLead = Math.Max(now - realNow, 0.0);
         double elapsed = now - cur.T;
         double endAbs = cur.T + cur.Coast + cur.Sigma;
         double c0 = Math.Max(cur.Coast - elapsed, 0.0);
@@ -243,7 +251,8 @@ internal static partial class CatchCorridorCheck
         var options = new IgnitionSearch.Options
         {
             ToleranceS = IgnitionSearchRules.ToleranceS,
-            MinCoastS = IgnitionSearchRules.MinCandidateCoastS(o.FfiBudgetS, 1.0, AltLockS),
+            MinCoastS = forecastLead > 0.0 ? Math.Max(IgnitionSearchRules.MinCandidateCoastS(o.FfiBudgetS, 1.0, AltLockS) - forecastLead, 0.5)
+                                           : IgnitionSearchRules.MinCandidateCoastS(o.FfiBudgetS, 1.0, AltLockS),
         };
         IgnitionSearch.Result res = IgnitionSearch.Run(c0, Test, options);
         if (FfiDiag)
@@ -253,7 +262,7 @@ internal static partial class CatchCorridorCheck
         pr.Stage = stageKeep;
         // The answer as flight puts it in, the search's wall time on (--ffi-budget): what it found, from the plan in hand then.
         double found = res.Found ? now + res.Coast : double.NaN;
-        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, now, now + o.FfiBudgetS, cur.T + cur.Coast, AltLockS,
+        (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, realNow, realNow + o.FfiBudgetS, cur.T + cur.Coast, AltLockS,
             samePlan: true, underCeiling: true, lockEngaged: false);
         bool adopt = action == IgnitionSearchRules.Action.LockAndAdopt && best != null;
         if (adopt)
@@ -298,9 +307,41 @@ internal static partial class CatchCorridorCheck
         double massFloor = FlownDryKg + 0.01 * (first[13] - FlownDryKg);
         CatchCorridorValues standbyValues = FlownValues(spec, 1.0, massFloor);
         (double coast0, double burn0) = BellyflopSeeds(first, FlownTmax, spec);
+        double trackEnd = track[^1][0];
+        // FS: the hand-over start, kept and ended as flight keeps it (BellyflopForecastOrigin).
+        double fAt = double.NaN;
+        bool fEnded = false;
+        double ForecastFor(double tNow, double ign)
+        {
+            if (!o.Forecast || fEnded) return double.NaN;
+            double wanted = ign - LeadS - o.ForecastBeforeHandoverS;
+            double at = double.IsFinite(fAt) && Math.Abs(wanted - fAt) <= o.ForecastMoveS ? fAt : wanted;
+            if (!double.IsFinite(at) || at - tNow < o.ForecastEndLeadS || at >= trackEnd)
+            {
+                if (double.IsFinite(fAt)) { fEnded = true; r.Notes.Add(string.Create(CultureInfo.InvariantCulture, $"FS ends at t {tNow:F2}")); }
+                fAt = double.NaN;
+                return double.NaN;
+            }
+            fAt = at;
+            return at;
+        }
+        double[] ForecastState(double at)
+        {
+            double[] xf = StateAt(track, at);
+            xf[10] = xf[11] = xf[12] = 0.0;
+            return xf;
+        }
+        double t0 = track[0][0];
+        double cold0 = ForecastFor(t0, t0 + coast0);
+        double coldAt = double.IsFinite(cold0) ? cold0 : t0;
+        if (coldAt > t0)
+        {
+            first = ForecastState(coldAt);
+            coast0 = Math.Max(coast0 - (coldAt - t0), 0.5);
+        }
         var solveClock = new Stopwatch();
         solveClock.Start();
-        var cold = FlownCold(dyn, first, coast0, burn0, n, c, standbyValues, FlownFloorBuilt, path: TrackSeedPath(track, track[0][0], coast0, burn0));
+        var cold = FlownCold(dyn, first, coast0, burn0, n, c, standbyValues, FlownFloorBuilt, path: TrackSeedPath(track, coldAt, coast0, burn0));
         solveClock.Stop();
         using Scvx6DofSolver s = cold.S;
         FlightPricing pricing = cold.P;
@@ -308,7 +349,7 @@ internal static partial class CatchCorridorCheck
         cfg.PlanThrustShare = o.PreIgnitionShare;
         FlownPlan? published = null;
         if (cold.Ok && FlightGate(s, first[13], out double[]? st0, out _) <= 1.0)
-            published = Publish(s, track[0][0], st0!);
+            published = Publish(s, coldAt, st0!);
         var margin = new CatchMarginTracker();
         var commit = new CatchIgnitionCommit();
         bool standbyKept = false;
@@ -318,12 +359,20 @@ internal static partial class CatchCorridorCheck
         int seedNext = 0;
         double[] seeds = [8.0, 10.0, 12.0];
         double ffiIgn = double.NaN, ffiAt = double.NegativeInfinity;
-        double t = track[0][0], end = track[^1][0], solverT = t;
+        double t = track[0][0], end = track[^1][0], solverT = coldAt;
         while (t < end - 1e-9)
         {
             t = Math.Min(t + 0.2, end);
             double[] x0 = StateAt(track, t);
-            double elapsed = t - solverT;
+            // FS: from the track at the hand-over start, at its time (the solver's clock tO), while there is one.
+            double tO = t;
+            double fs = ForecastFor(t, double.IsFinite(ffiIgn) ? ffiIgn : published != null ? published.T + published.Coast : t + coast0);
+            if (double.IsFinite(fs))
+            {
+                tO = fs;
+                x0 = ForecastState(fs);
+            }
+            double elapsed = tO - solverT;
             double coastOld = s.CoastSigma, burnOld = s.Sigma;
             double coastNew = Math.Max(coastOld - elapsed, 0.0), burnNew = Math.Max(burnOld - Math.Max(elapsed - coastOld, 0.0), 0.15 * burnOld);
             if (standbyKept)
@@ -335,7 +384,7 @@ internal static partial class CatchCorridorCheck
             }
             if (double.IsFinite(ffiIgn))
             {
-                coastNew = Math.Max(ffiIgn - t, 0.0);
+                coastNew = Math.Max(ffiIgn - tO, 0.0);
                 cfg.CoastSigmaFixed = coastNew;
             }
             var xs = new double[n * NX];
@@ -348,22 +397,22 @@ internal static partial class CatchCorridorCheck
             ScvxStatus status = s.Solve(2);
             solveClock.Stop();
             r.Solves++;
-            solverT = t;
+            solverT = tO;
             double gate = FlightGate(s, first[13], out double[]? state, out _);
             bool ok = gate <= 1.0;
             if (ok || status is ScvxStatus.Failed or ScvxStatus.TrustRegionCollapsed)
                 pricing.Stage = Math.Clamp(pricing.Stage + (ok ? 1 : -1), 0, FlightPricing.Stages);
             if (ok)
             {
-                published = Publish(s, t, state!);
+                published = Publish(s, tO, state!);
                 if (standbyKept)
                 {
                     endAnchor = Math.Min(endAnchor, t + published.Coast + published.Sigma);
                     ignitionAnchor = Math.Min(ignitionAnchor, t + published.Coast);
                 }
-                r.StandbyIgn.Add((t, t + published.Coast));
+                r.StandbyIgn.Add((t, tO + published.Coast));
                 var ph = IntegratedPhantom(s, state!);
-                r.Notes.Add(string.Create(CultureInfo.InvariantCulture, $"sb t {t:F2} z {x0[2]:F0} ign {t + published.Coast:F2} burn {published.Sigma:F2} whole {published.WholeDefect:F2} phZ {ph.Z:F1} phVz {ph.Vz:F2}"));
+                r.Notes.Add(string.Create(CultureInfo.InvariantCulture, $"sb t {t:F2}{(tO > t ? string.Create(CultureInfo.InvariantCulture, $" (from {tO - t:F1} s ahead)") : "")} z {x0[2]:F0} ign {tO + published.Coast:F2} burn {published.Sigma:F2} whole {published.WholeDefect:F2} phZ {ph.Z:F1} phVz {ph.Vz:F2}"));
             }
             else
                 r.Refused++;
@@ -401,7 +450,7 @@ internal static partial class CatchCorridorCheck
                        IgnitionSearchRules.MinCandidateCoastS(o.FfiBudgetS, 1.0, AltLockS), o.FfiPeriodS) == IgnitionSearchRules.Skip.None)
             {
                 ffiAt = t;
-                (FlownPlan? f, double lockAt) = FfiSearch(s, cfg, pricing, x0, t, published, o, r);
+                (FlownPlan? f, double lockAt) = FfiSearch(s, cfg, pricing, x0, tO, published, o, r, realNow: t);
                 if (f != null)
                     published = f;
                 if (double.IsFinite(lockAt))
@@ -410,7 +459,8 @@ internal static partial class CatchCorridorCheck
                     r.StandbyIgn.Add((t, ffiIgn));
                 }
             }
-            if (published == null || t - published.T > 0.5)
+            // A plan from a forecast start is never handed the craft (SixDofStandbyReady).
+            if (published == null || t - published.T > 0.5 || published.T > t + 1e-9)
                 continue;
             double ignitionT = published.T + published.Coast;
             margin.Note(CatchApproachRules.MarginReading(published.Excess));
