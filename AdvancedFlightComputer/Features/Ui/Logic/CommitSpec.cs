@@ -63,6 +63,7 @@ internal readonly record struct OwnerMark(string Before, string Chip = "", strin
 /// as stock does with its CREATE button in TransferPlanner.DrawPlanWindow. <see cref="Owner"/> colours
 /// the chip that shows <see cref="FlownBy"/>, <see cref="Outcome"/> is the sentence next to it that says
 /// what the verb will do, and <see cref="Secondary"/> is a second, outlined verb left of the primary one.
+/// <see cref="Plans"/> marks a verb that only solves or adds burns to the plan, which works without full control (CommsCommitGate).
 /// </summary>
 internal sealed record CommitSpec(
     string Verb,
@@ -84,7 +85,8 @@ internal sealed record CommitSpec(
     bool PressEnds = false,
     string EndsLabel = "",
     int PlannedBurns = 1,
-    bool MarkDim = false)
+    bool MarkDim = false,
+    bool Plans = false)
 {
     public static readonly CommitSpec None = new("", Logic.FlownBy.Nobody);
 
@@ -135,7 +137,8 @@ internal sealed record CommitSpec(
         => new("", flownBy, Status: status, StatusPending: pending);
 }
 
-internal sealed record CommitAction(string Verb, string Refusal, string Tooltip, Action? Act, bool Danger = true, bool Lead = false, bool Quiet = false)
+/// <param name="Ungated">The press removes a burn, cancels, stops or warps, which the game allows without full control (CommsCommitGate).</param>
+internal sealed record CommitAction(string Verb, string Refusal, string Tooltip, Action? Act, bool Danger = true, bool Lead = false, bool Quiet = false, bool Ungated = false)
 {
     public bool Enabled => Verb.Length > 0 && Refusal.Length == 0 && Act != null;
 }

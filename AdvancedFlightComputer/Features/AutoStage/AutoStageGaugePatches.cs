@@ -15,7 +15,16 @@ internal static class AutoStageGaugePatches
         {
             if (enumValue is not AfcAutoStageToggle)
                 return true;
-            StagingDetector.Arm(__instance, !StagingDetector.IsArmed(__instance));
+            bool arm = !StagingDetector.IsArmed(__instance);
+            // Arming is a new command, so it needs full control with the stock alert; disarming always works.
+            if (arm && !CommsGate.MayCommand(__instance))
+            {
+                FlightComputer fc = __instance.FlightComputer;
+                Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), fc.AttitudeMode, fc.BurnMode, __instance.Authority)
+                    .AlertIfNoFullControl("auto stage");
+                return false;
+            }
+            StagingDetector.Arm(__instance, arm);
             return false;
         }
     }
@@ -78,16 +87,30 @@ internal static class AutoStageGaugePatches
         }
     }
 
+    // Vehicle.HoveredEnum answers no AFC enum, so the stock red reason of a refused flight computer button is drawn here while arming is refused.
+    [HarmonyPatch(typeof(GaugeButtonFlightComputer), nameof(GaugeButtonFlightComputer.OnHovered), new[] { typeof(SoundReference) })]
+    internal static class ButtonHoveredPatch
+    {
+        static void Postfix(GaugeButtonFlightComputer __instance)
+        {
+            if (IsAutoStageButton(__instance) && Program.ControlledVehicle is { } vehicle && vehicle is not KittenEva
+                && !StagingDetector.IsArmed(vehicle) && !CommsGate.MayCommand(vehicle))
+                ImGuiHelper.DrawTooltip(vehicle.NoFullControlTooltip, Brutal.ImGuiApi.ImColor8.Red);
+        }
+    }
+
     private static bool IsAutoStageButton(GaugeButtonFlightComputer button) =>
         GameReflection.GaugeButtonFlightComputer_enumValueRef?.Invoke(button) is AfcAutoStageToggle;
 
     // Stays enabled while armed, so the player can always switch it off, while a pure jettison row is pending, which is what the spent-stage drop stages,
     // and while a stock fairing row waits for a release of its own, which only an armed craft performs.
     // The jettison rebuild runs from the draw pass while solvers are queued; that is safe because the worker path snapshots PartTree.Parts itself and never reads the lazy Sequence.Parts cache.
+    // An unarmed switch is disabled without full control, because arming is a new command.
     private static bool IsToggleDisabled(Vehicle vehicle) =>
         !StagingDetector.IsArmed(vehicle)
-        && !StagingHelpers.HasNextEngineSequence(vehicle)
-        && !(StagingConfig.DropSpentStages
-             && JettisonAnalysis.GetPendingJettison(vehicle, StagingDetector.StateOf(vehicle)) != null)
-        && !FairingJettison.Rows(vehicle, StagingDetector.StateOf(vehicle)).Any(row => !row.Mixed);
+        && (!CommsGate.MayCommand(vehicle)
+            || (!StagingHelpers.HasNextEngineSequence(vehicle)
+                && !(StagingConfig.DropSpentStages
+                     && JettisonAnalysis.GetPendingJettison(vehicle, StagingDetector.StateOf(vehicle)) != null)
+                && !FairingJettison.Rows(vehicle, StagingDetector.StateOf(vehicle)).Any(row => !row.Mixed)));
 }

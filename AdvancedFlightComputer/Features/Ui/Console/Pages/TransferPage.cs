@@ -777,7 +777,7 @@ internal static class TransferPage
             if (TransferSession.CorrectionOffered && !TransferSession.CorrectionCalculating)
                 return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, "", "TRANSFER MISSES TARGET", true,
                     "Solves a correction burn that sets the periapsis at the target to the altitude above.",
-                    Act: TransferSession.StartCorrection, Owner: Owner.AfcPlansStockFlies, Outcome: PageText.CorrectionOutcome);
+                    Act: TransferSession.StartCorrection, Owner: Owner.AfcPlansStockFlies, Outcome: PageText.CorrectionOutcome, Plans: true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
                 return CommitSpec.StatusOnly(created, false, FlownBy.StockAuto);
             if (BurnModeInput.StockAutoOnNode(source))
@@ -787,7 +787,7 @@ internal static class TransferPage
         }
 
         if (TransferSession.Calculating)
-            return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Tooltip: PageText.CancelTransferTip, Act: TransferSession.CancelCalculation, Quiet: true);
+            return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Tooltip: PageText.CancelTransferTip, Act: TransferSession.CancelCalculation, Quiet: true, Plans: true);
 
         // The follow-up of a flown flyby departure holds the footer while it checks the course and while its correction node waits or burns. The departure itself is the branch above until its node time, and the stock burn gauge after it.
         if (FlybyCourse.Follows(source) && FlybyCourse.Stage != FlybyCourseStage.Departure)
@@ -816,7 +816,7 @@ internal static class TransferPage
         bool formWarns = caution.Length == 0 && ConsoleUi.PageWarning.Length > 0;
         return new CommitSpec(verb, PlanVerbs.FlownByFor(passes), refusal, status, false,
             PageText.CreateCard("the plot pick", passes > 1),
-            Act: TransferCommitter.Create, Owner: Owner.AfcPlansStockFlies, Outcome: outcome, Secondary: PageKit.NextLink(in fit), Quiet: formWarns, Caution: caution, Calm: !fit.Fits && fit.Calm, PlannedBurns: passes);
+            Act: TransferCommitter.Create, Owner: Owner.AfcPlansStockFlies, Outcome: outcome, Secondary: PageKit.NextLink(in fit), Quiet: formWarns, Caution: caution, Calm: !fit.Fits && fit.Calm, PlannedBurns: passes, Plans: true);
     }
 
     private static CommitSpec BuildCalculate(Vehicle source, in VerbFit fit)
@@ -825,7 +825,7 @@ internal static class TransferPage
         if (refusal.Length > 0 && _destinations.Count == 0)
             refusal = PageText.NoDestination(source.Parent?.Id ?? "");
         return new CommitSpec(PlanVerbs.Calculate, FlownBy.Nobody, refusal, Tooltip: PageText.CalculateTip, Act: TransferSession.StartCalculation,
-            Outcome: PageText.CalculateOutcome, Secondary: PageKit.NextLink(in fit), Caution: fit.Text, Calm: fit.Calm);
+            Outcome: PageText.CalculateOutcome, Secondary: PageKit.NextLink(in fit), Caution: fit.Text, Calm: fit.Calm, Plans: true);
     }
 
     private static string CreateAnswer(int passes)

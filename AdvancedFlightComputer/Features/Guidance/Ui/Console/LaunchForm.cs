@@ -222,8 +222,12 @@ public static partial class GuidanceWindow
         void Draw(uint rootId, string text)
         {
             ConsoleUi.MutedWrapped(text);
-            if (HasStageReturn(_s, rootId)
-                && ConsoleWidgets.Button("CLEAR RETURN".AsSpan(), $"AfcUnavailableStageClear{rootId}".AsSpan(), default))
+            if (!HasStageReturn(_s, rootId))
+                return;
+            bool pressed;
+            using (CommsGate.Lock(_consoleVehicle, "CLEAR RETURN"))
+                pressed = ConsoleWidgets.Button("CLEAR RETURN".AsSpan(), $"AfcUnavailableStageClear{rootId}".AsSpan(), default);
+            if (pressed && !CommsGate.Refuses(_consoleVehicle))
                 clear = rootId;
         }
     }

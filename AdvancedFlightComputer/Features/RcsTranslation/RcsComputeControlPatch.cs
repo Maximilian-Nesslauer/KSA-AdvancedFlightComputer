@@ -25,8 +25,8 @@ internal static class RcsComputeControlPatch
         // Suppress engine commands even if another caller changed BurnMode directly.
         ZeroEngineCommands(ref outputs);
 
-        // A craft out of control fires no pulse, as with the player's inputs, which ControlsLockout blocks.
-        if (cmd.Owner is { IsControllable: false })
+        // A craft with no control fires no pulse. The command exists only for an RCS burn started at full control (RcsExecutor.Activate), which flies to its end below full control as a stock uploaded burn does, because stock gates only the player's translation keys (Vehicle.AddThrusterFlag), not the flight computer.
+        if (cmd.Owner != null && !CommsGate.HasControl(cmd.Owner))
             return;
 
         BurnTarget? bt = fc.Burn;

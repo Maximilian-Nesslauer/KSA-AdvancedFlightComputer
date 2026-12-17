@@ -72,7 +72,7 @@ public static class KsaAttitudeRate
         FlightComputer.VehicleConfigInfo cfg = flightComputer.VehicleConfig;
         if (cfg == null || !Slots.TryGetValue(cfg, out Slot s) || !s.Engaged)
             return;
-        if (s.Owner != null && (!s.Owner.IsControllable || VehicleControlOwnership.KfsOwns(s.Owner)))
+        if (s.Owner != null && (!CommsGate.HasControl(s.Owner) || VehicleControlOwnership.KfsOwns(s.Owner)))
             return;
 
         // ADDED to whatever the frame contributes, not substituted for it. For the EclBody frame we steer in that term is nil, but the field is the target's total rate in CCI and a frame that does rotate would still have to be carried - overwriting it outright would silently subtract the frame.

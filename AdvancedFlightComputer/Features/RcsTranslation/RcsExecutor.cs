@@ -71,7 +71,7 @@ internal static partial class RcsExecutor
     private static bool ResolvesToRcs(Vehicle vehicle)
     {
         FlightComputer fc = vehicle.FlightComputer;
-        if (fc.Burn == null || !vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle))
+        if (fc.Burn == null || !CommsGate.HasControl(vehicle) || VehicleControlOwnership.KfsOwns(vehicle))
             return false;
         // An interstellar burn runs for a fixed duration or down to a stop speed and has its brake planned again by stock, none of which the RCS executor models.
         Burn? first = fc.BurnPlan.FindFirstExecutableBurn();
@@ -167,6 +167,14 @@ internal static partial class RcsExecutor
                 LogResolutionDebug(vehicle);
             return true;
         }
+        if (mode == FlightComputerBurnMode.Auto && !CommsGate.MayCommand(vehicle) && !CommsGate.InProgramPress)
+        {
+            // The stock refusal of a flight computer button without full control, with its alert.
+            FlightComputer refused = vehicle.FlightComputer;
+            Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), refused.AttitudeMode, refused.BurnMode, vehicle.Authority)
+                .AlertIfNoFullControl("auto burn");
+            return false;
+        }
         if (mode == FlightComputerBurnMode.Auto)
         {
             // Do not fall through to the engine autopilot after a partial activation.
@@ -195,7 +203,7 @@ internal static partial class RcsExecutor
 
     public static void Activate(Vehicle vehicle)
     {
-        if (!vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle))
+        if (!CommsGate.MayFly(vehicle, CommsGate.InProgramPress) || VehicleControlOwnership.KfsOwns(vehicle))
             return;
         if (RcsExecRegistry.TryGet(vehicle.Id, out RcsExecution? pending) && pending.CleanupPending)
             return;
@@ -432,7 +440,7 @@ internal static partial class RcsExecutor
         RcsCommandChannel.Clear(fc.BurnPlan);
 
         // Drop saved commands before cleanup so a reboot cannot restore them and a kFS owner's attitude stays untouched.
-        if (!vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle))
+        if (!CommsGate.HasControl(vehicle) || VehicleControlOwnership.KfsOwns(vehicle))
         {
             exec.AlignCommanded = false;
             exec.ForcedAttitudeAuto = false;
@@ -530,7 +538,7 @@ internal static partial class RcsExecutor
             $"engineFueled={vehicle.IsAnyEnginePropellantAvailable()}, " +
             $"rcsTranslation={cap.HasAnyTranslation}" +
             $"{(best >= 0 ? $" bestAxis={AxisName(best)}" : string.Empty)}, " +
-            $"controllable={vehicle.IsControllable} -> stock Auto.");
+            $"authority={vehicle.Authority} -> stock Auto.");
     }
 
     internal static (RcsAttitudeStrategy, int) ResolveStrategy(
@@ -616,15 +624,16 @@ internal static partial class RcsExecutor
     #region Per-tick driver
 
     // Universe.ApplyVehicleSolvers has applied worker results before this driver runs.
+    // A registered execution was started by a command at full control (Activate), so it flies on with any control, as a stock uploaded burn does.
     public static void Tick(Vehicle vehicle)
     {
         FlightComputer fc = vehicle.FlightComputer;
         bool hasExec = RcsExecRegistry.TryGet(vehicle.Id, out RcsExecution? exec);
-        if (!vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle))
+        if (!CommsGate.HasControl(vehicle) || VehicleControlOwnership.KfsOwns(vehicle))
         {
             RcsCommandChannel.Clear(fc.BurnPlan);
             if (hasExec && (exec!.IsActive || exec.CleanupPending))
-                Cancel(vehicle, exec, vehicle.IsControllable ? "kFS controls the vehicle" : "vehicle out of control");
+                Cancel(vehicle, exec, CommsGate.HasControl(vehicle) ? "kFS controls the vehicle" : "vehicle out of control");
             return;
         }
         if (hasExec && exec!.Faulted)

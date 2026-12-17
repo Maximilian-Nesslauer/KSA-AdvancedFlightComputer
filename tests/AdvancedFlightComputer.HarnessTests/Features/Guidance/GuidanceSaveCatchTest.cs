@@ -141,6 +141,8 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             data.OnDataLoad(KSA.Mod.Empty);
             string craftId = EnvText("AFC_CATCH_CRAFT", System.Text.RegularExpressions.Regex.Match(xml, "<Following Id=\"([^\"]+)\"").Groups[1].Value);
             Universe.DeserializeSave(data);
+            // The load replaced Universe.Rules with the rules of the save, Require Signal on for a save without them.
+            TestSupport.RestoreRunRules();
             CelestialSystem system = Universe.CurrentSystem ?? t.System;
             if (!system.All.TryGet(craftId, out Astronomical? found) || found is not Vehicle v)
             {

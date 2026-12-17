@@ -247,6 +247,9 @@ public static partial class GuidanceWindow
         // The stack the booster is being dropped from, which it must clear before it lights, see TryAdoptBooster.
         internal Vehicle From;
 
+        // The ascent that drops the booster was armed at full control, so the boostback and landing of the booster belong to it and fly without signal.
+        internal bool ArmedAtFull;
+
         // The tower the booster is sent to (RETURN TO > TOWERS), armed on it before its boostback (StepBoosterHandover), or null for a landing on the ground.
         internal StageCatch Catch;
     }
@@ -266,7 +269,7 @@ public static partial class GuidanceWindow
     {
         if (!ModActive || !VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState s)
             || (s.StageTargets.Count == 0 && s.StageOptimalReturn.Count == 0)
-            || vehicle.IsDisposed || VehicleControlOwnership.KfsOwns(vehicle) || !vehicle.IsControllable
+            || vehicle.IsDisposed || VehicleControlOwnership.KfsOwns(vehicle) || !CommsGate.MayFly(vehicle, s.ArmedAtFull)
             || !ReferenceEquals(decoupler.Parent.FullPart.Tree, vehicle.Parts))
             return;
 
@@ -302,6 +305,7 @@ public static partial class GuidanceWindow
             SiteLonDeg = site.Y,
             ExpiresAt = now + HandoverWindowS,
             From = vehicle,
+            ArmedAtFull = s.ArmedAtFull || CommsGate.MayCommand(vehicle),
             Catch = glideOnly ? null : s.StageCatches.GetValueOrDefault(root.InstanceId),
             GlideOnly = glideOnly,
             EngineGroups = groups,
@@ -377,6 +381,7 @@ public static partial class GuidanceWindow
         }
 
         _s = VehicleAutopilotState.For(vehicle);
+        _s.ArmedAtFull = mine.ArmedAtFull;
         _s.SiteLatDeg = mine.SiteLatDeg;
         _s.SiteLonDeg = mine.SiteLonDeg;
         _s.BoostbackGlideOnly = mine.GlideOnly;
@@ -1217,7 +1222,8 @@ public static partial class GuidanceWindow
         // Ahead of the returns below, so a craft whose planning ends releases its hold also when it is not in focus and flies nothing.
         StepRealSpeedHold(vehicle, focused);
 
-        if ((!vehicle.IsControllable || VehicleControlOwnership.KfsOwns(vehicle))
+        NoteArmedAtFull(vehicle);
+        if ((!CommsGate.MayFly(vehicle, _s.ArmedAtFull) || VehicleControlOwnership.KfsOwns(vehicle))
             && (HoldsReleasableState(_s) || _s.MoonChain != MoonChainStage.Idle))
         {
             StopForControlLoss(vehicle);
@@ -1832,7 +1838,7 @@ public static partial class GuidanceWindow
     /// </summary>
     private static void StopForControlLoss(Vehicle vehicle)
     {
-        bool kfs = vehicle.IsControllable && VehicleControlOwnership.KfsOwns(vehicle);
+        bool kfs = CommsGate.MayFly(vehicle, _s.ArmedAtFull) && VehicleControlOwnership.KfsOwns(vehicle);
         string reason = kfs ? "GUIDANCE STOPPED: KFS CONTROLS THE VEHICLE."
             : ControlLostReason(vehicle, _s.ControlAcquired ? "GUIDANCE STOPPED" : "GUIDANCE REFUSED");
         GuidanceLog.Info(vehicle, "control lost: " + reason);
@@ -1848,19 +1854,32 @@ public static partial class GuidanceWindow
 
     private static bool ControlAvailable(Vehicle vehicle)
     {
-        if (vehicle.IsControllable && !VehicleControlOwnership.KfsOwns(vehicle))
+        if (CommsGate.MayFly(vehicle, _s.ArmedAtFull) && !VehicleControlOwnership.KfsOwns(vehicle))
             return true;
         StopForControlLoss(vehicle);
         return false;
     }
 
-    /// <summary>The status line for a craft out of control, with the game's own reason (Vehicle.NoControlTooltip).</summary>
+    /// <summary>The status line for a craft without full control, with the game's own reason (Vehicle.NoFullControlTooltip): the probe core or crew reason without any control, the signal reason below full control.</summary>
     internal static string ControlLostReason(Vehicle vehicle, string head)
     {
-        string why = vehicle.NoControlTooltip.Format();
+        if (vehicle.Authority != ControlAuthority.None)
+            return head + ": " + CommsGate.Refusal(vehicle);
+        string why = vehicle.NoFullControlTooltip.Format();
         return string.IsNullOrWhiteSpace(why)
             ? head + ": VEHICLE OUT OF CONTROL."
             : head + ": VEHICLE OUT OF CONTROL. " + why.Trim().ToUpperInvariant();
+    }
+
+    /// <summary>
+    /// Keeps <see cref="VehicleAutopilotState.ArmedAtFull"/>: a program live at full control is armed, and the mark goes when nothing stays live. A program that only became live below full control is not armed, so the step stops it as a control loss.
+    /// </summary>
+    private static void NoteArmedAtFull(Vehicle vehicle)
+    {
+        if (!HoldsReleasableState(_s) && _s.MoonChain == MoonChainStage.Idle)
+            _s.ArmedAtFull = false;
+        else if (CommsGate.MayCommand(vehicle))
+            _s.ArmedAtFull = true;
     }
 
     // A failed release is retried with the intent it had, and a release the player or a save load asked for drops the coast.
@@ -1902,7 +1921,7 @@ public static partial class GuidanceWindow
         bool coastWaits = keepWaitingCoast && LandingWaits(_s.LandingPhase);
         // kFS can own actuator allocation without changing the C# attitude fields first.
         // Drop saved settings so cleanup cannot overwrite its command or restore stock Auto.
-        if (VehicleControlOwnership.KfsOwns(vehicle) && vehicle.IsControllable)
+        if (VehicleControlOwnership.KfsOwns(vehicle) && CommsGate.MayFly(vehicle, _s.ArmedAtFull))
         {
             _s.AttitudeOwnership.Forget();
             _s.RcsHeldOff = false;
@@ -1970,7 +1989,7 @@ public static partial class GuidanceWindow
             if (cutEngine)
                 Attempt(() => vehicle.SetEnum(VehicleEngine.MainShutdown));
             // A craft out of control keeps Manual, because the flight computer steers in Auto whether or not the craft is controllable.
-            bool leaveManual = (cutEngine && HasTouchedDown(vehicle)) || !vehicle.IsControllable;
+            bool leaveManual = (cutEngine && HasTouchedDown(vehicle)) || !CommsGate.MayFly(vehicle, _s.ArmedAtFull);
             Attempt(() => _s.AttitudeOwnership.Release(vehicle.FlightComputer, leaveManual: leaveManual));
         }
         Attempt(() =>
@@ -1983,7 +2002,7 @@ public static partial class GuidanceWindow
 
         // Stock Auto comes back last, once nothing of guidance still commands the craft, and only with a cut. A no-cut release leaves the engine as the flight left it, and a restored Auto would have Vehicle.PrepareWorker switch it off on the same step.
         if (failure.Length == 0 && _s.ControlAcquired)
-            Attempt(() => RestoreBurnMode(vehicle, giveBack: cutEngine && vehicle.IsControllable));
+            Attempt(() => RestoreBurnMode(vehicle, giveBack: cutEngine && CommsGate.MayFly(vehicle, _s.ArmedAtFull)));
 
         if (failure.Length > 0)
         {

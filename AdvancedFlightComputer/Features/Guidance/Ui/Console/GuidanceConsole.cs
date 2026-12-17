@@ -34,7 +34,11 @@ public static partial class GuidanceWindow
     {
         EnsureAfcModes();
         Use(vehicle);
+        _consoleVehicle = vehicle;
     }
+
+    // The craft of the console frame, whose settings SettingLockReason locks without full control.
+    private static Vehicle _consoleVehicle;
 
     internal static void OnSubjectChanged()
     {
@@ -49,6 +53,7 @@ public static partial class GuidanceWindow
 
     internal static void ResetConsoleState()
     {
+        _consoleVehicle = null;
         GuidanceUiVisible = false;
         PendingNavigation = "";
         PendingCommitNote = "";
@@ -251,7 +256,7 @@ public static partial class GuidanceWindow
 
     private static bool ProbePowerWarpOffered
         => !Universe.IsAutoWarpActive && Universe.GetSimulationSpeed() == 1.0
-            && Program.ControlledVehicle is { IsControllable: true }
+            && Program.ControlledVehicle is { } focused && CommsGate.MayFly(focused, _s.ArmedAtFull)
             && (MoonProbePowerWarpOffered || _s.DeorbitPowerWarp == ProbeWarpRetry.Offered);
 
     private static bool MoonProbePowerWarpOffered => _s.MoonChainPowerWarp == ProbeWarpRetry.Offered
@@ -724,6 +729,17 @@ public static partial class GuidanceWindow
         IParentBody parent = orbit?.Parent;
         if (parent == null)
             return;
+        // The footer refuses the verb already, but a confirmed take-over runs on a later frame, when the signal may have gone.
+        // The second pass after the landing engines are ready continues a press accepted at full control, so it needs only the fly gate.
+        if (enginesPrepared ? !CommsGate.MayFly(vehicle, _s.ArmedAtFull) : !CommsGate.MayCommand(vehicle))
+        {
+            string noControl = CommsGate.Refusal(vehicle);
+            PendingCommitNote = noControl;
+            GuidanceLog.Info(vehicle, $"commit for {mode} refused: {noControl}");
+            return;
+        }
+        if (CommsGate.MayCommand(vehicle))
+            _s.ArmedAtFull = true;
 
         _s.ClearStatusLines();
 
@@ -979,6 +995,9 @@ public static partial class GuidanceWindow
 
     private static string SettingLockReason(string key)
     {
+        string noControl = CommsGate.Refusal(_consoleVehicle);
+        if (noControl.Length > 0)
+            return noControl;
         if (DeorbitTargetLocked && DeorbitLockedKeys.Contains(key))
             return PageText.DeorbitLockedSetting;
         if ((_s.AscentPlanJob != null || _s.AscentPlanRequested) && AscentPlanLockedKeys.Contains(key))

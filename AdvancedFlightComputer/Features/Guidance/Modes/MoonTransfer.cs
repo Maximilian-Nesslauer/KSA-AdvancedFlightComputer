@@ -280,13 +280,13 @@ public static partial class GuidanceWindow
     // Returns the refusal, empty when the node is loaded and armed.
     private static string ArmMoonBurn(Vehicle vehicle, UniverseTime burnTime, double3 dvVlf)
     {
-        string refusal = CourseCorrector.TryAddNode(vehicle, burnTime, dvVlf, out Burn node);
+        string refusal = CourseCorrector.TryAddNode(vehicle, burnTime, dvVlf, _s.ArmedAtFull, out Burn node);
         if (refusal.Length > 0)
             return refusal;
         FlightComputer fc = vehicle.FlightComputer;
         if (RcsExecutor.WouldExecuteRcs(vehicle))
             return "NO ACTIVE ENGINE HAS PROPELLANT, THE BURN STAYS PLANNED FOR THE BURN GAUGE";
-        vehicle.SetEnum(FlightComputerBurnMode.Auto);
+        StockBurnMode.ProgramAuto(vehicle);
         if (fc.BurnMode != FlightComputerBurnMode.Auto)
             return "STOCK AUTO WAS REFUSED, THE BURN STAYS PLANNED FOR THE BURN GAUGE";
         _s.MoonChainNode = node;
@@ -553,7 +553,7 @@ public static partial class GuidanceWindow
         if (Universe.IsAutoWarpActive && !ownWarpRuns)
             return;
         _s.MoonChainWarpAsked = true;
-        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !vehicle.IsControllable
+        if (!ReferenceEquals(vehicle, Program.ControlledVehicle) || !CommsGate.MayFly(vehicle, _s.ArmedAtFull)
             || !double.IsFinite(toSimSec) || toSimSec <= SimNow() + WarpLeadTime)
         {
             _s.MoonChainPowerWarp = ProbeWarpRetry.Spent;

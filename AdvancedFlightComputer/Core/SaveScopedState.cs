@@ -52,5 +52,6 @@ internal static class SaveScopedState
         // The transfer calculation and its selection belong to the world that was loaded over.
         TransferSession.CancelAll();
         AfcConsole.ResetWorldState();
+        CommsGate.Reset();
     }
 }

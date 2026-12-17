@@ -9,6 +9,8 @@ using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Features.Ui.Console;
 using AdvancedFlightComputer.Features.Ui.Console.Pages;
+using System.Reflection;
+using Brutal.Logging;
 using HarmonyLib;
 using KSA;
 
@@ -29,11 +31,41 @@ internal static class SharedVehicleHooks
         harmony.CreateClassProcessor(typeof(PendingAlertsPatch)).Patch();
         harmony.CreateClassProcessor(typeof(DisposePatch)).Patch();
         harmony.CreateClassProcessor(typeof(SetNamePatch)).Patch();
+        ApplyHoldWithoutSignalPatch(harmony);
     }
+
+    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame below full control. It posts MainEngineShutdown while the engine switch is on, a rate hold over a track target, and Manual over Auto on a burn changed without signal, unless stock Auto flies an uploaded burn.
+    // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.
+    // Without the patch stock would fight every armed program below full control, so CommsGate.SafeMode stops such a program at the loss of signal instead.
+    private static void ApplyHoldWithoutSignalPatch(Harmony harmony)
+    {
+        MethodInfo? target = GameReflection.Vehicle_HoldWithoutSignal;
+        try
+        {
+            if (target != null && target.ReturnType == typeof(void))
+            {
+                harmony.Patch(target, prefix: new HarmonyMethod(typeof(SharedVehicleHooks), nameof(HoldWithoutSignalPrefix)));
+                CommsGate.SafeMode = false;
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            CommsGate.SafeMode = true;
+            DefaultCategory.Log.Warning($"[AFC] The signal hold patch failed, AFC programs stop when the craft loses full control: {ex.Message}");
+            return;
+        }
+        CommsGate.SafeMode = true;
+        DefaultCategory.Log.Warning("[AFC] Vehicle.HoldWithoutSignal was not found on this game version. AFC programs stop when the craft loses full control.");
+    }
+
+    private static bool HoldWithoutSignalPrefix(Vehicle __instance) => !CommsGate.ProgramHolds(__instance);
 
     internal static void Reset()
     {
         VehicleControlOwnership.Clear();
+        CommsGate.Reset();
+        CommsGate.SafeMode = true;
         MultiPassEnabled = false;
         RcsEnabled = false;
         GuidanceEnabled = false;
@@ -72,6 +104,7 @@ internal static class SharedVehicleHooks
             if (RcsEnabled)
                 RcsDriverPatch.TickVehicle(vehicle);
             FlybyCourse.TickVehicle(vehicle);
+            CommsGate.NoteAuthority(vehicle);
         }
 
         // After the solvers applied, so the guard reads the alignment start of this step.
@@ -121,6 +154,7 @@ internal static class SharedVehicleHooks
     internal static void OnDisposed(Vehicle vehicle)
     {
         VehicleControlOwnership.ReleaseAll(vehicle);
+        CommsGate.OnVehicleDisposed(vehicle);
 
         // A failed feature can still have loaded entries that the save observer will persist.
         VehicleDisposePatch.Remove(vehicle);

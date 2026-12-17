@@ -104,7 +104,8 @@ internal static class StagingDetector
 
     internal static bool ControlAvailable(Vehicle vehicle)
     {
-        if (!vehicle.IsDisposed && vehicle.IsControllable && !VehicleControlOwnership.KfsOwns(vehicle))
+        // The AUTOSTAGE switch is armed only at full control (AutoStageGaugePatches), so staging goes on with any control.
+        if (!vehicle.IsDisposed && CommsGate.HasControl(vehicle) && !VehicleControlOwnership.KfsOwns(vehicle))
             return true;
         if (_states.TryGetValue(vehicle, out StagingState? state))
         {

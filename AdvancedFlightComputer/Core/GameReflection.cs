@@ -69,6 +69,15 @@ internal static class GameReflection
 
     #endregion
 
+    #region Comms
+
+    // Stock's per-frame hold of a craft below full control, which cuts the engine and drops the track target unless an uploaded Auto burn flies. CommsGate lets an armed AFC program pass it.
+    [UsedBy(Feature.SoftAnchor)]
+    public static readonly MethodInfo? Vehicle_HoldWithoutSignal =
+        AccessTools.DeclaredMethod(typeof(Vehicle), "HoldWithoutSignal", [typeof(bool)]);
+
+    #endregion
+
     #region TransferPlanner
 
     // The unbound-target support writes stock planner state from its SetTransferInfo finalizer and lists its comets for stock DESTINATION. The AFC console has its own transfer session and reads none of these.

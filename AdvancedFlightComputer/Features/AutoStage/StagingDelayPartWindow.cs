@@ -97,7 +97,10 @@ internal static class StagingDelayPartWindow
 
         float delayValue = (float)effectiveDelay;
         ImGui.SetNextItemWidth(120f);
-        if (ImGui.InputFloat("###val"u8, ref delayValue, 0.1f, 1.0f, "%.1f"))
+        bool edited;
+        using (CommsGate.Lock(vehicle, title))
+            edited = ImGui.InputFloat("###val"u8, ref delayValue, 0.1f, 1.0f, "%.1f");
+        if (edited && CommsGate.MayCommand(vehicle))
         {
             if (engine)
                 StagingConfig.SetSequenceEngineOverride(vehicle, sequence, delayValue);
@@ -112,7 +115,10 @@ internal static class StagingDelayPartWindow
         if (hasOverride)
         {
             ImGui.TextDisabled(string.Format(CultureInfo.InvariantCulture, "Changed, default {0:F1} s", partDefault));
-            if (ImGui.SmallButton("RESET TO DEFAULT"u8))
+            bool reset;
+            using (CommsGate.Lock(vehicle, "RESET TO DEFAULT"))
+                reset = ImGui.SmallButton("RESET TO DEFAULT"u8);
+            if (reset && CommsGate.MayCommand(vehicle))
             {
                 if (engine)
                     StagingConfig.ClearSequenceEngineOverride(vehicle, sequence);
