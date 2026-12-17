@@ -89,14 +89,21 @@ public static partial class GuidanceWindow
     private static double3 LaunchOriginCcf(Vehicle vehicle)
         => _s.Running && _s.AscentPlan is { } plan && plan.StartCcf.LengthSquared() > 0.0 ? plan.StartCcf : CraftCcf(vehicle);
 
-    /// <summary>RETURN TO under the name row of a booster: the named sites of the body by distance from the launch site.</summary>
+    /// <summary>
+    /// RETURN TO under the name row of a booster: the towers that could catch it (TOWERS: the catch points of the body, nearest the launch site first, offered only
+    /// to a booster whose own parts carry a catch fitting), then the named sites of the body by distance from the launch site.
+    /// </summary>
     private static void DrawStageSiteRow(Vehicle vehicle, ReturnableStage stage)
     {
         IParentBody parent = vehicle.Orbit?.Parent;
-        if (parent == null || LandingSiteRegistry.On(parent).Count == 0)
+        if (parent == null)
             return;
-        LandingSite on = stage.HasTarget ? LandingSiteRegistry.Holding(parent, stage.TargetLatDeg, stage.TargetLonDeg) : null;
-        string preview = on != null ? on.Name : stage.HasTarget ? PageText.SiteListPickedPoint : PageText.SiteListChoose;
+        bool canCatch = CatchPointRegistry.Count > 0 && CatchPointRegistry.StageHasFitting(vehicle.Parts.Find(stage.RootId));
+        if (LandingSiteRegistry.On(parent).Count == 0 && !canCatch)
+            return;
+        _s.StageCatches.TryGetValue(stage.RootId, out StageCatch held);
+        LandingSite on = stage.HasTarget && held == null ? LandingSiteRegistry.Holding(parent, stage.TargetLatDeg, stage.TargetLonDeg) : null;
+        string preview = held != null ? PageText.CatchChoicePreview(held.Name) : on != null ? on.Name : stage.HasTarget ? PageText.SiteListPickedPoint : PageText.SiteListChoose;
         BeginKitRow(PageText.ReturnTo);
         bool rowHovered = ConsoleWidgets.RowHovered;
         bool open;
@@ -106,13 +113,61 @@ public static partial class GuidanceWindow
             ConsoleUi.Card(PageText.ReturnTo, PageText.ReturnToTip);
         if (open)
         {
-            List<SiteChoice> choices = StageSiteChoices(_s, parent, LaunchOriginCcf(vehicle), stage.RootId);
+            double3 fromCcf = LaunchOriginCcf(vehicle);
+            if (canCatch)
+            {
+                CatchTarget pickedCatch = DrawStageCatchChoices(vehicle, parent, fromCcf, stage.RootId, held);
+                if (pickedCatch != null)
+                    SetStageCatch(_s, stage.RootId, pickedCatch);
+            }
+            List<SiteChoice> choices = StageSiteChoices(_s, parent, fromCcf, stage.RootId);
             LandingSite picked = DrawSiteChoices(choices, on, $"AfcStageSite{stage.RootId}");
             if (picked != null)
                 SetStageTarget(_s, stage.RootId, picked.LatDeg, picked.LonDeg, parent);
             ConsoleWidgets.EndComboControl();
         }
         ConsoleUi.EndRow();
+    }
+
+    /// <summary>The catch points a booster could be sent to: on this body, not on the craft itself, nearest the launch site first. A catch another booster aboard is sent to stands dim with its name.</summary>
+    internal static List<(CatchTarget Target, double DistanceM, string TakenBy)> StageCatchChoices(VehicleAutopilotState state, Vehicle vehicle, IParentBody parent, double3 fromCcf, uint rootId)
+    {
+        var list = new List<(CatchTarget, double, string)>();
+        foreach (CatchTarget target in CatchPointRegistry.InSession())
+        {
+            // The craft's own tower only when it stands on a launch clamp: it stays on the pad at lift-off (a stack built with its mount and tower).
+            if (!ReferenceEquals(target.Body, parent) || ReferenceEquals(target.Vehicle, vehicle) && !CatchPointRegistry.OnLaunchClamp(target))
+                continue;
+            string takenBy = "";
+            foreach (var held in state.StageCatches)
+                if (held.Key != rootId && held.Value.Is(target) && state.ReturnableStages.Exists(stage => stage.RootId == held.Key))
+                    takenBy = StageIdText(state, held.Key);
+            list.Add((target, (target.PointCcf - fromCcf).Length(), takenBy));
+        }
+        list.Sort((a, b) => a.Item2.CompareTo(b.Item2));
+        return list;
+    }
+
+    // TOWERS over the catches, each a line as a site's is.
+    private static CatchTarget DrawStageCatchChoices(Vehicle vehicle, IParentBody parent, double3 fromCcf, uint rootId, StageCatch held)
+    {
+        var choices = StageCatchChoices(_s, vehicle, parent, fromCcf, rootId);
+        if (choices.Count == 0)
+            return null;
+        ImGui.TextDisabled(PageText.TowersGroup);
+        CatchTarget picked = null;
+        foreach ((CatchTarget target, double distanceM, string takenBy) in choices)
+        {
+            bool taken = takenBy.Length > 0;
+            string label = "  " + PageText.SiteChoice(target.Name.Replace("##", "#"), distanceM, takenBy, null)
+                + FormattableString.Invariant($"##AfcStageCatch{rootId}.{target.Vehicle.Id}.{target.PartId}.{target.Spec.PointX},{target.Spec.PointY},{target.Spec.PointZ}");
+            using (new ImGuiDisabledScope(taken))
+            {
+                if (ImGui.Selectable(label, held != null && held.Is(target)) && !taken)
+                    picked = target;
+            }
+        }
+        return picked;
     }
 
     /// <summary>LAND AT under the site row: the named sites of the body by distance from the craft, those in reach of a fall marked.</summary>

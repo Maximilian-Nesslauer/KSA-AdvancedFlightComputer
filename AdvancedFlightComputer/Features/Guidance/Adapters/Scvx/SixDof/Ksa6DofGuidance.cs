@@ -187,6 +187,32 @@ public sealed class Ksa6DofGuidance : IDisposable
     /// <summary>Time to ignition, s, under which the ignition time is locked.</summary>
     public double IgnitionLockS { get; set; } = 1.0;
 
+    /// <summary>
+    /// THE HAND-OVER START (GuidanceWindow.BellyflopForecastOrigin): how far ahead of the clock the state the next solve starts from is forecast, s; 0 for the craft as
+    /// measured. Written into each plan published (Ksa6DofPlan.ForecastLeadS). Set by the mode while the worker is idle, as Inputs is.
+    /// </summary>
+    public double ForecastLeadS { get; set; }
+
+    /// <summary>ForecastLeadS as the solve under way began (CommitInputs).</summary>
+    private double _solveForecastLeadS;
+
+    /// <summary>Longest a re-solve may move its start back, s (SinceBase).</summary>
+    private const double MaxStartBackS = 30.0;
+
+    /// <summary>
+    /// The time from a reference's node 0 to <paramref name="simNow"/>, s, for the shift that moves the reference on to the solve's start: never negative, but in the
+    /// coast before ignition, where a start that moved back (a forecast start renewed earlier, or the measured state after a forecast: Ksa6DofPlan.ForecastLeadS)
+    /// lengthens the coast by as much (Shorten), so the ignition stays where it was rather than moving back with the start. Not with AFC_X_SOLVE_LEAD's plans stamped
+    /// ahead, which wait for their own start (FlyingPlanAt).
+    /// </summary>
+    private double SinceBase(double simNow, double baseTime)
+    {
+        double since = simNow - baseTime;
+        if (since >= 0.0 || double.IsNaN(since))
+            return Math.Max(since, 0.0);
+        return _cfg.HasCoast && !EngineLit && !SolveLeadOn ? Math.Max(since, -MaxStartBackS) : 0.0;
+    }
+
     /// <summary>The locked ignition, sim time, or NaN while it is free.</summary>
     public double LockedIgnition => _lockedIgnition;
 
@@ -708,6 +734,8 @@ public sealed class Ksa6DofGuidance : IDisposable
     {
         // The lit ceiling the mode asked for since the last solve (EngineLit), applied here where nothing reads it, whatever the inputs.
         _solveBeganLit = _engineLit;
+        // The forecast lead of the state this solve starts from, for the plans it publishes (one read, as the inputs').
+        _solveForecastLeadS = Math.Max(ForecastLeadS, 0.0);
         ApplyLitShare();
         Ksa6DofInputs inputs = Inputs;      // one read: it may be replaced at any time
         if (inputs == null || !inputs.IsUsable)
@@ -1621,7 +1649,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         if (_cfg.HasCoast)
         {
             // WITH A COAST THE REFERENCE MOVES ON IN TIME, as a warm seed does (BuildShiftedSeed), not only in space: sampled from the time gone since its node 0 was the craft, the coast and then the burn shortened by it, then re-anchored. Moved in space alone, every iteration slid the whole plan down by the craft's fall since the last - 15 m a step at 105 m/s, its end included - and once a rejected step had halved the trust region the end went under the ground floor faster than the trust region let it climb back: every subproblem after it was infeasible, and the standby restarted ten times in a glide (2026-11-20 12:20; --6dof-coast --spread, where moving it on in time reaches the gate in 3-8 iterations).
-            double elapsed = double.IsFinite(_spreadAnchorTime) ? Math.Max(simNow - _spreadAnchorTime, 0.0) : 0.0;
+            double elapsed = double.IsFinite(_spreadAnchorTime) ? SinceBase(simNow, _spreadAnchorTime) : 0.0;
             double sigma = _solver.Sigma, coastWas = _solver.CoastSigma;
             double coast = CoastNow(simNow, coastWas - elapsed);
             double burn = Math.Max(sigma - Math.Max(elapsed - coastWas, 0.0), _cfg.SigmaMin);
@@ -1827,7 +1855,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         RefreshCoastPath(simNow);
 
         // The plan flown as of now: its coast and burn carried down with the clock, re-anchored at the craft, its end kept.
-        double elapsed = Math.Max(simNow - from.SolveTime, 0.0);
+        double elapsed = SinceBase(simNow, from.SolveTime);
         double c0 = Math.Max(from.Coast - elapsed, 0.0);
         double endAt = from.SolveTime + from.Duration;
         double burn0 = Math.Clamp(from.Sigma - Math.Max(elapsed - from.Coast, 0.0), _cfg.SigmaMin, _cfg.SigmaMax);
@@ -2753,7 +2781,7 @@ public sealed class Ksa6DofGuidance : IDisposable
         double[] baseU = fromWork ? _workU : _planU;
         double baseSigma = fromWork ? _workSigma : _planSigma;
         double baseCoast = fromWork ? _workCoast : _planCoast;
-        double elapsed = Math.Max(0.0, simNow - (fromWork ? _workTime : _solveTime));
+        double elapsed = SinceBase(simNow, fromWork ? _workTime : _solveTime);
 
         // Resampled onto the shrinking horizon and re-anchored, as BuildShiftedSeed does for the published plan.
         (double burnLeft, double coast) = Shorten(baseSigma, baseCoast, elapsed, simNow);
@@ -2977,6 +3005,7 @@ public sealed class Ksa6DofGuidance : IDisposable
             WholeDefect = _cfg.HasCatch ? WholePlanDefect() : double.NaN,
             // AFC_X_DEFECT_LOG=1 (a diagnostic): every interval's defect, every channel, for plan.csv.
             IntervalDefects = SixDofLog.DefectLog ? _solver.IntervalDefects(_planX) : null,
+            ForecastLeadS = _solveForecastLeadS,
         };
         Error = "";
         return true;

@@ -269,7 +269,8 @@ public static partial class GuidanceWindow
     {
         if (node != root && roots.Contains(node))
             return;
-        if (!into.Add(node))
+        // Launch clamps stay on the pad (LaunchClamps).
+        if (LaunchClamps.IsClamp(node) || !into.Add(node))
             return;
         foreach (Part child in node.TreeChildren)
             CollectOwnSubtree(child, root, roots, into);

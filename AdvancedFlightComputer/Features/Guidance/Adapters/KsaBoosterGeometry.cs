@@ -30,7 +30,8 @@ internal static class KsaBoosterGeometry
         while (stack.Count > 0)
         {
             Part p = stack.Pop();
-            if (!parts.Add(p))
+            // Launch clamps stay on the pad: on the pad the mount hangs under the bottom stage of a craft rooted on its rocket (LaunchClamps).
+            if (AdvancedFlightComputer.Core.LaunchClamps.IsClamp(p) || !parts.Add(p))
                 continue;
             foreach (Part child in p.TreeChildren)
                 stack.Push(child);

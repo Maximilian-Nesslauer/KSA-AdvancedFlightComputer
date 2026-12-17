@@ -780,7 +780,7 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
     }
 
     // Fires the stack's rows - ignition first, which lights the booster's engines - until one separates something, keeps the separated craft with the most engines as the booster, and removes the rest. The separated craft are looked for in system, the harness's own unless a loaded save's is given (GuidanceSaveCatchTest's).
-    internal static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting, CelestialSystem? system = null)
+    internal static Vehicle? SeparateBooster(TestContext t, Vehicle stack, SimDriver driver, HashSet<string> preexisting, CelestialSystem? system = null, int separations = 1)
     {
         for (int row = 0; row < 6; row++)
         {
@@ -815,6 +815,12 @@ public sealed class GuidanceBoosterLandingTest : AfcTest
                 if (!ReferenceEquals(other, booster))
                     VehicleSpawner.Despawn(other);
             t.Info($"row {row + 1} separated the booster '{booster.Id}'");
+            // A stack on a launch mount first lets go of the mount (a launch clamp, LaunchClamps): the booster still has the ship on top until the next separation.
+            if (--separations > 0)
+            {
+                stack = booster;
+                continue;
+            }
             return booster;
         }
         t.Fail("separation", "no row of the stack separated anything");

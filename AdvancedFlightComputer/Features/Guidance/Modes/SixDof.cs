@@ -603,7 +603,8 @@ public static partial class GuidanceWindow
                                    accelBiasUpMs2: PlanBiasUp(), endMassHint: PublishedEndMass(), descentFloor: !CatchWaveOffClimbing,
                                    xScale: sizedOn?.StateScale, reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
                                    sharedThrustShare: sizedOn?.PlanThrustShare ?? double.NaN,
-                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn)))
+                                   ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn),
+                                   glideCatch: GlideCatchNow))
         {
             SixDofLog.Event(_s, now, $"{purpose ?? (sizedOn != null ? "CATCH PROBE" : "NODE REBUILD")} at {nodes} nodes rejected by TryBuild");
             return null;
@@ -2636,6 +2637,8 @@ public static partial class GuidanceWindow
             .WithMomentBias(UpdateMomentBias(vehicle, x, now))
             // The catch corridor as flown (CatchCorridorNow): the standby's tightening is let go once touchdown guidance flies.
             .WithCatch(CatchCorridorNow(vehicle, parent, 0.0));
+        // Flying, every solve starts from the craft as measured (the standby's hand-over start, BellyflopForecastOrigin, ends at the hand-over).
+        _s.Guidance.ForecastLeadS = 0.0;
         LogAeroCheck(vehicle, x, now, "flying");
         // Where the gimbals are, for a re-solve's first gimbal command to start from (Ksa6DofGuidance.NoteGimbalLag).
         NoteGimbalLag(vehicle);
@@ -3349,8 +3352,16 @@ public static partial class GuidanceWindow
                                      glideFunnelDeg: GlideFunnelDeg(), sideSpeedPerM: _s.SixDofSideSpeedPerM, lastSecondsSmooth: _s.SixDofLastSecondsSmooth,
                                      accelBiasUpMs2: PlanBiasUp(), descentFloor: !CatchWaveOffClimbing,
                                      reserveBrakeSpeedMs: ReserveBrake().SpeedMs, reserveBrakeMassKg: ReserveBrake().MassKg,
-                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn));
+                                     ignitionSearched: IgnitionSearchApplies, engineLit: ManualInputs(vehicle).EngineOn, aoaLimitDeg: AoaLimitDegNow(x, ManualInputs(vehicle).EngineOn),
+                                     glideCatch: GlideCatchNow);
     }
+
+    /// <summary>
+    /// A catch flown from a retro glide (CatchAim.FromGlide, set by entry guidance as it hands a catch to the standby, ThreeDof; cleared only by bellyflop): its plans
+    /// keep the lit burn on the catch's axis (Ksa6DofSetup.TryBuild's glideCatch, Scvx6DofConfig.AxisConeB; 2026-12-13, the user: "it should approach / burn almost
+    /// entirely along the catch axis for catches"). False for the Starship's bellyflop catch, whose problem is unchanged.
+    /// </summary>
+    private static bool GlideCatchNow => _s.Catch is { FromGlide: true };
 
     /// <summary>
     /// The coast's share of a plan's intervals when touchdown guidance takes the craft before ignition (SixDofOwnsIgnition): two fifths, as offline (--6dof-coast: 12 of 39 intervals for 5 s of coast, 20 of 49 for 10 s), leaving the burn at least as many intervals as it has on its own.

@@ -337,6 +337,15 @@ public sealed class VehicleAutopilotState
     public readonly System.Collections.Generic.Dictionary<uint, double2> StageTargets = new();
 
     /// <summary>
+    /// The stages sent to a catch (RETURN TO > TOWERS), by the same root InstanceId as <see cref="StageTargets"/>, which holds the catch point's lat/lon for the
+    /// reserve and the plan. Armed on the booster once it has separated (StepBoosterHandover), as SET on a TARGETS catch arms it.
+    /// </summary>
+    internal readonly Dictionary<uint, StageCatch> StageCatches = new();
+
+    /// <summary>The catch an adopted booster takes before its boostback engages (StepBoosterHandover), or null.</summary>
+    internal StageCatch PendingStageCatch;
+
+    /// <summary>
     /// The stages set to OPTIMAL RETURN (a drone ship), by the same root InstanceId as <see cref="StageTargets"/>: no boostback, a landing where the booster's coast from the plan's separation comes down, and only the landing burn kept back. A stage is either here or in StageTargets, or in neither and expendable.
     /// </summary>
     public readonly HashSet<uint> StageOptimalReturn = new();
@@ -1336,6 +1345,13 @@ public sealed class VehicleAutopilotState
     /// <summary>The standby is running on the predicted ignition state and the ignition time, not on the craft as it is: set through the lock window, cleared at the first burn step.</summary>
     internal bool SixDofStandbyPredicted;
 
+    /// <summary>
+    /// THE HAND-OVER START (BellyflopForecastOrigin): the state bellyflop's plan says the craft will be in at SixDofForecastAt, which the standby solves from in place
+    /// of the craft as it is, and the sim time of the step that set it (SixDofForecastSetAt: honoured on that step alone). NaN while there is none.
+    /// </summary>
+    internal double[] SixDofForecastX;
+    internal double SixDofForecastAt = double.NaN, SixDofForecastSetAt = double.NaN;
+
     /// <summary>Sim time from which the hand-over to touchdown guidance is due, set on the first step of entry guidance's burn (StepEntryTouchdownHandoff); NaN before.</summary>
     internal double ThreeDofHandoverDueAt = double.NaN;
 
@@ -1995,6 +2011,11 @@ public sealed class VehicleAutopilotState
     /// <summary>The glide's held wing direction, site frame, at its last roll choice (UpdateGlideRoll): touchdown guidance lands with its wings there (TerminalAttitude). Zero for none; a later glide of the same craft replaces it.</summary>
     internal double3 GlideWingSite;
     internal double ReturnRollOffsetRad;
+    /// <summary>Whether the glide's held wing is the catch's this cycle (Autopilot.CatchGlideWing).</summary>
+    internal bool CatchWingHeld;
+    /// <summary>The glide's banked wing as last steered, CCF, and when (Autopilot.BankedGlideWing).</summary>
+    internal double3 GlideBankWingCcf;
+    internal double GlideBankAt = double.NegativeInfinity;
     internal double GlideRollAt = double.NegativeInfinity;
     internal double GlideRollMomentNm = double.NaN, GlideRollBestNm = double.NaN;
 

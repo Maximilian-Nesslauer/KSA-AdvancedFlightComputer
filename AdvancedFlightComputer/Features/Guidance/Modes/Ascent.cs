@@ -2,6 +2,7 @@
 
 namespace AdvancedFlightComputer.Features.Guidance;
 
+using AdvancedFlightComputer.Core;
 using System;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
@@ -619,7 +620,7 @@ public static partial class GuidanceWindow
                 using (new AdvancedFlightComputer.Core.PerfTracker.Scope("Guidance.UpfgSolve"))
 #endif
                 {
-                    _s.Upfg.Step(r, v, vehicle.TotalMass, mu, target, _s.UpfgVehicle, 1, solveDt);
+                    _s.Upfg.Step(r, v, LaunchClamps.FlyingMass(vehicle), mu, target, _s.UpfgVehicle, 1, solveDt);
                 }
 
                 // Straight after the solve, from the same state and model: where a free insertion costs least. Searched only from a converged closed-loop solution, because the open-loop turn is not flying the steering the costs assume, and at most once per InsertionSearchIntervalMs of wall clock.
@@ -633,7 +634,7 @@ public static partial class GuidanceWindow
                     _s.InsertionSearch.Step(now, solveDt, _s.OptimiseInsertion && !_s.ArgPeFixed,
                         _s.Phase == AscentPhase.ClosedLoop && _s.Upfg.Converged
                             && tick - _s.InsertionSearchTick >= InsertionSearchIntervalMs,
-                        _s.Upfg, target, r, v, vehicle.TotalMass, mu, _s.UpfgVehicle);
+                        _s.Upfg, target, r, v, LaunchClamps.FlyingMass(vehicle), mu, _s.UpfgVehicle);
                 }
                 if (_s.InsertionSearch.LastSearchTime != searchedBefore)
                     _s.InsertionSearchTick = tick;
@@ -653,7 +654,7 @@ public static partial class GuidanceWindow
                             ? $", insertion {UpfgTarget.RadToDeg(aim.TrueAnomaly):F1} deg from Pe at {(aim.Radius - bodyRadius) / 1000.0:F0} km, FPA {UpfgTarget.RadToDeg(aim.Fpa):F2} deg{(_s.Upfg.AimHeld ? " (held)" : "")}"
                             : "")
                         + $", steer pitch {PitchOf(up, _s.Upfg.Steering):F1} deg, command pitch {PitchOf(up, _s.CommandDir):F1} deg"
-                        + $", alt {(r.Length() - bodyRadius) / 1000.0:F1} km, speed {v.Length():F0} m/s, mass {vehicle.TotalMass / 1000.0:F1} t"
+                        + $", alt {(r.Length() - bodyRadius) / 1000.0:F1} km, speed {v.Length():F0} m/s, mass {LaunchClamps.FlyingMass(vehicle) / 1000.0:F1} t"
                         + $", model {live.Stages.Count} stage(s), S1 {live.Stages[0].Thrust / 1000.0:F0} kN {(live.Stages[0].MassTotal - live.Stages[0].MassDry) / (live.Stages[0].Thrust / (live.Stages[0].Isp * 9.80665)):F0} s.");
                 }
             }

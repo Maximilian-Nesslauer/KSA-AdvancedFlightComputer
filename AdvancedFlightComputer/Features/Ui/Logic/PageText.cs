@@ -495,7 +495,12 @@ internal static class PageText
 
     public const string ReturnTo = "RETURN TO";
 
-    public const string ReturnToTip = "The landing sites that mods add on this body, nearest to the launch site first. A pick sends this booster there, as PICK SITE does. A site takes one booster, so a site that another booster has stands dim with its name.";
+    public const string ReturnToTip = "TOWERS: the catch points on this body that could catch this booster by its catch fitting, nearest to the launch site first. A pick sends the booster back to be caught: its boostback and glide aim 100 m out on the catch's open side, and touchdown guidance flies it onto the arms. Then the landing sites that mods add on this body, nearest to the launch site first; a pick sends this booster there, as PICK SITE does. A tower or site takes one booster, so one that another booster has stands dim with its name.";
+
+    public const string TowersGroup = "TOWERS";
+
+    /// <summary>The RETURN TO preview of a booster sent to a catch.</summary>
+    public static string CatchChoicePreview(string name) => "CATCH " + name;
 
     public const string LandAt = "LAND AT";
 

@@ -8,8 +8,8 @@ using AdvancedFlightComputer.Guidance.Scvx.Bellyflop;
 using KSA;
 
 // The mode's side of the touchdown harness experiments (TouchdownSwitches, 2026-12-11 night hunt): their notes said in the game log, bellyflop's plan as the coast's
-// path reference (AFC_X_COAST_ON_PATH), the standby's kept plan (AFC_X_STANDBY_KEEP), the restart's age from a search's adoption (AFC_X_ADOPT_AGE) and the unsettled
-// lock's hand-over hold (AFC_X_LOCK_SETTLE). With every switch unset none of this does anything.
+// path reference (AFC_X_COAST_ON_PATH), the standby's kept plan (AFC_X_STANDBY_KEEP under bellyflop, AFC_X_RETRO_KEEP in a retro glide), the restart's age from a
+// search's adoption (AFC_X_ADOPT_AGE) and the unsettled lock's hand-over hold (AFC_X_LOCK_SETTLE). With every switch unset none of this does anything.
 public static partial class GuidanceWindow
 {
     /// <summary>Each note the touchdown experiments queued (TouchdownSwitches: a switch's first act in a flight, a TF RECOMMIT), in the game log and the 6-DOF events.</summary>
@@ -57,14 +57,14 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>AFC_X_STANDBY_KEEP: the oldest standby plan kept past the stale restart, and the oldest bellyflop's hand-over then takes, s.</summary>
-    private const double StandbyKeepMaxAgeS = 6.0;
+    private const double StandbyKeepMaxAgeS = CatchApproachRules.StandbyKeepMaxAgeS;
 
     /// <summary>
     /// AFC_X_STANDBY_KEEP: the least time to the kept plan's ignition, s. Under it the plan is no longer kept but restarted from (WarmRestartStandbyFromPlan), so the
     /// restart comes before the ignition it would otherwise run past (2026-12-11 review, F2/S1-1). Under the hand-over's lead before the ignition (THREE-DOF TAKEOVER
     /// BEFORE IGNITION, 5 s), so a kept plan is normally handed over first.
     /// </summary>
-    private const double StandbyKeepIgnitionLeadS = 1.0;
+    private const double StandbyKeepIgnitionLeadS = CatchApproachRules.StandbyKeepIgnitionLeadS;
 
     // The plan kept last (KeepStandbyPlan): bellyflop's hand-over takes it up to StandbyKeepMaxAgeS old while it is still the one published (BellyflopHandoverAgeS),
     // and its hand-over runs the first re-solve as a recovery cycle (PromoteSixDofStandby). Each is said once.
@@ -80,14 +80,40 @@ public static partial class GuidanceWindow
             ? StandbyKeepMaxAgeS
             : BellyflopHandoverPlanAgeS;
 
-    /// <summary>Whether AFC_X_STANDBY_KEEP applies to this standby: a catch's, under bellyflop, where its evidence is (2026-12-11 review, S1-4).</summary>
+    /// <summary>
+    /// Whether a keep applies to this standby: AFC_X_STANDBY_KEEP for a catch's under bellyflop, where its evidence is (2026-12-11 review, S1-4), or AFC_X_RETRO_KEEP
+    /// for a catch's in a retro glide (RetroKeepApplies).
+    /// </summary>
     private static bool StandbyKeepApplies()
-        => TouchdownSwitches.StandbyKeep && _s.Catch != null && _s.OrbitalEntry.Phase == OrbitalEntryPhase.Bellyflop && _s.OrbitalEntry.Bellyflop.TouchdownStandby;
+        => (TouchdownSwitches.StandbyKeep && _s.Catch != null && _s.OrbitalEntry.Phase == OrbitalEntryPhase.Bellyflop && _s.OrbitalEntry.Bellyflop.TouchdownStandby)
+           || RetroKeepApplies();
 
     /// <summary>
-    /// AFC_X_STANDBY_KEEP (S1, an experiment): a catch standby under bellyflop whose STALE restart is due keeps its published plan, and with it the ignition lock, while
-    /// that plan is under StandbyKeepMaxAgeS old and its ignition more than StandbyKeepIgnitionLeadS ahead; bellyflop's hand-over takes it meanwhile
-    /// (BellyflopHandoverAgeS), and the first re-solve after it runs as a recovery cycle. True when it kept it, said once a plan.
+    /// AFC_X_RETRO_KEEP (an experiment, 2026-12-13): this standby is a catch's in entry guidance's glide, the one StepEntryTouchdownOwn steps before the engine lights
+    /// (RetroCatch, SixDofCoastPending), not bellyflop's. WHY (harness 2026-12-12 night, shfix r6, Super Heavy): its stale restart threw away a converged plan locked
+    /// 13.5 s from its ignition at 4.9 km, and the cold solves from there never converged before the hand-over.
+    /// </summary>
+    private static bool RetroKeepApplies()
+        => TouchdownSwitches.RetroKeep && RetroCatch && _s.SixDofCoastPending && !_s.Active && _s.ThreeDofPhase == ThreeDofPhase.Glide
+           && !(_s.OrbitalEntry.Phase == OrbitalEntryPhase.Bellyflop && _s.OrbitalEntry.Bellyflop.TouchdownStandby);
+
+    /// <summary>The switch a keep on this standby is under, for its log lines.</summary>
+    private static string StandbyKeepSwitch => RetroKeepApplies() ? "AFC_X_RETRO_KEEP" : "AFC_X_STANDBY_KEEP";
+
+    /// <summary>
+    /// The oldest standby plan a retro glide's hand-over takes, s, in StepEntryTouchdownOwn and in its claim on the next step (CheckPendingEntryTouchdownHandoff)
+    /// alike, and for a catch probe's room before it: SixDofStandbyMaxPlanAgeS as always; with AFC_X_RETRO_KEEP on, for a catch, bellyflop's 2.5 s, or
+    /// StandbyKeepMaxAgeS for the plan the keep holds while it is still the one published (CatchApproachRules.RetroHandoverAgeS).
+    /// </summary>
+    private static double RetroCatchHandoverAgeS()
+        => CatchApproachRules.RetroHandoverAgeS(TouchdownSwitches.RetroKeep, RetroCatch,
+            _standbyKeptPlan != null && ReferenceEquals(_s.Guidance?.Published, _standbyKeptPlan), SixDofStandbyMaxPlanAgeS, StandbyKeepMaxAgeS);
+
+    /// <summary>
+    /// AFC_X_STANDBY_KEEP (S1, an experiment; AFC_X_RETRO_KEEP the same in a retro glide, RetroKeepApplies): a catch standby under bellyflop whose STALE restart is
+    /// due keeps its published plan, and with it the ignition lock, while that plan is under StandbyKeepMaxAgeS old and its ignition more than
+    /// StandbyKeepIgnitionLeadS ahead (CatchApproachRules.StandbyKeep); bellyflop's hand-over takes it meanwhile (BellyflopHandoverAgeS; the glide's,
+    /// RetroCatchHandoverAgeS), and the first re-solve after it runs as a recovery cycle. True when it kept it, said once a plan.
     ///  NEVER A DRIFTED PLAN (<paramref name="drifted"/>): the hand-over's ready test has no drift check, so a kept drifted plan could be handed over, and the flying loop
     ///  then restarted cold and flew it open loop from the wrong place (2026-12-11 review, F1/S1-2). The evidence is the stale restart only.
     ///  WHY (2026-12-11 night harness, mode A, 2 of 12 flights): after 3 s without publishing the standby restarted, dropped the ignition lock with its plan and
@@ -95,16 +121,14 @@ public static partial class GuidanceWindow
     /// </summary>
     private static bool KeepStandbyPlan(Vehicle vehicle, Ksa6DofPlan published, double[] x, double now, bool stale, bool drifted)
     {
-        if (!stale || drifted || !StandbyKeepApplies() || published == null || !published.HasCoast)
+        if (StandbyKeepRule(published, now, stale, drifted) != StandbyKeepAction.Keep)
             return false;
         double age = now - published.SolveTime;
-        if (!(age <= StandbyKeepMaxAgeS) || !(published.IgnitionTime - now > StandbyKeepIgnitionLeadS))
-            return false;
         if (!ReferenceEquals(_standbyKeptPlan, published))
         {
             _standbyKeptPlan = published;
             string line = FormattableString.Invariant(
-                $"STANDBY KEPT ITS PLAN ({age:F1} s old) at {x[2]:F0} m (AFC_X_STANDBY_KEEP): lit in {published.IgnitionTime - now:F1} s, {_s.SixDofStandbyRefusals} re-solves refused; no restart, the ignition lock stands, the hand-over takes it up to {StandbyKeepMaxAgeS:F0} s old");
+                $"STANDBY KEPT ITS PLAN ({age:F1} s old) at {x[2]:F0} m ({StandbyKeepSwitch}): lit in {published.IgnitionTime - now:F1} s, {_s.SixDofStandbyRefusals} re-solves refused; no restart, the ignition lock stands, the hand-over takes it up to {StandbyKeepMaxAgeS:F0} s old");
             GuidanceLog.Info(vehicle, "Touchdown guidance: " + line + ".");
             if (_s.SixDofLogging)
                 SixDofLog.Event(_s, now, line.ToUpperInvariant());
@@ -113,14 +137,14 @@ public static partial class GuidanceWindow
     }
 
     /// <summary>
-    /// AFC_X_STANDBY_KEEP: a catch standby's restart that is still due, for a plan gone stale (not drifted) whose ignition is still ahead, seeded from that plan shifted to
-    /// now (Ksa6DofGuidance.BeginWarmRestartFromPlan) instead of the formula, on the same guidance, as a spread solve. The ignition lock goes as with any restart, and the
+    /// AFC_X_STANDBY_KEEP, AFC_X_RETRO_KEEP: a catch standby's restart that is still due, for a plan gone stale (not drifted) whose ignition is still ahead, seeded
+    /// from that plan shifted to now (Ksa6DofGuidance.BeginWarmRestartFromPlan) instead of the formula, on the same guidance, as a spread solve. The ignition lock goes as with any restart, and the
     /// guidance publishes nothing until it converges, as a fresh standby (the stale plan is not flown or capped by a forced hand-over meanwhile: 2026-12-11 review, F3).
     /// True when it restarted so; false leaves the restart as it was. The standby's own "converged" line says how it went.
     /// </summary>
     private static bool WarmRestartStandbyFromPlan(Vehicle vehicle, Ksa6DofPlan published, double[] x, double now, bool stale, bool drifted)
     {
-        if (!stale || drifted || !StandbyKeepApplies() || published == null || !published.HasCoast || !(published.IgnitionTime > now) || !GuidanceIdle)
+        if (StandbyKeepRule(published, now, stale, drifted) != StandbyKeepAction.RestartFromPlan || !GuidanceIdle)
             return false;
         double age = now - published.SolveTime;
         // The lock first, so the seed's coast is the plan's own and free from there (a failed start leaves the cold restart, which drops it too).
@@ -140,17 +164,26 @@ public static partial class GuidanceWindow
         _s.SixDofStandbyStart = now;
         _s.SixDofStandbyRefusals = 0;
         string line = FormattableString.Invariant(
-            $"STANDBY RESTARTED FROM ITS PLAN ({age:F1} s old) at {x[2]:F0} m (AFC_X_STANDBY_KEEP): seeded from the plan shifted to now, its ignition {published.IgnitionTime - now:F1} s ahead, not from the formula; nothing published until it converges");
+            $"STANDBY RESTARTED FROM ITS PLAN ({age:F1} s old) at {x[2]:F0} m ({StandbyKeepSwitch}): seeded from the plan shifted to now, its ignition {published.IgnitionTime - now:F1} s ahead, not from the formula; nothing published until it converges");
         GuidanceLog.Info(vehicle, "Touchdown guidance: " + line + ".");
         if (_s.SixDofLogging)
             SixDofLog.Event(_s, now, line.ToUpperInvariant());
         return true;
     }
 
-    /// <summary>AFC_X_STANDBY_KEEP: at the hand-over, a kept plan's first re-solve runs as a recovery cycle (Ksa6DofGuidance.TreatNextUpdateAsRecovery). Nothing unset.</summary>
+    /// <summary>
+    /// The keep's rule (CatchApproachRules.StandbyKeep) on this standby's published plan: kept while StandbyKeepMaxAgeS old or less and lit more than
+    /// StandbyKeepIgnitionLeadS ahead, restarted from past that while its ignition is ahead, the cold restart where no keep applies (StandbyKeepApplies).
+    /// </summary>
+    private static StandbyKeepAction StandbyKeepRule(Ksa6DofPlan published, double now, bool stale, bool drifted)
+        => CatchApproachRules.StandbyKeep(StandbyKeepApplies(), stale, drifted, published is { HasCoast: true },
+            published != null ? now - published.SolveTime : double.NaN, published != null ? published.IgnitionTime - now : double.NaN,
+            StandbyKeepMaxAgeS, StandbyKeepIgnitionLeadS);
+
+    /// <summary>AFC_X_STANDBY_KEEP, AFC_X_RETRO_KEEP: at the hand-over, a kept plan's first re-solve runs as a recovery cycle (Ksa6DofGuidance.TreatNextUpdateAsRecovery). Nothing unset.</summary>
     private static void NoteKeptPlanHandedOver(Ksa6DofPlan plan)
     {
-        if (TouchdownSwitches.StandbyKeep && plan != null && ReferenceEquals(plan, _standbyKeptPlan))
+        if ((TouchdownSwitches.StandbyKeep || TouchdownSwitches.RetroKeep) && plan != null && ReferenceEquals(plan, _standbyKeptPlan))
             _s.Guidance.TreatNextUpdateAsRecovery();
         _standbyKeptPlan = null;
     }

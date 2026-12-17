@@ -33,6 +33,8 @@ public static partial class GuidanceWindow
     internal sealed class IgnitionSearchJob
     {
         public double DispatchedAt;
+        /// <summary>The time its plans start (Ksa6DofPlan.SolveTime) and its candidates' coasts count from: DispatchedAt, or later from a forecast start (BellyflopForecastOrigin).</summary>
+        public double OriginAt;
         /// <summary>The plan generation it was dispatched in (VehicleAutopilotState.SixDofRestartGeneration).</summary>
         public int Generation;
         public double HeightM;
@@ -55,7 +57,7 @@ public static partial class GuidanceWindow
     /// lock pushed into whatever guidance flies (a rebuild's); the next search dispatched when it is due (DispatchIgnitionSearch). For anything that is not a catch in its
     /// coast, nothing, and no lock left on the guidance. A standby started again starts without the lock (DropIgnitionLock).
     /// </summary>
-    private static void StepIgnitionSearch(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now)
+    private static void StepIgnitionSearch(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, double[] xOrigin = null, double origin = double.NaN)
     {
         if (!IgnitionSearchRules.On)
             return;
@@ -73,7 +75,8 @@ public static partial class GuidanceWindow
             ApplyIgnitionSearch(vehicle, landed, now);
         if (GuidanceIdle && !_s.Converging && !SameTime(g.SearchedIgnitionAt, _s.IgnitionSearchLockedAt))
             g.SetSearchedIgnition(_s.IgnitionSearchLockedAt);
-        DispatchIgnitionSearch(vehicle, parent, siteCci, x, now);
+        // THE HAND-OVER START (BellyflopForecastOrigin): the search starts where the standby's solves do.
+        DispatchIgnitionSearch(vehicle, parent, siteCci, x, now, xOrigin ?? x, double.IsFinite(origin) && xOrigin != null ? origin : now);
     }
 
     /// <summary>
@@ -151,7 +154,7 @@ public static partial class GuidanceWindow
             : found ? FormattableString.Invariant($"lit in {job.Result.Coast:F1} s{(job.Result.Fallback ? " (search fallback)" : "")}")
             : job.Result?.Note is { Length: > 0 } note ? note : "no physical ignition";
         string head = FormattableString.Invariant(
-            $"IGNITION SEARCH {(job.Standby ? "ON THE STANDBY" : "FLYING")} from {job.HeightM:F0} m, dispatched {now - job.DispatchedAt:F2} s ago: {job.Ms:F0} ms, {job.Iterations} SCvx iterations (budget {job.WallBudgetS * 1000.0:F0} ms; candidates from {job.MinCoastS:F2} s; the plan flown lit in {job.CoastLeftS:F2} s on a {job.PlanBurnS:F1} s burn): ");
+            $"IGNITION SEARCH {(job.Standby ? "ON THE STANDBY" : "FLYING")} from {job.HeightM:F0} m{(job.OriginAt > job.DispatchedAt ? FormattableString.Invariant($" (its plans start at the hand-over start, {job.OriginAt - job.DispatchedAt:F1} s after the dispatch; coasts below count from there)") : "")}, dispatched {now - job.DispatchedAt:F2} s ago: {job.Ms:F0} ms, {job.Iterations} SCvx iterations (budget {job.WallBudgetS * 1000.0:F0} ms; candidates from {job.MinCoastS:F2} s; the plan flown lit in {job.CoastLeftS:F2} s on a {job.PlanBurnS:F1} s burn): ");
         SixDofLog.Event(_s, now, head + (job.Error != null ? "FAULTED: " + job.Error : job.Result?.Text() ?? "no result"));
         // AFC_X_SEARCH_BRACKET: its first act in a flight in the game log too (the search's own line above says it every time).
         if (job.Result is { Bracket.Length: > 0 } bracketed)
@@ -167,7 +170,7 @@ public static partial class GuidanceWindow
         Ksa6DofGuidance g = _s.Guidance;
         Ksa6DofPlan flown = g.Published;
         IgnitionSearch.Candidate best = job.Result?.Best;
-        double found = best != null ? job.DispatchedAt + best.Coast : double.NaN;
+        double found = best != null ? job.OriginAt + best.Coast : double.NaN;
         double flownIgnition = flown != null && flown.HasCoast ? flown.IgnitionTime : double.NaN;
         (IgnitionSearchRules.Action action, string why) = IgnitionSearchRules.Answer(found, job.DispatchedAt, now, flownIgnition, g.IgnitionLockS,
             samePlan: job.Generation == _s.SixDofRestartGeneration, underCeiling: job.Plan == null || g.HoldsThrust(job.Plan), lockEngaged: double.IsFinite(g.LockedIgnition));
@@ -182,7 +185,8 @@ public static partial class GuidanceWindow
             }
             return;
         }
-        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && g.AdoptPlan(job.Plan);
+        // A plan from a forecast start (Ksa6DofPlan.ForecastLeadS) is the standby's alone: once touchdown flies the craft, the lock without it.
+        bool adopted = action == IgnitionSearchRules.Action.LockAndAdopt && !(_s.Active && job.Plan is { ForecastLeadS: > 0.0 }) && g.AdoptPlan(job.Plan);
         // Recorded whatever the switches (read only with them): AFC_X_ADOPT_AGE's restart age from the adoption, AFC_X_LOCK_SETTLE's move, settled by the next search.
         if (adopted)
             _s.IgnitionSearchAdoptedAt = now;
@@ -220,7 +224,7 @@ public static partial class GuidanceWindow
     /// The next search, when it is due (IgnitionSearchRules.Due): from the craft's state now and the plan flown, on a guidance built for it (PrepareRebuild sized on
     /// the plan flown's), with the plan flown's inputs, sized on measured solve time; each reason it is not dispatched said once a change.
     /// </summary>
-    private static void DispatchIgnitionSearch(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now)
+    private static void DispatchIgnitionSearch(Vehicle vehicle, IParentBody parent, double3 siteCci, double[] x, double now, double[] xo, double origin)
     {
         Ksa6DofGuidance g = _s.Guidance;
         Ksa6DofPlan plan = g.Published;
@@ -248,7 +252,7 @@ public static partial class GuidanceWindow
         // A search a new approach let go of may still hold the worker: nothing is built until it is free.
         if (_s.IgnitionSearchWorker != null && !_s.IgnitionSearchWorker.IsIdle)
             return;
-        RebuildRequest req = PrepareRebuild(vehicle, parent, siteCci, x, now, g.Nodes, sizedOn: g, purpose: "IGNITION SEARCH");
+        RebuildRequest req = PrepareRebuild(vehicle, parent, siteCci, xo, now, g.Nodes, sizedOn: g, purpose: "IGNITION SEARCH");
         if (req == null || req.Cfg.CoastIntervals != plan.CoastIntervals)
         {
             _s.IgnitionSearchDispatchedAt = now;
@@ -264,12 +268,14 @@ public static partial class GuidanceWindow
         }
         var job = new IgnitionSearchJob
         {
-            DispatchedAt = now, Generation = _s.SixDofRestartGeneration, HeightM = x[2], Standby = !_s.Active, CoastLeftS = coastLeft, PlanBurnS = plan.Sigma, WallBudgetS = budget, MinCoastS = minCoast,
+            DispatchedAt = now, OriginAt = origin, Generation = _s.SixDofRestartGeneration, HeightM = x[2], Standby = !_s.Active, CoastLeftS = coastLeft, PlanBurnS = plan.Sigma, WallBudgetS = budget, MinCoastS = minCoast,
         };
         // AFC_X_SEARCH_BRACKET, AFC_X_SEARCH_FALLBACK (experiments; unset, the options as they were): the fallback only while a lock stands, whose coast the search starts on.
+        // From a forecast start the candidates' coasts count from it: the earliest a candidate may light is the same time, less the forecast's lead (a little coast kept).
+        double forecastLead = Math.Max(origin - now, 0.0);
         var options = new IgnitionSearch.Options
         {
-            ToleranceS = IgnitionSearchRules.ToleranceS, MinCoastS = minCoast, Bracket = TouchdownSwitches.SearchBracket,
+            ToleranceS = IgnitionSearchRules.ToleranceS, MinCoastS = forecastLead > 0.0 ? Math.Max(minCoast - forecastLead, StandbyForecastMinCoastS) : minCoast, Bracket = TouchdownSwitches.SearchBracket,
             FallbackCorridorMax = TouchdownSwitches.SearchFallback && double.IsFinite(_s.IgnitionSearchLockedAt) ? CatchMarginTracker.NotMetAt : double.NaN,
         };
         Ksa6DofInputs inputs = g.Inputs;
@@ -285,7 +291,7 @@ public static partial class GuidanceWindow
             Ksa6DofGuidance sg = null;
             try
             {
-                sg = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS) { FixedTime = false, Inputs = inputs, TargetAltM = targetAlt, TargetHorizontal = targetXy, CoastReferencePath = coastReference };
+                sg = new Ksa6DofGuidance(req.Cfg, req.Dyn, leadS) { ForecastLeadS = forecastLead, FixedTime = false, Inputs = inputs, TargetAltM = targetAlt, TargetHorizontal = targetXy, CoastReferencePath = coastReference };
                 job.Result = sg.SearchIgnition(plan, x0, req.Xf, t, options, IgnitionSearchRules.IterationsPerTest, budget * 1000.0);
                 job.Plan = sg.SearchedPlan;
                 job.Ms = sg.LastSearchMs;
@@ -299,7 +305,7 @@ public static partial class GuidanceWindow
             {
                 sg?.Dispose();
             }
-        }, x, now);
+        }, xo, origin);
         if (!dispatched)
             return;
         _s.IgnitionSearchOut = job;

@@ -192,12 +192,36 @@ public static partial class GuidanceWindow
             return false;
         }
         state.StageTargets[rootId] = new double2(latDeg, lonDeg);
+        state.StageCatches.Remove(rootId);
         // A site picked is the booster's way home: no longer an optimal return.
         state.StageOptimalReturn.Remove(rootId);
         state.OptimalReturnSites.Remove(rootId);
         string named = site != null ? site.Name.ToUpperInvariant() + ", " : "";
         state.LandingStatus = FormattableString.Invariant($"STAGE TARGET SET: {named}LAT {latDeg:F3}, LON {lonDeg:F3}");
         state.StageModelDirty = true;   // so the list picks the new target up at once
+        return true;
+    }
+
+    /// <summary>
+    /// Sends the stage rooted at <paramref name="rootId"/> to a catch (RETURN TO > TOWERS): its target is the catch point, for the reserve and the plan, and the catch
+    /// itself is armed on the booster once it separates (StepBoosterHandover). A catch that another booster aboard is sent to is refused: one tower takes one booster.
+    /// </summary>
+    internal static bool SetStageCatch(VehicleAutopilotState state, uint rootId, CatchTarget target)
+    {
+        foreach (var held in state.StageCatches)
+        {
+            if (held.Key != rootId && held.Value.Is(target) && state.ReturnableStages.Exists(stage => stage.RootId == held.Key))
+            {
+                state.WarnLanding($"STAGE CATCH REFUSED: {target.Name.ToUpperInvariant()} IS TAKEN BY {StageIdText(state, held.Key)}");
+                return false;
+            }
+        }
+        state.StageTargets[rootId] = new double2(target.LatDeg, target.LonDeg);
+        state.StageCatches[rootId] = new StageCatch(target.Vehicle, target.PartId, target.Spec, target.Name);
+        state.StageOptimalReturn.Remove(rootId);
+        state.OptimalReturnSites.Remove(rootId);
+        state.LandingStatus = FormattableString.Invariant($"STAGE CATCH SET: {target.Name.ToUpperInvariant()}, LAT {target.LatDeg:F3}, LON {target.LonDeg:F3}");
+        state.StageModelDirty = true;
         return true;
     }
 

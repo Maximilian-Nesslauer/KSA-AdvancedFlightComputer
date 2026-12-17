@@ -243,6 +243,7 @@ public static partial class GuidanceWindow
     internal static void ClearStageReturn(VehicleAutopilotState state, uint rootId)
     {
         state.StageTargets.Remove(rootId);
+        state.StageCatches.Remove(rootId);
         state.StageOptimalReturn.Remove(rootId);
         state.OptimalReturnSites.Remove(rootId);
         if (_retargetStageId == rootId)

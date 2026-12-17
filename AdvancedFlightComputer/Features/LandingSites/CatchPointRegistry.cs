@@ -235,6 +235,61 @@ internal static class CatchPointRegistry
         return false;
     }
 
+    /// <summary>
+    /// Whether <paramref name="target"/>'s catch point stands on a launch clamp (Core.LaunchClamps): a tower built into the craft with its mount, which stays on the
+    /// pad at lift-off and becomes a craft of its own. RETURN TO offers such a tower to the craft's own boosters.
+    /// </summary>
+    internal static bool OnLaunchClamp(CatchTarget target)
+    {
+        if (target?.Vehicle == null || target.Vehicle.IsDisposed || !Core.LaunchClamps.Any)
+            return false;
+        foreach (Part part in AllParts(target.Vehicle))
+            if (part.InstanceId == target.PartId)
+                return Core.LaunchClamps.IsClamp(part);
+        return false;
+    }
+
+    /// <summary>
+    /// Finds the catch point on part <paramref name="partId"/> with <paramref name="spec"/> on whichever craft holds that part now: a tower that left with the launch
+    /// mount at lift-off is on a new craft, the same part (instance ids survive a split). False when no craft holds it.
+    /// </summary>
+    internal static bool TryLocateAnywhere(Vehicle hint, uint partId, CatchPointSpec spec, out CatchTarget target)
+    {
+        if (TryLocate(hint, partId, spec, out target))
+            return true;
+        foreach (CatchTarget found in InSession())
+            if (found.PartId == partId && ReferenceEquals(found.Spec, spec))
+                return TryLocate(found.Vehicle, partId, spec, out target);
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the stage rooted at <paramref name="root"/> (that part and every part under it in the tree, subparts included) carries a fitting: what RETURN TO asks
+    /// before it offers a booster a catch. The whole stack's own fitting is the first in tree order, often the ship's, so the booster's must be looked for under its root.
+    /// </summary>
+    internal static bool StageHasFitting(Part root)
+    {
+        Dictionary<string, CatchFittingSpec[]> byPart;
+        lock (_gate)
+            byPart = _fittingsByPart;
+        if (root == null || byPart.Count == 0)
+            return false;
+        var stack = new Stack<(Part Part, int Depth)>();
+        stack.Push((root, 0));
+        while (stack.Count > 0)
+        {
+            (Part part, int depth) = stack.Pop();
+            if (part.Template != null && byPart.TryGetValue(part.Template.Id, out CatchFittingSpec[]? specs) && specs.Length > 0)
+                return true;
+            if (depth < MaxSubpartDepth)
+                foreach (Part sub in part.SubParts)
+                    stack.Push((sub, depth + 1));
+            foreach (Part child in part.TreeChildren)
+                stack.Push((child, 0));
+        }
+        return false;
+    }
+
     /// <summary>The fitting's point in the vehicle's assembly frame (the body frame), m, from the vehicle's origin, and its line there (NaN for none).</summary>
     internal static (double3 Point, double3 Line) FittingInVehicle(Part part, CatchFittingSpec fitting)
     {

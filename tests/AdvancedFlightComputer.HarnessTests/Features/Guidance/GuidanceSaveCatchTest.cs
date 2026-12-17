@@ -36,6 +36,12 @@ namespace AdvancedFlightComputer.HarnessTests;
 //
 // RUN: ... -EnvVars 'AFC_CATCH_SAVE=bellyflop_catch_high;AFC_CATCH_DESIGN=starship_stack;AFC_CATCH_GROUP=RaptorCentre1,RaptorCentre2,RaptorCentre3'
 // (the KSAStarship deployed must declare the Super Heavy's catch pins fitting and its booster tank part).
+// A design spawned mid-glide has none of the glide's history (its wing, roll, entry plan), so it flies unlike the game; the posed booster's nose is set into
+// the airflow (AFC_CATCH_UPRIGHT=1 for the old straight-up pose) and the sim is held for its fin tables (WaitForSurfaceTables).
+//
+// THE SUPER HEAVY CATCH AS FLOWN IN GAME: the sh_catch save's own booster (starship_stack_2, 56 km, Mach 2.4, its INNER 3 group restored from the save) on the
+// RETRO path, no design: RUN: ... -EnvVars 'AFC_CATCH_SAVE=sh_catch;AFC_CATCH_SITE=starship_stack_1;AFC_CATCH_MODE=retro;AFC_CATCH_STEP_S=0.01'
+// (10 ms frames as the game's ~100 fps; at 15 ms the seated booster lost its engines and two grid fins in CLAMP/HOLD twice, at 10 ms it held).
 public sealed class GuidanceSaveCatchTest : AfcTest
 {
     public override string Name => "afc-guidance-save-catch";
@@ -216,6 +222,8 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             t.Info($"SET catch '{target.Name}' at {target.LatDeg:F6} {target.LonDeg:F6} {target.AltitudeM:F1} m: {(why.Length == 0 ? "OK" : why)}");
             if (why.Length > 0)
             {
+                while (GuidanceLines.TryDequeue(out string? said))
+                    t.Info($"  | {said}");
                 t.Fail("catch", "SET refused: " + why);
                 return;
             }
@@ -242,6 +250,7 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                 // landing burn), which hands the catch to touchdown in the glide.
                 if (!GuidanceBoosterLandingTest.SweepAero(t, craft, state, body, ambient))
                     return;
+                WaitForSurfaceTables(t, state);
                 state.UseThreeDofLanding = true;
                 state.ThreeDofOwnAttitude = true;
                 state.ThreeDofEngagePending = true;
@@ -305,8 +314,13 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         double3 r0 = pointCci + up * heightM + open * rangeM;
         double3 v0 = -up * sinkMs - open * groundSpeedMs + double3.Cross(omega, r0);
         Orbit orbit = Orbit.CreateFromStateCci(body, driver.Elapsed, r0, v0, VehicleSpawner.OrbitLineColor);
-        double3 axis = double3.Cross(double3.UnitX, up);
-        double angle = Math.Acos(Math.Clamp(double3.Dot(double3.UnitX, up), -1.0, 1.0));
+        // The nose (+X) into the airflow's source, engines first along the surface velocity, as a booster settled in its glide flies (the glide then trims its own
+        // few degrees of angle of attack). Pointing straight up instead met the air AFC_CATCH_GROUND_SPEED_MS / AFC_CATCH_SINK_MS off the axis (17 deg for
+        // 240 / 760 m/s), on the side whose lift pushes away from the catch: at 77 kPa that killed the glide's closing speed in seconds (240 -> 40 m/s by 5 km)
+        // and the craft never came near the tower. AFC_CATCH_UPRIGHT=1 keeps the old upright pose.
+        double3 noseDir = Env("AFC_CATCH_UPRIGHT", 0.0) > 0.0 ? up : Normalize(up * sinkMs + open * groundSpeedMs);
+        double3 axis = double3.Cross(double3.UnitX, noseDir);
+        double angle = Math.Acos(Math.Clamp(double3.Dot(double3.UnitX, noseDir), -1.0, 1.0));
         doubleQuat body2Cci = axis.Length() > 1e-12 ? doubleQuat.CreateFromAxisAngle(double3.Normalize(axis), angle) : doubleQuat.Identity;
         doubleQuat body2Cce = doubleQuat.Concatenate(body2Cci, body.GetCci2Cce());
 
@@ -325,7 +339,9 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             return null;
         }
         driver.Step(StepS, 5);
-        Vehicle? booster = GuidanceBoosterLandingTest.SeparateBooster(t, stack, driver, preexisting, system);
+        // AFC_CATCH_SEPARATIONS: separations until the booster is alone (2 for a stack on its launch mount: the mount, then the ship).
+        int separations = (int)Math.Clamp(Env("AFC_CATCH_SEPARATIONS", 1.0), 1.0, 5.0);
+        Vehicle? booster = GuidanceBoosterLandingTest.SeparateBooster(t, stack, driver, preexisting, system, separations);
         if (booster == null)
             return null;
         GuidanceBoosterLandingTest.SetPropellant(booster, propellantKg, out double loadedKg, out double capacityKg);
@@ -334,6 +350,19 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         t.Info($"'{design}' booster '{booster.Id}': {booster.TotalMass:F0} kg with {loadedKg:F0} of {capacityKg:F0} kg propellant, {heightM:F0} m over the catch point, " +
                $"{rangeM:F0} m out on its {(double.IsFinite(point.OpenCcf.X) ? "open side" : "east (no open side)")}, sinking {sinkMs:F0} m/s, closing at {groundSpeedMs:F0} m/s");
         return booster;
+    }
+
+    // AFC_CATCH_SURFACE_WAIT_S (90): the sim held until the sweep's control-surface tables are in (SweepAero waits for the body table only; the surfaces follow,
+    // about 9 s each). In game the booster's tables, its three grid fins with them, were swept and saved well before the glide; without the wait a craft
+    // engaged low (a design posed at 13 km) glides its whole way with no fins (entry log fins = 0), holds no angle of attack and never closes on the tower.
+    private static void WaitForSurfaceTables(TestContext t, VehicleAutopilotState state)
+    {
+        double waitS = Env("AFC_CATCH_SURFACE_WAIT_S", 90.0);
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed.TotalSeconds < waitS && (state.Aero?.Surfaces?.Length ?? 0) == 0)
+            Thread.Sleep(100);
+        int n = state.Aero?.Surfaces?.Length ?? 0;
+        t.Info($"control-surface tables: {n} after {clock.Elapsed.TotalSeconds:F1} s with the sim held{(n == 0 && waitS > 0 ? $" (none within {waitS:F0} s)" : "")}");
     }
 
     // AFC_CATCH_GROUP: the landing group, the engines of these template ids, as GuidanceBoosterLandingTest's AFC_LANDING_GROUP.
@@ -366,6 +395,13 @@ public sealed class GuidanceSaveCatchTest : AfcTest
         double settleS = Env("AFC_CATCH_SETTLE_S", 8.0);
         double knockMs2 = Env("AFC_CATCH_KNOCK_MS2", 60.0);
         int shipParts0 = craft.Parts.Parts.Length, siteParts0 = site.Parts.Parts.Length;
+        // The ship's parts by instance, so a loss can say which parts left.
+        var shipPartNames = new Dictionary<object, string>();
+        foreach (Part part in craft.Parts.Parts)
+            shipPartNames[part.InstanceId] = part.DisplayName;
+        t.Info($"ship parts at the start ({shipParts0}): {string.Join(", ", shipPartNames.Values)}");
+        // The largest non-gravity acceleration while the catch holds the ship (the knock check stops once it is held).
+        double heldAccelPeak = 0.0, heldAccelPeakAt = double.NaN;
         object core = Get(controller, "Core")!;
         object machine = Get(core, "Machine")!;
 
@@ -499,6 +535,13 @@ public sealed class GuidanceSaveCatchTest : AfcTest
                     t.Info($"  t {sim,7:F2}  KNOCK: {nonGrav:F0} m/s^2 non-gravity ({excess:F0} beyond thrust + 1 g) at alt {alt:F1} m, {range:F1} m off, pins dz {dz:F2}, catch {cs}");
                 }
             }
+            if (haveV && cs is "Close" or "Clamp" or "Hold")
+            {
+                double3 g = -Normalize(r) * (body.Mu / double3.Dot(r, r));
+                double nonGrav = ((vCci - lastV) / StepS - g).Length();
+                if (nonGrav > heldAccelPeak)
+                    (heldAccelPeak, heldAccelPeakAt) = (nonGrav, sim);
+            }
             (lastV, haveV) = (vCci, true);
 
             if (sim >= nextSample)
@@ -542,6 +585,12 @@ public sealed class GuidanceSaveCatchTest : AfcTest
             int shipParts = craft.Parts.Parts.Length, siteParts = site.IsDisposed ? 0 : site.Parts.Parts.Length;
             if (shipParts < shipParts0)
             {
+                var kept = new HashSet<object>();
+                foreach (Part part in craft.Parts.Parts)
+                    kept.Add(part.InstanceId);
+                string gone = string.Join(", ", shipPartNames.Where(p => !kept.Contains(p.Key)).Select(p => p.Value));
+                t.Info($"  t {sim,7:F2}  SHIP LOST PARTS ({shipParts0}->{shipParts}): {gone}; catch {cs}, pins dz {dz:F2} ey {ey:F2} ez {ez:F2}, tilt {tilt:F1} deg, vz {vz:F2} vh {vh:F2}; " +
+                       $"peak non-gravity acceleration since the catch closed {heldAccelPeak:F1} m/s^2 at t {heldAccelPeakAt:F2}");
                 endReason = $"ship lost parts ({shipParts0}->{shipParts})";
                 break;
             }

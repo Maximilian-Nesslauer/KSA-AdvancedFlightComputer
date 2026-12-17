@@ -12,7 +12,126 @@ internal static partial class Program
         CatchRetroStandbyStart();
         CatchRetroHandover();
         CatchRetroNoPlan();
+        CatchRetroKeep();
         CatchRetroPathNote();
+        CatchAlongAxis();
+    }
+
+    // ALONG THE CATCH AXIS (2026-12-13, the user: "it should approach / burn almost entirely along the catch axis for catches"): the late glide's cap, the approach
+    // gate at the glide's ignition and touchdown's axis cone, retro-glide catches only, each with its harness switch; the burn-tilt experiment off unless asked.
+    private static void CatchAlongAxis()
+    {
+        double nan = double.NaN;
+        Check("the late glide cap: 2.5 deg for a retro catch, none for a glide that is not a catch",
+            CatchApproachRules.RetroLateAlphaDegFor(true, nan) == 2.5 && CatchApproachRules.RetroLateAlphaDegFor(false, nan) == 0.0
+            && CatchApproachRules.RetroLateAlphaDegFor(false, 4.0) == 0.0);
+        Check("AFC_X_GLIDE_LATE_AOA sets it, 0 turns it off; _BELOW sets where it applies in full (5 km unset or 0)",
+            CatchApproachRules.RetroLateAlphaDegFor(true, 4.0) == 4.0 && CatchApproachRules.RetroLateAlphaDegFor(true, 0.0) == 0.0
+            && CatchApproachRules.RetroLateAlphaBelowMFor(nan) == 5000.0 && CatchApproachRules.RetroLateAlphaBelowMFor(0.0) == 5000.0
+            && CatchApproachRules.RetroLateAlphaBelowMFor(6500.0) == 6500.0);
+        Check("the approach gate: on for a retro catch at 15 m/s, off for anything else or with AFC_X_GLIDE_GATE=0",
+            CatchApproachRules.RetroGateFor(true, false, nan) == (true, 15.0) && !CatchApproachRules.RetroGateFor(false, false, nan).On
+            && !CatchApproachRules.RetroGateFor(true, true, nan).On);
+        Check("AFC_X_GLIDE_GATE_MS sets the dead band; _W the weight (1e3 unset, 0 allocates nothing)",
+            CatchApproachRules.RetroGateFor(true, false, 25.0).SpeedMs == 25.0 && CatchApproachRules.RetroGateWeightFor(nan) == 1e3
+            && CatchApproachRules.RetroGateWeightFor(0.0) == 0.0 && CatchApproachRules.RetroGateWeightFor(300.0) == 300.0);
+        Check("the gate and line from the hand-over: the hand-over's lead for a retro catch; 0 (ignition alone) for anything else, with AFC_X_GLIDE_GATE_LEAD=0 or no lead",
+            CatchApproachRules.RetroGateLeadSFor(true, false, 5.0) == 5.0 && CatchApproachRules.RetroGateLeadSFor(false, false, 5.0) == 0.0
+            && CatchApproachRules.RetroGateLeadSFor(true, true, 5.0) == 0.0 && CatchApproachRules.RetroGateLeadSFor(true, false, nan) == 0.0
+            && CatchApproachRules.RetroGateLeadSFor(true, false, -1.0) == 0.0);
+        Check("the approach funnel (off by default since 2026-12-14, the caller's switch): when switched on, 15 m/s under 3.5 km, 25 m/s a km above; off for anything else",
+            CatchApproachRules.RetroFunnelFor(true, false, nan, nan, nan) == (true, 15.0, 3500.0, 0.025)
+            && !CatchApproachRules.RetroFunnelFor(false, false, nan, nan, nan).On && !CatchApproachRules.RetroFunnelFor(true, true, nan, nan, nan).On);
+        Check("AFC_X_GLIDE_FUNNEL_MS, _BASE, _PER_KM set it; _W the weight (3e2 unset, 0 allocates nothing)",
+            CatchApproachRules.RetroFunnelFor(true, false, 20.0, 3000.0, 10.0) == (true, 20.0, 3000.0, 0.01)
+            && CatchApproachRules.RetroFunnelWeightFor(nan) == 3e2 && CatchApproachRules.RetroFunnelWeightFor(0.0) == 0.0);
+        Check("the axis cone: 5 m + 0.10 a metre at 1e3 for a glide catch, (0, 0, 0) for a bellyflop catch or a landing",
+            CatchApproachRules.GlideCatchAxisConeFor(true, false, nan, nan) == (5.0, 0.10, 1e3)
+            && CatchApproachRules.GlideCatchAxisConeFor(false, false, nan, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(false, false, 0.2, 500.0) == (0.0, 0.0, 0.0));
+        Check("AFC_X_AXIS_CONE=0 turns it off; _B and _W set it, either at 0 is none",
+            CatchApproachRules.GlideCatchAxisConeFor(true, true, nan, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, 0.05, 300.0) == (5.0, 0.05, 300.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, 0.0, nan) == (0.0, 0.0, 0.0)
+            && CatchApproachRules.GlideCatchAxisConeFor(true, false, nan, 0.0) == (0.0, 0.0, 0.0));
+        Check("the burn-tilt experiment: off unless AFC_X_GLIDE_CATCH_TILT is set, and never over the AOA LIMIT it replaces",
+            CatchApproachRules.GlideCatchTiltDegFor(true, nan, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 0.0, 15.0) == 0.0
+            && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 15.0) == 8.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 20.0, 15.0) == 15.0
+            && CatchApproachRules.GlideCatchTiltDegFor(false, 8.0, 15.0) == 0.0 && CatchApproachRules.GlideCatchTiltDegFor(true, 8.0, 0.0) == 0.0);
+        CatchGlideCoastRollFree();
+        CatchRetroKeptPlan();
+    }
+
+    // THE GLIDE CATCH'S COAST, ROLL FREE (2026-12-13, the Super Heavy standby's qz stalls): no twist price on a retro-glide catch's coast, the quarter for anything else.
+    private static void CatchGlideCoastRollFree()
+    {
+        const double quarter = 0.25;
+        Check("a glide catch's coast carries none of the catch twist's price",
+            CatchApproachRules.TwistCoastShareFor(true, false, quarter) == 0.0);
+        Check("a bellyflop catch (not from a glide) keeps the config's quarter on its coast",
+            CatchApproachRules.TwistCoastShareFor(false, false, quarter) == quarter && CatchApproachRules.TwistCoastShareFor(false, true, quarter) == quarter);
+        Check("AFC_X_GLIDE_COAST_ROLL_FREE=0 gives a glide catch's coast the quarter back",
+            CatchApproachRules.TwistCoastShareFor(true, true, quarter) == quarter);
+    }
+
+    // A CATCH THROUGH ENTRY'S COLD RETRY (2026-12-13, 16:53): the standby and hand-over step on the plan the glide keeps flying while entry guidance has none published.
+    private static void CatchRetroKeptPlan()
+    {
+        Check("a published glide plan is the one stepped on, catch or not",
+            CatchApproachRules.RetroPreparePlan("published", "kept", true, false) == "published" && CatchApproachRules.RetroPreparePlan("published", "kept", false, false) == "published");
+        Check("a catch with no published plan steps on the kept one",
+            CatchApproachRules.RetroPreparePlan(null, "kept", true, false) == "kept");
+        Check("a landing with no published plan waits, as before",
+            CatchApproachRules.RetroPreparePlan(null, "kept", false, false) == null);
+        Check("AFC_X_RETRO_KEPT_PLAN=0: a catch waits for a published plan, as before",
+            CatchApproachRules.RetroPreparePlan(null, "kept", true, true) == null);
+        Check("no kept plan either (its ignition lock reached): nothing to step on",
+            CatchApproachRules.RetroPreparePlan<string>(null, null, true, false) == null);
+    }
+
+    // AFC_X_RETRO_KEEP (2026-12-13; AFC_X_STANDBY_KEEP's rule under bellyflop): a catch standby's stale plan, not drifted, is kept with its lock up to 6 s old while it
+    // lights more than 1 s ahead, restarted from past that; the glide's hand-over and its claim take one age, the kept plan's while it is kept.
+    private static void CatchRetroKeep()
+    {
+        const double standbyAge = 0.5;
+        // Harness 2026-12-12 night, shfix r6, 547.50: nothing published for 3.1 s, the plan lit 13.5 s ahead and physical; the restart threw it away.
+        Check("r6 at 547.50: a stale plan, not drifted, 3.1 s old and lit in 13.5 s, is kept with its lock",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 3.1, 13.5) == StandbyKeepAction.Keep);
+        Check("with no keep switch on, the restart as it always was",
+            CatchApproachRules.StandbyKeep(false, true, false, true, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("never a drifted plan, stale or not: the cold restart",
+            CatchApproachRules.StandbyKeep(true, true, true, true, 3.1, 13.5) == StandbyKeepAction.Restart
+            && CatchApproachRules.StandbyKeep(true, false, true, true, 1.0, 13.5) == StandbyKeepAction.Restart);
+        Check("nothing kept or restarted from for a plan that is not stale",
+            CatchApproachRules.StandbyKeep(true, false, false, true, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("a plan with no coast (lit) is not kept", CatchApproachRules.StandbyKeep(true, true, false, false, 3.1, 13.5) == StandbyKeepAction.Restart);
+        Check("kept up to 6 s old; past it, restarted from the plan while its ignition is ahead, not from the formula",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 6.0, 10.0) == StandbyKeepAction.Keep
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 6.01, 10.0) == StandbyKeepAction.RestartFromPlan);
+        Check("kept while it lights more than 1 s ahead; within it, restarted from the plan",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 1.01) == StandbyKeepAction.Keep
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 1.0) == StandbyKeepAction.RestartFromPlan);
+        Check("its ignition passed, or no ignition: the cold restart",
+            CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, 0.0) == StandbyKeepAction.Restart
+            && CatchApproachRules.StandbyKeep(true, true, false, true, 4.0, double.NaN) == StandbyKeepAction.Restart);
+
+        Check("the switch off: the glide's hand-over takes 0.5 s, kept plan or not, catch or not",
+            CatchApproachRules.RetroHandoverAgeS(false, true, true, standbyAge) == standbyAge && CatchApproachRules.RetroHandoverAgeS(false, true, false, standbyAge) == standbyAge
+            && CatchApproachRules.RetroHandoverAgeS(false, false, false, standbyAge) == standbyAge);
+        Check("the switch on, not a catch: 0.5 s as before", CatchApproachRules.RetroHandoverAgeS(true, false, true, standbyAge) == standbyAge);
+        Check("the switch on, a catch: bellyflop's 2.5 s, which a search's plan solved about 2 s back fits in",
+            CatchApproachRules.RetroHandoverAgeS(true, true, false, standbyAge) == IgnitionSearchRules.HandoverPlanAgeS && IgnitionSearchRules.HandoverPlanAgeS == 2.5);
+        Check("the switch on, the kept plan: up to the keep's 6 s",
+            CatchApproachRules.RetroHandoverAgeS(true, true, true, standbyAge) == CatchApproachRules.StandbyKeepMaxAgeS && CatchApproachRules.StandbyKeepMaxAgeS == 6.0);
+        // The keep and the hand-over agree at every age: a kept plan is one the hand-over (and its claim) can take, and once it is not kept it is not ready either,
+        // so the no-plan backstop, which runs only without a ready plan, is never left out by a plan nobody can take. Lit 13.5 s ahead at 3.1 s, as r6.
+        bool agree = true;
+        for (double age = 3.0; age <= 8.0; age += 0.05)
+        {
+            bool kept = CatchApproachRules.StandbyKeep(true, true, false, true, age, 16.6 - age) == StandbyKeepAction.Keep;
+            agree &= kept == (age <= CatchApproachRules.RetroHandoverAgeS(true, true, true, standbyAge));
+        }
+        Check("a kept plan is always young enough for the hand-over, and one too old for it is never kept", agree);
     }
 
     private static void CatchRetroNoPlan()

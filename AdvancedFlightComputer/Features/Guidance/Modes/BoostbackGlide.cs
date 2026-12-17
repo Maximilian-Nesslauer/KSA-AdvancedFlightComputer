@@ -346,7 +346,7 @@ public static partial class GuidanceWindow
         doubleQuat toCcf = parent.GetCci2Ccf();
         double3 siteUp = SiteDirCcf();
         double3 hitCcf = new double3(nom.Fx.V, nom.Fy.V, nom.Fz.V).Transform(toCcf);
-        double3 miss = OnGround(hitCcf - siteUp * siteRadius, siteUp);
+        double3 miss = OnGround(hitCcf - ReturnAimCcf(parent, siteRadius), siteUp);   // a catch is aimed out on its open side
 
         // HOW FAR THE IMPACT MOVES PER m/s OF PUSH ALONG EACH LIFT AXIS. Measured, not assumed: lift "up" stretches the impact while descending, but climbing steeply after a boostback it points mostly backwards and can pull the impact in, and the planet turning under a long coast couples the two axes. Steering on the geometric assumption pushed the impact the wrong way for as long as the vehicle was still climbing.
         double3 perUp = OnGround(ApplyJacobian(dG, liftUpCci).Transform(toCcf), siteUp);

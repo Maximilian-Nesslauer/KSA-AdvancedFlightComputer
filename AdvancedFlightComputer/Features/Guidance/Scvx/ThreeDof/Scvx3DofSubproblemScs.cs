@@ -62,6 +62,12 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
     private double[] _xs => _cfg.XScale;
 
     private readonly int _oX, _oU, _oW, _iSigB, _iSigG, _oTm, _nTmPos, _nTmVel, _nTm, _nVars;
+    // The approach line's two slacks (Scvx3DofConfig.ApproachLineWeight): position off the line, velocity across it, at the ignition node.
+    private readonly int _oAp, _nAp;
+    // The approach gate's slack (Scvx3DofConfig.ApproachGateWeight): speed along the line over its dead band, at the ignition node.
+    private readonly int _oAg, _nAg;
+    // The approach funnel's slacks (Scvx3DofConfig.ApproachFunnelWeight): speed along the line over the funnel, one a glide node k = 1..K.
+    private readonly int _oAf, _nAf;
     private readonly int _oSa, _oSr, _oSb, _oSw, _oSn, _oSc, _oSt, _nSa, _nSr, _nSb, _nSw, _nSn, _nSc, _nSt, _nSlack;
     private readonly int _nAc;
     // The burn's tilt limit: one row per burn node but the last, which the terminal attitude holds, and its slack when soft.
@@ -149,7 +155,15 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         _oSc = _oSn + _nSn;
         _oSt = _oSc + _nSc;
         _oSi = _oSt + _nSt;
-        _nVars = _oSi + _nSi;
+        _nAp = cfg.ApproachLineWeight > 0.0 ? 2 : 0;
+        _oAp = _oSi + _nSi;
+        // The approach gate's one slack LAST, after the line's, so every earlier column keeps its offset.
+        _nAg = cfg.ApproachGateWeight > 0.0 ? 1 : 0;
+        _oAg = _oAp + _nAp;
+        // The funnel's slacks after the gate's, so every earlier column keeps its offset.
+        _nAf = cfg.ApproachFunnelWeight > 0.0 ? Math.Max(_k, 0) : 0;
+        _oAf = _oAg + _nAg;
+        _nVars = _oAf + _nAf;
 
         int sigmas = _k > 0 ? 2 : 1;
         _nEq = NX + 6 + (_terminalAttitude ? 3 : 0) + (_n - 1) * NX
@@ -162,7 +176,10 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
               + 2 * _n * NX + 2 * _n * NU
               + 4 * sigmas
               + (cfg.AttitudeAnchor ? 1 : 0)
-              + _nTm + _nSlack;
+              + _nTm + _nSlack
+              + 2 * _nAp * Math.Max(_k, 1)
+              + (2 * Math.Max(_k, 1) + 1) * _nAg
+              + 3 * _nAf;
         int rateCones = _rateLimit ? _n - 1 : 0;
         int accelCones = _accelLimit ? _n : 0;
         _socDims = new int[_n + rateCones + accelCones];
@@ -193,6 +210,15 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         // Slacks take the scale of what they relax: a positive and a negative part per axis.
         for (int i = 0; i < _nTmPos; i++) _colScale[_oTm + i] = _xs[PointMass3Dof.IR + i / 2];
         for (int i = 0; i < _nTmVel; i++) _colScale[_oTm + _nTmPos + i] = _xs[PointMass3Dof.IV + i / 2];
+        if (_nAp > 0)
+        {
+            _colScale[_oAp] = _xs[PointMass3Dof.IR];
+            _colScale[_oAp + 1] = _xs[PointMass3Dof.IV];
+        }
+        if (_nAg > 0)
+            _colScale[_oAg] = _xs[PointMass3Dof.IV];
+        for (int i = 0; i < _nAf; i++)
+            _colScale[_oAf + i] = _xs[PointMass3Dof.IV];
         int perNode = _minChannels.Length + _maxChannels.Length;
         for (int i = 0; i < _nSb; i++)
         {
@@ -349,6 +375,33 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         // Path slacks, each normalised to its own unit, so one weight prices them all.
         for (int i = 0; i < _nSlack; i++)
             _c[_oSa + i] += _cfg.PathSlackWeight;
+
+        // The approach line's slacks, normalised as the terminal miss's.
+        if (_nAp > 0)
+        {
+            _c[_oAp] += _cfg.ApproachLineWeight * _colScale[_oAp] / _xs[PointMass3Dof.IR];
+            _c[_oAp + 1] += _cfg.ApproachLineWeight * _colScale[_oAp + 1] / _xs[PointMass3Dof.IV];
+        }
+        // The approach gate's slack, on its fixed speed scale (Scvx3DofConfig.ApproachGateScaleMs), not XScale.
+        if (_nAg > 0)
+            _c[_oAg] += _cfg.ApproachGateWeight * _colScale[_oAg] / Scvx3DofConfig.ApproachGateScaleMs;
+        // The approach funnel's slacks, on the gate's fixed speed scale.
+        for (int i = 0; i < _nAf; i++)
+            _c[_oAf + i] += _cfg.ApproachFunnelWeight * _colScale[_oAf + i] / Scvx3DofConfig.ApproachGateScaleMs;
+    }
+
+    /// <summary>The objective's approach-line and approach-gate penalty at a solution, so the merit can price it the same way.</summary>
+    public double ApproachSlackCost(double[] z)
+        => (_nAp == 0 ? 0.0 : _cfg.ApproachLineWeight * (z[_oAp] / _xs[PointMass3Dof.IR] + z[_oAp + 1] / _xs[PointMass3Dof.IV]))
+         + (_nAg == 0 ? 0.0 : _cfg.ApproachGateWeight * z[_oAg] / Scvx3DofConfig.ApproachGateScaleMs)
+         + FunnelSlackCost(z);
+
+    private double FunnelSlackCost(double[] z)
+    {
+        double cost = 0.0;
+        for (int i = 0; i < _nAf; i++)
+            cost += _cfg.ApproachFunnelWeight * z[_oAf + i] / Scvx3DofConfig.ApproachGateScaleMs;
+        return cost;
     }
 
     /// <summary>The objective's path-slack penalty at a solution, so the merit can price the same terms.</summary>
@@ -587,6 +640,78 @@ public sealed class Scvx3DofSubproblemScs : IDisposable
         for (int i = 0; i < _nSlack; i++)
         {
             AddA(row, _oSa + i, -1.0);
+            _b[row++] = 0.0;
+        }
+
+        // THE APPROACH LINE on glide nodes first..K (Scvx3DofConfig.ApproachLeadS, ApproachFirstNode; K alone with no lead): s_r >= |n . r_k - c| and
+        // s_v >= |n . v_k| for each, as two rows each (b - A z >= 0), so each slack is the worst node's. Rows and their pattern for every node 1..K are always there; nodes
+        // before the first, and every node when off or with no glide, are vacuous (zero coefficients, b = 0: s >= 0 alone).
+        int nodeSlots = Math.Max(_k, 1);
+        int first = Scvx3DofConfig.ApproachFirstNode(_k, sigGBar, _cfg.ApproachLeadS);
+        if (_nAp > 0)
+        {
+            for (int slot = 0; slot < nodeSlots; slot++)
+            {
+                int k = slot + 1;
+                bool on = _cfg.ApproachOn && _k > 0 && k >= first && k <= _k;
+                double nx = on ? _cfg.ApproachNormalX : 0.0, ny = on ? _cfg.ApproachNormalY : 0.0, c = on ? _cfg.ApproachOffset : 0.0;
+                for (int part = 0; part < 2; part++)
+                {
+                    int base0 = part == 0 ? PointMass3Dof.IR : PointMass3Dof.IV;
+                    double off = part == 0 ? c : 0.0;
+                    for (int sign = -1; sign <= 1; sign += 2)
+                    {
+                        // sign +1: s + (n . y - off) >= 0; sign -1: s - (n . y - off) >= 0.
+                        AddA(row, IX(k, base0), -sign * nx);
+                        AddA(row, IX(k, base0 + 1), -sign * ny);
+                        AddA(row, _oAp + part, -1.0);
+                        _b[row++] = -sign * off;
+                    }
+                }
+            }
+        }
+
+        // THE APPROACH GATE on the same nodes (Scvx3DofConfig.ApproachGateWeight): s >= |o . v_k| - V as two rows a node (b - A z = V - sign o . v + s >= 0) and
+        // s >= 0 once. Off, before the first node, or with no glide: zero coefficients and b = V, so s >= 0 alone binds.
+        if (_nAg > 0)
+        {
+            double dead = Math.Max(_cfg.ApproachGateSpeedMs, 0.0);
+            for (int slot = 0; slot < nodeSlots; slot++)
+            {
+                int k = slot + 1;
+                bool on = _cfg.ApproachGateOn && _k > 0 && k >= first && k <= _k;
+                double ox = on ? _cfg.ApproachAlongX : 0.0, oy = on ? _cfg.ApproachAlongY : 0.0;
+                for (int sign = -1; sign <= 1; sign += 2)
+                {
+                    AddA(row, IX(k, PointMass3Dof.IV), sign * ox);
+                    AddA(row, IX(k, PointMass3Dof.IV + 1), sign * oy);
+                    AddA(row, _oAg, -1.0);
+                    _b[row++] = dead;
+                }
+            }
+            AddA(row, _oAg, -1.0);
+            _b[row++] = 0.0;
+        }
+
+        // THE APPROACH FUNNEL on glide nodes k = 1..K (Scvx3DofConfig.ApproachFunnelWeight): s_k >= |o . v_k| - (V0 + S (z_k - base)) on the reference's piece
+        // (S = 0 where the reference node is at or under the base), as two rows, and s_k >= 0. Off, or with no glide: zero coefficients and b = V0, so s_k >= 0 alone binds.
+        for (int j = 0; j < _nAf; j++)
+        {
+            int k = j + 1;
+            bool on = _cfg.ApproachFunnelOn && _k > 0 && k <= _k;
+            double ox = on ? _cfg.ApproachAlongX : 0.0, oy = on ? _cfg.ApproachAlongY : 0.0;
+            double v0 = Math.Max(_cfg.ApproachFunnelSpeedMs, 0.0);
+            double zBar = xbar[k * NX + PointMass3Dof.IR + 2];
+            double slope = on && double.IsFinite(zBar) && zBar > _cfg.ApproachFunnelBaseM ? Math.Max(_cfg.ApproachFunnelPerM, 0.0) : 0.0;
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                AddA(row, IX(k, PointMass3Dof.IV), sign * ox);
+                AddA(row, IX(k, PointMass3Dof.IV + 1), sign * oy);
+                AddA(row, IX(k, PointMass3Dof.IR + 2), -slope);
+                AddA(row, _oAf + j, -1.0);
+                _b[row++] = v0 - slope * _cfg.ApproachFunnelBaseM;
+            }
+            AddA(row, _oAf + j, -1.0);
             _b[row++] = 0.0;
         }
 

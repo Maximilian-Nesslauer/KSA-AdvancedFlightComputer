@@ -242,8 +242,9 @@ public static partial class GuidanceWindow
         double endZ = double.IsFinite(_s.SixDofTargetComAltM) ? _s.SixDofTargetComAltM : 0.0;
         double seedCoast = CatchProbeCoast(x, endZ, CatchProbeBurnsS[seedIndex]);
         double lead = BellyflopExperiment.Number("HandoverBeforeIgnitionS", _s.ThreeDofTakeoverBeforeIgnitionS);
-        // The plan age the mode handing over still takes: bellyflop's hand-over and backstops (BellyflopHandoverPlanAgeS), else the standby's own (entry's glide).
-        double readyAge = _s.OrbitalEntry.Bellyflop.TouchdownStandby ? BellyflopHandoverPlanAgeS : SixDofStandbyMaxPlanAgeS;
+        // The plan age the mode handing over still takes: bellyflop's hand-over and backstops (BellyflopHandoverPlanAgeS), else entry's glide's (RetroCatchHandoverAgeS:
+        // the standby's own, SixDofStandbyMaxPlanAgeS, unless AFC_X_RETRO_KEEP is on).
+        double readyAge = _s.OrbitalEntry.Bellyflop.TouchdownStandby ? BellyflopHandoverPlanAgeS : RetroCatchHandoverAgeS();
         double wallBudgetS = CatchProbeSchedule.StandbyWallBudgetS(plan.IgnitionTime - now, seedCoast, lead, _s.Guidance.IgnitionLockS, now - plan.SolveTime, readyAge,
                                                                    _s.Guidance.LastSolveMs / 1000.0, simPerWall);
         if (!(wallBudgetS >= seedWallS))
@@ -338,7 +339,7 @@ public static partial class GuidanceWindow
 
     /// <summary>The standby plan's age for the stale restart: counted from a probe on the standby's landing when that is later, as the probe held the worker meanwhile.</summary>
     private static double StandbyStaleAge(Ksa6DofPlan published, double now)
-        => published == null ? double.PositiveInfinity : now - Math.Max(published.SolveTime, _s.CatchStandbyProbeDoneAt);
+        => published == null ? double.PositiveInfinity : now - Math.Max(published.SolvedAt, _s.CatchStandbyProbeDoneAt);
 
     // ---------------------------------------------------------------- no light on a poor plan
 

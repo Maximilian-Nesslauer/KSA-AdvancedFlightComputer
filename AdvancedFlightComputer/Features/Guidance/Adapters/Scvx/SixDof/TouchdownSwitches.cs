@@ -13,6 +13,8 @@ public delegate bool CoastPathSampler(double simTime, out double x, out double y
 /// unset, as in the game: with all of them unset the guidance does what it did before, to the bit.
 ///  AFC_X_STANDBY_KEEP=1 (S1): a catch's standby under bellyflop whose plan went stale (not drifted), under 6 s old with its ignition over 1 s ahead, keeps it and its
 ///   ignition lock instead of restarting cold, and bellyflop's hand-over takes it up to 6 s old; past that it restarts from the plan, not the formula.
+///  AFC_X_RETRO_KEEP=1 (2026-12-13): the same keep for a catch's standby in a retro glide (entry guidance's, a Super Heavy's), and that glide's hand-over and its
+///   claim take a plan up to 2.5 s old as bellyflop's do, the kept plan up to 6 s (CatchApproachRules.StandbyKeep, RetroHandoverAgeS).
 ///  AFC_X_LIT_FIXED_TIME=1 (S4): once lit, every re-solve ends where the first plan solved lit promised (sigma pinned) while over LateSigmaS of it is left,
 ///   re-committed after two pinned refusals.
 ///  AFC_X_LIT_END_ANCHOR=1 (S5): once lit, the burn-length change price is measured from that promised end while over LateSigmaS of it is left; and always, both
@@ -41,6 +43,7 @@ public delegate bool CoastPathSampler(double simTime, out double x, out double y
 internal static class TouchdownSwitches
 {
     internal static readonly bool StandbyKeep = Environment.GetEnvironmentVariable("AFC_X_STANDBY_KEEP") == "1";
+    internal static readonly bool RetroKeep = Environment.GetEnvironmentVariable("AFC_X_RETRO_KEEP") == "1";
     internal static readonly bool LitFixedTime = Environment.GetEnvironmentVariable("AFC_X_LIT_FIXED_TIME") == "1";
     internal static readonly bool LitEndAnchor = Environment.GetEnvironmentVariable("AFC_X_LIT_END_ANCHOR") == "1";
     internal static readonly double CycleMs = Positive("AFC_X_CYCLE_MS");
@@ -49,6 +52,85 @@ internal static class TouchdownSwitches
     internal static readonly bool LockSettle = Environment.GetEnvironmentVariable("AFC_X_LOCK_SETTLE") == "1";
     internal static readonly bool SearchFallback = Environment.GetEnvironmentVariable("AFC_X_SEARCH_FALLBACK") == "1";
     internal static readonly bool SearchBracket = Environment.GetEnvironmentVariable("AFC_X_SEARCH_BRACKET") == "1";
+
+    /// <summary>
+    /// AFC_X_APPROACH_DECEL=a (2026-12-12 night, the creep hunt): the catch's approach speed envelope (CatchCorridorSpec.ApproachDecelMs2, the sink allowed at each height
+    /// over the catch point sqrt(v^2 + 2 a h)) in place of the catch file's approachDecelMs2 (0, off, in KSAStarship's file); AFC_X_APPROACH_END_SPEED=v its end speed
+    /// in place of approachEndSpeedMs. NaN / 0 unset: the file's.
+    /// </summary>
+    internal static readonly double ApproachDecelMs2 = NonNegative("AFC_X_APPROACH_DECEL");
+    internal static readonly double ApproachEndSpeedMs = Positive("AFC_X_APPROACH_END_SPEED");
+
+    /// <summary>
+    /// AFC_X_LATE_TILT_WEIGHT=w, AFC_X_LATE_TILT_BELOW=m, AFC_X_LATE_TILT_DEG=d (2026-12-13 night, the creep hunt): the catch's late tilt price
+    /// (CatchAimRules.WithLateTilt) at this weight, from this height, at this free tilt, in place of LateTiltWeight / LateTiltBelowM / LateTiltDeg; 0 weight for
+    /// none. Unset: the rule's own. The harness ship at 004520 hovered 9 s at 30 m sliding 8 m in at the price's 1 deg.
+    /// </summary>
+    internal static readonly double LateTiltWeight = NonNegative("AFC_X_LATE_TILT_WEIGHT");
+    internal static readonly double LateTiltBelowM = NonNegative("AFC_X_LATE_TILT_BELOW");
+    internal static readonly double LateTiltDeg = Positive("AFC_X_LATE_TILT_DEG");
+
+    /// <summary>AFC_X_FUNNEL_SLOPE=s, AFC_X_FUNNEL_FLARE=f (2026-12-13 night): the catch funnel's slope and open-side flare in place of the file's, to bring the plan onto the axis higher.</summary>
+    internal static readonly double FunnelSlope = Positive("AFC_X_FUNNEL_SLOPE");
+    internal static readonly double FunnelFlare = Positive("AFC_X_FUNNEL_FLARE");
+
+    /// <summary>AFC_X_CATCH_SINK=0 (2026-12-13): a catch's plan without its sink funnel (Ksa6DofSetup, CatchAimRules.CatchSinkPerM), as before that night. Unset: on.</summary>
+    internal static readonly bool CatchSinkOn = Environment.GetEnvironmentVariable("AFC_X_CATCH_SINK") != "0";
+
+    /// <summary>AFC_X_FOLLOW_TOWER_MIN=m (2026-12-13, an experiment): bellyflop's follow of touchdown keeps a catch's aim at least this far out on the tower's side
+    /// (HandoverAimRules.CatchTowerSideMinM, 0). The night's hovers all came after the follow walked the aim from 41 m to ~10 m out and the lit flip threw the ship
+    /// 7-10 m past the axis. Unset: the constant.</summary>
+    internal static readonly double FollowTowerMinM = Positive("AFC_X_FOLLOW_TOWER_MIN");
+
+    /// <summary>
+    /// ALONG THE CATCH AXIS (2026-12-13, the user: "it should approach / burn almost entirely along the catch axis for catches"; CatchApproachRules' RetroLateAlphaDeg,
+    /// RetroGateSpeedMs and GlideCatchAxisCone*), retro-glide catches only, all ON unless switched off:
+    ///  AFC_X_GLIDE_LATE_AOA=deg the late glide's angle-of-attack cap (0 off), AFC_X_GLIDE_LATE_AOA_BELOW=m the height it applies in full under.
+    ///  AFC_X_GLIDE_GATE=0 no approach gate at the glide's ignition; AFC_X_GLIDE_GATE_MS=v its dead band, AFC_X_GLIDE_GATE_W=w its weight (0 allocates nothing).
+    ///  AFC_X_AXIS_CONE=1 the axis cone on touchdown's lit burn (off by default, see AxisConeOff); AFC_X_AXIS_CONE_B=b its slope, AFC_X_AXIS_CONE_W=w its weight.
+    ///  AFC_X_GLIDE_CATCH_TILT=deg (an experiment, OFF unset): the glide catch's burn held within deg of vertical (CatchApproachRules.GlideCatchTiltDegFor).
+    ///  AFC_X_GLIDE_COAST_ROLL_FREE=0 the catch twist priced on a glide catch's coast again (GlideCoastRollFreeOff); AFC_X_RETRO_KEPT_PLAN=0 no standby or
+    ///  hand-over on the plan entry guidance keeps flying through a cold retry (RetroKeptPlanOff). Both ON unset, since 2026-12-13.
+    /// NaN (or 0 where it says so) unset: the rules' own.
+    /// </summary>
+    internal static readonly double GlideLateAoaDeg = NonNegative("AFC_X_GLIDE_LATE_AOA");
+    internal static readonly double GlideLateAoaBelowM = Positive("AFC_X_GLIDE_LATE_AOA_BELOW");
+    internal static readonly bool GlideGateOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE") == "0";
+    internal static readonly double GlideGateMs = NonNegative("AFC_X_GLIDE_GATE_MS");
+    internal static readonly double GlideGateWeight = NonNegative("AFC_X_GLIDE_GATE_W");
+    // The glide's line and gate from the hand-over (2026-12-14, CatchApproachRules.RetroGateLeadSFor): OFF by default (AFC_X_GLIDE_GATE_LEAD=1 turns it on). Flown
+    // 2026-12-14 10:55 with the axis cone: the glide's cold solves hit their 150-iteration limit at 17.7, 15.0 and 12.4 km and re-solves were refused on mass from
+    // 19.7 km, so it flew an old plan most of the way down (offline it took 29 iterations against 18).
+    internal static readonly bool GlideGateLeadOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_GATE_LEAD") != "1";
+    // The glide's approach funnel (2026-12-13, CatchApproachRules.RetroFunnelFor): OFF by default since 2026-12-14 (AFC_X_GLIDE_FUNNEL=1 turns it on); _MS, _BASE,
+    // _PER_KM, _W its speed, base height, widening and weight. In the flight of 2026-12-13 21:27 it asked braking the air could not give: the plan's burn grew to
+    // 18.6 s, re-solves were refused on mass from 38 km down and the glide handed over at 2967 m with no plan.
+    internal static readonly bool GlideFunnelOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_FUNNEL") != "1";
+    internal static readonly double GlideFunnelMs = NonNegative("AFC_X_GLIDE_FUNNEL_MS");
+    internal static readonly double GlideFunnelBaseM = NonNegative("AFC_X_GLIDE_FUNNEL_BASE");
+    internal static readonly double GlideFunnelPerKm = NonNegative("AFC_X_GLIDE_FUNNEL_PER_KM");
+    internal static readonly double GlideFunnelWeight = NonNegative("AFC_X_GLIDE_FUNNEL_W");
+    // OFF by default (AFC_X_AXIS_CONE=1 turns it on). With it, the Super Heavy standby's cold solves stalled on a qz defect at interval 0 in the flights of
+    // 2026-12-13 16:39 and 16:41; turned back on 2026-12-14, the 10:55 flight's standby lost its plan at 6.8 km (ry refused at interval 2) and its cold solves
+    // stalled on wx/wz nine times down to 3.9 km. It is still the only rule that prices the burn swinging wide of the axis.
+    internal static readonly bool AxisConeOff = Environment.GetEnvironmentVariable("AFC_X_AXIS_CONE") != "1";
+    internal static readonly double AxisConeB = NonNegative("AFC_X_AXIS_CONE_B");
+    internal static readonly double AxisConeWeight = NonNegative("AFC_X_AXIS_CONE_W");
+    internal static readonly double GlideCatchTiltDeg = Positive("AFC_X_GLIDE_CATCH_TILT");
+
+    /// <summary>
+    /// AFC_X_GLIDE_COAST_ROLL_FREE=0 (2026-12-13): a retro-glide catch's coast priced on the catch twist again at the quarter share, as before
+    /// (CatchApproachRules.TwistCoastShareFor). Unset: no twist price on that coast. WHY: the Super Heavy standby's cold solves of 16:39, 16:41 and 16:53 stalled on qz
+    /// at interval 0 from 16 km down; the price made a roll jump on interval 0, paid in virtual control, cheaper than rolling 40-50 deg out honestly (on the grid fins and RCS; it stalled offline even with 8-15x the RCS's roll torque).
+    /// </summary>
+    internal static readonly bool GlideCoastRollFreeOff = Environment.GetEnvironmentVariable("AFC_X_GLIDE_COAST_ROLL_FREE") == "0";
+
+    /// <summary>
+    /// AFC_X_RETRO_KEPT_PLAN=0 (2026-12-13): a retro-glide catch's standby and hand-over stop while entry guidance cold-retries, as before
+    /// (CatchApproachRules.RetroPreparePlan). Unset: they run on the plan the glide keeps flying (Drop3Dof), and the standby's cold seeds follow it (EntrySeedPath). WHY: at 16:53 the dropped guidance had no published
+    /// plan from 3.9 km down, so the standby, the hand-over and the no-plan backstop never ran, and the booster crashed with no hand-over.
+    /// </summary>
+    internal static readonly bool RetroKeptPlanOff = Environment.GetEnvironmentVariable("AFC_X_RETRO_KEPT_PLAN") == "0";
 
     /// <summary>AFC_X_LIT_END_BOUND (S12): the slip the lit burn's end may take past its anchor, s, 0 or more; NaN unset (or not a number), which is off.</summary>
     internal static readonly double LitEndBoundSlipS = NonNegative("AFC_X_LIT_END_BOUND");

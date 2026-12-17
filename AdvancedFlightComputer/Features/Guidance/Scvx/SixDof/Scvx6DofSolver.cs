@@ -942,6 +942,8 @@ public sealed class Scvx6DofSolver : IDisposable
                 double over = -x[node * NX + Dynamics6Dof.IV + 2] - (_cfg.SinkPerM * height + _cfg.SinkFloorMs);
                 gs += _cfg.SinkWeight * Math.Max(0.0, over) / Scvx6DofConfig.SideSpeedPriceScaleMs;
             }
+        // THE AXIS CONE (Scvx6DofConfig.AxisConeB) on the lit nodes after ignition, with the allowance the subproblem gives from the measured state.
+        gs += AxisConeCost(x);
         if (_cfg.VzLimitEnabled)
             for (int node = 1; node < _n; node++)
                 vz += _cfg.VzWeight * Math.Max(0.0, x[node * NX + Dynamics6Dof.IV + 2] - _cfg.VzMax) / _xs[Dynamics6Dof.IV];
@@ -981,6 +983,34 @@ public sealed class Scvx6DofSolver : IDisposable
     /// </summary>
     public double CatchCostAt(double[] x) => CatchCorridorCost(x);
 
+    /// <summary>
+    /// THE AXIS CONE's price at <paramref name="x"/> (n x NX), merit units: AxisConeWeight per AxisConePriceScaleM of each lit node's distance outside the cone and its
+    /// allowance (Scvx6DofConfig.AxisConeB, Scvx6DofSubproblemScs.AxisConeEntry). PathViolationCost's share; 0 without the cone.
+    /// </summary>
+    public double AxisConeCostAt(double[] x) => AxisConeCost(x);
+
+    /// <summary>The axis cone's slacks' cost in the last subproblem solved, merit units (Scvx6DofSubproblemScs.AxisConeSlackCost). For the checks.</summary>
+    public double AxisConeSlackCost => _sub.AxisConeSlackCost;
+
+    /// <summary>The axis cone's slacks' least cost at <paramref name="x"/> under the subproblem as last assembled (Scvx6DofSubproblemScs.AxisConeZeroStepCost); at the reference it must equal AxisConeCostAt. For the checks.</summary>
+    public double AxisConeZeroStepCost(double[] x) => _sub.AxisConeZeroStepCost(x);
+
+    private double AxisConeCost(ReadOnlySpan<double> x)
+    {
+        if (!_cfg.AxisConeEnabled)
+            return 0.0;
+        double cost = 0.0, entry = Scvx6DofSubproblemScs.AxisConeEntry(_cfg, _x0, _xf);
+        for (int node = _nCoast + 1; node < _n; node++)
+        {
+            double dx = x[node * NX + Dynamics6Dof.IR] - _xf[Dynamics6Dof.IR];
+            double dy = x[node * NX + Dynamics6Dof.IR + 1] - _xf[Dynamics6Dof.IR + 1];
+            double height = x[node * NX + Dynamics6Dof.IR + 2] - _xf[Dynamics6Dof.IR + 2];
+            double over = Math.Sqrt(dx * dx + dy * dy) - (_cfg.AxisConeRadiusAt(height) + Scvx6DofSubproblemScs.AxisConeAllowanceAt(entry, node, _n, _nCoast));
+            cost += _cfg.AxisConeWeight * Math.Max(0.0, over) / Scvx6DofConfig.AxisConePriceScaleM;
+        }
+        return cost;
+    }
+
     /// <summary>The catch part of the merit at the reference as the ratio test holds it: what the last accepted subproblem's catch slacks cost, or the reference's own value after a seed. For the checks.</summary>
     public double CatchMeritPart { get; private set; }
 
@@ -994,8 +1024,9 @@ public sealed class Scvx6DofSolver : IDisposable
         if (cl == null || !_cfg.HasCatch || v == null || !cl.Fits(v) || !v.IsUsable)
             return 0.0;
         double zf = _xf[Dynamics6Dof.IR + 2];
-        double funnel = 0.0, upright = 0.0, keepOut = 0.0, envelope = 0.0, mass = 0.0;
+        double funnel = 0.0, upright = 0.0, keepOut = 0.0, envelope = 0.0, mass = 0.0, band = 0.0;
         double funnelEntry = Scvx6DofSubproblemScs.FunnelEntry(v, _x0, _xf);
+        double bandEntry = Scvx6DofSubproblemScs.BandEntry(v, _x0, _xf);
         double envEntry = Scvx6DofSubproblemScs.EnvelopeEntry(_cfg, v, _x0);
         for (int node = 1; node < _n; node++)
         {
@@ -1013,6 +1044,8 @@ public sealed class Scvx6DofSolver : IDisposable
             if (cl.Envelope)
                 envelope += Math.Max(0.0, -x[o + Dynamics6Dof.IV + 2] - v.Envelope!.SinkLimit(z - _cfg.GroundFloor)
                                           - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(envEntry, node, _n));
+            if (cl.Band && v.Band is { On: true } bd)
+                band += Math.Max(0.0, bd.Excess(rx, ry, z - zf + v.EtaOffsetM) - Scvx6DofSubproblemScs.GlideSlopeAllowanceAt(bandEntry, node, _n));
         }
         for (int i = 0; i < _n - 1; i++)
             for (int b = 0; b < cl.Boxes; b++)
@@ -1020,7 +1053,7 @@ public sealed class Scvx6DofSolver : IDisposable
         if (cl.MassFloor)
             mass = Math.Max(0.0, v.MassFloorKg - x[(_n - 1) * NX + Dynamics6Dof.IM]);
         return cl.FunnelWeight * funnel / cl.PriceM + cl.KeepOutWeight * keepOut / cl.PriceM + cl.UprightWeight * upright
-               + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg;
+               + cl.EnvelopeWeight * envelope / cl.PriceMs + cl.MassFloorWeight * mass / cl.PriceKg + cl.BandWeight * band / cl.PriceM;
     }
 
     /// <summary>

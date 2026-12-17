@@ -895,7 +895,8 @@ public static partial class GuidanceWindow
         // At a steep impact the downrange error from a wrong landing radius is dh/tan(gamma) - a couple of hundred metres of terrain is over a hundred metres of miss, which is the same size as the miss itself.
         double siteRadius = parent.MeanRadius + SiteTerrainHeight(parent);
 
-        double3 siteCcf = SiteDirCcf() * siteRadius;
+        // A catch is aimed out on its open side (ReturnAimCcf).
+        double3 siteCcf = ReturnAimCcf(parent, siteRadius);
         double3 siteF = siteCcf.Transform(parent.GetCcf2Cci());
         Span<double> target = stackalloc double[3] { siteF.X, siteF.Y, siteF.Z };
 

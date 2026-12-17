@@ -60,6 +60,17 @@ internal static partial class CatchCorridorCheck
             if (at >= 0 && at + 1 < a.Length) RcsPitchNm = double.Parse(a[at + 1], CultureInfo.InvariantCulture);
         }
         Console.WriteLine("CATCH CORRIDOR: funnel, upright window, keep-out boxes, speed envelope and mass floor on the 2026-11-28 Starship hand-overs");
+        if (Environment.GetCommandLineArgs().Contains("--band-only"))
+        {
+            bool bandOk = ApproachBandCheck(Params(), [-285.507, -261.645, 2027.170, 3.2417, 2.9478, -46.4664, 0.639836, -0.662291, 0.288829, -0.261838, -0.000437, -0.000086, 0.000882, 95078.2]);
+            // --axis-cone b [--axis-w w]: the glide catch's axis cone (2026-12-13) on three retro hand-overs as Super Heavy flew them.
+            if (Environment.GetCommandLineArgs().Contains("--axis-cone"))
+            {
+                Console.WriteLine();
+                bandOk &= AxisConeCheck(Params());
+            }
+            return bandOk ? 0 : 1;
+        }
         bool ok = Geometry();
         ok &= EnvelopeRows();
         ok &= KeepOutAttitudeAndRepeats();
@@ -122,6 +133,9 @@ internal static partial class CatchCorridorCheck
                     ok = false;
             }
         }
+
+        Console.WriteLine();
+        ok &= ApproachBandCheck(dyn, C);
 
         Console.WriteLine();
         ok &= Structural(dyn, B);
@@ -442,6 +456,8 @@ internal static partial class CatchCorridorCheck
         public bool Converged;
         public int Iterations, Accepted, RejectedRho;
         public double Coast, Burn, IgnitionZ, FinalMass, MissM, SpeedMs, ElapsedMs, Gate = double.PositiveInfinity;
+        // The axis cone's merit against its slacks, worst relative gap over accepted steps (AxisConeCheck).
+        public double AxisMeritGap;
         public bool MeritOk = true;
         public string MeritNote = "";
         public double FunnelOverM = double.NegativeInfinity, CaptureOverM = double.NegativeInfinity, HullPenetrationM = double.NegativeInfinity, UprightOverDeg = double.NegativeInfinity, EnvelopeOverMs = double.NegativeInfinity;
@@ -455,13 +471,18 @@ internal static partial class CatchCorridorCheck
 
     private static Result Solve(Dynamics6Dof.Params dyn, double[] x0, double coast, double burn, int n, int c, CatchCorridorSpec? spec, double tighten,
                                 int maxIterations = 80, bool keep = false, double massFloorKg = double.NaN, double tmax = Tmax, double[]? open = null,
-                                double[]? xfIn = null, double twistWeight = 0.0, double rcsRollNm = 3.0e4, double[]? refinedVc = null)
+                                double[]? xfIn = null, double twistWeight = 0.0, double rcsRollNm = 3.0e4, double[]? refinedVc = null,
+                                double axisB = 0.0, double axisW = 0.0)
     {
         double[] xf = xfIn != null ? (double[])xfIn.Clone() : Target(x0);
         double dry = x0[13] - 12_000.0;
         CatchCorridorValues? values = spec != null ? Values(spec, tighten, double.IsFinite(massFloorKg) ? massFloorKg : dry + 0.01 * (x0[13] - dry)) : null;
-        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight) } : null, tmax,
+        Scvx6DofConfig cfg = Config(x0, xf, n, c, burn, values != null ? CatchCorridorLayout.Of(values) with { KeepOutWeight = Arg("--ko-weight", new CatchCorridorLayout(false, false, false, 0, false).KeepOutWeight), BandWeight = Arg("--band-weight", new CatchCorridorLayout(false, false, false, 0, false).BandWeight) } : null, tmax,
                                     twistWeight: twistWeight, rcsRollNm: rcsRollNm);
+        // The glide catch's axis cone (Scvx6DofConfig.AxisConeB; AxisConeCheck): off unless asked.
+        cfg.AxisConeA = axisB > 0.0 && axisW > 0.0 ? AdvancedFlightComputer.Features.LandingSites.CatchApproachRules.GlideCatchAxisConeA : 0.0;
+        cfg.AxisConeB = axisW > 0.0 ? axisB : 0.0;
+        cfg.AxisConeWeight = axisB > 0.0 ? axisW : 0.0;
         var s = new Scvx6DofSolver(cfg, dyn)
         {
             SubproblemEps = Scvx6DofSolver.RealTimeEpsFor(dyn, n),
@@ -497,6 +518,12 @@ internal static partial class CatchCorridorCheck
                     r.MeritOk = false;
                     r.MeritNote = string.Create(CultureInfo.InvariantCulture, $"iteration {i}: the merit holds {meritPart:G6} for the corridor, under its at-reference value {atReference:G6}");
                 }
+            }
+            // The axis cone's rows as assembled cost, at zero step, exactly what the merit prices the reference at (AxisConeCostAt): the rows are exact in the state.
+            if (cfg.AxisConeEnabled && it.Solved)
+            {
+                double zero = s.AxisConeZeroStepCost(reference), merit = s.AxisConeCostAt(reference);
+                r.AxisMeritGap = Math.Max(r.AxisMeritGap, Math.Abs(zero - merit) / Math.Max(1.0, Math.Abs(merit)));
             }
             if (it.Solved && !it.Accepted) r.RejectedRho++;
             if (it.Accepted) r.Accepted++;
@@ -637,6 +664,61 @@ internal static partial class CatchCorridorCheck
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"     solved {it.Solved} ({s.LastFailureReason}); the rows' zero-step cost {zero:G6} against the merit's {before:G6}; sink allowed {atFloor:F2} m/s at the floor, {atEnd:F2} at the end: {(ok ? "PASS" : "FAIL")}"));
         return ok;
+    }
+
+    // ------------------------------------------------------------------- 4b. the approach band (2026-12-12)
+
+    /// <summary>
+    /// The approach band (ApproachBand) on a hand-over 400 m out on the open side and 150 m across its line, at 2 km: solved with the band off and on, the funnel as
+    /// it is in both. Held to: the band's plan converges with its merit consistent (the rows' zero-step cost against the merit's price of the reference), and keeps
+    /// closer to the line below 300 m than the plan without it.
+    /// </summary>
+    private static bool ApproachBandCheck(Dynamics6Dof.Params dyn, double[] c)
+    {
+        Console.WriteLine("  4b. the approach band: 2 km hand-over 400 m out on the open side, 150 m across the line, moving 30 m/s across it toward the line, 20 m/s in");
+        double[] x0 = (double[])c.Clone();
+        x0[0] = 400.0 * Open[0] + 150.0 * Across[0];
+        x0[1] = 400.0 * Open[1] + 150.0 * Across[1];
+        // Moving across the line toward and past it, as the 17:22 booster was (38 m/s south, 80 m north of the line at 2.8 km): Arg --band-vx.
+        double vAcross = Arg("--band-vx", -30.0), vAlong = Arg("--band-vin", -20.0);
+        x0[3] = vAcross * Across[0] + vAlong * Open[0];
+        x0[4] = vAcross * Across[1] + vAlong * Open[1];
+        CatchCorridorSpec offSpec = Spec() with { FunnelOpenX = Open[0], FunnelOpenY = Open[1], ApproachBand = false };
+        CatchCorridorSpec onSpec = offSpec with { ApproachBand = true };
+        CatchCorridorValues probe = CatchCorridorBuilder.Build(onSpec, Hull, Zf, 120.0, 0.0, 0.0);
+        bool built = probe.Band is { On: true } bd && Math.Abs(bd.Nx * Open[0] + bd.Ny * Open[1]) < 1e-12 && Math.Abs(bd.Half(100.0) - 10.7) < 1e-9
+                     && CatchCorridorLayout.Of(probe).Band && CatchCorridorLayout.Of(CatchCorridorBuilder.Build(offSpec, Hull, Zf, 120.0, 0.0, 0.0)).Band
+                     && !CatchCorridorLayout.Of(CatchCorridorBuilder.Build(Spec(), Hull, Zf, 120.0, 0.0, 0.0)).Band;
+        Console.WriteLine($"     the band built along the open side, in the layout on and off, absent without an open side: {(built ? "PASS" : "FAIL")}");
+        Result off = Solve(dyn, x0, 34.8, 11.6, 25, 10, offSpec, 0.0);
+        Result on = Solve(dyn, x0, 34.8, 11.6, 25, 10, onSpec, 0.0);
+        Print("band off", off);
+        Print("band on", on);
+        (double offWorst, double offMean) = AcrossBelow(off.X, 25, 300.0);
+        (double onWorst, double onMean) = AcrossBelow(on.X, 25, 300.0);
+        (double offAll, _) = AcrossBelow(off.X, 25, double.PositiveInfinity);
+        (double onAll, _) = AcrossBelow(on.X, 25, double.PositiveInfinity);
+        bool closer = on.Converged && on.MeritOk && onMean < offMean;
+        Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+            $"     across the line under 300 m: worst {offWorst:F1} -> {onWorst:F1} m, mean {offMean:F1} -> {onMean:F1} m; whole plan worst {offAll:F1} -> {onAll:F1} m; propellant {on.X[13] - on.FinalMass - (off.X[13] - off.FinalMass):+0;-0} kg; merit {(on.MeritOk ? "consistent" : on.MeritNote)}: {(closer ? "PASS" : "FAIL")}"));
+        return built && closer;
+    }
+
+    /// <summary>The worst and mean distance across the open side's line, m, of the plan's nodes from 1 whose CoM is under <paramref name="belowM"/> above the plan's end.</summary>
+    private static (double Worst, double Mean) AcrossBelow(double[] x, int n, double belowM)
+    {
+        double worst = 0.0, sum = 0.0;
+        int count = 0;
+        for (int k = 1; k < n; k++)
+        {
+            if (x[k * NX + 2] - Zf > belowM)
+                continue;
+            double d = Math.Abs(x[k * NX] * Across[0] + x[k * NX + 1] * Across[1]);
+            worst = Math.Max(worst, d);
+            sum += d;
+            count++;
+        }
+        return (worst, count > 0 ? sum / count : 0.0);
     }
 
     // ------------------------------------------------------------------- 5. a structural excess
