@@ -801,7 +801,7 @@ internal static class TransferPage
             if (BurnModeInput.StockAutoOnNode(source))
                 return PageKit.StockAutoFlies(source);
             CommitSpec fly = PageKit.FlyNextNode(source, created);
-            return fly.Verb.Length > 0 ? fly with { Caution = _fuelFact } : fly;
+            return fly.Verb.Length > 0 && _fuelFact.Length > 0 ? fly with { Caution = _fuelFact } : fly;
         }
 
         if (TransferSession.Calculating)

@@ -1,5 +1,7 @@
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.RcsTranslation;
+using AdvancedFlightComputer.Features.Ui;
+using AdvancedFlightComputer.Features.Ui.Console.Pages;
 using AdvancedFlightComputer.HarnessTests.Fixtures;
 using AdvancedFlightComputer.HarnessTests.Framework;
 using Brutal.Numerics;
@@ -134,5 +136,83 @@ public sealed class CommsWarpStopRcsTest : AfcTest
         Universe.SetSimulationSpeed(speed, alert: false);
         t.Info($"loss {loss.Seconds():F0} s, handled {HandledLoss().Seconds():F0} s, burn mode {probe.FlightComputer.BurnMode}");
         return HandledLoss() != UniverseTime.MinValue;
+    }
+}
+
+// FLY BURN names the time left when the forecast of the game has no signal at the ignition, because the press is refused after the loss. The TRANSFER page names a destination the antennas do not reach.
+public sealed class CommsForecastLinesTest : AfcTest
+{
+    public override string Name => "afc-comms-forecast-lines";
+
+    protected override void Execute(TestContext t)
+    {
+        if (!TestWorld.RequireHome(t, out IParentBody home))
+            return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
+        Vehicle? controlled = Program.ControlledVehicle;
+        using CommsScope comms = CommsScope.RequireSignal();
+        SimDriver driver = t.Session.CreateDriver();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsForecastLines");
+        if (probe == null)
+            return;
+        Vehicle? other = null;
+        try
+        {
+            Program.ControlledVehicle = probe;
+            driver.Step(0.02, 2);
+            if (!CommsForecastSupport.Forecast(t, probe))
+                return;
+            (UniverseTime Loss, UniverseTime Regain)? found = CommsForecastSupport.FindOutage(probe, 900.0);
+            if (!t.Check("the planet hides the probe later", found.HasValue))
+                return;
+            (UniverseTime loss, UniverseTime regain) = found!.Value;
+
+            Burn? hidden = CommsForecastSupport.AddBurn(probe, driver, loss + (regain - loss).Seconds() / 2.0);
+            if (!t.Check("the burn lies in the outage", hidden != null) || !CommsForecastSupport.Forecast(t, probe))
+                return;
+            double toLoss = (loss - Universe.GetElapsedTime()).Seconds();
+            double? left = BurnModeInput.SecondsToFlyBeforeLoss(probe, hidden!);
+            t.Check("the time left ends at the loss before the burn", left is double s && Math.Abs(s - toLoss) < 5.0, $"{left:F1} s, loss in {toLoss:F1} s");
+            string answer = PageKit.FlyNextNode(probe, "").AnswerStatus;
+            t.Check("the FLY footer says so", answer.StartsWith("NO SIGNAL AT IGNITION: FLY WITHIN", StringComparison.Ordinal), answer);
+            t.Check("FLY stays enabled", PageKit.FlyNextNode(probe, "").Enabled, PageKit.FlyNextNode(probe, "").Refusal);
+
+            other = CommsProbe.Spawn(t, home, "AfcCommsForecastOther", 600_000);
+            driver.Step(0.02, 5);
+            Burn? foreign = CommsForecastSupport.AddBurn(other, driver, loss + (regain - loss).Seconds() / 2.0);
+            t.Check("a craft that is not controlled gets no line", foreign != null && BurnModeInput.SecondsToFlyBeforeLoss(other, foreign) == null);
+
+            CommsTestSupport.ClearBurns(probe);
+            Burn? seen = CommsForecastSupport.AddBurn(probe, driver, regain + 60.0);
+            if (!t.Check("the burn lies after the outage", seen != null) || !CommsForecastSupport.Forecast(t, probe))
+                return;
+            t.Check("a burn with signal gets no line", BurnModeInput.SecondsToFlyBeforeLoss(probe, seen!) == null);
+
+            Celestial? moon = null;
+            foreach (IOrbiter child in ((Celestial)home).Children)
+                moon ??= child as Celestial;
+            if (moon == null)
+            {
+                t.Skip("the home body has no moon");
+                return;
+            }
+            comms.LinkDown();
+            string line = TransferPage.DestinationSignal(probe, moon);
+            t.Check("a moon out of range is named", line.StartsWith($"NO SIGNAL AT {moon.Id}: OUT OF RANGE, NEEDS ", StringComparison.Ordinal), line);
+            comms.LinkUp(1e4f);
+            line = TransferPage.DestinationSignal(probe, moon);
+            t.Check("a moon in range gets no line", line.Length == 0, line);
+        }
+        finally
+        {
+            Program.ControlledVehicle = controlled;
+            CommsTestSupport.ClearBurns(probe);
+            VehicleSpawner.Despawn(probe);
+            if (other != null)
+            {
+                CommsTestSupport.ClearBurns(other);
+                VehicleSpawner.Despawn(other);
+            }
+        }
     }
 }

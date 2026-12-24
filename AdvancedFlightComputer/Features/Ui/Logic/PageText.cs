@@ -575,6 +575,10 @@ internal static class PageText
     public static string DestinationNoSignal(string body, bool noAntenna, string needed)
         => $"NO SIGNAL AT {body}: " + (noAntenna ? "NO ANTENNA" : needed.Length > 0 ? "OUT OF RANGE, NEEDS " + needed : "OUT OF RANGE");
 
+    /// <param name="secondsLeft">The time left for a FLY press that still reaches the craft before it loses its signal.</param>
+    public static string FlyBeforeSignalLoss(double secondsLeft)
+        => "NO SIGNAL AT IGNITION: " + (secondsLeft > 0.0 ? "FLY WITHIN " + Fmt.Time(secondsLeft) : "TOO LATE TO FLY");
+
     public static string ProbePowerWarning(double remaining, double until, string milestone)
         => double.IsFinite(remaining) && double.IsFinite(until) && until > Math.Max(0.0, remaining)
             ? $"PROBE POWER ENDS {Fmt.Time(until - Math.Max(0.0, remaining))} BEFORE {milestone}. "

@@ -81,8 +81,12 @@ internal static class PageKit
         PointingCheck pointing = rcs ? PointingCheck.None : BurnPointing.CheckNextNode(craft);
         return new CommitSpec(PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, BurnModeInput.FlyNextRefusal(craft), status, false,
             WithPointing(rcs ? PageText.FlyRcsTip : PageText.FlyStockTip, in pointing), Act: () => BurnModeInput.FlyWithAuto(craft), Owner: rcs ? Owner.Afc : Owner.Stock,
-            Secondary: delete, Caution: pointing.Caution);
+            Secondary: delete, Caution: FlyCaution(craft, next, in pointing));
     }
+
+    /// <summary>What to know before the FLY press. The missing signal at the ignition comes first, because it has a deadline and the pointing warning also stands on the verb card (<see cref="WithPointing"/>).</summary>
+    public static string FlyCaution(Vehicle craft, Burn? node, in PointingCheck pointing)
+        => node != null && BurnModeInput.SecondsToFlyBeforeLoss(craft, node) is double left ? PageText.FlyBeforeSignalLoss(left) : pointing.Caution;
 
     /// <summary>The verb card of a node that stock AUTO is about to fly, with the pointing warning first.</summary>
     public static string WithPointing(string tip, in PointingCheck pointing)

@@ -445,7 +445,7 @@ internal static class RcsPage
         return new CommitSpec(pass ? PlanVerbs.FlyPass(passes!.PassIndex + 1) : PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, refusal, deleteLine, false,
             PageKit.WithPointing(rcs ? PageText.FlyRcsTip : PageText.FlyStockTip, in pointing),
             Act: () => BurnModeInput.FlyWithAuto(craft), Owner: rcs ? Owner.Afc : Owner.Stock,
-            Secondary: delete, Quiet: pass, Caution: fuelFact.Length > 0 ? fuelFact : pointing.Caution);
+            Secondary: delete, Quiet: pass, Caution: fuelFact.Length > 0 ? fuelFact : PageKit.FlyCaution(craft, node, in pointing));
     }
 
     private static void DrawPicture(in Picked p)
