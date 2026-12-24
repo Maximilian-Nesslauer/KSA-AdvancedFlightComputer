@@ -221,9 +221,16 @@ internal static class CommsGate
 
     /// <summary>Whether <paramref name="burn"/> is an unflown step of a program that runs now, so deleting it cancels the program.</summary>
     internal static bool OfRunningProgram(Vehicle vehicle, Burn burn)
-        => (MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? pass) && ReferenceEquals(pass.CurrentBurn, burn))
+        => (MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? pass) && ReferenceEquals(pass.CurrentBurn, burn) && Runs(pass))
             || (RcsExecRegistry.TryGet(vehicle.Id, out RcsExecution? rcs) && rcs.IsActive && ReferenceEquals(rcs.ActiveBurn, burn))
             || GuidanceWindow.RunsBurn(vehicle, burn);
+
+    /// <summary>
+    /// Whether the execution has been started. Its first pass is a plan of the player until somebody flies it, and every later pass follows one that flew.
+    /// A first pass that a propellant stop removed is planned again by the execution itself, which leaves it a program burn.
+    /// </summary>
+    internal static bool Runs(MultiPassExecution pass)
+        => pass.PassIndex > 0 || pass.PassArmed || IsUnchangedProgramBurn(pass.CurrentBurn);
 
     /// <summary>Whether <paramref name="burn"/> is a burn an armed program added and nobody changed since. A burn edited afterwards is the player's burn again.</summary>
     internal static bool IsUnchangedProgramBurn(Burn? burn)
@@ -235,6 +242,10 @@ internal static class CommsGate
     /// <see cref="StockBurnMode"/> reads it before it selects or gives back Auto below full control.
     /// </summary>
     public static bool WaitsForUpload(Burn? burn) => burn != null && !burn.VersionOnBoard.HasValue;
+
+    /// <summary>The same before the arrival time. The game clears the mark only in the next vehicle step after it, while a command that arrives with the burn applies already.</summary>
+    internal static bool StillOnItsWay(Burn burn)
+        => WaitsForUpload(burn) && burn.UploadArrives is UniverseTime arrives && arrives > Universe.GetElapsedTime();
 
     /// <summary>
     /// Whether an armed AFC program flies the craft, so the stock signal hold must leave it alone: guidance or an RCS burn holds the craft, or stock Auto flies a burn that an armed program added and that nobody changed since.
