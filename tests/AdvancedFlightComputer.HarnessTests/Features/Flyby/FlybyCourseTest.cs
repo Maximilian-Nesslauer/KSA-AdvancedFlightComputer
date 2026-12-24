@@ -38,12 +38,9 @@ public sealed class FlybyCourseTest : AfcTest
             driver.Step(1e-3, 2);
 
             CheckTolerance(t, moonBody);
-            Burn? correction = CheckCorrections(t, flown, moon, driver);
-            if (correction != null)
+            Orbit? corrected = CheckCorrections(t, flown, moon, driver);
+            if (corrected != null)
             {
-                // A craft on the orbit the first correction leaves, as an impulse.
-                StateVectors at = flownOrbit.GetStateVectorsAt(correction.ImpulseTime);
-                Orbit corrected = OrbitFixtures.ApplyImpulse(flownOrbit, correction.DeltaVVlf.Transform(at.GetVlf2ParentCci().OrIdentity()), correction.ImpulseTime);
                 Vehicle onCourse = MoonTestWorld.Spawn(t, home, save, "FlybyCourseOnCourse", corrected, spawned);
                 driver.Step(1e-3, 2);
                 CheckOnCourse(t, onCourse, moon, driver, rp);
@@ -119,7 +116,7 @@ public sealed class FlybyCourseTest : AfcTest
     }
 
     // A flown departure on an impact course gets a correction node in Manual. With the orbit unchanged after it, a second one follows, and after that the follow-up ends and says the course is off.
-    private static Burn? CheckCorrections(TestContext t, Vehicle vehicle, Celestial moon, SimDriver driver)
+    private static Orbit? CheckCorrections(TestContext t, Vehicle vehicle, Celestial moon, SimDriver driver)
     {
         IParentBody moonBody = (IParentBody)moon;
         double rp = moonBody.MeanRadius + MoonTestWorld.FlybyAltitudeM;
@@ -155,20 +152,26 @@ public sealed class FlybyCourseTest : AfcTest
             first.DeltaVVlf.Length() < 30.0 && CourseCorrector.OnCourse(predicted, moonBody, MoonTestWorld.FlybyAltitudeM), facts);
         t.Check("first check: the result names the flown periapsis and the correction", FlybyCourse.LastResult.Contains("ASKED") && FlybyCourse.LastResult.Contains("CORRECTION"), FlybyCourse.LastResult);
 
+        // Use the orbit the correction was planned for, because settling the craft can change its spawn orbit.
+        Orbit referenceOrbit = vehicle.Orbit;
+        StateVectors at = referenceOrbit.GetStateVectorsAt(first.ImpulseTime);
+        Orbit corrected = OrbitFixtures.ApplyImpulse(
+            referenceOrbit, first.DeltaVVlf.Transform(at.GetVlf2ParentCci().OrIdentity()), first.ImpulseTime);
+
         CompleteAndStep(vehicle, first);
         Burn? second = fc.BurnPlan.FindFirstExecutableBurn();
         t.Check("second check: a correction that left the course off gets a second node",
             FlybyCourse.Stage == FlybyCourseStage.Correction && FlybyCourse.Corrections == 2 && second != null && !ReferenceEquals(second, first) && fc.BurnPlan.BurnCount == 1,
             $"stage {FlybyCourse.Stage}, corrections {FlybyCourse.Corrections}, {fc.BurnPlan.BurnCount} burn(s)");
         if (second == null)
-            return first;
+            return corrected;
 
         CompleteAndStep(vehicle, second);
         t.Info($"third check: says '{FlybyCourse.LastResult}'");
         t.Check("third check: after two corrections the follow-up ends, plans nothing more and says the course is off",
             FlybyCourse.Stage == FlybyCourseStage.Idle && fc.BurnPlan.BurnCount == 0 && FlybyCourse.LastResult.Contains("OFF COURSE AFTER 2 CORRECTIONS"),
             $"stage {FlybyCourse.Stage}, {fc.BurnPlan.BurnCount} burn(s), says '{FlybyCourse.LastResult}'");
-        return first;
+        return corrected;
     }
 
     private static void CheckOnCourse(TestContext t, Vehicle vehicle, Celestial moon, SimDriver driver, double rp)
@@ -298,12 +301,12 @@ public sealed class FlybyCourseTest : AfcTest
     private static void CheckWaitsForSignal(TestContext t, IParentBody home, Celestial moon, SimDriver driver, double rp, List<Vehicle> spawned)
     {
         FlybyCourse.Reset();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         Orbit orbit = MoonTestWorld.FlownInjection(home, moon, Universe.GetElapsedTime(), out _);
         Vehicle probe = VehicleFixtures.SpawnFromSaveData(t.System, home, LightProbeFixture.Design(LightProbeFixture.FullRcs), "FlybyCourseNoSignal", orbit);
         spawned.Add(probe);
-        comms.LinkDown();
-        if (!t.Check("no signal: the probe loses its link", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+        comms.Down();
+        if (!t.Check("no signal: the probe loses its link", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.NoSignal, 1e-3, 0.01), probe.Authority.ToString()))
             return;
         FlightComputer fc = probe.FlightComputer;
         Burn? departure = Departure(probe, driver);
@@ -319,16 +322,16 @@ public sealed class FlybyCourseTest : AfcTest
         double until = (double)WaitUntil.GetValue(null)!;
         t.Check("no signal: the wait has an end in the future", until > Universe.GetElapsedSeconds() && double.IsFinite(until), $"{until - Universe.GetElapsedSeconds():F0} s");
 
-        comms.LinkUp(1e4f);
-        t.Check("no signal: the contact returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full, 1e-3), probe.Authority.ToString());
+        comms.Up(1e4f);
+        t.Check("no signal: the contact returns", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 1e-3, 0.01), probe.Authority.ToString());
         FlybyCourse.TickVehicle(probe);
         t.Check("no signal: with the contact the check goes on and plans the correction", FlybyCourse.Stage == FlybyCourseStage.Correction && fc.BurnPlan.BurnCount == 1
             && !fc.BurnPlan.TryGetBurn(departure), $"stage {FlybyCourse.Stage}, {fc.BurnPlan.BurnCount} burn(s), says '{FlybyCourse.LastResult}'");
         RcsFlightSupport.CleanupBurns(fc);
         FlybyCourse.Reset();
 
-        comms.LinkDown();
-        if (!t.Check("no signal: the link goes again", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+        comms.Down();
+        if (!t.Check("no signal: the link goes again", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.NoSignal, 1e-3, 0.01), probe.Authority.ToString()))
             return;
         departure = Departure(probe, driver);
         if (departure == null)

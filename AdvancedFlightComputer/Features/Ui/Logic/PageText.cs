@@ -567,6 +567,23 @@ internal static class PageText
 
     public const string BurnListTip = "Burns of the stock flight plan and the passes to come. A row selects the burn that BURN WITH sets, and options are kept per burn.";
 
+    public const string CommandsOnTheWay = "WAIT: COMMANDS ON THE WAY";
+
+    // The game checks only the link between the craft and the ground stations of the home body, so a relay can still reach the destination.
+    public static string DestinationPartSignal(string body) => $"DIRECT SIGNAL FOR PART OF EACH ORBIT AT {body}";
+
+    /// <param name="needed">The range the antennas would need, or empty when it is not known.</param>
+    public static string DestinationNoSignal(string body, bool noAntenna, string needed)
+        => noAntenna ? $"NO SIGNAL AT {body}: NO ANTENNA" : $"NO DIRECT SIGNAL AT {body}: OUT OF RANGE" + (needed.Length > 0 ? ", NEEDS " + needed : "");
+
+    /// <param name="secondsLeft">The time left for a FLY press that still reaches the craft before it loses its signal.</param>
+    public static string FlyBeforeSignalLoss(double secondsLeft)
+        => "NO SIGNAL AT IGNITION: " + (secondsLeft > 0.0 ? "FLY WITHIN " + Fmt.Time(secondsLeft) : "TOO LATE TO FLY");
+
+    public const string FlyNowCard = "The craft has no signal when this burn starts. Pressed before the loss, the burn flies without signal.";
+
+    public const string FlyTooLateCard = "The press reaches the craft after it lost the signal, and the craft refuses it.";
+
     public static string ProbePowerWarning(double remaining, double until, string milestone)
         => double.IsFinite(remaining) && double.IsFinite(until) && until > Math.Max(0.0, remaining)
             ? $"PROBE POWER ENDS {Fmt.Time(until - Math.Max(0.0, remaining))} BEFORE {milestone}. "

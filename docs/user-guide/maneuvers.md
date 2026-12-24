@@ -30,6 +30,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - Pick a **DESTINATION** (and **CRAFT** when multiple craft are loaded) and click **SOLVE** (or **RE-SOLVE** after changing settings).
 - Click anywhere on the porkchop plot to inspect a departure, or use **SELECT** (**MIN DV** / **MIN ARRIVAL**) and **MOVE PICK** (`^ v < >`) to step across the grid.
 - Open the **SEARCH** fold to set **MIN FLIGHT TIME**, **MAX FLIGHT TIME** and **SET AS CRAFT TARGET**.
+- With **Require Signal** on, the page says when the craft has no direct signal at the destination, or only for part of each orbit there. The check covers only the direct link to the ground stations of the home body, so relays and control points do not count. The range it names is the one needed at the nearest distance between the two bodies.
 - If probe battery power will run out before the departure burn or during the coast, AFC warns on **TRANSFER** (and in the **MORE** drawer).
 
 ## Flyby targeting

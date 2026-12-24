@@ -25,6 +25,11 @@ Before a burn, AFC checks whether the craft can aim it and posts a caution (not 
 - **MAY NOT TURN FROM n DEG OFF** - Starting from rest inside that small angle of the burn attitude, stock AUTO does not fire RCS and waits until the craft drifts outside. Point farther away before the turn starts.
 - **BURN s, AIM NEEDS s** - The engine needs more time to settle its aim than the burn lasts, leaving a direction error. Check the orbit after the burn.
 
+On a craft that needs a signal, the footer also warns when the burn would ignite without one:
+
+- **NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s** - The craft loses its signal before the ignition and takes no command after that. Press **FLY BURN** in time, and the burn flies without signal. The game forecasts the signal for up to a day and only for the craft you control. It goes before a fuel or pointing warning, which then stands on the hover card of the button.
+- **NO SIGNAL AT IGNITION: TOO LATE TO FLY** - With **Signal Delay** on, the press would reach the craft after the loss, and the craft refuses it.
+
 ## Automatic staging
 
 | Stock | With AdvancedFlightComputer |
@@ -33,7 +38,7 @@ Before a burn, AFC checks whether the craft can aim it and posts a caution (not 
 
 AutoStage activates the next sequence when active engines run out of propellant and drops spent boosters while the core keeps firing. It works during both auto-burns and manual burns. Do not install the standalone AutoStage mod alongside AFC; existing AutoStage settings are imported on first load.
 
-- **AUTOSTAGE toggle:** Available on the EngineControl gauge panel (under RCS), at the top of **STAGING** (**AUTOSTAGE THIS CRAFT**), in the console head and in the **MORE** drawer. The switch belongs to the craft, so an armed craft keeps staging while you control another.
+- **AUTOSTAGE toggle:** Available on the EngineControl gauge panel (under RCS), at the top of **STAGING** (**AUTOSTAGE THIS CRAFT**), in the console head and in the **MORE** drawer. The switch belongs to the craft, so an armed craft keeps staging while you control another. With Signal Delay on, the gauge button travels to the craft and the switches of the console act at once.
 - **Control-module guard:** A sequence that would separate the last control module is never staged automatically.
 - **Auto-burn continuation:** Keeps stock burn mode on Auto across staging (including manual staging) so planned burns do not abort.
 - **Cascade staging:** Stages again automatically if the next sequence is empty or holds only decouplers.

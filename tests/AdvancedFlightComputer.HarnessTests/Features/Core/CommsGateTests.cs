@@ -18,15 +18,12 @@ namespace AdvancedFlightComputer.HarnessTests;
 // The control rule of the game for AFC (Vehicle.ComputeAuthority): an uncrewed probe without signal takes no new AFC command, a program armed with signal flies to its end, and the game drops every burn a player plans or deletes.
 internal static class CommsTestSupport
 {
-    internal static readonly AccessTools.FieldRef<Vehicle, ManualControlInputs> Inputs =
-        AccessTools.FieldRefAccess<Vehicle, ManualControlInputs>("_manualControlInputs");
-
     // Spawns the light probe with the link up and checks that the game tracks its signal and gives it full control.
-    internal static Vehicle? SpawnLinked(TestContext t, IParentBody home, SimDriver driver, CommsScope comms, string id,
+    internal static Vehicle? SpawnLinked(TestContext t, IParentBody home, SimDriver driver, CommsLinkScope comms, string id,
         double altitudeM = 400_000, float rangeScale = 1f)
     {
         Vehicle probe = CommsProbe.Spawn(t, home, id, altitudeM);
-        comms.LinkUp(rangeScale);
+        comms.Up(rangeScale);
         driver.Step(0.02, 5);
         SignalStatus signal = TestSupport.GetSignalStatus(probe);
         t.Info($"'{id}': signal {signal}, authority {TestSupport.GetAuthority(probe)}");
@@ -40,10 +37,10 @@ internal static class CommsTestSupport
         return probe;
     }
 
-    internal static bool LoseLink(TestContext t, SimDriver driver, CommsScope comms, Vehicle vehicle)
+    internal static bool LoseLink(TestContext t, SimDriver driver, CommsLinkScope comms, Vehicle vehicle)
     {
-        comms.LinkDown();
-        bool lost = CommsScope.StepUntil(driver, vehicle, ControlAuthority.NoSignal);
+        comms.Down();
+        bool lost = TestSupport.WaitForAuthority(driver, vehicle, ControlAuthority.NoSignal, 0.02, 0.2);
         t.Info($"link down: signal {TestSupport.GetSignalStatus(vehicle)}, authority {vehicle.Authority}, refusal '{CommsGate.Refusal(vehicle)}'");
         return t.Check("the probe drops to NoSignal", lost, vehicle.Authority.ToString());
     }
@@ -87,7 +84,7 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
         t.Check("the signal hold patch is applied", !CommsGate.SafeMode);
         VehicleAutopilotState previousAmbient = AmbientState();
         bool previousModActive = GuidanceWindow.ModActive;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsLinkLoss");
         if (probe == null)
@@ -102,27 +99,27 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
                 return;
             Hold(probe);
             driver.Step(0.02, 2);
-            t.Check("with signal the engine stays lit", CommsTestSupport.Inputs(probe).EngineOn);
+            t.Check("with signal the engine stays lit", TestSupport.GetManualControlInputs(probe).EngineOn);
 
             int logged = CommsGate.AuthorityChangesLogged;
             if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
                 return;
             Hold(probe);
-            CommsTestSupport.Inputs(probe).Sprint = true;
+            TestSupport.GetManualControlInputs(probe).Sprint = true;
             driver.Step(0.02, 5);
-            t.Check("a key held at the loss is released", !CommsTestSupport.Inputs(probe).Sprint);
+            t.Check("a key held at the loss is released", !TestSupport.GetManualControlInputs(probe).Sprint);
             t.Check("the loss of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 1
                 && CommsGate.LastAuthorityLine.Contains("authority Full -> NoSignal") && CommsGate.LastAuthorityLine.Contains("keeps flying"),
                 $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
             t.Check("the stock signal hold leaves the armed program alone", CommsGate.ProgramHolds(probe));
-            t.Check("the engine stays lit without signal", CommsTestSupport.Inputs(probe).EngineOn);
+            t.Check("the engine stays lit without signal", TestSupport.GetManualControlInputs(probe).EngineOn);
             t.Check("the track target stays", fc.AttitudeTrackTarget == FlightComputerAttitudeTrackTarget.Custom,
                 $"{fc.AttitudeMode}/{fc.AttitudeTrackTarget}");
             t.Check("guidance still holds the probe", VehicleControlOwnership.HolderOf(probe) == ControlClaimant.Guidance);
 
             // The signal comes back and goes again: one line for each change, none for the frames between.
-            comms.LinkUp();
-            t.Check("the signal comes back", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString());
+            comms.Up();
+            t.Check("the signal comes back", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 0.02, 0.2), probe.Authority.ToString());
             driver.Step(0.02, 5);
             t.Check("the return of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 2
                 && CommsGate.LastAuthorityLine.Contains("authority NoSignal -> Full"),
@@ -148,7 +145,7 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
             VehicleControlOwnership.Release(probe, ControlClaimant.Guidance);
             Hold(probe);
             driver.Step(0.02, 3);
-            t.Check("without a program stock cuts the engine", !CommsTestSupport.Inputs(probe).EngineOn);
+            t.Check("without a program stock cuts the engine", !TestSupport.GetManualControlInputs(probe).EngineOn);
             t.Check("without a program stock drops the track target", fc.AttitudeTrackTarget == FlightComputerAttitudeTrackTarget.None
                 || fc.AttitudeMode != FlightComputerAttitudeMode.Auto, $"{fc.AttitudeMode}/{fc.AttitudeTrackTarget}");
 
@@ -200,8 +197,8 @@ public sealed class CommsRcsLinkLossTest : AfcTest
         {
             string label = sasHolds ? "SAS holds" : "SAS off";
             using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
-            using CommsScope comms = CommsScope.RequireSignal();
-            comms.SasHolds(sasHolds);
+            using CommsLinkScope comms = TestSupport.UseCommsLink();
+            comms.Rules.SasHoldsWithoutSignal = sasHolds;
             SimDriver driver = t.Session.CreateDriver();
             Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRcs" + (sasHolds ? "Sas" : "NoSas"));
             if (probe == null)
@@ -225,7 +222,7 @@ public sealed class CommsRcsLinkLossTest : AfcTest
         }
     }
 
-    private static void Fly(TestContext t, Vehicle probe, SimDriver driver, CommsScope comms, string label)
+    private static void Fly(TestContext t, Vehicle probe, SimDriver driver, CommsLinkScope comms, string label)
     {
         FlightComputer fc = probe.FlightComputer;
         TestSupport.SetManualControlInputs(probe, 0f, engineOn: false);
@@ -279,7 +276,7 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         using AutoStageTestPatches.Scope stagePatches = AutoStageTestPatches.Apply();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsNoLink");
         if (probe == null)
@@ -342,7 +339,7 @@ public sealed class CommsProgramBurnTest : AfcTest
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsProgramBurn");
         if (probe == null)
@@ -399,8 +396,8 @@ public sealed class CommsProgramBurnTest : AfcTest
             t.Check("Auto stays on the program burn", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
 
             // With signal the game takes the change, and the burn is the player's again.
-            comms.LinkUp();
-            CommsScope.StepUntil(driver, probe, ControlAuthority.Full);
+            comms.Up();
+            TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 0.02, 0.2);
             node.DeltaVVlf = accepted * 1.5;
             InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = node, FlightComputer = fc });
             driver.Step(0.02, 2);
@@ -445,13 +442,13 @@ public sealed class CommsCrewedTest : AfcTest
             t.Fail("default vehicle", "Rocket is not available");
             return;
         }
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle craft = VehicleFixtures.SpawnDesign(t.System, home, save.VehicleSaveData.RootPartInstance,
             "AfcCommsCrewed", OrbitFixtures.CircularAt(home, 400_000, driver.Elapsed));
         try
         {
-            comms.LinkDown();
+            comms.Down();
             driver.Step(0.02, 6);
             SignalStatus signal = TestSupport.GetSignalStatus(craft);
             t.Info($"crewed craft without a link: signal {signal}, authority {craft.Authority}");
@@ -478,14 +475,14 @@ public sealed class CommsRuleOffTest : AfcTest
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
         SimDriver driver = t.Session.CreateDriver();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRuleOff");
         if (probe == null)
             return;
         try
         {
-            using CommsScope off = CommsScope.SignalOff();
-            off.LinkDown();
+            using IDisposable off = TestSupport.UseRules(requireSignal: false);
+            comms.Down();
             driver.Step(0.02, 6);
             SignalStatus untracked = TestSupport.GetSignalStatus(probe);
             t.Check("the signal is not tracked", untracked == SignalStatus.NotTracked, untracked.ToString());

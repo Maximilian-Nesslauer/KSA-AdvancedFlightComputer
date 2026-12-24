@@ -71,6 +71,29 @@ internal static class BurnModeInput
         return FlyRefusal(vehicle);
     }
 
+    /// <summary>
+    /// The seconds left to press FLY for <paramref name="node"/>, or null when nothing presses. A craft that needs the signal refuses the press after the loss, while a burn it has accepted flies without signal.
+    /// The game forecasts the signal of the controlled craft only (CommsForecast).
+    /// </summary>
+    public static double? SecondsToFlyBeforeLoss(Vehicle vehicle, Burn node)
+    {
+        if (vehicle.AuthorityWithoutSignal == ControlAuthority.Full || !CommsGate.MayCommand(vehicle))
+            return null;
+        UniverseTime now = Universe.GetElapsedTime();
+        UniverseTime ignition = now + SecondsToIgnition(vehicle, node);
+        if (CommsForecast.SignalAt(vehicle, now, ignition) != ForecastSignal.NoSignal)
+            return null;
+        // The signal can go and return before the outage that covers the ignition, so the last loss counts.
+        UniverseTime? last = null;
+        UniverseTime from = now;
+        while (CommsForecast.NextChange(CommsForecastChange.Lost, from) is CommsForecastEvent lost && lost.Time <= ignition)
+        {
+            last = lost.Time;
+            from = lost.Time + CommsForecast.RESOLUTION_SECONDS;
+        }
+        return last is UniverseTime loss ? (loss - now).Seconds() - CommandDelay.SecondsFor(vehicle, Universe.Rules) : null;
+    }
+
     /// <summary>Why the RCS executor cannot fly <paramref name="node"/>, or empty. The estimate uses the current craft and the node's attitude option.</summary>
     public static string RcsRefusal(Vehicle vehicle, Burn node)
     {

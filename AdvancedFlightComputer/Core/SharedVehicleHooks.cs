@@ -34,6 +34,9 @@ internal static class SharedVehicleHooks
         ApplyHoldWithoutSignalPatch(harmony);
     }
 
+    internal static void ApplyWarpStopPatch(Harmony harmony)
+        => harmony.CreateClassProcessor(typeof(WarpStopPatch)).Patch();
+
     // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame without signal. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
     // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.
     // Without the patch stock would fight every armed program below full control, so CommsGate.SafeMode stops such a program at the loss of signal instead.
@@ -215,6 +218,14 @@ internal static class SharedVehicleHooks
             if (__state.Burn != null && !vehicle.IsDisposed)
                 OnStockBurnEnded(vehicle, in __state);
         }
+    }
+
+    // CommsWarpStop takes every burn in Manual for one the player flies by hand, stops the warp before a signal loss that covers it and advises Auto.
+    // An armed RCS burn holds Manual and flies without signal, and Auto would cancel it. In safe mode it does stop at the loss, so the warning stays.
+    [HarmonyPatch(typeof(CommsWarpStop), nameof(CommsWarpStop.Update), new[] { typeof(Vehicle), typeof(UniverseTime) })]
+    private static class WarpStopPatch
+    {
+        static bool Prefix(Vehicle? flown) => flown == null || CommsGate.SafeMode || !RcsExecutor.IsActive(flown);
     }
 
     // Move ID-keyed state while keeping the execution objects and their pending cleanup.

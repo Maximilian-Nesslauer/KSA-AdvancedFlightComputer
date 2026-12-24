@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-24
+
+- **An armed RCS burn no longer triggers the game's signal warp stop.** The game takes every burn in Manual for one the player flies by hand, stopped the warp before a signal loss that covers it and advised to switch the burn to Auto, which would have cancelled the RCS burn. AFC flies an armed RCS burn without signal, so the game now leaves it alone (`CommsWarpStop.Update`).
+- **AUTOSTAGE with Signal Delay.** A press of the gauge button sends on or off instead of a toggle, so it no longer does the opposite when the switch changed before the press reached the craft.
+- **Guidance starts wait for commands on the way.** With Signal Delay on, a start that overtook a FLY press was ended by that press. The start is now refused with "WAIT: COMMANDS ON THE WAY" until the craft has received them. Guidance that already flies can still change its mode.
+- **TRANSFER names a destination without direct signal,** with the same check as the stock planner: no antenna, out of range, or signal for only a part of each orbit. The check covers the link to the ground stations of the home body and no relays or control points, so the text says "NO DIRECT SIGNAL AT", except for a craft without an antenna. The range it names is the one needed at the nearest distance.
+- **FLY names the time left before the signal is lost.** When the game's forecast has no signal at the ignition of the next burn, the footer says "NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s", because the press is refused after the loss while an armed burn flies without signal. The line stands on MANEUVER, TRANSFER and BURNS and goes before a fuel or pointing warning, which moves to the hover card of the button. Only for the controlled craft, which is the one the game forecasts, and only when it needs the signal.
+- **MANEUVER and TRANSFER show the pointing cautions of FLY again.** An empty fuel warning had replaced them.
+
 ## [0.21.1] - 2026-12-24
 
 AFC runs on KSA 2026.12.16.6121 and needs it.

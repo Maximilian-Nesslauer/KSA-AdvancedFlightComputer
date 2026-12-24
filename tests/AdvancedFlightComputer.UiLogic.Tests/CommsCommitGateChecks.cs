@@ -30,6 +30,26 @@ internal static partial class Program
         Check("a page link stays enabled", CommsCommitGate.Apply(create with { Secondary = next }, why).Secondary!.Enabled);
         Check("fly pass is refused", !CommsCommitGate.Apply(create with { Secondary = fly }, why).Secondary!.Enabled);
         Check("a command secondary carries the reason", CommsCommitGate.Apply(statusOnly with { Secondary = fly }, why).Secondary!.Refusal == why);
+        Check("a destination out of range names the range it needs", PageText.DestinationNoSignal("Luna", false, "363.30 Mm") == "NO DIRECT SIGNAL AT Luna: OUT OF RANGE, NEEDS 363.30 Mm");
+        Check("a destination without a known range says only that", PageText.DestinationNoSignal("Luna", false, "") == "NO DIRECT SIGNAL AT Luna: OUT OF RANGE");
+        Check("a craft without an antenna says that", PageText.DestinationNoSignal("Luna", true, "") == "NO SIGNAL AT Luna: NO ANTENNA");
+        Check("the FLY line counts down to the loss", PageText.FlyBeforeSignalLoss(754.0) == "NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s");
+        Check("the FLY line says when a press arrives too late", PageText.FlyBeforeSignalLoss(-2.0) == "NO SIGNAL AT IGNITION: TOO LATE TO FLY");
+
+        var flyBurn = new CommitSpec(PlanVerbs.FlyBurn, FlownBy.StockAuto, Tooltip: "tip", Act: () => { });
+        CommitSpec now = flyBurn.WithSignalLoss(754.0);
+        Check("FLY stays lit while the signal runs out", now.Lit && now.AnswerInWarnInk && now.VerbCard == PageText.FlyNowCard + "\n\ntip");
+        Check("no loss leaves FLY as it is", ReferenceEquals(flyBurn.WithSignalLoss(null), flyBurn) && ReferenceEquals(flyBurn.WithFuelFact(""), flyBurn));
+        CommitSpec late = flyBurn.WithSignalLoss(-2.0);
+        Check("a FLY that comes too late is not lit and says why", late.Enabled && !late.Lit && late.VerbCard == PageText.FlyTooLateCard + "\n\ntip");
+        CommitSpec dry = now.WithFuelFact("FUEL SHORT");
+        Check("the signal loss keeps the footer over a fuel warning", dry.AnswerStatus == now.AnswerStatus);
+        Check("the fuel warning stays on the card and off the highlight", !dry.Lit && dry.VerbCard == PageText.FlyNowCard + "\n\nFUEL SHORT\n\ntip");
+        CommitSpec aim = (flyBurn with { Caution = "TURN TOO SLOW" }).WithSignalLoss(754.0);
+        Check("a pointing warning goes behind the signal loss", aim.AnswerStatus == now.AnswerStatus && aim.Behind == "TURN TOO SLOW" && !aim.Lit);
+        CommitSpec empty = (flyBurn with { Caution = "TURN TOO SLOW" }).WithFuelFact("FUEL SHORT");
+        Check("without a loss the fuel warning leads", empty.AnswerStatus == "FUEL SHORT" && !empty.Lit && empty.VerbCard.StartsWith(PageText.OutlineStillWorks, StringComparison.Ordinal));
+        Check("a status without a verb takes no fuel warning", statusOnly.WithFuelFact("FUEL SHORT").AnswerStatus == statusOnly.Status);
         Check("a press-ends primary keeps its own secondary rule", !CommsCommitGate.Apply(ends with { Secondary = fly }, why).Secondary!.Enabled);
     }
 }

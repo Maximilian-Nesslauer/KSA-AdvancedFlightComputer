@@ -49,6 +49,9 @@ internal static class FlownBy
     };
 }
 
+/// <summary>What the forecast signal loss means for a FLY press: nothing, press before it, or no press arrives in time.</summary>
+internal enum SignalLimit { None, FlyNow, TooLate }
+
 internal readonly record struct OwnerMark(string Before, string Chip = "", string After = "")
 {
     public static readonly OwnerMark None = new("");
@@ -64,6 +67,7 @@ internal readonly record struct OwnerMark(string Before, string Chip = "", strin
 /// the chip that shows <see cref="FlownBy"/>, <see cref="Outcome"/> is the sentence next to it that says
 /// what the verb will do, and <see cref="Secondary"/> is a second, outlined verb left of the primary one.
 /// <see cref="Plans"/> marks a verb that only solves or adds burns to the plan, which needs no full control (CommsCommitGate). One that adds burns carries the refusal of the game without signal itself.
+/// <see cref="Behind"/> is the caution that <see cref="WithSignalLoss"/> took the footer from. It stands on the verb card.
 /// </summary>
 internal sealed record CommitSpec(
     string Verb,
@@ -86,7 +90,9 @@ internal sealed record CommitSpec(
     string EndsLabel = "",
     int PlannedBurns = 1,
     bool MarkDim = false,
-    bool Plans = false)
+    bool Plans = false,
+    SignalLimit Signal = SignalLimit.None,
+    string Behind = "")
 {
     public static readonly CommitSpec None = new("", Logic.FlownBy.Nobody);
 
@@ -95,7 +101,21 @@ internal sealed record CommitSpec(
     /// <summary>Whether the primary verb can be clicked. The secondary verb has its own refusal and does not change it.</summary>
     public bool Enabled => Verb.Length > 0 && Refusal.Length == 0 && Act != null;
 
-    public bool Lit => Enabled && !Quiet && !NeedsTakeOver && Caution.Length == 0;
+    public bool Lit => Enabled && !Quiet && !NeedsTakeOver && (Caution.Length == 0 || (Signal == SignalLimit.FlyNow && Behind.Length == 0));
+
+    /// <summary>The signal loss before the ignition takes the footer from every other caution, because only it runs out.</summary>
+    /// <param name="secondsLeft">The time left for a FLY press that still reaches the craft with signal, or null when the loss does not matter.</param>
+    public CommitSpec WithSignalLoss(double? secondsLeft)
+        => secondsLeft is not double left ? this : this with
+        {
+            Caution = PageText.FlyBeforeSignalLoss(left),
+            Signal = left > 0.0 ? SignalLimit.FlyNow : SignalLimit.TooLate,
+            Behind = Caution,
+        };
+
+    /// <summary>The fuel fact of the page as the caution of a FLY verb. It goes behind the signal loss.</summary>
+    public CommitSpec WithFuelFact(string fact)
+        => fact.Length == 0 || Verb.Length == 0 ? this : Signal == SignalLimit.None ? this with { Caution = fact } : this with { Behind = fact };
 
     public string ButtonLabel => EndsLabel.Length > 0 ? EndsLabel : NeedsTakeOver ? PlanVerbs.TakeOver(Verb) : Verb;
 
@@ -122,6 +142,8 @@ internal sealed record CommitSpec(
                 return Paragraphs(Refusal, detail);
             if (Caution.Length == 0)
                 return detail;
+            if (Signal != SignalLimit.None)
+                return Paragraphs(Paragraphs(Signal == SignalLimit.FlyNow ? PageText.FlyNowCard : PageText.FlyTooLateCard, Behind), detail);
             string head = PressEnds ? PageText.OutlinePressEnds : PageText.OutlineStillWorks;
             return Paragraphs(Paragraphs(head, NextLeads && !PressEnds ? PageText.FlownByCard(ShownOwner) : ""), detail);
         }
