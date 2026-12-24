@@ -207,7 +207,7 @@ internal static class TransferPage
         if (check.Body.Reach == SignalReach.PartOfOrbit)
             return PageText.DestinationPartSignal(body.Id);
         double nearest = check.Body.Span.Nearest;
-        return PageText.DestinationNoSignal(body.Id, noAntenna: false, double.IsFinite(nearest) ? DistanceReference.ToNearest(nearest, stackalloc char[32]).ToString() : "");
+        return PageText.DestinationNoSignal(body.Id, noAntenna: false, double.IsFinite(nearest) ? Fmt.Km(nearest / 1000.0) : "");
     }
 
     private static void DrawMissionSupply(Vehicle source, bool flying)

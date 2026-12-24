@@ -34,6 +34,8 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 ## Flyby targeting
 
+With **Require Signal** on, the page also says when the craft has no signal at the destination or only for part of each orbit there. For a destination out of range it names the range the craft needs.
+
 The stock planner aims every transfer at the target body's center, so a well-timed Hohmann arrives as an impact and requires a separate correction burn. Tick **TARGET FLYBY PERIAPSIS** on **TRANSFER** to aim the departure burn directly at a chosen flyby periapsis, then click **CREATE FLYBY DEPARTURE**.
 
 - **Periapsis reference:** Choose **Surface** (altitude above mean radius), **Center** (distance from body center) or **Atmosphere** (altitude above the atmosphere boundary, shown only for atmospheric bodies). Requests below the safe floor are refused.
