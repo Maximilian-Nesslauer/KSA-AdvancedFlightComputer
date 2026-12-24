@@ -34,7 +34,7 @@ internal static class SharedVehicleHooks
         ApplyHoldWithoutSignalPatch(harmony);
     }
 
-    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame below full control. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
+    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame without signal. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
     // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.
     // Without the patch stock would fight every armed program below full control, so CommsGate.SafeMode stops such a program at the loss of signal instead.
     private static void ApplyHoldWithoutSignalPatch(Harmony harmony)
