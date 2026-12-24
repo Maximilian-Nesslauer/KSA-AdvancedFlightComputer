@@ -15,7 +15,7 @@ using KSA;
 
 namespace AdvancedFlightComputer.HarnessTests;
 
-// The control rule of the game for AFC (Vehicle.ComputeAuthority): an uncrewed probe without signal takes no new AFC command, a program armed with signal flies to its end, and stock keeps its own rule for everything else.
+// The control rule of the game for AFC (Vehicle.ComputeAuthority): an uncrewed probe without signal takes no new AFC command, a program armed with signal flies to its end, and the game drops every burn a player plans or deletes.
 internal static class CommsTestSupport
 {
     internal static readonly AccessTools.FieldRef<Vehicle, ManualControlInputs> Inputs =
@@ -26,7 +26,7 @@ internal static class CommsTestSupport
     {
         Vehicle probe = CommsProbe.Spawn(t, home, id);
         comms.LinkUp();
-        driver.Step(0.02, 3);
+        driver.Step(0.02, 5);
         SignalStatus signal = TestSupport.GetSignalStatus(probe);
         t.Info($"'{id}': signal {signal}, authority {TestSupport.GetAuthority(probe)}");
         if (!t.Check("the probe has an antenna", signal != SignalStatus.NoAntenna, signal.ToString())
@@ -39,12 +39,25 @@ internal static class CommsTestSupport
         return probe;
     }
 
-    internal static bool LoseLink(TestContext t, SimDriver driver, CommsScope comms, Vehicle vehicle, ControlAuthority expected)
+    internal static bool LoseLink(TestContext t, SimDriver driver, CommsScope comms, Vehicle vehicle)
     {
         comms.LinkDown();
-        bool lost = CommsScope.StepUntil(driver, vehicle, expected);
+        bool lost = CommsScope.StepUntil(driver, vehicle, ControlAuthority.NoSignal);
         t.Info($"link down: signal {TestSupport.GetSignalStatus(vehicle)}, authority {vehicle.Authority}, refusal '{CommsGate.Refusal(vehicle)}'");
-        return t.Check($"the probe drops to {expected}", lost, vehicle.Authority.ToString());
+        return t.Check("the probe drops to NoSignal", lost, vehicle.Authority.ToString());
+    }
+
+    // A burn the player adds, as the stock map does it. The game takes or drops it in the next frame.
+    internal static Burn? QueuePlayerBurn(Vehicle vehicle, SimDriver driver)
+    {
+        UniverseTime time = Universe.GetElapsedTime() + 600.0;
+        PatchedConic? patch = vehicle.FlightPlan.TryFindPatch(time);
+        if (patch == null)
+            return null;
+        Burn burn = Burn.Create(patch.Orbit.GetPointAt(time), time.Seconds(), new double3(1, 0, 0), patch, vehicle);
+        InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = vehicle.FlightComputer, AddBurn = true });
+        driver.Step(0.02, 2);
+        return burn;
     }
 
     internal static void ClearBurns(Vehicle vehicle)
@@ -91,12 +104,14 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
             t.Check("with signal the engine stays lit", CommsTestSupport.Inputs(probe).EngineOn);
 
             int logged = CommsGate.AuthorityChangesLogged;
-            if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
                 return;
             Hold(probe);
+            CommsTestSupport.Inputs(probe).Sprint = true;
             driver.Step(0.02, 5);
+            t.Check("a key held at the loss is released", !CommsTestSupport.Inputs(probe).Sprint);
             t.Check("the loss of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 1
-                && CommsGate.LastAuthorityLine.Contains("authority Full -> AttitudeOnly") && CommsGate.LastAuthorityLine.Contains("keeps flying"),
+                && CommsGate.LastAuthorityLine.Contains("authority Full -> NoSignal") && CommsGate.LastAuthorityLine.Contains("keeps flying"),
                 $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
             t.Check("the stock signal hold leaves the armed program alone", CommsGate.ProgramHolds(probe));
             t.Check("the engine stays lit without signal", CommsTestSupport.Inputs(probe).EngineOn);
@@ -109,14 +124,14 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
             t.Check("the signal comes back", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString());
             driver.Step(0.02, 5);
             t.Check("the return of full control is logged once", CommsGate.AuthorityChangesLogged == logged + 2
-                && CommsGate.LastAuthorityLine.Contains("authority AttitudeOnly -> Full"),
+                && CommsGate.LastAuthorityLine.Contains("authority NoSignal -> Full"),
                 $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
-            if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
                 return;
             Hold(probe);
             driver.Step(0.02, 3);
             t.Check("the second loss is logged once", CommsGate.AuthorityChangesLogged == logged + 3
-                && CommsGate.LastAuthorityLine.Contains("authority Full -> AttitudeOnly"),
+                && CommsGate.LastAuthorityLine.Contains("authority Full -> NoSignal"),
                 $"{CommsGate.AuthorityChangesLogged - logged} lines, last '{CommsGate.LastAuthorityLine}'");
 
             // An armed guidance state passes the fly gate; a state engaged without signal does not.
@@ -167,7 +182,7 @@ public sealed class CommsUncrewedLinkLossTest : AfcTest
     }
 }
 
-// An RCS translation burn started with signal flies to its end without signal, with Attitude only and with Uploaded burns only. A new RCS burn is refused.
+// An RCS translation burn started with signal flies to its end without signal, whether or not SAS holds the attitude then. A new RCS burn is refused.
 public sealed class CommsRcsLinkLossTest : AfcTest
 {
     public override string Name => "afc-comms-rcs-link-loss";
@@ -180,23 +195,20 @@ public sealed class CommsRcsLinkLossTest : AfcTest
     {
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
-        foreach ((SignalLossControl leaves, ControlAuthority expected) in new[]
-                 {
-                     (SignalLossControl.AttitudeOnly, ControlAuthority.AttitudeOnly),
-                     (SignalLossControl.NoControl, ControlAuthority.UploadedBurnsOnly),
-                 })
+        foreach (bool sasHolds in new[] { true, false })
         {
+            string label = sasHolds ? "SAS holds" : "SAS off";
             using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
             using CommsScope comms = CommsScope.RequireSignal();
-            comms.LossLeaves(leaves);
+            comms.SasHolds(sasHolds);
             SimDriver driver = t.Session.CreateDriver();
-            Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRcs" + leaves);
+            Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRcs" + (sasHolds ? "Sas" : "NoSas"));
             if (probe == null)
                 return;
             PhysicsBubble._forceOffRails = true;
             try
             {
-                Fly(t, probe, driver, comms, expected);
+                Fly(t, probe, driver, comms, label);
             }
             finally
             {
@@ -212,7 +224,7 @@ public sealed class CommsRcsLinkLossTest : AfcTest
         }
     }
 
-    private static void Fly(TestContext t, Vehicle probe, SimDriver driver, CommsScope comms, ControlAuthority expected)
+    private static void Fly(TestContext t, Vehicle probe, SimDriver driver, CommsScope comms, string label)
     {
         FlightComputer fc = probe.FlightComputer;
         TestSupport.SetManualControlInputs(probe, 0f, engineOn: false);
@@ -220,28 +232,28 @@ public sealed class CommsRcsLinkLossTest : AfcTest
         fc.SetNullRot(VehicleReferenceFrame.EclBody);
         driver.Step(StepSec, 20);
         RcsCapabilitySnapshot cap = RcsCapability.Probe(probe);
-        if (!t.Check($"the probe can translate ({expected})", cap.HasAnyTranslation))
+        if (!t.Check($"the probe can translate ({label})", cap.HasAnyTranslation))
             return;
         double3 dir = RcsFlightSupport.AxisDirCci(probe, cap.BestAxis());
         RcsFlightSupport.BurnSetup? setup = RcsFlightSupport.AddBurn(probe, driver, dir, BurnDvMs, BurnLeadSec);
-        if (!t.Check($"the burn loads ({expected})", setup != null))
+        if (!t.Check($"the burn loads ({label})", setup != null))
             return;
         RcsExecution? exec = RcsFlightSupport.ArmAndEngage(probe, setup!.Burn, RcsExecutionMode.Rcs, RcsAttitudeStrategy.Hold, RcsAllocator.Groups);
-        if (!t.Check($"the RCS burn starts with signal ({expected})", exec != null))
+        if (!t.Check($"the RCS burn starts with signal ({label})", exec != null))
             return;
 
-        if (!CommsTestSupport.LoseLink(t, driver, comms, probe, expected))
+        if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
             return;
-        t.Check($"the RCS burn still runs without signal ({expected})", exec!.IsActive);
+        t.Check($"the RCS burn still runs without signal ({label})", exec!.IsActive);
         double expectedS = probe.TotalMass * BurnDvMs / Math.Max(cap.Get(cap.BestAxis()).ForceN, 1e-3);
         int steps = (int)((BurnLeadSec + expectedS * 4.0 + 60.0) / StepSec);
         RcsFlightSupport.RunResult result = RcsFlightSupport.RunUntilInactive(probe, driver, StepSec, steps);
         float residual = setup.BurnTarget.DeltaVToGoCci.Length();
         float accum = setup.BurnTarget.DeltaVAccumCci.Length();
-        t.Info($"{expected}: completed {result.Completed}, accum {accum:F3} m/s of {BurnDvMs:F2}, residual {residual:F4} m/s, cancel '{exec.CancelRequestReason}'");
-        t.Check($"the RCS burn flies to its end without signal ({expected})",
+        t.Info($"{label}: completed {result.Completed}, accum {accum:F3} m/s of {BurnDvMs:F2}, residual {residual:F4} m/s, cancel '{exec.CancelRequestReason}'");
+        t.Check($"the RCS burn flies to its end without signal ({label})",
             result.Completed && accum > BurnDvMs * 0.9 && residual <= 0.1f, $"accum {accum:F3}, residual {residual:F4}");
-        t.Check($"the authority stayed below full ({expected})", probe.Authority == expected, probe.Authority.ToString());
+        t.Check($"the authority stayed below full ({label})", probe.Authority == ControlAuthority.NoSignal, probe.Authority.ToString());
 
         // A new RCS burn without signal is refused at the burn mode request.
         driver.Step(StepSec, 2);
@@ -250,12 +262,12 @@ public sealed class CommsRcsLinkLossTest : AfcTest
         if (next == null)
             return;
         RcsExecution? refused = RcsFlightSupport.ArmAndEngage(probe, next.Burn, RcsExecutionMode.Rcs, RcsAttitudeStrategy.Hold, RcsAllocator.Groups);
-        t.Check($"a new RCS burn is refused without signal ({expected})", refused == null);
+        t.Check($"a new RCS burn is refused without signal ({label})", refused == null);
         CommsTestSupport.ClearBurns(probe);
     }
 }
 
-// Without signal before any command: every AFC entry refuses and arms nothing, and the stock upload rule stays as it is.
+// Without signal before any command: every AFC entry refuses and arms nothing. A burn is neither planned nor deleted, because the game drops both.
 public sealed class CommsUncrewedNoLinkTest : AfcTest
 {
     public override string Name => "afc-comms-uncrewed-no-link";
@@ -273,9 +285,14 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
             return;
         try
         {
-            if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
-                return;
             FlightComputer fc = probe.FlightComputer;
+            Burn? planned = CommsTestSupport.QueuePlayerBurn(probe, driver);
+            if (!t.Check("a player burn is planned with signal", planned != null && fc.BurnPlan.TryGetBurn(planned)))
+                return;
+            t.Check("with signal nothing refuses a plan or a delete", CommsGate.PlanRefusal(probe).Length == 0
+                && BurnModeInput.DeleteRefusal(probe, planned!).Length == 0);
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
+                return;
             string refusal = CommsGate.Refusal(probe);
             t.Check("the refusal is the stock signal text", refusal.StartsWith("NO SIGNAL", StringComparison.Ordinal), refusal);
 
@@ -284,30 +301,26 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
             t.Check("the page verb is disabled with the reason", !gated.Enabled && gated.Refusal == refusal, gated.Refusal);
             t.Check("FLY BURN is refused", BurnModeInput.FlyRefusal(probe) == refusal, BurnModeInput.FlyRefusal(probe));
 
-            // Planning follows the stock rule: the node is added, not uploaded, and is no program burn.
-            string added = CourseCorrector.TryAddNode(probe, Universe.GetElapsedTime() + 600.0, new double3(1, 0, 0), armed: false, out Burn? node);
-            t.Check("a planned node is added without signal", added.Length == 0 && node != null, added);
-            t.Check("the planned node is not uploaded and no program burn", node != null && !node.Uploaded && !CommsGate.IsProgramBurn(probe, node));
-            t.Check("a plan verb stays enabled", CommsGate.Gate(create with { Plans = true }, probe).Enabled);
+            // A planned burn of no running program: the page refuses the delete, and the game drops one that is queued all the same.
+            t.Check("deleting the planned burn is refused with the reason", BurnModeInput.DeleteRefusal(probe, planned!) == refusal, BurnModeInput.DeleteRefusal(probe, planned!));
+            BurnModeInput.DeleteNode(probe, planned!);
+            driver.Step(0.02, 2);
+            t.Check("the planned burn stays in the plan", fc.BurnPlan.TryGetBurn(planned!));
             CommsTestSupport.ClearBurns(probe);
+
+            t.Check("a new plan is refused with the reason", CommsGate.PlanRefusal(probe) == refusal, CommsGate.PlanRefusal(probe));
+            string added = CourseCorrector.TryAddNode(probe, Universe.GetElapsedTime() + 600.0, new double3(1, 0, 0), armed: false, out Burn? node);
+            t.Check("a node of no armed program is refused without signal", added.StartsWith("NO SIGNAL", StringComparison.Ordinal) && node == null
+                && fc.BurnPlan.BurnCount == 0, added);
+            t.Check("a verb that only solves stays enabled", CommsGate.Gate(create with { Plans = true }, probe).Enabled);
 
             bool armedBefore = StagingDetector.IsArmed(probe);
             probe.ToggleEnum(AfcAutoStageToggle.Enabled);
             t.Check("AUTOSTAGE does not arm without signal", !armedBefore && !StagingDetector.IsArmed(probe));
 
-            // The stock rule: a player burn queued without signal is not uploaded, and Auto on it goes back to Manual.
-            UniverseTime time = Universe.GetElapsedTime() + 600.0;
-            PatchedConic? patch = probe.FlightPlan.TryFindPatch(time);
-            if (!t.Check("the flight plan has a patch", patch != null))
-                return;
-            Burn burn = Burn.Create(patch!.Orbit.GetPointAt(time), time.Seconds(), new double3(1, 0, 0), patch, probe);
-            InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = fc, AddBurn = true });
-            driver.Step(0.02, 2);
-            t.Check("a player burn without signal is not uploaded", fc.BurnPlan.TryGetBurn(burn) && !burn.Uploaded);
-            t.Check("it is not a program burn", !CommsGate.IsProgramBurn(probe, burn));
-            fc.BurnMode = FlightComputerBurnMode.Auto;
-            driver.Step(0.02, 3);
-            t.Check("stock sets Auto back to Manual", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
+            // The stock rule the refusals above follow.
+            Burn? dropped = CommsTestSupport.QueuePlayerBurn(probe, driver);
+            t.Check("the game drops a player burn queued without signal", dropped != null && !fc.BurnPlan.TryGetBurn(dropped));
         }
         finally
         {
@@ -318,7 +331,7 @@ public sealed class CommsUncrewedNoLinkTest : AfcTest
     }
 }
 
-// A burn an armed program adds without signal flies through stock Auto; the same burn changed afterwards follows the stock upload rule. After a save load the MultiPass registry still marks its pass.
+// A burn an armed program adds without signal is on board at once and flies through stock Auto. A change the player makes to it without signal is taken back by the game. After a save load the MultiPass registry still marks its pass.
 public sealed class CommsProgramBurnTest : AfcTest
 {
     public override string Name => "afc-comms-program-burn";
@@ -335,14 +348,15 @@ public sealed class CommsProgramBurnTest : AfcTest
             return;
         try
         {
-            if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
                 return;
             FlightComputer fc = probe.FlightComputer;
             string refusal = CourseCorrector.TryAddNode(probe, Universe.GetElapsedTime() + 900.0, new double3(2, 0, 0), armed: true, out Burn? node);
             if (!t.Check("an armed program adds its node without signal", refusal.Length == 0 && node != null, refusal))
                 return;
-            t.Check("the node is not uploaded", !node!.Uploaded);
-            t.Check("the node is a program burn", CommsGate.IsUnchangedProgramBurn(node));
+            t.Check("the node is on board", !CommsGate.WaitsForUpload(node));
+            t.Check("the node is a program burn", CommsGate.IsUnchangedProgramBurn(node!));
+            t.Check("the queued change of the node counts as made on board", QueuedAutonomous(node!));
 
             StockBurnMode.ProgramAuto(probe);
             t.Check("the program selects Auto without signal", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
@@ -352,7 +366,7 @@ public sealed class CommsProgramBurnTest : AfcTest
 
             // After a save load the burn table is empty, and the MultiPass execution identifies its pass by time and delta-V.
             CommsGate.Reset();
-            t.Check("without the table the burn is not a program burn", !CommsGate.IsProgramBurn(probe, node));
+            t.Check("without the table the burn is not a program burn", !CommsGate.IsProgramBurn(probe, node!));
             var exec = new MultiPassExecution
             {
                 SaveId = SaveLoadObserver.CurrentSaveId,
@@ -361,7 +375,7 @@ public sealed class CommsProgramBurnTest : AfcTest
                 Mode = SplitMode.EqualDv,
                 PassCountTotal = 2,
                 PassIndex = 1,
-                CurrentBurnTimeSec = node.Time.Seconds(),
+                CurrentBurnTimeSec = node!.Time.Seconds(),
                 CurrentBurnDvMagnitudeMs = node.DeltaVVlf.Length(),
             };
             MultiPassRegistry.Add(exec);
@@ -375,24 +389,43 @@ public sealed class CommsProgramBurnTest : AfcTest
             }
             CommsGate.RegisterProgramBurn(node);
 
-            // The player changes the burn without signal: it is the player's burn again, and stock stops Auto on it.
-            node.DeltaVVlf = node.DeltaVVlf * 1.5;
+            // The player changes the burn without signal: the game puts the accepted values back, and the program flies on.
+            double3 accepted = node.DeltaVVlf;
+            node.DeltaVVlf = accepted * 1.5;
             InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = node, FlightComputer = fc });
             driver.Step(0.02, 4);
-            t.Check("the changed burn is no program burn", !CommsGate.IsUnchangedProgramBurn(node));
-            t.Check("the changed burn is not uploaded", !node.Uploaded);
-            t.Check("stock sets Auto back to Manual on the changed burn", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
+            t.Check("the game takes the change back", (node.DeltaVVlf - accepted).Length() < 1e-9 && CommsGate.IsUnchangedProgramBurn(node));
+            t.Check("Auto stays on the program burn", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
 
-            // With signal again stock uploads the burn (Vehicle.MarkBurnsUploaded).
+            // With signal the game takes the change, and the burn is the player's again.
             comms.LinkUp();
             CommsScope.StepUntil(driver, probe, ControlAuthority.Full);
-            t.Check("the burn uploads at the next contact", node.Uploaded);
+            node.DeltaVVlf = accepted * 1.5;
+            InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = node, FlightComputer = fc });
+            driver.Step(0.02, 2);
+            t.Check("a burn changed with signal is no program burn", (node.DeltaVVlf - accepted * 1.5).Length() < 1e-9
+                && !CommsGate.IsUnchangedProgramBurn(node));
         }
         finally
         {
             CommsTestSupport.ClearBurns(probe);
             VehicleSpawner.Despawn(probe);
         }
+    }
+
+    // The constructor of Burn queues a change, so there is at least one.
+    private static bool QueuedAutonomous(Burn burn)
+    {
+        bool found = false;
+        foreach (InputEvents.BurnUpdateData change in InputEvents.BurnUpdateBuffer.Get())
+        {
+            if (!ReferenceEquals(change.Burn, burn))
+                continue;
+            if (!change.Autonomous)
+                return false;
+            found = true;
+        }
+        return found;
     }
 }
 
@@ -418,12 +451,13 @@ public sealed class CommsCrewedTest : AfcTest
         try
         {
             comms.LinkDown();
-            driver.Step(0.02, 4);
+            driver.Step(0.02, 6);
             SignalStatus signal = TestSupport.GetSignalStatus(craft);
             t.Info($"crewed craft without a link: signal {signal}, authority {craft.Authority}");
             t.Check("the crewed craft has no link", signal != SignalStatus.Connected && signal != SignalStatus.NotTracked, signal.ToString());
             t.Check("able crew gives full control", craft.Authority == ControlAuthority.Full, craft.Authority.ToString());
             t.Check("AFC takes commands", CommsGate.MayCommand(craft) && CommsGate.Refusal(craft).Length == 0);
+            t.Check("AFC plans burns", CommsGate.PlanRefusal(craft).Length == 0, CommsGate.PlanRefusal(craft));
             t.Check("the page verb stays enabled", CommsGate.Gate(new CommitSpec("CREATE BURN", FlownBy.StockAuto, Act: () => { }), craft).Enabled);
         }
         finally
@@ -433,7 +467,7 @@ public sealed class CommsCrewedTest : AfcTest
     }
 }
 
-// With Require Signal off, or with Signal Loss Leaves at Full, an uncrewed probe without a link keeps full control.
+// With Require Signal off an uncrewed probe without a link keeps full control.
 public sealed class CommsRuleOffTest : AfcTest
 {
     public override string Name => "afc-comms-rule-off";
@@ -443,33 +477,23 @@ public sealed class CommsRuleOffTest : AfcTest
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
         SimDriver driver = t.Session.CreateDriver();
-        using (CommsScope comms = CommsScope.RequireSignal())
+        using CommsScope comms = CommsScope.RequireSignal();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRuleOff");
+        if (probe == null)
+            return;
+        try
         {
-            Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsRuleOff");
-            if (probe == null)
-                return;
-            try
-            {
-                comms.LossLeaves(SignalLossControl.Full);
-                comms.LinkDown();
-                driver.Step(0.02, 4);
-                SignalStatus tracked = TestSupport.GetSignalStatus(probe);
-                t.Check("Signal Loss Leaves Full: the link is lost", tracked != SignalStatus.Connected && tracked != SignalStatus.NotTracked, tracked.ToString());
-                t.Check("Signal Loss Leaves Full: full control", probe.Authority == ControlAuthority.Full && CommsGate.MayCommand(probe), probe.Authority.ToString());
-
-                using (CommsScope off = CommsScope.SignalOff())
-                {
-                    off.LinkDown();
-                    driver.Step(0.02, 4);
-                    SignalStatus untracked = TestSupport.GetSignalStatus(probe);
-                    t.Check("Require Signal off: the signal is not tracked", untracked == SignalStatus.NotTracked, untracked.ToString());
-                    t.Check("Require Signal off: full control", probe.Authority == ControlAuthority.Full && CommsGate.MayCommand(probe), probe.Authority.ToString());
-                }
-            }
-            finally
-            {
-                VehicleSpawner.Despawn(probe);
-            }
+            using CommsScope off = CommsScope.SignalOff();
+            off.LinkDown();
+            driver.Step(0.02, 6);
+            SignalStatus untracked = TestSupport.GetSignalStatus(probe);
+            t.Check("the signal is not tracked", untracked == SignalStatus.NotTracked, untracked.ToString());
+            t.Check("full control", probe.Authority == ControlAuthority.Full && CommsGate.MayCommand(probe), probe.Authority.ToString());
+            t.Check("burns can be planned", CommsGate.PlanRefusal(probe).Length == 0, CommsGate.PlanRefusal(probe));
+        }
+        finally
+        {
+            VehicleSpawner.Despawn(probe);
         }
     }
 }
