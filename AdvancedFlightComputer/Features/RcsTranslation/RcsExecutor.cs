@@ -221,6 +221,13 @@ internal static partial class RcsExecutor
         if (burn == null || fc.Burn == null)
             return;
 
+        // Vehicle.HoldBurnStillOnItsWay stops only a burn in Auto, and an RCS burn flies in Manual. A program burn is made on board and never waits.
+        if (CommsGate.StillOnItsWay(burn))
+        {
+            Alert($"RCS burn not engaged: the burn is still on its way to '{vehicle.Id}'.");
+            return;
+        }
+
         double timeSec = burn.Time.Seconds();
         double dvMs = burn.DeltaVVlf.Length();
 
