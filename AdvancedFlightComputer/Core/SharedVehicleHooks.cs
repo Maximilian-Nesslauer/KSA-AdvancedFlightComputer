@@ -31,9 +31,11 @@ internal static class SharedVehicleHooks
         harmony.CreateClassProcessor(typeof(PendingAlertsPatch)).Patch();
         harmony.CreateClassProcessor(typeof(DisposePatch)).Patch();
         harmony.CreateClassProcessor(typeof(SetNamePatch)).Patch();
-        harmony.CreateClassProcessor(typeof(WarpStopPatch)).Patch();
         ApplyHoldWithoutSignalPatch(harmony);
     }
+
+    internal static void ApplyWarpStopPatch(Harmony harmony)
+        => harmony.CreateClassProcessor(typeof(WarpStopPatch)).Patch();
 
     // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame without signal. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
     // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.

@@ -41,6 +41,7 @@ internal static class RcsTestPatches
                 RcsExecRegistry.Init();
                 VehicleCommandSink.ApplyPatches(_harmony);
                 SharedVehicleHooks.ApplyPatches(_harmony);
+                SharedVehicleHooks.ApplyWarpStopPatch(_harmony);
                 _harmony.CreateClassProcessor(typeof(RcsSetEnumPatch)).Patch();
                 _harmony.CreateClassProcessor(typeof(RcsWarpPatch)).Patch();
                 _harmony.CreateClassProcessor(typeof(RcsWarpObservationPatch)).Patch();
