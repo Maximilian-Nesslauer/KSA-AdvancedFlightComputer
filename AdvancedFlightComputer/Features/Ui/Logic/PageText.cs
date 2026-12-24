@@ -574,7 +574,7 @@ internal static class PageText
 
     /// <param name="needed">The range the antennas would need, or empty when it is not known.</param>
     public static string DestinationNoSignal(string body, bool noAntenna, string needed)
-        => $"NO DIRECT SIGNAL AT {body}: " + (noAntenna ? "NO ANTENNA" : needed.Length > 0 ? "OUT OF RANGE, NEEDS " + needed : "OUT OF RANGE");
+        => noAntenna ? $"NO SIGNAL AT {body}: NO ANTENNA" : $"NO DIRECT SIGNAL AT {body}: OUT OF RANGE" + (needed.Length > 0 ? ", NEEDS " + needed : "");
 
     /// <param name="secondsLeft">The time left for a FLY press that still reaches the craft before it loses its signal.</param>
     public static string FlyBeforeSignalLoss(double secondsLeft)

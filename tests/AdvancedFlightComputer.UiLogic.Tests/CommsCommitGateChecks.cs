@@ -32,7 +32,7 @@ internal static partial class Program
         Check("a command secondary carries the reason", CommsCommitGate.Apply(statusOnly with { Secondary = fly }, why).Secondary!.Refusal == why);
         Check("a destination out of range names the range it needs", PageText.DestinationNoSignal("Luna", false, "363.30 Mm") == "NO DIRECT SIGNAL AT Luna: OUT OF RANGE, NEEDS 363.30 Mm");
         Check("a destination without a known range says only that", PageText.DestinationNoSignal("Luna", false, "") == "NO DIRECT SIGNAL AT Luna: OUT OF RANGE");
-        Check("a craft without an antenna says that", PageText.DestinationNoSignal("Luna", true, "") == "NO DIRECT SIGNAL AT Luna: NO ANTENNA");
+        Check("a craft without an antenna says that", PageText.DestinationNoSignal("Luna", true, "") == "NO SIGNAL AT Luna: NO ANTENNA");
         Check("the FLY line counts down to the loss", PageText.FlyBeforeSignalLoss(754.0) == "NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s");
         Check("the FLY line says when a press arrives too late", PageText.FlyBeforeSignalLoss(-2.0) == "NO SIGNAL AT IGNITION: TOO LATE TO FLY");
 
