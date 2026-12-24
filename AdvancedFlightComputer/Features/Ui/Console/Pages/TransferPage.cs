@@ -793,7 +793,7 @@ internal static class TransferPage
         if (FlybyCourse.Follows(source) && FlybyCourse.Stage != FlybyCourseStage.Departure)
         {
             if (FlybyCourse.Stage == FlybyCourseStage.Check)
-                return CommitSpec.StatusOnly(PageText.FlybyCourseCheck, true);
+                return CommitSpec.StatusOnly(FlybyCourse.WaitsForSignal ? PageText.FlybyCourseNoSignal : PageText.FlybyCourseCheck, true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
                 return CommitSpec.StatusOnly(FlybyCourse.LastResult, false, FlownBy.StockAuto);
             return BurnModeInput.StockAutoOnNode(source) ? PageKit.StockAutoFlies(source) : PageKit.FlyNextNode(source, FlybyCourse.LastResult);

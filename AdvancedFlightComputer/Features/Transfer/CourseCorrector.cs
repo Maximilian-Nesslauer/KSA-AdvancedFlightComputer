@@ -45,6 +45,10 @@ internal static class CourseCorrector
         return fc.BurnPlan.BurnCount > 0 || fc.Burn != null || fc.BurnMode == FlightComputerBurnMode.Auto;
     }
 
+    /// <summary>The sim second after which <see cref="TryPlan"/> finds no place for a correction any more, or NaN when there is none now.</summary>
+    public static double LatestCheckS(Vehicle vehicle, Celestial moon, double now)
+        => MoonInjectionPlanner.LastCorrectionTime(vehicle, moon, new UniverseTime(now)) is UniverseTime last ? last.Seconds() - FirstCorrectionS : double.NaN;
+
     /// <summary>
     /// Plans the correction at the earliest place whose burn is large enough to be flown well, or at the last place that has a plan.
     /// Returns the refusal of the first place when no place has one, and an empty text with the plan otherwise.
