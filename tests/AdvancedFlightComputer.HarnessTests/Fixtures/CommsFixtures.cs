@@ -19,6 +19,7 @@ internal sealed class CommsScope : IDisposable
     private readonly float _rangeScale;
     private readonly bool _lineOfSight;
     private readonly bool _sasHolds;
+    private readonly bool _signalDelay;
     private bool _disposed;
 
     private CommsScope(bool requireSignal)
@@ -28,6 +29,8 @@ internal sealed class CommsScope : IDisposable
         _rangeScale = comms.RangeScale;
         _lineOfSight = comms.LineOfSight;
         _sasHolds = comms.SasHoldsWithoutSignal;
+        _signalDelay = comms.SignalDelay;
+        comms.SignalDelay = false;
         comms.LineOfSight = false;
         comms.RangeScale = 1f;
         comms.SasHoldsWithoutSignal = true;
@@ -37,11 +40,13 @@ internal sealed class CommsScope : IDisposable
 
     internal static CommsScope SignalOff() => new(requireSignal: false);
 
-    internal void LinkUp() => Universe.Rules.Comms.RangeScale = 1f;
+    internal void LinkUp(float rangeScale = 1f) => Universe.Rules.Comms.RangeScale = rangeScale;
 
     internal void LinkDown() => Universe.Rules.Comms.RangeScale = NoRange;
 
     internal void SasHolds(bool holds) => Universe.Rules.Comms.SasHoldsWithoutSignal = holds;
+
+    internal void SignalDelay(bool on) => Universe.Rules.Comms.SignalDelay = on;
 
     // After Universe.DeserializeSave replaced Universe.Rules: the comms knobs of the test again, with the link down.
     internal void Reapply()
@@ -69,6 +74,7 @@ internal sealed class CommsScope : IDisposable
         comms.RangeScale = _rangeScale;
         comms.LineOfSight = _lineOfSight;
         comms.SasHoldsWithoutSignal = _sasHolds;
+        comms.SignalDelay = _signalDelay;
         _rules.Dispose();
     }
 }

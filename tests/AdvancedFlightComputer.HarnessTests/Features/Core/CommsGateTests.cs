@@ -22,10 +22,11 @@ internal static class CommsTestSupport
         AccessTools.FieldRefAccess<Vehicle, ManualControlInputs>("_manualControlInputs");
 
     // Spawns the light probe with the link up and checks that the game tracks its signal and gives it full control.
-    internal static Vehicle? SpawnLinked(TestContext t, IParentBody home, SimDriver driver, CommsScope comms, string id)
+    internal static Vehicle? SpawnLinked(TestContext t, IParentBody home, SimDriver driver, CommsScope comms, string id,
+        double altitudeM = 400_000, float rangeScale = 1f)
     {
-        Vehicle probe = CommsProbe.Spawn(t, home, id);
-        comms.LinkUp();
+        Vehicle probe = CommsProbe.Spawn(t, home, id, altitudeM);
+        comms.LinkUp(rangeScale);
         driver.Step(0.02, 5);
         SignalStatus signal = TestSupport.GetSignalStatus(probe);
         t.Info($"'{id}': signal {signal}, authority {TestSupport.GetAuthority(probe)}");

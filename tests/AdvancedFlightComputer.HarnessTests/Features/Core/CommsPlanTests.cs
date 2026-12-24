@@ -63,6 +63,7 @@ internal static class CommsPlanSupport
 }
 
 // CREATE without signal is refused and leaves neither a burn nor an execution behind, because the game would drop the burn. After the next contact it works again.
+// Without signal the first pass can be neither deleted nor cancelled before somebody flies it, and once it runs it can be cancelled.
 public sealed class CommsPlanWithoutSignalTest : AfcTest
 {
     public override string Name => "afc-comms-plan-without-signal";
@@ -78,8 +79,10 @@ public sealed class CommsPlanWithoutSignalTest : AfcTest
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlanNoSignal");
         if (probe == null)
             return;
+        bool multiPassBefore = SharedVehicleHooks.MultiPassEnabled;
         try
         {
+            SharedVehicleHooks.MultiPassEnabled = true;
             Program.ControlledVehicle = probe;
             FlightComputer fc = probe.FlightComputer;
             if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
@@ -97,14 +100,100 @@ public sealed class CommsPlanWithoutSignalTest : AfcTest
             if (exec == null)
                 return;
             t.Check("the first pass is a plan of the player, no program burn", !CommsGate.IsProgramBurn(probe, exec.CurrentBurn!));
+
+            Burn pass = exec.CurrentBurn!;
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
+                return;
+            t.Check("deleting the first pass before it flies is refused without signal", BurnModeInput.DeleteRefusal(probe, pass).Length > 0);
+            BurnModeInput.DeleteNode(probe, pass);
+            t.Check("cancelling the passes before the first one flies is refused without signal", !MultiPassController.Cancel(probe));
+            driver.Step(0.02, 3);
+            t.Check("the execution and its first pass stay together", MultiPassRegistry.Has(probe.Id) && fc.BurnPlan.TryGetBurn(pass));
+
+            comms.LinkUp();
+            if (!t.Check("full control returns again", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+                return;
             BurnModeInput.FlyWithAuto(probe);
             driver.Step(0.02, 3);
             t.Check("the execute flies it", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
+
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
+                return;
+            t.Check("deleting the running first pass is offered without signal", BurnModeInput.DeleteRefusal(probe, pass).Length == 0,
+                BurnModeInput.DeleteRefusal(probe, pass));
+            t.Check("the running first pass is cancelled without signal", MultiPassController.Cancel(probe) && !MultiPassRegistry.Has(probe.Id));
+            driver.Step(0.02, 2);
+            t.Check("the cancelled first pass leaves the plan", !fc.BurnPlan.TryGetBurn(pass));
+        }
+        finally
+        {
+            SharedVehicleHooks.MultiPassEnabled = multiPassBefore;
+            Program.ControlledVehicle = controlled;
+            CommsPlanSupport.End(probe);
+            VehicleSpawner.Despawn(probe);
+        }
+    }
+}
+
+// With Signal Delay on, FLY BURN reaches a far probe only after the burn it is meant for, and an RCS burn cannot start before its burn is on board.
+public sealed class CommsSignalDelayTest : AfcTest
+{
+    public override string Name => "afc-comms-signal-delay";
+
+    // About 0.7 s of light time, well inside the sphere of influence of the home body.
+    private const double FarAltitudeM = 2.0e8;
+    private const float FarRangeScale = 1e4f;
+    private const double StepSec = 0.02;
+
+    protected override void Execute(TestContext t)
+    {
+        if (!TestWorld.RequireHome(t, out IParentBody home))
+            return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
+        Vehicle? controlled = Program.ControlledVehicle;
+        using CommsScope comms = CommsScope.RequireSignal();
+        SimDriver driver = t.Session.CreateDriver();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsDelay", FarAltitudeM, FarRangeScale);
+        if (probe == null)
+            return;
+        try
+        {
+            Program.ControlledVehicle = probe;
+            comms.SignalDelay(true);
+            double delayS = CommandDelay.SecondsFor(probe, Universe.Rules);
+            if (!t.Check("a command needs longer than a few steps", delayS > 10 * StepSec, $"{delayS:F3} s"))
+                return;
+
+            FlightComputer fc = probe.FlightComputer;
+            Burn? burn = CommsTestSupport.QueuePlayerBurn(probe, driver);
+            if (!t.Check("the planned burn is on its way", burn != null && fc.BurnPlan.TryGetBurn(burn) && CommsGate.WaitsForUpload(burn)))
+                return;
+            RcsExecution? early = RcsFlightSupport.ArmAndEngage(probe, burn!, RcsExecutionMode.Rcs, RcsAttitudeStrategy.Auto, RcsAllocator.Groups);
+            t.Check("an RCS burn does not start before its burn is on board", early == null);
+
+            t.Check("FLY BURN is offered", BurnModeInput.FlyRefusal(probe).Length == 0, BurnModeInput.FlyRefusal(probe));
+            BurnModeInput.FlyWithAuto(probe);
+            driver.Step(StepSec, 3);
+            t.Check("FLY BURN waits for the signal delay", !RcsExecutor.IsActive(probe) && fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
+            t.Check("a second press is refused while the first one is on its way", BurnModeInput.FlyRefusal(probe).Length > 0);
+
+            int steps = 0;
+            int most = (int)(3.0 * delayS / StepSec);
+            while (!RcsExecutor.IsActive(probe) && steps++ < most)
+                driver.Step(StepSec);
+            t.Check("FLY BURN starts the RCS burn once it arrives, with the burn on board", RcsExecutor.IsActive(probe) && !CommsGate.WaitsForUpload(burn),
+                $"{steps} steps of {StepSec} s, delay {delayS:F3} s");
         }
         finally
         {
             Program.ControlledVehicle = controlled;
-            CommsPlanSupport.End(probe);
+            if (RcsExecRegistry.TryGet(probe.Id, out RcsExecution? exec) && exec.IsActive)
+                RcsExecutor.RequestCancel(exec, "test end");
+            driver.Step(StepSec, 2);
+            RcsExecRegistry.Reset();
+            RcsCommandChannel.Reset();
+            VehicleControlOwnership.ReleaseAll(probe);
+            CommsTestSupport.ClearBurns(probe);
             VehicleSpawner.Despawn(probe);
         }
     }
