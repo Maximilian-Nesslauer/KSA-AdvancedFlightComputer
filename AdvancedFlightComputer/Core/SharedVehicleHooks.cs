@@ -31,6 +31,7 @@ internal static class SharedVehicleHooks
         harmony.CreateClassProcessor(typeof(PendingAlertsPatch)).Patch();
         harmony.CreateClassProcessor(typeof(DisposePatch)).Patch();
         harmony.CreateClassProcessor(typeof(SetNamePatch)).Patch();
+        harmony.CreateClassProcessor(typeof(WarpStopPatch)).Patch();
         ApplyHoldWithoutSignalPatch(harmony);
     }
 
@@ -215,6 +216,14 @@ internal static class SharedVehicleHooks
             if (__state.Burn != null && !vehicle.IsDisposed)
                 OnStockBurnEnded(vehicle, in __state);
         }
+    }
+
+    // CommsWarpStop takes every burn in Manual for one the player flies by hand, stops the warp before a signal loss that covers it and advises Auto.
+    // An armed RCS burn holds Manual and flies without signal, and Auto would cancel it. In safe mode it does stop at the loss, so the warning stays.
+    [HarmonyPatch(typeof(CommsWarpStop), nameof(CommsWarpStop.Update), new[] { typeof(Vehicle), typeof(UniverseTime) })]
+    private static class WarpStopPatch
+    {
+        static bool Prefix(Vehicle? flown) => flown == null || CommsGate.SafeMode || !RcsExecutor.IsActive(flown);
     }
 
     // Move ID-keyed state while keeping the execution objects and their pending cleanup.
