@@ -569,11 +569,12 @@ internal static class PageText
 
     public const string CommandsOnTheWay = "WAIT: COMMANDS ON THE WAY";
 
-    public static string DestinationPartSignal(string body) => $"SIGNAL FOR PART OF EACH ORBIT AT {body}";
+    // The game checks only the link between the craft and the ground stations of the home body, so a relay can still reach the destination.
+    public static string DestinationPartSignal(string body) => $"DIRECT SIGNAL FOR PART OF EACH ORBIT AT {body}";
 
     /// <param name="needed">The range the antennas would need, or empty when it is not known.</param>
     public static string DestinationNoSignal(string body, bool noAntenna, string needed)
-        => $"NO SIGNAL AT {body}: " + (noAntenna ? "NO ANTENNA" : needed.Length > 0 ? "OUT OF RANGE, NEEDS " + needed : "OUT OF RANGE");
+        => $"NO DIRECT SIGNAL AT {body}: " + (noAntenna ? "NO ANTENNA" : needed.Length > 0 ? "OUT OF RANGE, NEEDS " + needed : "OUT OF RANGE");
 
     /// <param name="secondsLeft">The time left for a FLY press that still reaches the craft before it loses its signal.</param>
     public static string FlyBeforeSignalLoss(double secondsLeft)

@@ -208,7 +208,7 @@ public sealed class CommsForecastLinesTest : AfcTest
             }
             comms.Down();
             string line = TransferPage.DestinationSignal(probe, moon);
-            t.Check("a moon out of range is named", line.StartsWith($"NO SIGNAL AT {moon.Id}: OUT OF RANGE, NEEDS ", StringComparison.Ordinal), line);
+            t.Check("a moon out of range is named", line.StartsWith($"NO DIRECT SIGNAL AT {moon.Id}: OUT OF RANGE, NEEDS ", StringComparison.Ordinal), line);
             comms.Up(1e4f);
             line = TransferPage.DestinationSignal(probe, moon);
             t.Check("a moon in range gets no line", line.Length == 0, line);
