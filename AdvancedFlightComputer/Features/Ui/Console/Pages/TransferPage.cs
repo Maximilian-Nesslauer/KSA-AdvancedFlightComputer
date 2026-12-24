@@ -775,7 +775,7 @@ internal static class TransferPage
             string created = PageText.TransferCreated(departure.DeltaVVlf.Length(),
                 FormatHelper.FormatDuration(Math.Max(0.0, (departure.Time - Universe.GetElapsedTime()).Seconds())));
             if (TransferSession.CorrectionOffered && !TransferSession.CorrectionCalculating)
-                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, "", "TRANSFER MISSES TARGET", true,
+                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, CommsGate.PlanRefusal(source), "TRANSFER MISSES TARGET", true,
                     "Solves a correction burn that sets the periapsis at the target to the altitude above.",
                     Act: TransferSession.StartCorrection, Owner: Owner.AfcPlansStockFlies, Outcome: PageText.CorrectionOutcome, Plans: true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))

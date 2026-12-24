@@ -109,6 +109,10 @@ internal static class BurnModeInput
         });
     }
 
+    /// <summary>Why deleting <paramref name="burn"/> is refused, or empty. The burn of a running program can always be deleted, because that cancels the program.</summary>
+    public static string DeleteRefusal(Vehicle vehicle, Burn burn)
+        => CommsGate.OfRunningProgram(vehicle, burn) ? "" : CommsGate.PlanRefusal(vehicle);
+
     public static void DeleteNode(Vehicle vehicle, Burn burn)
     {
         if (vehicle?.FlightComputer == null || burn == null)
@@ -118,6 +122,7 @@ internal static class BurnModeInput
             Burn = burn,
             FlightComputer = vehicle.FlightComputer,
             DeleteBurn = true,
+            Autonomous = CommsGate.OfRunningProgram(vehicle, burn),
         });
     }
 

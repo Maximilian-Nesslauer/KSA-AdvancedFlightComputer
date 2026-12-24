@@ -626,6 +626,9 @@ internal static class TransferSession
             _correctionFailed = true;
             return;
         }
+        // The signal can be lost while the correction is solved, and the game would drop the burn. The check raises the stock alert.
+        if (CommandDelay.Check(Source) == CommandReach.NoSignal)
+            return;
         Burn burn = Burn.Create(data.CorrectionPoint, data.CorrectionStart.Seconds(), data.CorrectionDvVlf, patch, Source);
         burn.IsGizmoActive = false;
         InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData

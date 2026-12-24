@@ -76,7 +76,7 @@ internal static class PageKit
         bool rcs = BurnModeInput.ResolvesToRcs(craft);
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
+            ? new CommitAction(PlanVerbs.DeleteBurn, BurnModeInput.DeleteRefusal(craft, next), PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         PointingCheck pointing = rcs ? PointingCheck.None : BurnPointing.CheckNextNode(craft);
         return new CommitSpec(PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, BurnModeInput.FlyNextRefusal(craft), status, false,
@@ -138,7 +138,7 @@ internal static class PageKit
     {
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
+            ? new CommitAction(PlanVerbs.DeleteBurn, BurnModeInput.DeleteRefusal(craft, next), PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         return CommitSpec.StatusOnly("STOCK AUTO: BURN", true, FlownBy.StockAuto) with { Secondary = TurnWarpOr(craft, delete) };
     }

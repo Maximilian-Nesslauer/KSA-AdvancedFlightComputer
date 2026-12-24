@@ -180,10 +180,13 @@ internal static class RcsPage
             Vehicle vehicle = picked.Vehicle;
             Burn node = picked.Node;
             (string verb, string card, string line) = PageKit.DeleteOf(vehicle, node, ctx.Frame.Activity);
-            if (ConsoleUi.ButtonRight(verb, "AfcRcsDelete"))
-                BurnModeInput.DeleteNode(vehicle, node);
-            if (ImGui.IsItemHovered())
-                ConsoleUi.Tooltip(card.AsSpan());
+            using (CommsGate.Lock(BurnModeInput.DeleteRefusal(vehicle, node), verb))
+            {
+                if (ConsoleUi.ButtonRight(verb, "AfcRcsDelete"))
+                    BurnModeInput.DeleteNode(vehicle, node);
+                if (ImGui.IsItemHovered())
+                    ConsoleUi.Tooltip(card.AsSpan());
+            }
             ConsoleUi.NoteShape("AfcRcsDeleteLine", line.Length > 0 ? 1 : 0);
             if (line.Length > 0)
                 ConsoleUi.Muted(line.AsSpan());
@@ -427,7 +430,7 @@ internal static class RcsPage
         if (p.Active)
             return CommitSpec.StatusOnly("AFC: RCS BURN", true, FlownBy.Afc);
         (string deleteVerb, string deleteCard, string deleteLine) = PageKit.DeleteOf(craft, node, in activity);
-        var delete = new CommitAction(deleteVerb, "", deleteCard, () => BurnModeInput.DeleteNode(craft, node), Ungated: true);
+        var delete = new CommitAction(deleteVerb, BurnModeInput.DeleteRefusal(craft, node), deleteCard, () => BurnModeInput.DeleteNode(craft, node), Ungated: true);
         if (BurnModeInput.StockAutoOnNode(craft))
             return p.IsNext ? PageKit.StockAutoFlies(craft) : CommitSpec.StatusOnly("STOCK AUTO: NEXT BURN", true, FlownBy.StockAuto) with { Secondary = delete };
 
