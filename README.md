@@ -21,7 +21,7 @@ Read the [User Guide](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightC
 
 On an uncrewed craft without signal, AFC follows the comms rule of the game: like the stock flight computer, it takes no new commands. Burns can be planned, changed and deleted only with signal. A program started with signal flies to its end, with staging, throttle and RCS, and it still plans its own later burns. Stop and cancel always work. A craft with an able kitten in its command module, or a game with Require Signal off, has full control.
 
-Written against the [StarMap loader](https://github.com/StarMapLoader/StarMap). Validated against KSA build `2026.12.7.6067`.
+Written against the [StarMap loader](https://github.com/StarMapLoader/StarMap). Validated against KSA build `2026.12.16.6121`.
 
 ## Quick installation
 

@@ -22,7 +22,7 @@ AFC reads and writes its files (settings, staging delays, multi-pass plans, RCS 
 | --- | --- | --- |
 | [StarMap](https://github.com/StarMapLoader/StarMap) | Mod loader (`0.5.4` or later required at runtime) | `0.5.4` |
 
-Validated against KSA build `2026.12.7.6067`.
+Validated against KSA build `2026.12.16.6121`.
 
 ## Build dependencies
 
