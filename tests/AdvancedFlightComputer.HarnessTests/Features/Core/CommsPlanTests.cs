@@ -37,24 +37,6 @@ internal static class CommsPlanSupport
         return exec;
     }
 
-    // The power switch the game reads for a probe core outside every habitat zone (Vehicle.FindProbeConsumer).
-    internal static List<(PowerConsumer Consumer, PowerSwitchMode Mode)> SwitchOffProbeCores(Vehicle vehicle)
-    {
-        var off = new List<(PowerConsumer, PowerSwitchMode)>();
-        foreach (Control control in vehicle.Parts.Modules.Get<Control>())
-        {
-            foreach (PowerConsumer consumer in control.Parent.Modules.Get<PowerConsumer>())
-            {
-                if (!consumer.PowerSwitch)
-                    continue;
-                off.Add((consumer, consumer.Mode));
-                consumer.Mode = PowerSwitchMode.Off;
-                break;
-            }
-        }
-        return off;
-    }
-
     internal static void End(Vehicle probe)
     {
         MultiPassRegistry.Remove(probe.Id);
@@ -74,7 +56,7 @@ public sealed class CommsPlanWithoutSignalTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlanNoSignal");
         if (probe == null)
@@ -93,8 +75,8 @@ public sealed class CommsPlanWithoutSignalTest : AfcTest
             driver.Step(0.02, 3);
             t.Check("CREATE without signal plans no burn", fc.BurnPlan.BurnCount == 0, fc.BurnPlan.BurnCount.ToString());
 
-            comms.LinkUp();
-            if (!t.Check("full control returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+            comms.Up();
+            if (!t.Check("full control returns", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 0.02, 0.2), probe.Authority.ToString()))
                 return;
             MultiPassExecution? exec = CommsPlanSupport.CreatePasses(t, probe, home, driver, "CREATE after the contact");
             if (exec == null)
@@ -110,8 +92,8 @@ public sealed class CommsPlanWithoutSignalTest : AfcTest
             driver.Step(0.02, 3);
             t.Check("the execution and its first pass stay together", MultiPassRegistry.Has(probe.Id) && fc.BurnPlan.TryGetBurn(pass));
 
-            comms.LinkUp();
-            if (!t.Check("full control returns again", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+            comms.Up();
+            if (!t.Check("full control returns again", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 0.02, 0.2), probe.Authority.ToString()))
                 return;
             BurnModeInput.FlyWithAuto(probe);
             driver.Step(0.02, 3);
@@ -151,7 +133,7 @@ public sealed class CommsSignalDelayTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsDelay", FarAltitudeM, FarRangeScale);
         if (probe == null)
@@ -159,7 +141,7 @@ public sealed class CommsSignalDelayTest : AfcTest
         try
         {
             Program.ControlledVehicle = probe;
-            comms.SignalDelay(true);
+            comms.Rules.SignalDelay = true;
             double delayS = CommandDelay.SecondsFor(probe, Universe.Rules);
             if (!t.Check("a command needs longer than a few steps", delayS > 10 * StepSec, $"{delayS:F3} s"))
                 return;
@@ -210,20 +192,19 @@ public sealed class CommsPlanWithoutPowerTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlanNoPower");
         if (probe == null)
             return;
-        List<(PowerConsumer Consumer, PowerSwitchMode Mode)> switched = new();
         try
         {
             Program.ControlledVehicle = probe;
             FlightComputer fc = probe.FlightComputer;
-            switched = CommsPlanSupport.SwitchOffProbeCores(probe);
+            int cores = TestSupport.SetProbeMode(probe, PowerSwitchMode.Off);
             driver.Step(0.02, 3);
             if (!t.Check("the probe has no control without probe core power", probe.Authority == ControlAuthority.None,
-                    $"{probe.Authority}, {switched.Count} core(s) off"))
+                    $"{probe.Authority}, {cores} core(s) off"))
                 return;
             t.Check("the link stays", TestSupport.GetSignalStatus(probe) == SignalStatus.Connected, TestSupport.GetSignalStatus(probe).ToString());
             if (CommsPlanSupport.CreatePasses(t, probe, home, driver, "CREATE without power") == null)
@@ -235,10 +216,8 @@ public sealed class CommsPlanWithoutPowerTest : AfcTest
             t.Check("nothing flies the burn", fc.BurnMode == FlightComputerBurnMode.Manual
                 && !(RcsExecRegistry.TryGet(probe.Id, out RcsExecution? rcs) && rcs.IsActive), fc.BurnMode.ToString());
 
-            foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
-                consumer.Mode = mode;
-            switched.Clear();
-            if (!t.Check("full control returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+            TestSupport.SetProbeMode(probe, PowerSwitchMode.Auto);
+            if (!t.Check("full control returns", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 0.02, 0.2), probe.Authority.ToString()))
                 return;
             BurnModeInput.FlyWithAuto(probe);
             driver.Step(0.02, 3);
@@ -246,8 +225,6 @@ public sealed class CommsPlanWithoutPowerTest : AfcTest
         }
         finally
         {
-            foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
-                consumer.Mode = mode;
             Program.ControlledVehicle = controlled;
             CommsPlanSupport.End(probe);
             VehicleSpawner.Despawn(probe);
@@ -266,7 +243,7 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         bool multiPassBefore = SharedVehicleHooks.MultiPassEnabled;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsNextPass");
         if (probe == null)
@@ -292,7 +269,7 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
     }
 
     // CREATE at full control, then the end of the first pass after the link is lost. The first pass is not flown here: its completion is reported as stock reports it (FlightComputer.RaisePendingAlerts through SharedVehicleHooks.OnStockBurnEnded).
-    internal static MultiPassExecution? FlyFirstPassThenLoseLink(TestContext t, Vehicle probe, IParentBody home, SimDriver driver, CommsScope comms)
+    internal static MultiPassExecution? FlyFirstPassThenLoseLink(TestContext t, Vehicle probe, IParentBody home, SimDriver driver, CommsLinkScope comms)
     {
         MultiPassExecution? exec = CommsPlanSupport.CreatePasses(t, probe, home, driver, "first pass");
         if (exec == null)
@@ -349,7 +326,7 @@ public sealed class CommsReloadTest : AfcTest
 
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         bool multiPassBefore = SharedVehicleHooks.MultiPassEnabled;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = null;
         try
@@ -382,7 +359,7 @@ public sealed class CommsReloadTest : AfcTest
             // The load replaced the rules with the saved ones and every vehicle with a new one. The AFC load postfix (SaveScopedState, then MultiPassRegistry.Load) is not reached through Universe.DeserializeSave, so the test runs its two steps.
             TestSupport.RestoreRunRules();
             Universe.Rules.RequireSignal = true;
-            comms.Reapply();
+            comms.Down();
             CommsGate.Reset();
             MultiPassRegistry.Load();
             if (!MultiPassRegistry.TryGet(id, out MultiPassExecution? loadedExec))

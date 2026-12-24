@@ -301,12 +301,12 @@ public sealed class FlybyCourseTest : AfcTest
     private static void CheckWaitsForSignal(TestContext t, IParentBody home, Celestial moon, SimDriver driver, double rp, List<Vehicle> spawned)
     {
         FlybyCourse.Reset();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         Orbit orbit = MoonTestWorld.FlownInjection(home, moon, Universe.GetElapsedTime(), out _);
         Vehicle probe = VehicleFixtures.SpawnFromSaveData(t.System, home, LightProbeFixture.Design(LightProbeFixture.FullRcs), "FlybyCourseNoSignal", orbit);
         spawned.Add(probe);
-        comms.LinkDown();
-        if (!t.Check("no signal: the probe loses its link", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+        comms.Down();
+        if (!t.Check("no signal: the probe loses its link", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.NoSignal, 1e-3, 0.01), probe.Authority.ToString()))
             return;
         FlightComputer fc = probe.FlightComputer;
         Burn? departure = Departure(probe, driver);
@@ -322,16 +322,16 @@ public sealed class FlybyCourseTest : AfcTest
         double until = (double)WaitUntil.GetValue(null)!;
         t.Check("no signal: the wait has an end in the future", until > Universe.GetElapsedSeconds() && double.IsFinite(until), $"{until - Universe.GetElapsedSeconds():F0} s");
 
-        comms.LinkUp(1e4f);
-        t.Check("no signal: the contact returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full, 1e-3), probe.Authority.ToString());
+        comms.Up(1e4f);
+        t.Check("no signal: the contact returns", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.Full, 1e-3, 0.01), probe.Authority.ToString());
         FlybyCourse.TickVehicle(probe);
         t.Check("no signal: with the contact the check goes on and plans the correction", FlybyCourse.Stage == FlybyCourseStage.Correction && fc.BurnPlan.BurnCount == 1
             && !fc.BurnPlan.TryGetBurn(departure), $"stage {FlybyCourse.Stage}, {fc.BurnPlan.BurnCount} burn(s), says '{FlybyCourse.LastResult}'");
         RcsFlightSupport.CleanupBurns(fc);
         FlybyCourse.Reset();
 
-        comms.LinkDown();
-        if (!t.Check("no signal: the link goes again", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+        comms.Down();
+        if (!t.Check("no signal: the link goes again", TestSupport.WaitForAuthority(driver, probe, ControlAuthority.NoSignal, 1e-3, 0.01), probe.Authority.ToString()))
             return;
         departure = Departure(probe, driver);
         if (departure == null)
