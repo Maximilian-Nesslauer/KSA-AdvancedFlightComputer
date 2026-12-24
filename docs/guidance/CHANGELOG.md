@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-24
+
+AFC runs on KSA 2026.12.16.6121 and needs it.
+
+- **Signal rules of the new build.** Without able crew and without signal the game now refuses every command, plans included, so the buttons that add, change or delete a burn are disabled with the game's own reason. A program started with signal still flies to its end, a later pass that it adds counts as made on board, and it can always be cancelled. Keys held at the loss of signal are let go.
+- **Signal Delay.** FLY waits until the press has reached the craft, a second press is refused meanwhile, and an RCS burn does not start on a burn that is still on its way. SET AS CRAFT TARGET is sent as a command too.
+- **A first pass that nobody has flown is a plan, not a running program.** Without signal it can be neither deleted nor cancelled, so the execution no longer vanishes while its burn stays in the plan.
+- **The flyby course check waits for the signal** instead of ending for good, and gives up only when a correction would come too late.
+
 ## [0.21.0] - 2026-12-13
 
 - **Comms control rule** (KSA 2026.12.7.6067): AFC follows `Vehicle.Authority`. With signal, with able crew in the command module or with Require Signal off it works fully. Without signal it takes no new command: the verbs that fly or engage, guidance settings, landing site picks, node commands and the AUTOSTAGE switch are disabled with the stock reason ("NO SIGNAL: ..."). Planning works at every authority, as stock planning does: CREATE adds the burns, which are not uploaded (`CommsGate.WaitsForUpload`) and fly only after the next contact and a press of the player. A program started with signal (guidance and its chain steps, booster hand-overs, the MultiPass passes after the first, the moon chain, RCS burns, AutoStage) flies to its end without signal, as a stock uploaded burn does: a prefix on `Vehicle.HoldWithoutSignal` keeps the stock signal hold from cutting its engine or dropping its track target. A burn such a program adds without signal is marked not uploaded, as stock marks it, and still flies; a burn the player changes without signal follows the stock upload rule. Stop, cancel and delete always work. AFC hand flying works at attitude only, like the stock rotation keys. If the prefix cannot be applied, AFC programs stop at the loss of signal instead.
