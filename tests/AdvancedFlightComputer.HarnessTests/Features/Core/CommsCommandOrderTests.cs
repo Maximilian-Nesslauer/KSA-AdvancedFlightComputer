@@ -24,7 +24,7 @@ public sealed class CommsAutoStagePressTest : AfcTest
             return;
         using AutoStageTestPatches.Scope patches = AutoStageTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsAutoStage", CommsDelaySupport.FarAltitudeM, CommsDelaySupport.FarRangeScale);
         if (probe == null)
@@ -32,7 +32,7 @@ public sealed class CommsAutoStagePressTest : AfcTest
         try
         {
             Program.ControlledVehicle = probe;
-            comms.SignalDelay(true);
+            comms.Rules.SignalDelay = true;
             var button = (GaugeButtonFlightComputer)RuntimeHelpers.GetUninitializedObject(typeof(GaugeButtonFlightComputer));
             button.Toggle = true;
             GameReflection.GaugeButtonFlightComputer_enumValueRef!.Invoke(button) = AfcAutoStageToggle.Enabled;
@@ -76,7 +76,7 @@ public sealed class CommsStartOrderTest : AfcTest
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
         VehicleAutopilotState previousAmbient = AmbientState();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsStartOrder", CommsDelaySupport.FarAltitudeM, CommsDelaySupport.FarRangeScale);
         if (probe == null)
@@ -88,7 +88,7 @@ public sealed class CommsStartOrderTest : AfcTest
             Burn? burn = CommsTestSupport.QueuePlayerBurn(probe, driver);
             if (!t.Check("the planned burn is on board", burn != null && fc.BurnPlan.TryGetBurn(burn) && !CommsGate.WaitsForUpload(burn)))
                 return;
-            comms.SignalDelay(true);
+            comms.Rules.SignalDelay = true;
             VehicleAutopilotState state = VehicleAutopilotState.For(probe);
             AmbientState() = state;
 

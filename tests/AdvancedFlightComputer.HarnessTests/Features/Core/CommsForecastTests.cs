@@ -82,7 +82,7 @@ public sealed class CommsWarpStopRcsTest : AfcTest
         Vehicle? controlled = Program.ControlledVehicle;
         double speed = Universe.GetSimulationSpeed();
         UniverseTime handled = HandledLoss();
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsWarpStop");
         if (probe == null)
@@ -150,7 +150,7 @@ public sealed class CommsForecastLinesTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        using CommsScope comms = CommsScope.RequireSignal();
+        using CommsLinkScope comms = TestSupport.UseCommsLink();
         SimDriver driver = t.Session.CreateDriver();
         Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsForecastLines");
         if (probe == null)
@@ -196,10 +196,10 @@ public sealed class CommsForecastLinesTest : AfcTest
                 t.Skip("the home body has no moon");
                 return;
             }
-            comms.LinkDown();
+            comms.Down();
             string line = TransferPage.DestinationSignal(probe, moon);
             t.Check("a moon out of range is named", line.StartsWith($"NO SIGNAL AT {moon.Id}: OUT OF RANGE, NEEDS ", StringComparison.Ordinal), line);
-            comms.LinkUp(1e4f);
+            comms.Up(1e4f);
             line = TransferPage.DestinationSignal(probe, moon);
             t.Check("a moon in range gets no line", line.Length == 0, line);
         }
