@@ -27,7 +27,8 @@ Before a burn, AFC checks whether the craft can aim it and posts a caution (not 
 
 On a craft that needs a signal, the footer also warns when the burn would ignite without one:
 
-- **NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s** - The craft loses its signal before the ignition and takes no command after that. Press **FLY BURN** in time, and the burn flies without signal. The game forecasts the signal for up to a day and only for the craft you control.
+- **NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s** - The craft loses its signal before the ignition and takes no command after that. Press **FLY BURN** in time, and the burn flies without signal. The game forecasts the signal for up to a day and only for the craft you control. It goes before a fuel or pointing warning, which then stands on the hover card of the button.
+- **NO SIGNAL AT IGNITION: TOO LATE TO FLY** - With **Signal Delay** on, the press would reach the craft after the loss, and the craft refuses it.
 
 ## Automatic staging
 
