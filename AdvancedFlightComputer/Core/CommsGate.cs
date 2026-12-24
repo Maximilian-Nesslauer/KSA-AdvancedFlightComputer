@@ -89,6 +89,17 @@ internal static class CommsGate
     }
 
     /// <summary>
+    /// Why the craft starts no guidance now, or empty. Under Signal Delay a start acts at once, and a command sent before it, such as FLY BURN, would arrive later and take the craft from the guidance it overtook.
+    /// Guidance that flies already is not held up, because the command on its way meets it in any case.
+    /// </summary>
+    internal static string StartRefusal(Vehicle vehicle)
+    {
+        string refusal = Refusal(vehicle);
+        return refusal.Length > 0 || VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.Guidance || InputEvents.HeldFor(vehicle).Count == 0
+            ? refusal : PageText.CommandsOnTheWay;
+    }
+
+    /// <summary>
     /// Why the game drops a burn the player adds, changes or deletes now, or empty. <c>InputEvents.BurnUpdateData.Apply</c> asks only for the signal, so a craft without power but with a link can still be planned for.
     /// </summary>
     internal static string PlanRefusal(Vehicle vehicle)

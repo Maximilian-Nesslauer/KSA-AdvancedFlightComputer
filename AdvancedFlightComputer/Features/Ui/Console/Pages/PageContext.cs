@@ -232,7 +232,7 @@ internal static class PageKit
         string endsLabel = view.EndsOnly ? PlanVerbs.EndsOnly(StopResolver.Label(running, in activity)) : "";
         bool hoverRefused = mode == GuidanceModeId.Hover && gates.HoverProblem.Length > 0;
         string refused = GuidanceWindow.RefusedAnswer(mode, ctx.Frame.Lines, hoverRefused ? gates.HoverProblem : view.Fit.Text);
-        return new CommitSpec(view.Verb, flownBy, "", status, readyPending, tooltip, view.NeedsTakeOver,
+        return new CommitSpec(view.Verb, flownBy, CommsGate.StartRefusal(subject), status, readyPending, tooltip, view.NeedsTakeOver,
             () => GuidanceWindow.Commit(subject, mode, view, running, registered), owner, outcome,
             Secondary: NextLink(view.Fit, subject), TakeOverFrom: from, Caution: refused.Length > 0 ? refused : view.Fit.Text,
             Calm: (refused.Length == 0 || gates.HoverProblem == PageText.HoverNoThrust) && view.Fit.Calm,

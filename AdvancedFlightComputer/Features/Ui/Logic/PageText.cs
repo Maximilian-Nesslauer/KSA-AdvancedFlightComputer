@@ -567,6 +567,8 @@ internal static class PageText
 
     public const string BurnListTip = "Burns of the stock flight plan and the passes to come. A row selects the burn that BURN WITH sets, and options are kept per burn.";
 
+    public const string CommandsOnTheWay = "WAIT: COMMANDS ON THE WAY";
+
     public static string ProbePowerWarning(double remaining, double until, string milestone)
         => double.IsFinite(remaining) && double.IsFinite(until) && until > Math.Max(0.0, remaining)
             ? $"PROBE POWER ENDS {Fmt.Time(until - Math.Max(0.0, remaining))} BEFORE {milestone}. "
