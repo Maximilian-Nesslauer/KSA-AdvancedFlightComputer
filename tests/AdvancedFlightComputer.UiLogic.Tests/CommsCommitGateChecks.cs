@@ -17,7 +17,7 @@ internal static partial class Program
         Check("a press that ends a mode by starting another is refused", !CommsCommitGate.Apply(ends, why).Enabled);
 
         var plans = new CommitSpec("CREATE BURN", FlownBy.StockAuto, Act: () => { }, Plans: true);
-        Check("a plan verb stays enabled, as stock planning does", CommsCommitGate.Apply(plans, why).Enabled);
+        Check("a plan verb stays enabled, because it needs no full control", CommsCommitGate.Apply(plans, why).Enabled);
         Check("a plan verb still gates a secondary that commands", !CommsCommitGate.Apply(plans with { Secondary = new CommitAction(PlanVerbs.FlyPass(2), "", "", () => { }, Danger: false) }, why).Secondary!.Enabled);
 
         var statusOnly = CommitSpec.StatusOnly("STOCK AUTO: BURN", true, FlownBy.StockAuto);
