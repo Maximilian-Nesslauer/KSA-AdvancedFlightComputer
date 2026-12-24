@@ -73,6 +73,9 @@ internal static class TransferPage
         StageFuel[]? stages = DrawPicture(in ctx, source);
         DrawLegendLine(source);
         DrawSelectionResult(source);
+        string signal = DestinationSignal(source, TransferSession.Destination);
+        if (signal.Length > 0)
+            ConsoleUi.AdviceWrapped(signal);
         DrawMissionSupply(source, ctx.Flying);
         CollectBars();
         _fuelFact = BurnBars.Draw(source, _bars, precomputedStages: stages);
@@ -187,6 +190,24 @@ internal static class TransferPage
                 selected = option;
         }
         return selected;
+    }
+
+    /// <summary>The line TransferPlanner.DrawSignalShortfall draws in the stock planner, or empty when the antennas of the craft reach the destination at all times.</summary>
+    internal static string DestinationSignal(Vehicle source, IOrbiter? destination)
+    {
+        if (destination is not Celestial body)
+            return "";
+        CommsBodyCheck check = CommsMissionCheck.CheckBody(source.Parts, body);
+        if (check.Status == CommsMissionCheckStatus.NotChecked)
+            return "";
+        if (check.Status == CommsMissionCheckStatus.NoAntenna)
+            return PageText.DestinationNoSignal(body.Id, noAntenna: true, "");
+        if (check.Body.Reach == SignalReach.Always)
+            return "";
+        if (check.Body.Reach == SignalReach.PartOfOrbit)
+            return PageText.DestinationPartSignal(body.Id);
+        double nearest = check.Body.Span.Nearest;
+        return PageText.DestinationNoSignal(body.Id, noAntenna: false, double.IsFinite(nearest) ? DistanceReference.ToNearest(nearest, stackalloc char[32]).ToString() : "");
     }
 
     private static void DrawMissionSupply(Vehicle source, bool flying)

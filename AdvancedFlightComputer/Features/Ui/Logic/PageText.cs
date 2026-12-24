@@ -569,6 +569,12 @@ internal static class PageText
 
     public const string CommandsOnTheWay = "WAIT: COMMANDS ON THE WAY";
 
+    public static string DestinationPartSignal(string body) => $"SIGNAL FOR PART OF EACH ORBIT AT {body}";
+
+    /// <param name="needed">The range the antennas would need, or empty when it is not known.</param>
+    public static string DestinationNoSignal(string body, bool noAntenna, string needed)
+        => $"NO SIGNAL AT {body}: " + (noAntenna ? "NO ANTENNA" : needed.Length > 0 ? "OUT OF RANGE, NEEDS " + needed : "OUT OF RANGE");
+
     public static string ProbePowerWarning(double remaining, double until, string milestone)
         => double.IsFinite(remaining) && double.IsFinite(until) && until > Math.Max(0.0, remaining)
             ? $"PROBE POWER ENDS {Fmt.Time(until - Math.Max(0.0, remaining))} BEFORE {milestone}. "

@@ -30,6 +30,9 @@ internal static partial class Program
         Check("a page link stays enabled", CommsCommitGate.Apply(create with { Secondary = next }, why).Secondary!.Enabled);
         Check("fly pass is refused", !CommsCommitGate.Apply(create with { Secondary = fly }, why).Secondary!.Enabled);
         Check("a command secondary carries the reason", CommsCommitGate.Apply(statusOnly with { Secondary = fly }, why).Secondary!.Refusal == why);
+        Check("a destination out of range names the range it needs", PageText.DestinationNoSignal("Luna", false, "363.30 Mm") == "NO SIGNAL AT Luna: OUT OF RANGE, NEEDS 363.30 Mm");
+        Check("a destination without a known range says only that", PageText.DestinationNoSignal("Luna", false, "") == "NO SIGNAL AT Luna: OUT OF RANGE");
+        Check("a craft without an antenna says that", PageText.DestinationNoSignal("Luna", true, "") == "NO SIGNAL AT Luna: NO ANTENNA");
         Check("a press-ends primary keeps its own secondary rule", !CommsCommitGate.Apply(ends with { Secondary = fly }, why).Secondary!.Enabled);
     }
 }
