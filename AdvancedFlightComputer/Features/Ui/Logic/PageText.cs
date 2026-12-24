@@ -579,6 +579,10 @@ internal static class PageText
     public static string FlyBeforeSignalLoss(double secondsLeft)
         => "NO SIGNAL AT IGNITION: " + (secondsLeft > 0.0 ? "FLY WITHIN " + Fmt.Time(secondsLeft) : "TOO LATE TO FLY");
 
+    public const string FlyNowCard = "The craft has no signal when this burn starts. Pressed before the loss, the burn flies without signal.";
+
+    public const string FlyTooLateCard = "The press reaches the craft after it lost the signal, and the craft refuses it.";
+
     public static string ProbePowerWarning(double remaining, double until, string milestone)
         => double.IsFinite(remaining) && double.IsFinite(until) && until > Math.Max(0.0, remaining)
             ? $"PROBE POWER ENDS {Fmt.Time(until - Math.Max(0.0, remaining))} BEFORE {milestone}. "

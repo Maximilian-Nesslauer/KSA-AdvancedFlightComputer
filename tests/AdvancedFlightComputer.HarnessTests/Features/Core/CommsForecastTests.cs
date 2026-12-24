@@ -1,4 +1,6 @@
+using System.Reflection;
 using AdvancedFlightComputer.Core;
+using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Ui;
 using AdvancedFlightComputer.Features.Ui.Console.Pages;
@@ -176,6 +178,14 @@ public sealed class CommsForecastLinesTest : AfcTest
             string answer = PageKit.FlyNextNode(probe, "").AnswerStatus;
             t.Check("the FLY footer says so", answer.StartsWith("NO SIGNAL AT IGNITION: FLY WITHIN", StringComparison.Ordinal), answer);
             t.Check("FLY stays enabled", PageKit.FlyNextNode(probe, "").Enabled, PageKit.FlyNextNode(probe, "").Refusal);
+
+            var plan = new OrbitToolsPanel.Plan { State = OrbitToolsPanel.CommitState.NodeCreated };
+            FieldInfo made = typeof(OrbitToolsPanel).GetField("_ourBurn", BindingFlags.NonPublic | BindingFlags.Static)!;
+            object? madeBefore = made.GetValue(null);
+            made.SetValue(null, hidden);
+            answer = OrbitToolsPanel.BuildCommit("", probe, in plan, "").WithFuelFact("FUEL SHORT").AnswerStatus;
+            made.SetValue(null, madeBefore);
+            t.Check("MANEUVER keeps the line over a fuel warning", answer.StartsWith("NO SIGNAL AT IGNITION: FLY WITHIN", StringComparison.Ordinal), answer);
 
             other = CommsProbe.Spawn(t, home, "AfcCommsForecastOther", 600_000);
             driver.Step(0.02, 5);
