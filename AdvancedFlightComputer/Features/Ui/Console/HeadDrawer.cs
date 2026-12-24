@@ -299,10 +299,13 @@ internal static class HeadDrawer
         }
         if (delete)
         {
-            if (ConsoleWidgets.DangerButton(deleteVerb.AsSpan(), "AfcDrawerDeleteNode".AsSpan(), default))
-                BurnModeInput.DeleteNode(subject, node);
-            if (ImGui.IsItemHovered())
-                ConsoleUi.Card(deleteVerb, deleteCard);
+            using (CommsGate.Lock(BurnModeInput.DeleteRefusal(subject, node), deleteVerb))
+            {
+                if (ConsoleWidgets.DangerButton(deleteVerb.AsSpan(), "AfcDrawerDeleteNode".AsSpan(), default))
+                    BurnModeInput.DeleteNode(subject, node);
+                if (ImGui.IsItemHovered())
+                    ConsoleUi.Card(deleteVerb, deleteCard);
+            }
         }
         ConsoleUi.EndRow();
         if (numbersUnder)

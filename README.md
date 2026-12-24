@@ -19,9 +19,9 @@ Read the [User Guide](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightC
 - [Hyperbolic targets](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightComputer/user-guide/maneuvers/#hyperbolic-targets): target interstellar comets (Oumuamua, 2I/Borisov, 3I/ATLAS).
 - [Powered guidance](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightComputer/user-guide/powered-guidance/): ascent, [launch to a moon](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightComputer/user-guide/powered-guidance/#launch-to-a-moon), boostback, atmospheric entry and powered landing, with [landing sites from other mods](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightComputer/user-guide/landing-sites/).
 
-On an uncrewed craft without signal, AFC follows the comms rule of the game: like the stock flight computer, it takes no new commands. Burns can still be planned, but they upload and fly only at the next contact. A program started with signal flies to its end, with staging, throttle and RCS. Stop, cancel and delete always work. A craft with an able kitten in its command module, or a game with Require Signal off, has full control.
+On an uncrewed craft without signal, AFC follows the comms rule of the game: like the stock flight computer, it takes no new commands. Burns can be planned, changed and deleted only with signal. A program started with signal flies to its end, with staging, throttle and RCS, and it still plans its own later burns. A running program can always be stopped or cancelled. With Signal Delay on, the FLY press and the burns you plan travel to the craft first, but the guidance commands of the AFC console act at once. A craft with an able kitten in its command module, or a game with Require Signal off, has full control.
 
-Written against the [StarMap loader](https://github.com/StarMapLoader/StarMap). Validated against KSA build `2026.12.7.6067`.
+Written against the [StarMap loader](https://github.com/StarMapLoader/StarMap). Validated against KSA build `2026.12.16.6121`.
 
 ## Quick installation
 

@@ -34,7 +34,7 @@ internal static class SharedVehicleHooks
         ApplyHoldWithoutSignalPatch(harmony);
     }
 
-    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame below full control. It posts MainEngineShutdown while the engine switch is on, a rate hold over a track target, and Manual over Auto on a burn changed without signal, unless stock Auto flies an uploaded burn.
+    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame without signal. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
     // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.
     // Without the patch stock would fight every armed program below full control, so CommsGate.SafeMode stops such a program at the loss of signal instead.
     private static void ApplyHoldWithoutSignalPatch(Harmony harmony)
@@ -59,7 +59,14 @@ internal static class SharedVehicleHooks
         DefaultCategory.Log.Warning("[AFC] Vehicle.HoldWithoutSignal was not found on this game version. AFC programs stop when the craft loses full control.");
     }
 
-    private static bool HoldWithoutSignalPrefix(Vehicle __instance) => !CommsGate.ProgramHolds(__instance);
+    private static bool HoldWithoutSignalPrefix(Vehicle __instance)
+    {
+        if (!CommsGate.ProgramHolds(__instance))
+            return true;
+        // Vehicle.OnKey ignores a key release without signal, so a key held at the loss would stay pressed. AFC programs write none of these inputs.
+        __instance.ClearHeldPlayerInput();
+        return false;
+    }
 
     internal static void Reset()
     {
@@ -115,7 +122,7 @@ internal static class SharedVehicleHooks
     // MultiPass first, so a finished pass is advanced before AutoRemove looks at the plan.
     internal static void OnStockBurnEnded(Vehicle vehicle, in StockBurnEnd ended)
     {
-        bool keptByStock = ReferenceEquals(vehicle.FlightComputer.BurnPlan.FindFirstExecutableBurn(), ended.Burn);
+        bool keptByStock = vehicle.FlightComputer.BurnPlan.TryGetBurn(ended.Burn!);
         if (MultiPassEnabled)
         {
             try
@@ -194,7 +201,7 @@ internal static class SharedVehicleHooks
         static void Postfix() => TickVehicles(LoadedVehicles.All);
     }
 
-    // FlightComputer.RaisePendingAlerts clears the completion and propellant-stop flags and runs FlightComputer.EndAutoBurn, which removes the first executable burn only while more than one burn is planned.
+    // FlightComputer.RaisePendingAlerts clears the completion and propellant-stop flags and runs FlightComputer.EndAutoBurn, which removes the loaded burn only while more than one burn is planned.
     // A propellant stop with a later stage (FlightComputer.AutoBurnStageRanDry) returns before FlightComputer.EndAutoBurn, so stock keeps that burn loaded, stops the warp and warns.
     // The prefix records which burn the flags refer to before they are cleared, and the postfix sees whether stock kept that burn.
     [HarmonyPatch(typeof(FlightComputer), nameof(FlightComputer.RaisePendingAlerts), new[] { typeof(Vehicle) })]
@@ -254,7 +261,7 @@ internal readonly struct StockBurnEnd(Burn? burn, bool completed)
     public bool Completed { get; } = completed;
 
     // The worker raises a flag only in Auto and drops the mode to Manual with it, and the RCS executor holds Manual while it flies, so one frame raises at most one of them.
-    // The loaded target has to belong to the first executable burn, which is the one FlightComputer.EndAutoBurn removes.
+    // The flags belong to FlightComputer.LoadedFrom, which is the burn FlightComputer.EndAutoBurn removes. An earlier burn can be first in the plan while the loaded one is underway.
     // It also has to have been flown, because FlightComputer.RemoveBurn loads the next burn's fresh target in the frame it removes a finished burn, and a flag raised for the removed burn must not be assigned to the burn that follows it.
     // A fresh target from BurnTarget.CreateFromBurn has no start time, no accumulated delta-V and its ignition time at the end of time. FlightComputer.UpdateBurnTarget times the loaded target in every control step and the RCS executor writes its own ignition time, so a target that raised a flag has at least one of them.
     // The ignition time is the one that tells a stop at ignition before any thrust, which leaves the other two empty.
@@ -266,7 +273,7 @@ internal readonly struct StockBurnEnd(Burn? burn, bool completed)
         if (loaded == null
             || (!loaded.StartedAt.HasValue && loaded.DeltaVAccumCci == Brutal.Numerics.float3.Zero && loaded.IgnitionTime.IsEndOfTime()))
             return default;
-        Burn? burn = fc.BurnPlan.FindFirstExecutableBurn();
+        Burn? burn = fc.LoadedFrom;
         return StockBurnIdentity.IsLoaded(loaded, burn) ? new StockBurnEnd(burn, fc.AutoBurnCompleted) : default;
     }
 }

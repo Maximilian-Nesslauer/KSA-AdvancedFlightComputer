@@ -1439,6 +1439,7 @@ internal static class PageText
     public const string CreatedNext = "FLY OR PLAN NEXT BURN";
 
     public const string FlybyCourseCheck = "FLYBY: BURN DONE, CHECKING THE COURSE";
+    public const string FlybyCourseNoSignal = "FLYBY: COURSE CHECK WAITS FOR SIGNAL";
 
     public const string NextToolLink = "NEXT TOOL";
 

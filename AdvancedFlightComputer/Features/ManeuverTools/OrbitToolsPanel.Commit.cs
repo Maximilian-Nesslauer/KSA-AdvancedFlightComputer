@@ -60,7 +60,7 @@ internal static partial class OrbitToolsPanel
                     return Ui.Console.Pages.PageKit.StockAutoFlies(source);
                 CommitSpec fly = Ui.Console.Pages.PageKit.FlyNextNode(source, status);
                 return fly.Verb.Length > 0
-                    ? fly with { Secondary = new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteCreatedTip, () => BurnModeInput.DeleteNode(source, made), Ungated: true) }
+                    ? fly with { Secondary = new CommitAction(PlanVerbs.DeleteBurn, BurnModeInput.DeleteRefusal(source, made), PageText.DeleteCreatedTip, () => BurnModeInput.DeleteNode(source, made), Ungated: true) }
                     : fly;
             }
             case CommitState.Blocked:
@@ -84,7 +84,7 @@ internal static partial class OrbitToolsPanel
         Vehicle vehicle = source;
         string toolKey = key;
         PlanningBasis basis = plan.Basis;
-        return new CommitSpec(PlanVerbs.Create(multi ? passes : 1), PlanVerbs.FlownByFor(multi ? passes : 1), "",
+        return new CommitSpec(PlanVerbs.Create(multi ? passes : 1), PlanVerbs.FlownByFor(multi ? passes : 1), CommsGate.PlanRefusal(source),
             Answer(multi ? passes : 1, maneuver, budgetMs, plan.Basis.IsChained), false, PageText.CreateCard("the goal", multi),
             Act: () =>
             {

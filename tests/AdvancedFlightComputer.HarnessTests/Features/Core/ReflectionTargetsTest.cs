@@ -54,8 +54,8 @@ public sealed class ReflectionTargetsTest : AfcTest
 
         // The prefix binds only __instance, so a renamed parameter would not break it, but a changed signature means the stock hold may have changed too.
         MethodInfo? hold = GameReflection.Vehicle_HoldWithoutSignal;
-        t.Check("Vehicle.HoldWithoutSignal(bool) anchor", hold != null && hold.IsPrivate && hold.ReturnType == typeof(void)
-            && hold.GetParameters() is [{ Name: "quiet" }]);
+        t.Check("Vehicle.HoldWithoutSignal() anchor", hold != null && hold.IsPrivate && hold.ReturnType == typeof(void)
+            && hold.GetParameters().Length == 0);
         // The harness never runs Mod.OnFullyLoaded, so the shared hooks are applied here on an owner of their own.
         bool safeModeBefore = CommsGate.SafeMode;
         Harmony hooks = new("com.maxi.afc.harnesstests.reflection.signal-hold");

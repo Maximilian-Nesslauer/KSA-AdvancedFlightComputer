@@ -45,6 +45,8 @@ internal static class FlybyCourse
     private static int _stepsWithoutNode;
     private static double _checkAfter;
     private static int _stepsInCheck;
+    // While the check waits for the signal, the sim second from which a correction comes too late. Otherwise NaN.
+    private static double _waitUntil = double.NaN;
 
     internal static FlybyCourseStage Stage { get; private set; }
 
@@ -53,6 +55,9 @@ internal static class FlybyCourse
 
     /// <summary>What the last check found. The TRANSFER footer shows it while a correction node waits, and the final result stays here for the log and the alert. Empty before the first check.</summary>
     internal static string LastResult { get; private set; } = "";
+
+    /// <summary>The check waits, because the game takes no correction node without signal.</summary>
+    internal static bool WaitsForSignal => Stage == FlybyCourseStage.Check && !double.IsNaN(_waitUntil);
 
     internal static bool Watching => Stage != FlybyCourseStage.Idle;
 
@@ -149,6 +154,8 @@ internal static class FlybyCourse
             return;
         }
         Celestial moon = _moon!;
+        if (HoldForSignal(vehicle, moon, now))
+            return;
         var moonBody = (IParentBody)moon;
         string moonName = moon.Id.ToUpperInvariant();
         FlightComputer fc = vehicle.FlightComputer;
@@ -196,6 +203,25 @@ internal static class FlybyCourse
             $"[AFC] FlybyCourse: vehicle='{vehicle.Id}' {course}, {asked}; correction {Corrections} at {plan.BurnTime.Seconds():F1} s, delta-v {plan.DvVlf.Length():F2} m/s, predicted periapsis {plannedKm:F1} km."));
     }
 
+    // Keeps the check open without signal, up to the last moment a correction can still be planned. From then on the check runs anyway and says what it found.
+    private static bool HoldForSignal(Vehicle vehicle, Celestial moon, double now)
+    {
+        bool waited = WaitsForSignal;
+        if (CommsGate.PlanRefusal(vehicle).Length > 0 && vehicle.Orbit?.Parent?.Id == moon.Orbit.Parent.Id)
+        {
+            if (!waited)
+                _waitUntil = CourseCorrector.LatestCheckS(vehicle, moon, now);
+            if (now < _waitUntil)
+            {
+                if (!waited)
+                    DefaultCategory.Log.Info(string.Create(Inv, $"[AFC] FlybyCourse: vehicle='{vehicle.Id}' the course check waits for a signal, at most until {_waitUntil:F0} s."));
+                return true;
+            }
+        }
+        _waitUntil = double.NaN;
+        return false;
+    }
+
     private static void Finish(Vehicle vehicle, string result, bool warn)
     {
         int corrections = Corrections;
@@ -223,6 +249,7 @@ internal static class FlybyCourse
         _stepsWithoutNode = 0;
         _checkAfter = double.NaN;
         _stepsInCheck = 0;
+        _waitUntil = double.NaN;
         Stage = FlybyCourseStage.Idle;
         Corrections = 0;
         LastResult = "";

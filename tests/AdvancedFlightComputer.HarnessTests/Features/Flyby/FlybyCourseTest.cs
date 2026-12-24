@@ -17,6 +17,7 @@ public sealed class FlybyCourseTest : AfcTest
     public override string Name => "afc-flyby-course";
 
     private static readonly FieldInfo CheckAfter = typeof(FlybyCourse).GetField("_checkAfter", BindingFlags.NonPublic | BindingFlags.Static)!;
+    private static readonly FieldInfo WaitUntil = typeof(FlybyCourse).GetField("_waitUntil", BindingFlags.NonPublic | BindingFlags.Static)!;
     private static readonly FieldInfo StepsInCheck = typeof(FlybyCourse).GetField("_stepsInCheck", BindingFlags.NonPublic | BindingFlags.Static)!;
 
     protected override void Execute(TestContext t)
@@ -52,6 +53,7 @@ public sealed class FlybyCourseTest : AfcTest
             CheckNotFollowed(t, atMoon, withBurn, moon, rp);
             CheckSettleAndHolder(t, withBurn, moon, driver, rp);
             CheckQueuedNode(t, withBurn, moon, driver, rp);
+            CheckWaitsForSignal(t, home, moon, driver, rp, spawned);
         }
         finally
         {
@@ -290,6 +292,58 @@ public sealed class FlybyCourseTest : AfcTest
             VehicleControlOwnership.Release(vehicle, ControlClaimant.Guidance);
             RcsFlightSupport.CleanupBurns(fc);
         }
+    }
+
+    // The check of an uncrewed craft stays open without signal and keeps the flown node. It goes on with the next contact, or without one when a correction would come too late.
+    private static void CheckWaitsForSignal(TestContext t, IParentBody home, Celestial moon, SimDriver driver, double rp, List<Vehicle> spawned)
+    {
+        FlybyCourse.Reset();
+        using CommsScope comms = CommsScope.RequireSignal();
+        Orbit orbit = MoonTestWorld.FlownInjection(home, moon, Universe.GetElapsedTime(), out _);
+        Vehicle probe = VehicleFixtures.SpawnFromSaveData(t.System, home, LightProbeFixture.Design(LightProbeFixture.FullRcs), "FlybyCourseNoSignal", orbit);
+        spawned.Add(probe);
+        comms.LinkDown();
+        if (!t.Check("no signal: the probe loses its link", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+            return;
+        FlightComputer fc = probe.FlightComputer;
+        Burn? departure = Departure(probe, driver);
+        if (departure == null)
+        {
+            t.Skip("no signal: no departure node could be planned.");
+            return;
+        }
+        FlybyCourse.OnDepartureCreated(probe, moon, rp, departure);
+        CompleteAndStep(probe, departure);
+        t.Check("no signal: the check waits and keeps the flown node", FlybyCourse.WaitsForSignal && fc.BurnPlan.BurnCount == 1 && fc.BurnPlan.TryGetBurn(departure),
+            $"stage {FlybyCourse.Stage}, {fc.BurnPlan.BurnCount} burn(s), says '{FlybyCourse.LastResult}'");
+        double until = (double)WaitUntil.GetValue(null)!;
+        t.Check("no signal: the wait has an end in the future", until > Universe.GetElapsedSeconds() && double.IsFinite(until), $"{until - Universe.GetElapsedSeconds():F0} s");
+
+        comms.LinkUp(1e4f);
+        t.Check("no signal: the contact returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full, 1e-3), probe.Authority.ToString());
+        FlybyCourse.TickVehicle(probe);
+        t.Check("no signal: with the contact the check goes on and plans the correction", FlybyCourse.Stage == FlybyCourseStage.Correction && fc.BurnPlan.BurnCount == 1
+            && !fc.BurnPlan.TryGetBurn(departure), $"stage {FlybyCourse.Stage}, {fc.BurnPlan.BurnCount} burn(s), says '{FlybyCourse.LastResult}'");
+        RcsFlightSupport.CleanupBurns(fc);
+        FlybyCourse.Reset();
+
+        comms.LinkDown();
+        if (!t.Check("no signal: the link goes again", CommsScope.StepUntil(driver, probe, ControlAuthority.NoSignal, 1e-3), probe.Authority.ToString()))
+            return;
+        departure = Departure(probe, driver);
+        if (departure == null)
+        {
+            t.Skip("no signal: no second departure node could be planned.");
+            return;
+        }
+        FlybyCourse.OnDepartureCreated(probe, moon, rp, departure);
+        CompleteAndStep(probe, departure);
+        bool waits = FlybyCourse.WaitsForSignal;
+        WaitUntil.SetValue(null, Universe.GetElapsedSeconds() - 1.0);
+        FlybyCourse.TickVehicle(probe);
+        t.Check("no signal: the wait ends when a correction would come too late", waits && !FlybyCourse.Watching && FlybyCourse.LastResult.Contains("NO CORRECTION"),
+            $"waited {waits}, stage {FlybyCourse.Stage}, says '{FlybyCourse.LastResult}'");
+        RcsFlightSupport.CleanupBurns(fc);
     }
 
     // CREATE hands its node over before the game has added it to the plan (InputEvents.BurnUpdateBuffer), so the first steps see a node that is not planned yet.

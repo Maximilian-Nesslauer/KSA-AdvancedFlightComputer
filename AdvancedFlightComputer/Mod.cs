@@ -19,7 +19,7 @@ namespace AdvancedFlightComputer;
 [StarMapMod]
 public sealed class Mod
 {
-    private const string TestedGameVersion = "v2026.12.7.6067";
+    private const string TestedGameVersion = "v2026.12.16.6121";
 
     private static readonly FeaturePatchSet _patches = new("com.maxi.advancedflightcomputer");
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Flyby;
+using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Features.Ui.Canvas;
@@ -168,7 +169,7 @@ internal static class TransferPage
         {
             TransferSession.SetDestination(picked);
             if (_setTarget)
-                InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData { Vehicle = source, Target = picked });
+                OrbitToolForm.QueueTargetChange(source, picked);
         }
     }
 
@@ -749,11 +750,7 @@ internal static class TransferPage
                 "Sets the destination as the stock target, as SET TARGET does in the stock planner.".AsSpan(), stockChip: true))
         {
             _setTarget = setTarget;
-            InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData
-            {
-                Vehicle = source,
-                Target = setTarget ? TransferSession.Destination : null,
-            });
+            OrbitToolForm.QueueTargetChange(source, setTarget ? TransferSession.Destination : null);
         }
     }
 
@@ -775,7 +772,7 @@ internal static class TransferPage
             string created = PageText.TransferCreated(departure.DeltaVVlf.Length(),
                 FormatHelper.FormatDuration(Math.Max(0.0, (departure.Time - Universe.GetElapsedTime()).Seconds())));
             if (TransferSession.CorrectionOffered && !TransferSession.CorrectionCalculating)
-                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, "", "TRANSFER MISSES TARGET", true,
+                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, CommsGate.PlanRefusal(source), "TRANSFER MISSES TARGET", true,
                     "Solves a correction burn that sets the periapsis at the target to the altitude above.",
                     Act: TransferSession.StartCorrection, Owner: Owner.AfcPlansStockFlies, Outcome: PageText.CorrectionOutcome, Plans: true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
@@ -793,7 +790,7 @@ internal static class TransferPage
         if (FlybyCourse.Follows(source) && FlybyCourse.Stage != FlybyCourseStage.Departure)
         {
             if (FlybyCourse.Stage == FlybyCourseStage.Check)
-                return CommitSpec.StatusOnly(PageText.FlybyCourseCheck, true);
+                return CommitSpec.StatusOnly(FlybyCourse.WaitsForSignal ? PageText.FlybyCourseNoSignal : PageText.FlybyCourseCheck, true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
                 return CommitSpec.StatusOnly(FlybyCourse.LastResult, false, FlownBy.StockAuto);
             return BurnModeInput.StockAutoOnNode(source) ? PageKit.StockAutoFlies(source) : PageKit.FlyNextNode(source, FlybyCourse.LastResult);

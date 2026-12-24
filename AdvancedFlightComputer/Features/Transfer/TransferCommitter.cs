@@ -58,7 +58,7 @@ internal static class TransferCommitter
             && !HohmannMultiPassUI.WantsMultiPass
             && source.FlightPlan.TryFindPatch(flyby.BurnTime) == null)
             return "FLYBY DEPARTURE NOT ON TRAJECTORY";
-        return "";
+        return CommsGate.PlanRefusal(source);
     }
 
     public static void Create()

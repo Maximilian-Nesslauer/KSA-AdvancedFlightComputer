@@ -9,8 +9,8 @@ namespace AdvancedFlightComputer.HarnessTests.Fixtures;
 //
 // The link is switched by range only: LineOfSight off and RangeScale 1 connect a probe in low orbit to a ground station
 // whatever its position (CommsRules.VehiclePower and StationPower scale by RangeScale), and a tiny positive RangeScale
-// leaves it out of range on the next CommsNetwork.Update. Vehicle.UpdateControl reads the signal of the frame before,
-// so the authority follows one frame later; StepUntil waits for it.
+// leaves it out of range. CommsNetwork.Update shows the solve of the frame before, and Vehicle.UpdateControl reads the
+// signal of the frame before that, so the authority follows a few frames later; StepUntil waits for it.
 internal sealed class CommsScope : IDisposable
 {
     private const float NoRange = 1e-9f;
@@ -18,7 +18,8 @@ internal sealed class CommsScope : IDisposable
     private readonly IDisposable _rules;
     private readonly float _rangeScale;
     private readonly bool _lineOfSight;
-    private readonly SignalLossControl _lossLeaves;
+    private readonly bool _sasHolds;
+    private readonly bool _signalDelay;
     private bool _disposed;
 
     private CommsScope(bool requireSignal)
@@ -27,28 +28,32 @@ internal sealed class CommsScope : IDisposable
         CommsRules comms = Universe.Rules.Comms;
         _rangeScale = comms.RangeScale;
         _lineOfSight = comms.LineOfSight;
-        _lossLeaves = comms.LossLeaves;
+        _sasHolds = comms.SasHoldsWithoutSignal;
+        _signalDelay = comms.SignalDelay;
+        comms.SignalDelay = false;
         comms.LineOfSight = false;
         comms.RangeScale = 1f;
-        comms.LossLeaves = SignalLossControl.AttitudeOnly;
+        comms.SasHoldsWithoutSignal = true;
     }
 
     internal static CommsScope RequireSignal() => new(requireSignal: true);
 
     internal static CommsScope SignalOff() => new(requireSignal: false);
 
-    internal void LinkUp() => Universe.Rules.Comms.RangeScale = 1f;
+    internal void LinkUp(float rangeScale = 1f) => Universe.Rules.Comms.RangeScale = rangeScale;
 
     internal void LinkDown() => Universe.Rules.Comms.RangeScale = NoRange;
 
-    internal void LossLeaves(SignalLossControl leaves) => Universe.Rules.Comms.LossLeaves = leaves;
+    internal void SasHolds(bool holds) => Universe.Rules.Comms.SasHoldsWithoutSignal = holds;
+
+    internal void SignalDelay(bool on) => Universe.Rules.Comms.SignalDelay = on;
 
     // After Universe.DeserializeSave replaced Universe.Rules: the comms knobs of the test again, with the link down.
     internal void Reapply()
     {
         CommsRules comms = Universe.Rules.Comms;
         comms.LineOfSight = false;
-        comms.LossLeaves = SignalLossControl.AttitudeOnly;
+        comms.SasHoldsWithoutSignal = true;
         comms.RangeScale = NoRange;
     }
 
@@ -68,7 +73,8 @@ internal sealed class CommsScope : IDisposable
         CommsRules comms = Universe.Rules.Comms;
         comms.RangeScale = _rangeScale;
         comms.LineOfSight = _lineOfSight;
-        comms.LossLeaves = _lossLeaves;
+        comms.SasHoldsWithoutSignal = _sasHolds;
+        comms.SignalDelay = _signalDelay;
         _rules.Dispose();
     }
 }

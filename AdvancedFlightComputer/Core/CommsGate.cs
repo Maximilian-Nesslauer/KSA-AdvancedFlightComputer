@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Ui.Logic;
@@ -11,9 +12,9 @@ namespace AdvancedFlightComputer.Core;
 /// <summary>
 /// The control rule of the game for AFC. <c>Vehicle.ComputeAuthority</c> gives Full with signal, with an able crew in the command pod, or with Require Signal off.
 /// Below Full AFC takes no new command and no edit of a guidance setting or a running program, as the stock flight computer does (<c>ControlsLockout</c>, <c>Vehicle.SetEnum</c>).
-/// Planning works at every authority, as stock planning does (<c>InputEvents.BurnUpdateData.Apply</c>): a burn added or changed below Full is kept but not uploaded, and it flies only after the next contact.
-/// A program that a command started at Full flies to its end below Full, as a stock uploaded burn does in <c>Vehicle.HoldWithoutSignal</c>.
-/// Abort, stop, release, cancel and delete always work.
+/// A player's burn is added, changed or deleted only with a signal (<see cref="PlanRefusal"/>), because <c>InputEvents.BurnUpdateData.Apply</c> drops it otherwise.
+/// A program that a command started at Full flies to its end below Full, as a stock Auto burn does in <c>Vehicle.HoldWithoutSignal</c>, and the burns it adds count as made on board (<see cref="RegisterProgramBurn"/>).
+/// Abort, stop, release and cancel always work, and so does deleting the burn of a running program, which ends it.
 /// </summary>
 internal static class CommsGate
 {
@@ -87,6 +88,18 @@ internal static class CommsGate
         return _refusal;
     }
 
+    /// <summary>
+    /// Why the game drops a burn the player adds, changes or deletes now, or empty. <c>InputEvents.BurnUpdateData.Apply</c> asks only for the signal, so a craft without power but with a link can still be planned for.
+    /// </summary>
+    internal static string PlanRefusal(Vehicle vehicle)
+    {
+        if (CommandDelay.ReachOf(vehicle, Universe.Rules) != CommandReach.NoSignal)
+            return "";
+        string refusal = Refusal(vehicle);
+        // The authority follows the signal one frame later and can still read Full here.
+        return refusal.Length > 0 ? refusal : CommsStatusText.NoSignalTooltip(vehicle.Signal.Status).Format().ToUpperInvariant();
+    }
+
     /// <summary>The command gate on a page commit (<see cref="CommsCommitGate"/>).</summary>
     internal static CommitSpec Gate(CommitSpec commit, Vehicle? vehicle)
         => vehicle == null ? commit : CommsCommitGate.Apply(commit, Refusal(vehicle));
@@ -95,6 +108,9 @@ internal static class CommsGate
     /// Disables the widgets drawn inside it while the craft takes no command, and shows the stock reason on the last of them when hovered, as <c>Part.ShowContextMenu</c> does for its refused items.
     /// </summary>
     internal static LockScope Lock(Vehicle? vehicle, string label = "") => new(Refusal(vehicle), label);
+
+    /// <summary>The same for a widget with a refusal of its own, such as <see cref="PlanRefusal"/>. An empty refusal locks nothing.</summary>
+    internal static LockScope Lock(string refusal, string label) => new(refusal, label);
 
     internal readonly struct LockScope : IDisposable
     {
@@ -183,26 +199,53 @@ internal static class CommsGate
     // Weak, because a burn the player deletes or a save load replaces must not be kept alive by this table.
     private static ConditionalWeakTable<Burn, ProgramBurn> _programBurns = new();
 
-    /// <summary>Records a burn that an armed program added, with the time and delta-V it was added with.</summary>
-    internal static void RegisterProgramBurn(Burn burn) => _programBurns.AddOrUpdate(burn, new ProgramBurn(burn.Time, burn.DeltaVVlf));
+    /// <summary>
+    /// Records a burn that an armed program added, with the time and delta-V it was added with, and marks its queued changes as made on board, so they need no signal and no Signal Delay holds them.
+    /// Call it right after the burn is created and added or queued.
+    /// </summary>
+    internal static void RegisterProgramBurn(Burn burn)
+    {
+        _programBurns.AddOrUpdate(burn, new ProgramBurn(burn.Time, burn.DeltaVVlf));
+        MakeQueuedChangesAutonomous(burn);
+    }
 
-    /// <summary>Whether <paramref name="burn"/> is a burn an armed program added and nobody changed since. A burn edited afterwards is the player's burn again and follows the stock upload rule.</summary>
+    // The constructor of Burn queues an ordinary change of its own. Without signal that change alone would raise the red stock alert that commands are refused, also for a burn added directly to the flight computer.
+    private static void MakeQueuedChangesAutonomous(Burn burn)
+    {
+        ref InputEvents.TypedBuffer<InputEvents.BurnUpdateData> buffer = ref InputEvents.BurnUpdateBuffer;
+        InputEvents.BurnUpdateData[] queued = buffer.Get().ToArray();
+        buffer.Reset();
+        foreach (InputEvents.BurnUpdateData change in queued)
+            buffer.Add(ReferenceEquals(change.Burn, burn) ? change with { Autonomous = true } : change);
+    }
+
+    /// <summary>Whether <paramref name="burn"/> is an unflown step of a program that runs now, so deleting it cancels the program.</summary>
+    internal static bool OfRunningProgram(Vehicle vehicle, Burn burn)
+        => (MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? pass) && ReferenceEquals(pass.CurrentBurn, burn) && Runs(pass))
+            || (RcsExecRegistry.TryGet(vehicle.Id, out RcsExecution? rcs) && rcs.IsActive && ReferenceEquals(rcs.ActiveBurn, burn))
+            || GuidanceWindow.RunsBurn(vehicle, burn);
+
+    /// <summary>
+    /// Whether the execution has been started. Its first pass is a plan of the player until somebody flies it, and every later pass follows one that flew.
+    /// A first pass that a propellant stop removed is planned again by the execution itself, which leaves it a program burn.
+    /// </summary>
+    internal static bool Runs(MultiPassExecution pass)
+        => pass.PassIndex > 0 || pass.PassArmed || IsUnchangedProgramBurn(pass.CurrentBurn);
+
+    /// <summary>Whether <paramref name="burn"/> is a burn an armed program added and nobody changed since. A burn edited afterwards is the player's burn again.</summary>
     internal static bool IsUnchangedProgramBurn(Burn? burn)
         => burn != null && _programBurns.TryGetValue(burn, out ProgramBurn? added)
             && added.Time == burn.Time && added.DeltaVVlf == burn.DeltaVVlf;
 
     /// <summary>
-    /// The burn was added or changed without full control and waits for the next contact (<c>Burn.Uploaded</c> false), so neither stock Auto nor AFC flies it below full control unless an armed program owns it (<see cref="IsProgramBurn"/>).
+    /// The burn is new and still on its way to the craft under Signal Delay, so the craft has no version of it (<c>Burn.VersionOnBoard</c>).
     /// <see cref="StockBurnMode"/> reads it before it selects or gives back Auto below full control.
     /// </summary>
-    public static bool WaitsForUpload(Burn? burn) => burn != null && !burn.Uploaded;
+    public static bool WaitsForUpload(Burn? burn) => burn != null && !burn.VersionOnBoard.HasValue;
 
-    /// <summary>After a direct <c>FlightComputer.AddBurn</c>, which leaves <c>Burn.Uploaded</c> as it is: the rule <c>InputEvents.BurnUpdateData.Apply</c> applies to a queued burn.</summary>
-    internal static void MarkUploadState(Vehicle vehicle, Burn burn)
-    {
-        if (vehicle.Authority != ControlAuthority.Full)
-            burn.Uploaded = false;
-    }
+    /// <summary>The same before the arrival time. The game clears the mark only in the next vehicle step after it, while a command that arrives with the burn applies already.</summary>
+    internal static bool StillOnItsWay(Burn burn)
+        => WaitsForUpload(burn) && burn.UploadArrives is UniverseTime arrives && arrives > Universe.GetElapsedTime();
 
     /// <summary>
     /// Whether an armed AFC program flies the craft, so the stock signal hold must leave it alone: guidance or an RCS burn holds the craft, or stock Auto flies a burn that an armed program added and that nobody changed since.
@@ -236,7 +279,7 @@ internal static class CommsGate
 
     // MultiPass and RCS executions come back from their files after a save load, when the burn table above is empty.
     // A MultiPass execution keeps the time and delta-V of its current pass, so a pass the player changed later is not its burn any more.
-    // Its first pass is a plan, which may have been made without signal; only a later pass, planned after an earlier one flew, belongs to an armed program.
+    // Its first pass is a plan of the player; only a later pass, planned after an earlier one flew, belongs to an armed program.
     // An RCS execution is started only by a burn mode request at full control (RcsExecutor.OnBurnModeSetEnum).
     // The tolerances MultiPassExecution.TryResolveCurrentBurn finds the pass with after a save load.
     private const double PassTimeMatchS = 0.05;

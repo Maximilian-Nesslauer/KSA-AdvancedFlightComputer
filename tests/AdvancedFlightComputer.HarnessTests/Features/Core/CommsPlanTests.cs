@@ -13,7 +13,7 @@ namespace AdvancedFlightComputer.HarnessTests;
 internal static class CommsPlanSupport
 {
     // CREATE 2 PASSES of the ORBIT tools: a MultiPass execution whose first pass the player flies.
-    internal static MultiPassExecution? CreatePasses(TestContext t, Vehicle probe, IParentBody home, SimDriver driver, string label)
+    internal static void StartPasses(Vehicle probe, IParentBody home)
     {
         var intent = new ApseIntent
         {
@@ -22,6 +22,11 @@ internal static class CommsPlanSupport
             ParentId = home.Id,
         };
         MultiPassController.StartWith(probe, intent, 2, SplitMode.EqualDv);
+    }
+
+    internal static MultiPassExecution? CreatePasses(TestContext t, Vehicle probe, IParentBody home, SimDriver driver, string label)
+    {
+        StartPasses(probe, home);
         driver.Step(0.02, 3);
         if (!MultiPassRegistry.TryGet(probe.Id, out MultiPassExecution? exec) || exec.CurrentBurn == null
             || !probe.FlightComputer.BurnPlan.TryGetBurn(exec.CurrentBurn))
@@ -57,10 +62,11 @@ internal static class CommsPlanSupport
     }
 }
 
-// Planning works below full control as stock planning does: CREATE adds the burn, which is not uploaded and which AFC does not fly. With full control again the burn uploads and an explicit execute flies it.
-public sealed class CommsPlanBelowFullTest : AfcTest
+// CREATE without signal is refused and leaves neither a burn nor an execution behind, because the game would drop the burn. After the next contact it works again.
+// Without signal the first pass can be neither deleted nor cancelled before somebody flies it, and once it runs it can be cancelled.
+public sealed class CommsPlanWithoutSignalTest : AfcTest
 {
-    public override string Name => "afc-comms-plan-below-full";
+    public override string Name => "afc-comms-plan-without-signal";
 
     protected override void Execute(TestContext t)
     {
@@ -68,75 +74,188 @@ public sealed class CommsPlanBelowFullTest : AfcTest
             return;
         using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
         Vehicle? controlled = Program.ControlledVehicle;
-        foreach (bool noPower in new[] { false, true })
+        using CommsScope comms = CommsScope.RequireSignal();
+        SimDriver driver = t.Session.CreateDriver();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlanNoSignal");
+        if (probe == null)
+            return;
+        bool multiPassBefore = SharedVehicleHooks.MultiPassEnabled;
+        try
         {
-            string label = noPower ? "None" : "AttitudeOnly";
-            using CommsScope comms = CommsScope.RequireSignal();
-            SimDriver driver = t.Session.CreateDriver();
-            Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlan" + label);
-            if (probe == null)
+            SharedVehicleHooks.MultiPassEnabled = true;
+            Program.ControlledVehicle = probe;
+            FlightComputer fc = probe.FlightComputer;
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
                 return;
-            List<(PowerConsumer Consumer, PowerSwitchMode Mode)> switched = new();
-            try
-            {
-                Program.ControlledVehicle = probe;
-                FlightComputer fc = probe.FlightComputer;
-                if (noPower)
-                {
-                    switched = CommsPlanSupport.SwitchOffProbeCores(probe);
-                    driver.Step(0.02, 3);
-                    if (!t.Check("the probe has no control without probe core power", probe.Authority == ControlAuthority.None,
-                            $"{probe.Authority}, {switched.Count} core(s) off"))
-                        continue;
-                }
-                else if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
-                    continue;
 
-                MultiPassExecution? exec = CommsPlanSupport.CreatePasses(t, probe, home, driver, label);
-                if (exec == null)
-                    continue;
-                Burn pass = exec.CurrentBurn!;
-                t.Check($"CREATE at {label} adds a burn that is not uploaded", CommsGate.WaitsForUpload(pass));
-                t.Check($"the burn created at {label} is no program burn", !CommsGate.IsProgramBurn(probe, pass));
-                t.Check($"FLY is refused at {label}", BurnModeInput.FlyNextRefusal(probe).Length > 0, BurnModeInput.FlyNextRefusal(probe));
-                BurnModeInput.FlyWithAuto(probe);
-                driver.Step(0.02, 3);
-                t.Check($"the FLY input does not arm the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
-                // The path an armed program takes, which skips the stock refusal of Vehicle.SetEnum: it must not take a plan made without full control.
-                StockBurnMode.ProgramAuto(probe);
-                driver.Step(0.02, 3);
-                t.Check($"AFC does not fly the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Manual
-                    && !(RcsExecRegistry.TryGet(probe.Id, out RcsExecution? rcs) && rcs.IsActive), fc.BurnMode.ToString());
+            CommsPlanSupport.StartPasses(probe, home);
+            t.Check("CREATE without signal starts no execution", !MultiPassRegistry.Has(probe.Id));
+            driver.Step(0.02, 3);
+            t.Check("CREATE without signal plans no burn", fc.BurnPlan.BurnCount == 0, fc.BurnPlan.BurnCount.ToString());
 
-                // Full control again: stock uploads the burn (Vehicle.MarkBurnsUploaded), and the execute the player presses flies it.
-                foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
-                    consumer.Mode = mode;
-                switched.Clear();
-                comms.LinkUp();
-                bool full = CommsScope.StepUntil(driver, probe, ControlAuthority.Full);
-                if (!t.Check($"full control returns after {label}", full, probe.Authority.ToString()))
-                    continue;
-                t.Check($"the burn created at {label} uploads at the next contact", pass.Uploaded);
-                driver.Step(0.02, 3);
-                t.Check($"the burn created at {label} waits in Manual for the execute", fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
-                t.Check($"FLY is offered again after {label}", BurnModeInput.FlyNextRefusal(probe).Length == 0, BurnModeInput.FlyNextRefusal(probe));
-                BurnModeInput.FlyWithAuto(probe);
-                driver.Step(0.02, 3);
-                t.Check($"the execute flies the burn created at {label}", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
-            }
-            finally
-            {
-                foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
-                    consumer.Mode = mode;
-                Program.ControlledVehicle = controlled;
-                CommsPlanSupport.End(probe);
-                VehicleSpawner.Despawn(probe);
-            }
+            comms.LinkUp();
+            if (!t.Check("full control returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+                return;
+            MultiPassExecution? exec = CommsPlanSupport.CreatePasses(t, probe, home, driver, "CREATE after the contact");
+            if (exec == null)
+                return;
+            t.Check("the first pass is a plan of the player, no program burn", !CommsGate.IsProgramBurn(probe, exec.CurrentBurn!));
+
+            Burn pass = exec.CurrentBurn!;
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
+                return;
+            t.Check("deleting the first pass before it flies is refused without signal", BurnModeInput.DeleteRefusal(probe, pass).Length > 0);
+            BurnModeInput.DeleteNode(probe, pass);
+            t.Check("cancelling the passes before the first one flies is refused without signal", !MultiPassController.Cancel(probe));
+            driver.Step(0.02, 3);
+            t.Check("the execution and its first pass stay together", MultiPassRegistry.Has(probe.Id) && fc.BurnPlan.TryGetBurn(pass));
+
+            comms.LinkUp();
+            if (!t.Check("full control returns again", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+                return;
+            BurnModeInput.FlyWithAuto(probe);
+            driver.Step(0.02, 3);
+            t.Check("the execute flies it", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
+
+            if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
+                return;
+            t.Check("deleting the running first pass is offered without signal", BurnModeInput.DeleteRefusal(probe, pass).Length == 0,
+                BurnModeInput.DeleteRefusal(probe, pass));
+            t.Check("the running first pass is cancelled without signal", MultiPassController.Cancel(probe) && !MultiPassRegistry.Has(probe.Id));
+            driver.Step(0.02, 2);
+            t.Check("the cancelled first pass leaves the plan", !fc.BurnPlan.TryGetBurn(pass));
+        }
+        finally
+        {
+            SharedVehicleHooks.MultiPassEnabled = multiPassBefore;
+            Program.ControlledVehicle = controlled;
+            CommsPlanSupport.End(probe);
+            VehicleSpawner.Despawn(probe);
         }
     }
 }
 
-// The next MultiPass pass, planned after an earlier pass flew, is a step of an armed program: planned without signal it is not uploaded, yet the execution selects Auto for it and the stock signal hold leaves it alone.
+// With Signal Delay on, FLY BURN reaches a far probe only after the burn it is meant for, and an RCS burn cannot start before its burn is on board.
+public sealed class CommsSignalDelayTest : AfcTest
+{
+    public override string Name => "afc-comms-signal-delay";
+
+    // About 0.7 s of light time, well inside the sphere of influence of the home body.
+    private const double FarAltitudeM = 2.0e8;
+    private const float FarRangeScale = 1e4f;
+    private const double StepSec = 0.02;
+
+    protected override void Execute(TestContext t)
+    {
+        if (!TestWorld.RequireHome(t, out IParentBody home))
+            return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
+        Vehicle? controlled = Program.ControlledVehicle;
+        using CommsScope comms = CommsScope.RequireSignal();
+        SimDriver driver = t.Session.CreateDriver();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsDelay", FarAltitudeM, FarRangeScale);
+        if (probe == null)
+            return;
+        try
+        {
+            Program.ControlledVehicle = probe;
+            comms.SignalDelay(true);
+            double delayS = CommandDelay.SecondsFor(probe, Universe.Rules);
+            if (!t.Check("a command needs longer than a few steps", delayS > 10 * StepSec, $"{delayS:F3} s"))
+                return;
+
+            FlightComputer fc = probe.FlightComputer;
+            Burn? burn = CommsTestSupport.QueuePlayerBurn(probe, driver);
+            if (!t.Check("the planned burn is on its way", burn != null && fc.BurnPlan.TryGetBurn(burn) && CommsGate.WaitsForUpload(burn)))
+                return;
+            RcsExecution? early = RcsFlightSupport.ArmAndEngage(probe, burn!, RcsExecutionMode.Rcs, RcsAttitudeStrategy.Auto, RcsAllocator.Groups);
+            t.Check("an RCS burn does not start before its burn is on board", early == null);
+
+            t.Check("FLY BURN is offered", BurnModeInput.FlyRefusal(probe).Length == 0, BurnModeInput.FlyRefusal(probe));
+            BurnModeInput.FlyWithAuto(probe);
+            driver.Step(StepSec, 3);
+            t.Check("FLY BURN waits for the signal delay", !RcsExecutor.IsActive(probe) && fc.BurnMode == FlightComputerBurnMode.Manual, fc.BurnMode.ToString());
+            t.Check("a second press is refused while the first one is on its way", BurnModeInput.FlyRefusal(probe).Length > 0);
+
+            int steps = 0;
+            int most = (int)(3.0 * delayS / StepSec);
+            while (!RcsExecutor.IsActive(probe) && steps++ < most)
+                driver.Step(StepSec);
+            t.Check("FLY BURN starts the RCS burn once it arrives, with the burn on board", RcsExecutor.IsActive(probe) && !CommsGate.WaitsForUpload(burn),
+                $"{steps} steps of {StepSec} s, delay {delayS:F3} s");
+        }
+        finally
+        {
+            Program.ControlledVehicle = controlled;
+            if (RcsExecRegistry.TryGet(probe.Id, out RcsExecution? exec) && exec.IsActive)
+                RcsExecutor.RequestCancel(exec, "test end");
+            driver.Step(StepSec, 2);
+            RcsExecRegistry.Reset();
+            RcsCommandChannel.Reset();
+            VehicleControlOwnership.ReleaseAll(probe);
+            CommsTestSupport.ClearBurns(probe);
+            VehicleSpawner.Despawn(probe);
+        }
+    }
+}
+
+// A probe core without power has no control, but the game asks only for the signal when a burn is planned. So CREATE works and nothing flies the burn before the power is back.
+public sealed class CommsPlanWithoutPowerTest : AfcTest
+{
+    public override string Name => "afc-comms-plan-without-power";
+
+    protected override void Execute(TestContext t)
+    {
+        if (!TestWorld.RequireHome(t, out IParentBody home))
+            return;
+        using RcsTestPatches.Scope patches = RcsTestPatches.Apply();
+        Vehicle? controlled = Program.ControlledVehicle;
+        using CommsScope comms = CommsScope.RequireSignal();
+        SimDriver driver = t.Session.CreateDriver();
+        Vehicle? probe = CommsTestSupport.SpawnLinked(t, home, driver, comms, "AfcCommsPlanNoPower");
+        if (probe == null)
+            return;
+        List<(PowerConsumer Consumer, PowerSwitchMode Mode)> switched = new();
+        try
+        {
+            Program.ControlledVehicle = probe;
+            FlightComputer fc = probe.FlightComputer;
+            switched = CommsPlanSupport.SwitchOffProbeCores(probe);
+            driver.Step(0.02, 3);
+            if (!t.Check("the probe has no control without probe core power", probe.Authority == ControlAuthority.None,
+                    $"{probe.Authority}, {switched.Count} core(s) off"))
+                return;
+            t.Check("the link stays", TestSupport.GetSignalStatus(probe) == SignalStatus.Connected, TestSupport.GetSignalStatus(probe).ToString());
+            if (CommsPlanSupport.CreatePasses(t, probe, home, driver, "CREATE without power") == null)
+                return;
+            t.Check("FLY is refused", BurnModeInput.FlyNextRefusal(probe).Length > 0, BurnModeInput.FlyNextRefusal(probe));
+            BurnModeInput.FlyWithAuto(probe);
+            StockBurnMode.ProgramAuto(probe);
+            driver.Step(0.02, 3);
+            t.Check("nothing flies the burn", fc.BurnMode == FlightComputerBurnMode.Manual
+                && !(RcsExecRegistry.TryGet(probe.Id, out RcsExecution? rcs) && rcs.IsActive), fc.BurnMode.ToString());
+
+            foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
+                consumer.Mode = mode;
+            switched.Clear();
+            if (!t.Check("full control returns", CommsScope.StepUntil(driver, probe, ControlAuthority.Full), probe.Authority.ToString()))
+                return;
+            BurnModeInput.FlyWithAuto(probe);
+            driver.Step(0.02, 3);
+            t.Check("the execute flies the burn", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
+        }
+        finally
+        {
+            foreach ((PowerConsumer consumer, PowerSwitchMode mode) in switched)
+                consumer.Mode = mode;
+            Program.ControlledVehicle = controlled;
+            CommsPlanSupport.End(probe);
+            VehicleSpawner.Despawn(probe);
+        }
+    }
+}
+
+// The next MultiPass pass, planned after an earlier pass flew, is a step of an armed program: planned without signal it is on board at once, the execution selects Auto for it and the stock signal hold leaves it alone. Cancelling the execution without signal removes the pass.
 public sealed class CommsMultiPassNextPassTest : AfcTest
 {
     public override string Name => "afc-comms-multipass-next-pass";
@@ -155,8 +274,14 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
         try
         {
             SharedVehicleHooks.MultiPassEnabled = true;
-            if (FlyFirstPassThenLoseLink(t, probe, home, driver, comms) is MultiPassExecution exec)
-                CheckNextPass(t, probe, driver, exec);
+            if (FlyFirstPassThenLoseLink(t, probe, home, driver, comms) is not MultiPassExecution exec)
+                return;
+            CheckNextPass(t, probe, driver, exec);
+            Burn pass = exec.CurrentBurn!;
+            t.Check("the pass can be deleted without signal", BurnModeInput.DeleteRefusal(probe, pass).Length == 0, BurnModeInput.DeleteRefusal(probe, pass));
+            t.Check("the execution can be cancelled without signal", MultiPassController.Cancel(probe) && !MultiPassRegistry.Has(probe.Id));
+            driver.Step(0.02, 2);
+            t.Check("the cancelled pass leaves the plan", !probe.FlightComputer.BurnPlan.TryGetBurn(pass));
         }
         finally
         {
@@ -172,8 +297,8 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
         MultiPassExecution? exec = CommsPlanSupport.CreatePasses(t, probe, home, driver, "first pass");
         if (exec == null)
             return null;
-        t.Check("the first pass created at full control is uploaded", exec.CurrentBurn!.Uploaded);
-        if (!CommsTestSupport.LoseLink(t, driver, comms, probe, ControlAuthority.AttitudeOnly))
+        t.Check("the first pass created at full control is on board", !CommsGate.WaitsForUpload(exec.CurrentBurn));
+        if (!CommsTestSupport.LoseLink(t, driver, comms, probe))
             return null;
         PassCompletionPatch.OnStockBurnEnded(probe, exec.CurrentBurn!, completed: true, keptByStock: false);
         driver.Step(0.02, 6);
@@ -188,13 +313,13 @@ public sealed class CommsMultiPassNextPassTest : AfcTest
     {
         Burn pass = exec.CurrentBurn!;
         FlightComputer fc = probe.FlightComputer;
-        t.Check("the second pass is not uploaded", CommsGate.WaitsForUpload(pass));
+        t.Check("the second pass is on board", !CommsGate.WaitsForUpload(pass));
         t.Check("the second pass is a program burn", CommsGate.IsProgramBurn(probe, pass));
         t.Check("the execution selects Auto for it without signal", fc.BurnMode == FlightComputerBurnMode.Auto, fc.BurnMode.ToString());
         driver.Step(0.02, 5);
         t.Check("stock keeps Auto on the second pass", fc.BurnMode == FlightComputerBurnMode.Auto && CommsGate.ProgramHolds(probe),
             fc.BurnMode.ToString());
-        t.Check("the authority stays Attitude only", probe.Authority == ControlAuthority.AttitudeOnly, probe.Authority.ToString());
+        t.Check("the probe still has no signal", probe.Authority == ControlAuthority.NoSignal, probe.Authority.ToString());
     }
 }
 
@@ -243,7 +368,6 @@ public sealed class CommsReloadTest : AfcTest
             if (exec == null)
                 return;
             double passTime = exec.CurrentBurn!.Time.Seconds();
-            t.Check("the second pass waits for upload before the save", CommsGate.WaitsForUpload(exec.CurrentBurn));
 
             MultiPassRegistry.Save();
             string toml = File.Exists(Path.Combine(temp, "multipass.toml")) ? File.ReadAllText(Path.Combine(temp, "multipass.toml")) : "";
@@ -252,7 +376,7 @@ public sealed class CommsReloadTest : AfcTest
             UniverseData data = SaveRoundTrip.ReadUniverse(SaveRoundTrip.SerializeUniverse());
             BurnData? saved = data.CelestialSystems[0].Vehicles.Find(v => v.Id == id)?.FlightComputerData.BurnPlanData.Burns
                 .Find(b => Math.Abs(((UniverseTime)b.Time).Seconds() - passTime) < 0.05);
-            t.Check("the save keeps the pass as not uploaded (BurnData.NotUploaded)", saved is { NotUploaded: true });
+            t.Check("the save keeps the pass as on board, with nothing in transit", saved is { UploadArrives: null, DeleteArrives: null, BeforeChange: null });
 
             SaveRoundTrip.LoadUniverse(data);
             // The load replaced the rules with the saved ones and every vehicle with a new one. The AFC load postfix (SaveScopedState, then MultiPassRegistry.Load) is not reached through Universe.DeserializeSave, so the test runs its two steps.
@@ -279,15 +403,14 @@ public sealed class CommsReloadTest : AfcTest
             Burn? pass = fc.BurnPlan.FindFirstExecutableBurn();
             if (!t.Check("the second pass is in the loaded plan", pass != null && Math.Abs(pass.Time.Seconds() - passTime) < 0.05))
                 return;
-            // Vehicle.DeserializeSave ends with UpdatePerFrameData, whose Vehicle.UpdateControl reads the new vehicle's signal as NotTracked and so gives full control, and Vehicle.MarkBurnsUploaded then uploads every burn.
-            t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, pass waits for upload {CommsGate.WaitsForUpload(pass)} (stock uploads every burn in Vehicle.DeserializeSave)");
+            t.Info($"after the load: authority {probe.Authority}, burn mode {fc.BurnMode}, pass on board {!CommsGate.WaitsForUpload(pass)}");
             t.Check("the loaded execution owns the pass", CommsGate.IsProgramBurn(probe, pass));
 
             driver = t.Session.CreateDriver();
-            driver.Step(0.02, 5);
+            driver.Step(0.02, 7);
             t.Check("the execution reattaches to the loaded pass", ReferenceEquals(loadedExec.CurrentBurn, pass));
             t.Check("the loaded pass flies in Auto without signal", fc.BurnMode == FlightComputerBurnMode.Auto
-                && probe.Authority == ControlAuthority.AttitudeOnly && CommsGate.ProgramHolds(probe), $"{fc.BurnMode}, {probe.Authority}");
+                && probe.Authority == ControlAuthority.NoSignal && CommsGate.ProgramHolds(probe), $"{fc.BurnMode}, {probe.Authority}");
         }
         finally
         {
