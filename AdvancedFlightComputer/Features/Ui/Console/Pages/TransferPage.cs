@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Flyby;
+using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Features.Ui.Canvas;
@@ -168,7 +169,7 @@ internal static class TransferPage
         {
             TransferSession.SetDestination(picked);
             if (_setTarget)
-                InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData { Vehicle = source, Target = picked });
+                OrbitToolForm.QueueTargetChange(source, picked);
         }
     }
 
@@ -749,11 +750,7 @@ internal static class TransferPage
                 "Sets the destination as the stock target, as SET TARGET does in the stock planner.".AsSpan(), stockChip: true))
         {
             _setTarget = setTarget;
-            InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData
-            {
-                Vehicle = source,
-                Target = setTarget ? TransferSession.Destination : null,
-            });
+            OrbitToolForm.QueueTargetChange(source, setTarget ? TransferSession.Destination : null);
         }
     }
 
