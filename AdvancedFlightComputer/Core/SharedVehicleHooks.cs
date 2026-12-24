@@ -34,7 +34,7 @@ internal static class SharedVehicleHooks
         ApplyHoldWithoutSignalPatch(harmony);
     }
 
-    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame below full control. It posts MainEngineShutdown while the engine switch is on, a rate hold over a track target, and Manual over Auto on a burn changed without signal, unless stock Auto flies an uploaded burn.
+    // Vehicle.UpdateSignalControl calls Vehicle.HoldWithoutSignal on the main thread on every frame below full control. It releases the held keys and then, unless stock Auto flies a burn, posts MainEngineShutdown while the engine switch is on and a rate hold over a track target.
     // AFC holds stock's burn mode in Manual while its controllers fly (StockBurnMode), so that exception never covers an AFC program. The prefix gives an armed AFC program the same exception.
     // Without the patch stock would fight every armed program below full control, so CommsGate.SafeMode stops such a program at the loss of signal instead.
     private static void ApplyHoldWithoutSignalPatch(Harmony harmony)
@@ -59,7 +59,14 @@ internal static class SharedVehicleHooks
         DefaultCategory.Log.Warning("[AFC] Vehicle.HoldWithoutSignal was not found on this game version. AFC programs stop when the craft loses full control.");
     }
 
-    private static bool HoldWithoutSignalPrefix(Vehicle __instance) => !CommsGate.ProgramHolds(__instance);
+    private static bool HoldWithoutSignalPrefix(Vehicle __instance)
+    {
+        if (!CommsGate.ProgramHolds(__instance))
+            return true;
+        // Vehicle.OnKey ignores a key release without signal, so a key held at the loss would stay pressed. AFC programs write none of these inputs.
+        __instance.ClearHeldPlayerInput();
+        return false;
+    }
 
     internal static void Reset()
     {

@@ -181,6 +181,12 @@ public static partial class GuidanceWindow
     /// <summary>This burn is the stock burn of the deorbit of the bound craft, so a delete of it ends the landing (StepStockDeorbit).</summary>
     internal static bool IsDeorbitBurn(Burn burn) => _s.DeorbitNodeClaimed && ReferenceEquals(_s.DeorbitNode, burn);
 
+    /// <summary>This burn is the deorbit burn or the burn of the chain to a moon that guidance of <paramref name="vehicle"/> waits for or flies now.</summary>
+    internal static bool RunsBurn(Vehicle vehicle, Burn burn)
+        => VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState s)
+            && ((s.DeorbitNodeClaimed && ReferenceEquals(s.DeorbitNode, burn))
+                || (s.MoonChain != MoonChainStage.Idle && ReferenceEquals(s.MoonChainNode, burn)));
+
     internal static bool BelowBrakingStart(Vehicle vehicle)
     {
         Orbit orbit = vehicle?.Orbit;

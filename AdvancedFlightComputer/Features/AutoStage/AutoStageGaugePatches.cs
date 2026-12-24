@@ -16,11 +16,11 @@ internal static class AutoStageGaugePatches
             if (enumValue is not AfcAutoStageToggle)
                 return true;
             bool arm = !StagingDetector.IsArmed(__instance);
-            // Arming is a new command, so it needs full control with the stock alert; disarming always works.
+            // Arming is a new command, so it needs full control with the stock alert. Without signal the gauge button never gets here, because GaugeButtonFlightComputer.OnReleased drops the press.
             if (arm && !CommsGate.MayCommand(__instance))
             {
                 FlightComputer fc = __instance.FlightComputer;
-                Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), fc.AttitudeMode, fc.BurnMode, __instance.Authority)
+                Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), fc.AttitudeMode, fc.BurnMode, __instance.Authority, __instance.Id)
                     .AlertIfNoFullControl("auto stage");
                 return false;
             }
@@ -102,7 +102,7 @@ internal static class AutoStageGaugePatches
     private static bool IsAutoStageButton(GaugeButtonFlightComputer button) =>
         GameReflection.GaugeButtonFlightComputer_enumValueRef?.Invoke(button) is AfcAutoStageToggle;
 
-    // Stays enabled while armed, so the player can always switch it off, while a pure jettison row is pending, which is what the spent-stage drop stages,
+    // Stays enabled while armed, so the player can switch it off, while a pure jettison row is pending, which is what the spent-stage drop stages,
     // and while a stock fairing row waits for a release of its own, which only an armed craft performs.
     // The jettison rebuild runs from the draw pass while solvers are queued; that is safe because the worker path snapshots PartTree.Parts itself and never reads the lazy Sequence.Parts cache.
     // An unarmed switch is disabled without full control, because arming is a new command.

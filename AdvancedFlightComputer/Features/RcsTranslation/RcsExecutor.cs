@@ -171,7 +171,7 @@ internal static partial class RcsExecutor
         {
             // The stock refusal of a flight computer button without full control, with its alert.
             FlightComputer refused = vehicle.FlightComputer;
-            Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), refused.AttitudeMode, refused.BurnMode, vehicle.Authority)
+            Vehicle.ControlsLockout.Create(Universe.GetSimulationSpeed(), refused.AttitudeMode, refused.BurnMode, vehicle.Authority, vehicle.Id)
                 .AlertIfNoFullControl("auto burn");
             return false;
         }
@@ -624,7 +624,7 @@ internal static partial class RcsExecutor
     #region Per-tick driver
 
     // Universe.ApplyVehicleSolvers has applied worker results before this driver runs.
-    // A registered execution was started by a command at full control (Activate), so it flies on with any control, as a stock uploaded burn does.
+    // A registered execution was started by a command at full control (Activate), so it flies on with any control, as a stock Auto burn does.
     public static void Tick(Vehicle vehicle)
     {
         FlightComputer fc = vehicle.FlightComputer;

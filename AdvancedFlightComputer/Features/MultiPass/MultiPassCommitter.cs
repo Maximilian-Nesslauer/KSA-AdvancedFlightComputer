@@ -6,7 +6,8 @@ namespace AdvancedFlightComputer.Features.MultiPass;
 // Initial and later passes use the same scheduling path.
 internal static class MultiPassCommitter
 {
-    public static string? TryCommitNext(Vehicle vehicle, MultiPassExecution exec)
+    /// <param name="running">The execution has flown before, so it plans this pass on board and needs no signal for it. The pass a player starts an execution with is an ordinary plan.</param>
+    public static string? TryCommitNext(Vehicle vehicle, MultiPassExecution exec, bool running)
     {
         var plan = exec.Intent.RecomputePass(
             vehicle, exec.PassIndex, exec.PassCountTotal, exec.Mode);
@@ -18,9 +19,7 @@ internal static class MultiPassCommitter
         if (burn == null)
             return $"no flight-plan patch at t={preview.BurnTime.Seconds():F0}s";
 
-        // Any pass may be planned below full control, and stock marks it not uploaded when the queued addition applies (InputEvents.BurnUpdateData.Apply).
-        // The first pass is a plan that the player flies. A later pass comes only after an earlier one flew, so the execution is an armed program and flies it without signal.
-        if (exec.PassIndex > 0)
+        if (running)
             Core.CommsGate.RegisterProgramBurn(burn);
         exec.AssignCurrentBurn(burn);
         return null;

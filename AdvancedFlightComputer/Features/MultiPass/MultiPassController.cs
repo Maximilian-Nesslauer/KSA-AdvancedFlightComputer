@@ -22,6 +22,8 @@ internal static class MultiPassController
         Vehicle source, IManeuverIntent intent, int passCount, SplitMode mode)
     {
         if (source.Orbit?.Parent == null) return;
+        // The game would drop the first pass in the next frame and leave an execution without a burn. The check raises the stock alert.
+        if (CommandDelay.Check(source) == CommandReach.NoSignal) return;
 
         var exec = new MultiPassExecution
         {
@@ -38,7 +40,7 @@ internal static class MultiPassController
                 $"[AFC] MultiPassController.StartWith: vehicle='{source.Id}' kind='{intent.Kind}' " +
                 $"passes={passCount} mode={mode} saveId='{exec.SaveId}'");
 
-        string? failure = MultiPassCommitter.TryCommitNext(source, exec);
+        string? failure = MultiPassCommitter.TryCommitNext(source, exec, running: false);
         if (failure != null)
         {
             DefaultCategory.Log.Warning(
@@ -69,6 +71,7 @@ internal static class MultiPassController
                 Burn = pending,
                 FlightComputer = source.FlightComputer,
                 DeleteBurn = true,
+                Autonomous = true,
             });
         }
         if (MultiPassDebug.Enabled)

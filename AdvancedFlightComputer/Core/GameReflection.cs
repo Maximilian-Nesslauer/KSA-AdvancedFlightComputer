@@ -71,10 +71,10 @@ internal static class GameReflection
 
     #region Comms
 
-    // Stock's per-frame hold of a craft below full control, which cuts the engine and drops the track target unless an uploaded Auto burn flies. CommsGate lets an armed AFC program pass it.
+    // Stock's per-frame hold of a craft below full control, which cuts the engine and drops the track target unless an Auto burn flies. CommsGate lets an armed AFC program pass it.
     [UsedBy(Feature.SoftAnchor)]
     public static readonly MethodInfo? Vehicle_HoldWithoutSignal =
-        AccessTools.DeclaredMethod(typeof(Vehicle), "HoldWithoutSignal", [typeof(bool)]);
+        AccessTools.DeclaredMethod(typeof(Vehicle), "HoldWithoutSignal", Type.EmptyTypes);
 
     #endregion
 

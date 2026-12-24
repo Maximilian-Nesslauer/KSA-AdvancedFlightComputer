@@ -140,7 +140,7 @@ public sealed class VehicleAutopilotState
     public bool LaunchArmed;
 
     /// <summary>
-    /// The program that flies the craft was started by a command at full control (CommsGate.MayCommand). Its chain steps then fly below full control, as a stock uploaded burn does. The guidance step sets it while any program is live at full control and clears it when nothing stays live. A save load drops the guidance state, so it is not saved.
+    /// The program that flies the craft was started by a command at full control (CommsGate.MayCommand). Its chain steps then fly below full control, as a stock Auto burn does. The guidance step sets it while any program is live at full control and clears it when nothing stays live. A save load drops the guidance state, so it is not saved.
     /// </summary>
     public bool ArmedAtFull;
 
