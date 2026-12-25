@@ -490,7 +490,7 @@ internal static partial class AfcConsole
         OrbitToolsPanel.PreviewVisible = shown && Page == ConsolePage.Orbit && OrbitToolsPanel.Enabled;
         OrbitToolsPanel.PlanKept = shown && Page == ConsolePage.Tune && OrbitToolsPanel.Enabled && Pages.TunePage.FlightPlanShown(Frame);
         OrbitToolsPanel.Tick();
-        TransferSession.PageVisible = shown && Page == ConsolePage.Transfer;
+        TransferSession.PageVisible = shown && Page == ConsolePage.Transfer && !Pages.RoutesView.Active;
         _pagesShown = shown;
     }
 

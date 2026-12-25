@@ -67,11 +67,12 @@
   </ItemGroup>
 
   <ItemGroup>
-    <Compile Remove="Features\Guidance\Numerics\**\*.cs;Features\Guidance\Conic\**\*.cs;Features\Guidance\Gfold\**\*.cs;Features\Guidance\Scvx\**\*.cs" />
+    <Compile Remove="Features\Guidance\Numerics\**\*.cs;Features\Guidance\Conic\**\*.cs;Features\Guidance\Gfold\**\*.cs;Features\Guidance\Scvx\**\*.cs;Features\Routes\Engine\**\*.cs" />
     <ProjectReference Include="Features\Guidance\Numerics\AdvancedFlightComputer.Guidance.Numerics.csproj" />
     <ProjectReference Include="Features\Guidance\Conic\AdvancedFlightComputer.Guidance.Conic.csproj" />
     <ProjectReference Include="Features\Guidance\Gfold\AdvancedFlightComputer.Guidance.Gfold.csproj" />
     <ProjectReference Include="Features\Guidance\Scvx\AdvancedFlightComputer.Guidance.Scvx.csproj" />
+    <ProjectReference Include="Features\Routes\Engine\AdvancedFlightComputer.Routes.Engine.csproj" />
   </ItemGroup>
 
   <!-- The headless test mod asserts against internal feature code (OrbitManeuvers). -->

@@ -28,6 +28,7 @@ internal static partial class Program
         RouteDecisions();
         DockPlacement();
         PorkchopGrid();
+        RouteTextRules();
         SketchGeometry();
         PictureLaneRules();
         AxisTickRules();

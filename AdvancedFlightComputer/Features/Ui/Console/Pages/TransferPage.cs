@@ -52,6 +52,17 @@ internal static class TransferPage
             TransferSession.SetSource(subject);
         Vehicle source = TransferSession.Source!;
 
+        if (!ctx.Flying)
+        {
+            ctx.ToInputs();
+            RoutesView.DrawViewRow();
+            if (RoutesView.Active)
+            {
+                DrawSourceRow(source, subject);
+                return RoutesView.Draw(in ctx, TransferSession.Source!);
+            }
+        }
+
         // CRAFT stands under the goal, because the craft of the title is the common case, and a pick counts in this frame for the rows under it.
         if (!ctx.Flying)
         {
@@ -985,5 +996,6 @@ internal static class TransferPage
         _tracks.Clear();
         _bars.Clear();
         TransferFlownPlan.Reset();
+        RoutesView.Reset();
     }
 }
