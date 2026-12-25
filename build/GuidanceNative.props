@@ -1,6 +1,6 @@
 <Project>
   <!-- The one place that knows how the guidance native libraries are laid out.
-       The loader, the Conic solver project and the payload list all read these
+       The loader, the Conic solver project, the route engine project and the payload list all read these
        properties, so a new runtime identifier is added here and nowhere else. -->
   <PropertyGroup>
     <GuidanceNativeDir>$(MSBuildThisFileDirectory)native/</GuidanceNativeDir>
@@ -20,5 +20,8 @@
     <GuidanceHostScs Condition="'$(GuidanceHostRid)' == 'win-x64'">scs.dll</GuidanceHostScs>
     <GuidanceHostScs Condition="'$(GuidanceHostRid)' == 'osx-arm64'">libscs.dylib</GuidanceHostScs>
     <GuidanceHostScs Condition="'$(GuidanceHostScs)' == ''">libscs.so</GuidanceHostScs>
+    <GuidanceHostYarnball Condition="'$(GuidanceHostRid)' == 'win-x64'">yarnball.dll</GuidanceHostYarnball>
+    <GuidanceHostYarnball Condition="'$(GuidanceHostRid)' == 'osx-arm64'">libyarnball.dylib</GuidanceHostYarnball>
+    <GuidanceHostYarnball Condition="'$(GuidanceHostYarnball)' == ''">libyarnball.so</GuidanceHostYarnball>
   </PropertyGroup>
 </Project>

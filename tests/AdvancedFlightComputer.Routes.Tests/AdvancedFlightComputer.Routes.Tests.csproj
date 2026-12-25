@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Checks of the flyby route search through the native library. No game reference. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../AdvancedFlightComputer/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj" />
+    <None Include="../../third_party/yarnball/engine/tests/data/original_results.json" Link="original_results.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

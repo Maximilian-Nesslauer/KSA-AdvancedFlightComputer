@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The flyby route search: the Yarnball bindings, their managed wrapper and the background job. No game reference, so it is tested without the game. -->
+  <Import Project="../../../../build/GuidanceNative.props" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>AdvancedFlightComputer.Routes.Engine</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(GuidanceNativeDir)$(GuidanceHostRid)/$(GuidanceHostYarnball)" Link="$(GuidanceHostYarnball)"
+          CopyToOutputDirectory="PreserveNewest"
+          Condition="Exists('$(GuidanceNativeDir)$(GuidanceHostRid)/$(GuidanceHostYarnball)')" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="AdvancedFlightComputer.Routes.Tests" />
+  </ItemGroup>
+</Project>
