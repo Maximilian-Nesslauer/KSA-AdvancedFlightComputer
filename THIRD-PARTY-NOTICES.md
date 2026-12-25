@@ -1,7 +1,7 @@
 # Third-party notices
 
 AdvancedFlightComputer is MIT licensed, see [`LICENSE`](LICENSE) at the repository root.
-The guidance feature vendors and redistributes the third-party components below, each under its own permissive licence.
+The guidance and route search features vendor and redistribute the third-party components below, each under its own permissive licence.
 Their terms require the copyright and permission notices to travel with any distribution.
 None of them imposes copyleft on this work, and none of them makes this work Apache or BSD, because a permissive dependency does not relicense its dependent.
 
@@ -14,10 +14,12 @@ This table says which text belongs to which shipped file.
 | --- | --- | --- |
 | `clarabel_c.dll` | Clarabel, with the vendored AMD and QDLDL | `Clarabel-Apache-2.0.txt`, `AMD-BSD-3-Clause.txt`, `QDLDL-Apache-2.0.txt` |
 | `scs.dll` | SCS, with the vendored AMD and QDLDL, plus the project's own BLAS shim | `SCS-MIT.txt`, `AMD-BSD-3-Clause.txt`, `QDLDL-Apache-2.0.txt` |
+| `yarnball.dll` | Yarnball, with the C interface added for this project | `Yarnball-MIT.txt` |
 | `AdvancedFlightComputer.Guidance.Conic.dll` | The conic solver bindings, original work, calls Clarabel and SCS | `../LICENSE` |
 | `AdvancedFlightComputer.Guidance.Gfold.dll` | The G-FOLD planner, original work | `../LICENSE` |
 | `AdvancedFlightComputer.Guidance.Scvx.dll` | The 6-DOF solver and the convex ascent, original work | `../LICENSE` |
 | `AdvancedFlightComputer.Guidance.Numerics.dll` | Original work | `../LICENSE` |
+| `AdvancedFlightComputer.Routes.Engine.dll` | The route search bindings, original work, calls Yarnball | `../LICENSE` |
 | `AdvancedFlightComputer.dll` | Original work | `../LICENSE` |
 
 In the source tree the licence texts live at the paths given below.
@@ -47,6 +49,16 @@ SCS vendors:
 
 - AMD, BSD 3-clause, as above, `third_party/scs/linsys/external/amd/LICENSE.txt`.
 - QDLDL, Apache-2.0, `third_party/scs/linsys/external/qdldl/LICENSE`.
+
+## Yarnball, MIT
+
+Trajectory search engine, used by the FLYBYS view of the TRANSFER page.
+
+- Source: `third_party/yarnball/`, from [cairn5/ksa-yarnball](https://github.com/cairn5/ksa-yarnball), with the changes listed in its `README.md`.
+- Licence: `third_party/yarnball/LICENSE`, shipped as `licenses/Yarnball-MIT.txt`.
+- Copyright (c) 2026 Oliver Cairns.
+
+The library contains no other third-party code than the Rust standard library, which is MIT or Apache-2.0.
 
 ## Not third-party
 

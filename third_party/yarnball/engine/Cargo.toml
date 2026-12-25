@@ -1,0 +1,21 @@
+[package]
+name = "engine"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+
+[lib]
+# cdylib for WebAssembly, rlib so native code and tests can link it too.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["wasm"]
+# The JavaScript interface. Native users turn it off, so they pull in no wasm-bindgen.
+wasm = ["dep:wasm-bindgen", "dep:js-sys"]
+
+[dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+js-sys = { version = "0.3", optional = true }
+
+[dev-dependencies]
+serde_json = "1"

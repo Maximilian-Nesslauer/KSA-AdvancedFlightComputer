@@ -1,0 +1,14 @@
+[package]
+name = "yarnball-capi"
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+description = "C interface to the trajectory engine, for native programs"
+
+[lib]
+name = "yarnball"
+# rlib so that tests can link it too.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+engine = { path = "../engine", default-features = false }

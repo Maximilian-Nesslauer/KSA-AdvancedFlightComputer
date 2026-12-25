@@ -75,6 +75,7 @@ __pycache__/
 # Cargo's build tree for the vendored Clarabel crate. (The DLL it produces lands in
 # build/native/, already ignored above with every other built native.)
 third_party/clarabel/rust_wrapper/target/
+third_party/yarnball/target/
 
 # CMake out-of-source build dir in the vendored Clarabel tree. build-clarabel.ps1 uses
 # cargo directly and never invokes CMake, but clarabel/CMakeLists.txt is checked in, so
