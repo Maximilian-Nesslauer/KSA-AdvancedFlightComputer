@@ -41,6 +41,8 @@ $projects = [ordered]@{
     ScvxConsole = "tests/AdvancedFlightComputer.Guidance.Tests/Scvx/AdvancedFlightComputer.Guidance.Tests.Scvx.csproj"
     WorkerTests = "tests/AdvancedFlightComputer.Guidance.Tests/Worker.Tests/Worker.Tests.csproj"
     UiLogicTests = "tests/AdvancedFlightComputer.UiLogic.Tests/UiLogic.Tests.csproj"
+    RoutesEngine = "AdvancedFlightComputer/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj"
+    RoutesTests = "tests/AdvancedFlightComputer.Routes.Tests/AdvancedFlightComputer.Routes.Tests.csproj"
     NativeChecks = "build/NativeChecks/NativeChecks.csproj"
 }
 foreach ($relativePath in $projects.Values) {
@@ -63,21 +65,23 @@ function Invoke-Checked {
 }
 
 $nativeNames = if ($RuntimeIdentifier -eq "win-x64") {
-    @("clarabel_c.dll", "scs.dll")
+    @("clarabel_c.dll", "scs.dll", "yarnball.dll")
 }
 elseif ($RuntimeIdentifier -eq "osx-arm64") {
-    @("libclarabel_c.dylib", "libscs.dylib")
+    @("libclarabel_c.dylib", "libscs.dylib", "libyarnball.dylib")
 }
 else {
-    @("libclarabel_c.so", "libscs.so")
+    @("libclarabel_c.so", "libscs.so", "libyarnball.so")
 }
 $nativeDir = Join-Path $RepositoryRoot "build/native/$RuntimeIdentifier"
 
 if (-not $SkipNativeBuild) {
     $clarabelScript = Join-Path $RepositoryRoot "build/build-clarabel.ps1"
     $scsScript = Join-Path $RepositoryRoot "build/build-scs.ps1"
+    $yarnballScript = Join-Path $RepositoryRoot "build/build-yarnball.ps1"
     & $clarabelScript -CargoExe $CargoExe -Rid $RuntimeIdentifier -OutDir $nativeDir
     & $scsScript -ZigExe $ZigExe -Configuration $Configuration -Rid $RuntimeIdentifier -OutDir $nativeDir
+    & $yarnballScript -CargoExe $CargoExe -Rid $RuntimeIdentifier -OutDir $nativeDir
 }
 
 foreach ($fileName in $nativeNames) {
@@ -120,12 +124,16 @@ foreach ($project in $projects.GetEnumerator()) {
 $targetFramework = "net10.0"
 $conicAssembly = Join-Path $RepositoryRoot "AdvancedFlightComputer/Features/Guidance/Conic/bin/$Configuration/$targetFramework/$RuntimeIdentifier/AdvancedFlightComputer.Guidance.Conic.dll"
 $gfoldConsoleDir = Join-Path $RepositoryRoot "tests/AdvancedFlightComputer.Guidance.Tests/Gfold/bin/$Configuration/$targetFramework/$RuntimeIdentifier"
+$routesAssembly = Join-Path $RepositoryRoot "AdvancedFlightComputer/Features/Routes/Engine/bin/$Configuration/$targetFramework/$RuntimeIdentifier/AdvancedFlightComputer.Routes.Engine.dll"
+$routesTestsDir = Join-Path $RepositoryRoot "tests/AdvancedFlightComputer.Routes.Tests/bin/$Configuration/$targetFramework/$RuntimeIdentifier"
 $scvxConsoleDir = Join-Path $RepositoryRoot "tests/AdvancedFlightComputer.Guidance.Tests/Scvx/bin/$Configuration/$targetFramework/$RuntimeIdentifier"
 
 foreach ($fileName in $nativeNames) {
     Copy-Item -LiteralPath (Join-Path $nativeDir $fileName) -Destination (Split-Path -Parent $conicAssembly) -Force
     Copy-Item -LiteralPath (Join-Path $nativeDir $fileName) -Destination $gfoldConsoleDir -Force
     Copy-Item -LiteralPath (Join-Path $nativeDir $fileName) -Destination $scvxConsoleDir -Force
+    Copy-Item -LiteralPath (Join-Path $nativeDir $fileName) -Destination (Split-Path -Parent $routesAssembly) -Force
+    Copy-Item -LiteralPath (Join-Path $nativeDir $fileName) -Destination $routesTestsDir -Force
 }
 
 $nativeCheckProject = Join-Path $RepositoryRoot $projects.NativeChecks
@@ -142,8 +150,11 @@ $expectedClarabelChecks = 63
 $expectedClarabelExports = 9
 $expectedScsChecks = 73
 $expectedScsExports = 6
+$expectedYarnballChecks = 92
+$expectedYarnballExports = 19
 Invoke-Checked -FilePath "dotnet" -ArgumentList ($nativeCheckBase + @("clarabel", $conicAssembly,"--rid", $RuntimeIdentifier, "--zig", $ZigExe, "--expect-checks", $expectedClarabelChecks, "--expect-exports", $expectedClarabelExports)) -FailureMessage "The Clarabel ABI check failed."
 Invoke-Checked -FilePath "dotnet" -ArgumentList ($nativeCheckBase + @("scs", $conicAssembly,"--rid", $RuntimeIdentifier, "--zig", $ZigExe, "--expect-checks", $expectedScsChecks, "--expect-exports", $expectedScsExports)) -FailureMessage "The SCS ABI check failed."
+Invoke-Checked -FilePath "dotnet" -ArgumentList ($nativeCheckBase + @("yarnball", $routesAssembly, "--rid", $RuntimeIdentifier, "--zig", $ZigExe, "--expect-checks", $expectedYarnballChecks, "--expect-exports", $expectedYarnballExports)) -FailureMessage "The Yarnball ABI check failed."
 
 $gfoldProject = Join-Path $RepositoryRoot $projects.GfoldConsole
 $gfoldBase = @(
@@ -189,6 +200,16 @@ $uiLogicArguments = @(
 )
 Invoke-Checked -FilePath "dotnet" -ArgumentList $uiLogicArguments -FailureMessage "The UiLogic.Tests check failed."
 
+# The flyby route search through its native library, against independent orbit propagation.
+$routesProject = Join-Path $RepositoryRoot $projects.RoutesTests
+$routesArguments = @(
+    "run", "--no-build",
+    "--project", $routesProject,
+    "--configuration", $Configuration,
+    "--runtime", $RuntimeIdentifier
+)
+Invoke-Checked -FilePath "dotnet" -ArgumentList $routesArguments -FailureMessage "The Routes.Tests check failed."
+
 $artifactDir = Join-Path $ArtifactsRoot $RuntimeIdentifier
 New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 foreach ($fileName in $nativeNames) {
@@ -208,8 +229,8 @@ if (-not $actual.SetEquals($expected)) {
     $unexpected = @($actual | Where-Object { -not $expected.Contains($_) })
     throw "The artifact allowlist failed. Missing files are '$($missing -join ', ')'. Unexpected files are '$($unexpected -join ', ')'."
 }
-if ($actualFiles.Count -ne 2) {
-    throw "The artifact directory contains $($actualFiles.Count) files, but it must contain exactly two native libraries."
+if ($actualFiles.Count -ne $nativeNames.Count) {
+    throw "The artifact directory contains $($actualFiles.Count) files, but it must contain exactly $($nativeNames.Count) native libraries."
 }
 
 Write-Host "Guidance checks passed for $RuntimeIdentifier. The artifact contains only these files."
