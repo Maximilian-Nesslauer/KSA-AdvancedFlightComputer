@@ -33,4 +33,4 @@ Required only to build AFC from source. The mod targets **.NET 10**.
 | [StarMap.API](https://github.com/StarMapLoader/StarMap) | NuGet | `0.5.4` |
 | [Lib.Harmony](https://www.nuget.org/packages/Lib.Harmony) | NuGet | `2.4.3` |
 
-The native guidance solvers (`clarabel_c` and `scs`) are built from vendored sources with Rust and Zig. See [Native solvers](../guidance/native-build.md).
+The native guidance solvers (`clarabel_c` and `scs`) and the route search (`yarnball`) are built from vendored sources with Rust and Zig. See [Native solvers](../guidance/native-build.md).

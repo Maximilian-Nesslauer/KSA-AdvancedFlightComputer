@@ -1,13 +1,13 @@
 # Native solver build
 
-Guidance builds Clarabel and SCS from the sources in `third_party/`.
+Guidance builds Clarabel and SCS, and the route search builds Yarnball, from the sources in `third_party/`.
 Clarabel serves G-FOLD and all three SCvx planners (convex ascent, 3-DOF entry and 6-DOF touchdown) via persistent native workspaces; SCS remains built and available behind the `IScvxConicWorkspace` switch.
 
-| Runtime | Clarabel | SCS |
-| --- | --- | --- |
-| `win-x64` | `build/native/win-x64/clarabel_c.dll` | `build/native/win-x64/scs.dll` |
-| `linux-x64` | `build/native/linux-x64/libclarabel_c.so` | `build/native/linux-x64/libscs.so` |
-| `osx-arm64` | `build/native/osx-arm64/libclarabel_c.dylib` | `build/native/osx-arm64/libscs.dylib` |
+| Runtime | Clarabel | SCS | Yarnball |
+| --- | --- | --- | --- |
+| `win-x64` | `build/native/win-x64/clarabel_c.dll` | `build/native/win-x64/scs.dll` | `build/native/win-x64/yarnball.dll` |
+| `linux-x64` | `build/native/linux-x64/libclarabel_c.so` | `build/native/linux-x64/libscs.so` | `build/native/linux-x64/libyarnball.so` |
+| `osx-arm64` | `build/native/osx-arm64/libclarabel_c.dylib` | `build/native/osx-arm64/libscs.dylib` | `build/native/osx-arm64/libyarnball.dylib` |
 
 `build/GuidanceNative.props` defines the output layout.
 A mod package can carry every runtime, with each platform loading its own libraries.
@@ -28,8 +28,8 @@ Windows also needs the Visual Studio C++ build tools and Windows SDK for Rust's 
 Linux needs a GNU linker.
 macOS needs the Xcode Command Line Tools.
 
-The check builds both native libraries and nine game-free managed projects, then checks native layouts and exports against the C# bindings in the Conic assembly.
-It runs each Scvx check (`--fd`, `--aero`, `--impact`, `--sub-scs`, `--loop`, `--ascent`, `--ascent-glimit`, `--ascent-qceiling`, `--cold-shift`, `--hermite`, `--slope`, `--3dof`, `--3dof-model`, `--3dof-ksa`), the Gfold checks (the default `81 120` run, `--clarabel-smoke`, `--realtime`, `--terminal-braking`, `--accel-limit`), `Worker.Tests`, and `UiLogic.Tests`, stopping on failure.
+The check builds the three native libraries and eleven game-free managed projects, then checks native layouts and exports against the C# bindings in the Conic and Routes.Engine assemblies.
+It runs each Scvx check (`--fd`, `--aero`, `--impact`, `--sub-scs`, `--loop`, `--ascent`, `--ascent-glimit`, `--ascent-qceiling`, `--cold-shift`, `--hermite`, `--slope`, `--3dof`, `--3dof-model`, `--3dof-ksa`), the Gfold checks (the default `81 120` run, `--clarabel-smoke`, `--realtime`, `--terminal-braking`, `--accel-limit`), `Worker.Tests`, `UiLogic.Tests`, and `Routes.Tests`, stopping on failure.
 The default `Gfold 81 120` run checks its plan against the boundary conditions and the dynamics. It only prints its fuel comparison and does not check it.
 
 To build a single library with tools already on PATH, run:
@@ -37,11 +37,12 @@ To build a single library with tools already on PATH, run:
 ```powershell
 ./build/build-clarabel.ps1 -Rid win-x64
 ./build/build-scs.ps1 -Rid win-x64
+./build/build-yarnball.ps1 -Rid win-x64
 ```
 
-Both scripts default to the host runtime and accept `-OutDir` for a different output directory.
+All three scripts default to the host runtime and accept `-OutDir` for a different output directory.
 Zig can cross-compile SCS.
-Clarabel cross builds need the selected Rust target and a suitable linker.
+Clarabel and Yarnball cross builds need the selected Rust target and a suitable linker.
 ABI checks must run on the target platform.
 
 ## Clarabel persistent-workspace C-ABI contract
@@ -61,7 +62,7 @@ Two runtime settings are mandatory whenever numeric updates are active:
 ## Public CI
 
 `.github/workflows/ci.yml` runs on pull requests, pushes to `main`, and manual dispatch.
-Its Windows, Linux and macOS native jobs run the same checks and upload exactly two native libraries per runtime.
+Its Windows, Linux and macOS native jobs run the same checks and upload exactly three native libraries per runtime.
 Missing, empty, or extra artifact files fail the job.
 The native jobs use read-only repository access and need no game files or private tokens.
 
@@ -102,11 +103,12 @@ Review binding changes before updating these values in `test-guidance.ps1`.
 | --- | --- | --- |
 | Clarabel | 62 | 5 |
 | SCS | 73 | 6 |
+| Yarnball | 92 | 19 |
 
 ## Packaging
 
 A local Release build packages the host runtime and checks the ZIP against its payload list.
-To package every runtime, build each native library pair first, then pass the runtime identifiers to the mod build.
+To package every runtime, build the three native libraries of each first, then pass the runtime identifiers to the mod build.
 Do not pass `--runtime` to that build: it marks the assemblies for one architecture, and .NET on another refuses to load them.
 Use `DeployToMods=false` and `GenerateLaunchProfile=false` for a compile-only check.
 

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **TRANSFER: PLAN > FLYBYS.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. **REFINE** improves the selected one with deep-space burns. Destinations are what orbits the same body as the craft, and what orbits the centre of that body, craft and stations included. It is a list to read: no burn is added.
+
 ## [0.21.0] - 2026-12-13
 
 - **Comms control rule** (KSA 2026.12.7.6067): AFC follows `Vehicle.Authority`. With signal, with able crew in the command module or with Require Signal off it works fully. Without signal it takes no new command: the verbs that fly or engage, guidance settings, landing site picks, node commands and the AUTOSTAGE switch are disabled with the stock reason ("NO SIGNAL: ..."). Planning works at every authority, as stock planning does: CREATE adds the burns, which are not uploaded (`CommsGate.WaitsForUpload`) and fly only after the next contact and a press of the player. A program started with signal (guidance and its chain steps, booster hand-overs, the MultiPass passes after the first, the moon chain, RCS burns, AutoStage) flies to its end without signal, as a stock uploaded burn does: a prefix on `Vehicle.HoldWithoutSignal` keeps the stock signal hold from cutting its engine or dropping its track target. A burn such a program adds without signal is marked not uploaded, as stock marks it, and still flies; a burn the player changes without signal follows the stock upload rule. Stop, cancel and delete always work. AFC hand flying works at attitude only, like the stock rotation keys. If the prefix cannot be applied, AFC programs stop at the loss of signal instead.

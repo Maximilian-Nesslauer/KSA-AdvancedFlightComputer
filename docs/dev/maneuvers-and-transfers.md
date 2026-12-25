@@ -1,6 +1,6 @@
 # Maneuvers, transfers and burn planning
 
-AFC extends KSA's stock orbital planning with six subsystems under `AdvancedFlightComputer/Features/`: quick-tools (`ManeuverTools`), multi-pass burn splitting (`MultiPass`), flyby B-plane targeting (`Flyby`), porkchop transfers and moon course corrections (`Transfer`), lunar launch-window geometry (`MissionPlanner`), hyperbolic comet support (`HyperbolicTargets`), and pre-burn turn-warp / pointing diagnostics (`Burns`).
+AFC extends KSA's stock orbital planning with seven subsystems under `AdvancedFlightComputer/Features/`: quick-tools (`ManeuverTools`), multi-pass burn splitting (`MultiPass`), flyby B-plane targeting (`Flyby`), porkchop transfers and moon course corrections (`Transfer`), lunar launch-window geometry (`MissionPlanner`), hyperbolic comet support (`HyperbolicTargets`), and pre-burn turn-warp / pointing diagnostics (`Burns`).
 
 ## Quick-tool solvers (`ManeuverTools`)
 
@@ -51,6 +51,19 @@ $$
 - **Moon injection (`MoonInjectionPlanner`):** coarse Lambert scan (`1.5` rev, `144 x 24`) -> fine refinement of top `6` candidates (`16 x 16`, rejecting `> 1.25 * HohmannDv`) -> secant periapsis aim (`max(2 km, 3 % alt)`).
 - **Mid-course corrections (`CourseCorrector`, `FlybyCourse`):** after a moon flyby departure completes and settles (`30 s` / `30` steps), checks whether periapsis is within `max(10 km, 10 % alt)`. If an encounter exists, `TryNudge` computes a central-difference gradient (`0.05 m/s` step) of hyperbolic impact parameter $b = r_p\sqrt{(e+1)/(e-1)}$ in VLF axes plus up to `6` secant steps (capped at `250 m/s`, `>= 3600 s` flight time); otherwise falls back to `TryAim`. `FlybyCourse` schedules up to `2` Manual correction nodes across candidate leads (`1800 s`, 25/50/75 %, late trims 87.5/93.75/96.875 %).
 
+## Flyby routes (`Routes`)
+
+The FLYBYS view of TRANSFER searches routes past other bodies with the Yarnball engine in `third_party/yarnball`, a Rust library behind a C interface.
+It is a list to read: no burn is created.
+
+- **Search:** dynamic programming over a date grid for every flyby sequence, single-revolution Lambert legs, powered flybys. `RouteDefaults` sizes the launch window, the longest leg and the grid step from the two orbital periods, so a moon system gets hours where a planet system gets months.
+- **Refinement:** one deep-space burn per leg and unpowered flybys, improved by differential evolution on several threads (`RouteJob.Refine`).
+- **Game-free part (`Features/Routes/Engine`):** `YarnballNative` mirrors `yarnball.h` in SI units, `RouteSystem` and `RouteRefiner` own the native objects, and `RouteJob` runs them on threads of low priority with progress and cancel. A native handle is a checked id, and no Rust panic crosses the interface.
+- **Game part (`RouteFrame`, `RouteSession`):** the centre is the body that the destination orbits. The route starts at the body the craft orbits, or at the craft itself when the destination orbits the same body. States are read at one moment in the centre's CCI frame on the main thread. The positions of every body are then compared with the game's at two later times, and a difference over `1e-4` of the orbit radius refuses the search.
+- **Limits:** a sphere of influence is a point, so a route is a starting guess for a flown trajectory, and a coarse one for moons with large spheres. The departure burn assumes that the parking orbit's periapsis points the right way. Legs have at most one revolution. Unbound orbits are left out.
+
+`tests/AdvancedFlightComputer.Routes.Tests` compares results with the engine's own, and flies each leg with an independent integrator.
+
 ## Lunar launch geometry (`MissionPlanner`)
 
 `LunarTransferGeometry.TryNodesForInclination` solves $\hat{\mathbf n}(i, \Omega)\cdot\hat{\mathbf u} = 0$ ($A\sin\Omega + B\cos\Omega = C$) in closed form for the two orbital planes of inclination $i \ge \lvert\delta(\hat{\mathbf u})\rvert$ containing the moon arrival unit vector $\hat{\mathbf u}$.
@@ -82,6 +95,7 @@ Six Harmony patches (`HyperbolicTargets.ApplyPatches`) adapt stock's bound-orbit
 | [MultiPassForwardChainPlanner.cs](../../AdvancedFlightComputer/Features/MultiPass/MultiPassForwardChainPlanner.cs) | `Plan` | Detached flight-plan forward chaining for apse/plane splits |
 | [FlybyTargeting.cs](../../AdvancedFlightComputer/Features/Flyby/FlybyTargeting.cs) | `ImpactParameterForPeriapsis`, `SolveOffsetTransfer` | B-plane targeting and patched-conic periapsis refinement |
 | [MoonInjectionPlanner.cs](../../AdvancedFlightComputer/Features/Transfer/MoonInjectionPlanner.cs) | `TryPlan`, `TryPlanCorrection` | Lunar Lambert grid search and VLF impact-parameter nudging |
+| [RouteFrame.cs](../../AdvancedFlightComputer/Features/Routes/RouteFrame.cs) | `RouteFrame.Read`, `Destinations` | Bodies of the game as input of the route search |
 | [CourseCorrector.cs](../../AdvancedFlightComputer/Features/Transfer/CourseCorrector.cs) | `CourseCorrector`, `FlybyCourse` | Post-departure settle check and automatic correction scheduling |
 | [LunarLaunchPlanner.cs](../../AdvancedFlightComputer/Features/MissionPlanner/LunarLaunchPlanner.cs) | `LunarTransferGeometry`, `LunarLaunchPlanner` | Closed-form launch-plane nodes and soonest-arrival bisection |
 | [HyperbolicTargets.cs](../../AdvancedFlightComputer/Features/HyperbolicTargets/HyperbolicTargets.cs) | `ApplyPatches` | Six Harmony patches enabling unbound comet transfers |

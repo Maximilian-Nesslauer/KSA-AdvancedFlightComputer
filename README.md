@@ -36,12 +36,13 @@ See [Installation](https://maximilian-nesslauer.github.io/KSA-AdvancedFlightComp
 
 ## Building from source
 
-Targets **.NET 10** with `StarMap.API` (`0.5.4`) and `Lib.Harmony` (`2.4.3`) from NuGet. The native guidance solvers (`clarabel_c` and `scs`) are built from vendored sources under `third_party/` with Rust and Zig; see [docs/guidance/native-build.md](docs/guidance/native-build.md).
+Targets **.NET 10** with `StarMap.API` (`0.5.4`) and `Lib.Harmony` (`2.4.3`) from NuGet. The native guidance solvers (`clarabel_c` and `scs`) and the route search (`yarnball`) are built from vendored sources under `third_party/` with Rust and Zig; see [docs/guidance/native-build.md](docs/guidance/native-build.md).
 
 ## Credits and license
 
 - **Oliver Cairns ([cairn5](https://github.com/cairn5))** wrote [PoweredGuidance](https://github.com/cairn5/PoweredGuidance), the powered guidance inside AFC, and is co-author of the project.
 - **[PEGAS](https://github.com/Noiredd/PEGAS)** by Noiredd is the reference for the UPFG ascent implementation ([`third_party/pegas/LICENSE`](third_party/pegas/LICENSE)).
+- **[Yarnball](https://github.com/cairn5/ksa-yarnball)** by Oliver Cairns is the engine behind the flyby route search ([`third_party/yarnball/LICENSE`](third_party/yarnball/LICENSE)).
 - **[Clarabel](https://github.com/oxfordcontrol/Clarabel.rs)** and **[SCS](https://github.com/cvxgrp/scs)** are the conic solvers behind G-FOLD, convex ascent, entry guidance and touchdown guidance.
 
 Licensed under MIT - see [`LICENSE`](LICENSE) and [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md). Nothing in the current tree is GPL.

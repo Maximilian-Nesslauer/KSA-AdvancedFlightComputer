@@ -32,6 +32,20 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - Open the **SEARCH** fold to set **MIN FLIGHT TIME**, **MAX FLIGHT TIME** and **SET AS CRAFT TARGET**.
 - If probe battery power will run out before the departure burn or during the coast, AFC warns on **TRANSFER** (and in the **MORE** drawer).
 
+## Routes past other bodies
+
+**PLAN > FLYBYS** on **TRANSFER** searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It lists routes to read and adds no burn.
+
+- Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row shows its dates, flyby altitudes and burns.
+- Destinations are what orbits the same body as your craft, and what orbits the centre of that body. From Earth orbit these are the Moon, other craft around Earth, and the planets. A station around another planet's moon is not one of them.
+- **ARRIVAL** sets the end: **FLYBY** (no burn), **ELLIPSE** (capture into a long ellipse) or **LOW ORBIT**.
+- **ORDER** tries every order of bodies up to **MAX FLYBYS**, or only the one you pick with **FIXED**.
+- **EARLIEST DEPARTURE**, **LATEST DEPARTURE** and **MAX LEG TIME** limit the dates. **TIME COST** says how much delta-v a day less of flight is worth.
+- **REFINE** improves the selected route with one burn on each leg. An asterisk marks a refined route.
+- The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
+
+The delta-v assumes that your orbit already points the right way, and it treats spheres of influence as points. Use a route as the plan, and aim each burn with the porkchop, a maneuver node and corrections.
+
 ## Flyby targeting
 
 The stock planner aims every transfer at the target body's center, so a well-timed Hohmann arrives as an impact and requires a separate correction burn. Tick **TARGET FLYBY PERIAPSIS** on **TRANSFER** to aim the departure burn directly at a chosen flyby periapsis, then click **CREATE FLYBY DEPARTURE**.
