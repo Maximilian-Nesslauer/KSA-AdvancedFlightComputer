@@ -19,6 +19,8 @@ public sealed class PlanScene
 {
     public List<SceneLine> Lines { get; } = new();
     public List<SceneMark> Marks { get; } = new();
+    /// <summary>The hyperbolas of the event, the one it arrives on first.</summary>
+    public List<PlanPass> Passes { get; } = new();
     public double Radius { get; init; }
     /// <summary>What the picture has to show, as a distance from the origin.</summary>
     public double Extent { get; set; } = 1.0;
@@ -229,6 +231,7 @@ public sealed class PlanScene
                 V3 back = -v.Unit(), normal = V3.Cross(back, site).Unit();
                 double ni = Math.Acos(-1.0 / c.E);
                 V3 toPe = back * Math.Cos(ni) + V3.Cross(normal, back) * Math.Sin(ni);
+                Passes.Add(new PlanPass(b.Mu, v, normal, toPe, c.P / (1.0 + c.E), Inbound: true));
                 double start = -Math.Min(ni * 0.999, Acos((c.P / (6.0 * b.Radius) - 1.0) / c.E));
                 Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), c.E, c.P, start, -Acos((c.P / (b.Radius + b.EntryAlt) - 1.0) / c.E)), SceneInk.PathNow));
             }
@@ -291,6 +294,7 @@ public sealed class PlanScene
         V3 toPe = far * Math.Cos(ni) + side * (inbound ? Math.Sin(ni) : -Math.Sin(ni));
         double end = Math.Min(ni * 0.999, Acos((p / (12.0 * Math.Max(rp, b.Radius)) - 1.0) / e));
         Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), e, p, inbound ? -end : 0.0, inbound ? 0.0 : end), ink, dashed));
+        Passes.Add(new PlanPass(b.Mu, v, normal, toPe, rp, inbound));
         return toPe;
     }
 

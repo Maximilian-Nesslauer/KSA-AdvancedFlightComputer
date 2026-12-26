@@ -78,6 +78,10 @@ internal static class ConsoleMenu
             }
         }
 
+        bool map = PlannerMap.Active;
+        if (ImGui.MenuItem("MISSION MAP", "", ref map, AfcConsole.Enabled && !Program.IsEditorOpen && Program.ControlledVehicle != null))
+            PlannerMap.Open();
+
         ImGui.Separator();
         // The switch is here as well as on TUNE > PREFERENCES, so the stock planner can be had back without the console.
         bool route = PlannerRoute.Active;

@@ -26,6 +26,8 @@ internal static class PlannerText
     public static readonly string[] TradeHeads = { "OPTION", "DV", "LST" };
 
     public const string Custom = "CUSTOM";
+    public const string OpenMap = "OPEN ON MAP";
+    public const string OpenMapTip = "Plans over the map of the game. Closing the planner puts the camera and the game UI back.";
     public const string AddEvent = "+ EVENT";
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves.";

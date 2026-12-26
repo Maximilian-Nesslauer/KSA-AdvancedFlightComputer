@@ -4,6 +4,11 @@ internal static partial class Program
 {
     private static void PlannerTextRules()
     {
+        var one = StageLayout.Place(new[] { 100f, 60f, 100f }, 400f, 50f, 4f, centred: true);
+        Check("stages that fit take one row as wide as they are", one.Width == 260f && one.Height == 50f && one.At[2] == (160f, 0f), $"{one.Width} x {one.Height}");
+        var two = StageLayout.Place(new[] { 100f, 60f, 100f }, 200f, 50f, 4f, centred: true);
+        Check("stages without room wrap, and a short row is centred", two.Width == 160f && two.Height == 104f && two.At[2] == (30f, 54f), $"{two.Width} x {two.Height}, {two.At[2]}");
+        Check("a menu without stages takes no room", StageLayout.Place(Array.Empty<float>(), 200f, 50f, 4f, centred: true) is { Width: 0f, Height: 0f });
         Check("the strip starts with the plan", PlannerText.Page(0, "") == "PLAN");
         Check("events and legs take turns in the strip", PlannerText.Page(1, "Earth") == "E1 EARTH" && PlannerText.Page(2, "") == "LEG 1" && PlannerText.Page(3, "Mars") == "E2 MARS", PlannerText.Page(3, "Mars"));
         Check("a solar time has hours and minutes", PlannerText.Hour(9.5) == "09:30" && PlannerText.Hour(23.9999) == "00:00", PlannerText.Hour(23.9999));

@@ -147,6 +147,16 @@ internal static class TransferPage
         ], HohmannFlybyUI.ChangedInFold + HohmannMultiPassUI.ChangedInFold, ctx.FoldsOpen);
     }
 
+    /// <summary>The mission planner without the rest of TRANSFER, for its window over the map.</summary>
+    public static CommitSpec DrawMission(in PageContext ctx)
+    {
+        ConsoleUi.ClearPageWarning();
+        if (TransferSession.Source == null || TransferSession.Source.IsDisposed)
+            TransferSession.SetSource(ctx.Subject);
+        DrawSourceRow(TransferSession.Source!, ctx.Subject);
+        return PlannerView.Draw(in ctx, TransferSession.Source!);
+    }
+
     #region Header and destination
 
     private static void DrawSourceRow(Vehicle source, Vehicle subject)

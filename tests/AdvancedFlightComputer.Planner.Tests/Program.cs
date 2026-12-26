@@ -234,6 +234,8 @@ internal static class Program
             Check(scene.Lines.Count > 0 && scene.Extent > scene.Radius && Math.Abs(scene.Eye.Length - 1.0) < 1e-9, $"{name} {id}: a scene to draw");
             Check(scene.Lines.All(l => l.Points.All(p => double.IsFinite(p.X + p.Y + p.Z))) && scene.Marks.All(m => double.IsFinite(m.At.X + m.At.Y + m.At.Z)), $"{name} {id}: finite lines");
             // An arc joins the next at the burn, so a mark of a burn lies on a line.
+            foreach (PlanPass pass in scene.Passes)
+                FlyPlane(pass, name + " " + id);
             foreach (SceneMark m in scene.Marks.Where(m => scene.Radius > 0.0 && m.Ink == SceneInk.Burn))
                 Check(scene.Lines.Min(l => l.Points.Min(p => (p - m.At).Length)) < 0.05 * m.At.Length, $"{name} {id}: {m.Label} on a line");
             if (Environment.GetEnvironmentVariable("PLANNER_SVG") is { Length: > 0 } folder)
@@ -242,6 +244,29 @@ internal static class Program
     }
 
     // The scenes as plain drawings, to look at without the game.
+    // From periapsis out along the hyperbola: the flight has to end on the asymptote the b-plane says, at the time it says.
+    private static void FlyPlane(PlanPass p, string name)
+    {
+        double sign = p.Inbound ? -1.0 : 1.0, day = 0.0, far = 400.0 * p.PeRadius * Math.Max(1.0, 2.0 * p.Mu / (p.PeRadius * V3.Dot(p.Speed, p.Speed)));
+        V3 r = p.ToPeriapsis * p.PeRadius, v = p.Prograde * p.PeSpeed;
+        // Short steps near the body, and longer ones further out.
+        for (double radius = 1.5 * p.PeRadius; day < p.DaysTo(far); radius *= 2.0)
+        {
+            double next = p.DaysTo(Math.Min(radius, far));
+            (r, v) = Fly(p.Mu, r, v, sign * (next - day), 200);
+            day = next;
+        }
+        Near(r.Length / far, 1.0, 1e-4, name + " time to a distance");
+        V3 along = p.Along;
+        // The speed there still bends a little, so the line through the flight stands in for the asymptote.
+        V3 end = v.Unit();
+        Near((end - along).Length, 0.0, 0.005, name + " asymptote");
+        V3 miss = r - end * V3.Dot(r, end);
+        Near((miss - p.B).Length / p.Miss, 0.0, 0.01, name + " b-plane");
+        Near(V3.Dot(p.T, V3.UnitZ), 0.0, 1e-9, name + " T in the equator");
+        Near(p.BT * p.BT + p.BR * p.BR, p.Miss * p.Miss, 1e-6 * p.Miss * p.Miss, name + " b-plane axes");
+    }
+
     private static string Svg(PlanScene scene, string title)
     {
         (double yaw, double pitch) = SceneCamera.Aim(scene.Eye);

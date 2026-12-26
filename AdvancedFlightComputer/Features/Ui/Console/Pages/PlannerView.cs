@@ -63,7 +63,12 @@ internal static class PlannerView
             return new CommitSpec(PlanVerbs.Calculate, FlownBy.Nobody, Tooltip: PlannerText.SolveTip, Act: PlannerSession.Again, Plans: true);
         }
 
-        DrawStrip();
+        if (!PlannerMap.Active)
+        {
+            if (ConsoleUi.ButtonRow("FULL SCREEN", PlannerText.OpenMap, "AfcPlannerOpenMap", PlannerText.OpenMapTip))
+                PlannerMap.Open();
+            DrawStrip();
+        }
         int e = PlannerSession.EventOfPage, leg = PlannerSession.LegOfPage;
         if (e < 0 && leg < 0)
         {
@@ -107,13 +112,19 @@ internal static class PlannerView
     }
 
     /// <summary>The solution, while it belongs to the events on the page. During a solve the last one stays up if only numbers changed.</summary>
-    private static PlanSolution? Shown
+    public static PlanSolution? Shown
         => PlannerSession.Solution is { } s && s.Plan.Events.Count == Plan.Events.Count && Enumerable.Range(0, Plan.Events.Count).All(i => s.Plan.Events[i].Body == Plan.Events[i].Body && s.Plan.Events[i].Goal == Plan.Events[i].Goal
             && s.Plan.Events[i].FromOrbit == Plan.Events[i].FromOrbit && s.Plan.Events[i].Craft == Plan.Events[i].Craft) ? s : null;
 
     private static void DrawStrip()
     {
-        // The plan, its events with the legs between them, and the button that adds an event.
+        Stage[] stages = Stages();
+        Pick(StageMenu.Draw("AfcPlannerStrip", stages, PlannerSession.Page), stages.Length - 1);
+    }
+
+    /// <summary>The plan, its events with the legs between them, and the button that adds an event.</summary>
+    public static Stage[] Stages()
+    {
         int pages = 2 * Plan.Last + 2;
         var stages = new Stage[pages + 1];
         PlanSolution? s = Shown is { Ok: true } ok ? ok : null;
@@ -136,8 +147,13 @@ internal static class PlannerView
                 Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
         }
         stages[pages] = new Stage(PlannerText.AddEvent);
-        int picked = StageMenu.Draw("AfcPlannerStrip", stages, PlannerSession.Page);
-        if (picked == pages)
+        return stages;
+    }
+
+    /// <summary>Takes a click on the stage menu, whose last button adds an event.</summary>
+    public static void Pick(int picked, int add)
+    {
+        if (picked == add)
         {
             _addAfter = -1;
             _search = false;
@@ -147,15 +163,15 @@ internal static class PlannerView
             Open(picked);
     }
 
-    private static void Open(int page)
+    public static void Open(int page)
     {
         PlannerSession.Open(page);
         ConsoleUi.ShapeChanged = true;
     }
 
-    private static string NameOf(PlanEvent e) => e.Goal == PlanGoal.Rendezvous ? e.Craft : e.Body;
+    public static string NameOf(PlanEvent e) => e.Goal == PlanGoal.Rendezvous ? e.Craft : e.Body;
 
-    private static string GoalOf(PlanEvent e) => e.Goal == PlanGoal.Depart ? "DEPART" : PlannerText.Goal(PlannerText.Goals[(int)PlanEdit.ChoiceOf(e)], System[e.Body].Craft);
+    public static string GoalOf(PlanEvent e) => e.Goal == PlanGoal.Depart ? "DEPART" : PlannerText.Goal(PlannerText.Goals[(int)PlanEdit.ChoiceOf(e)], System[e.Body].Craft);
 
     #region Rows
 
@@ -166,7 +182,7 @@ internal static class PlannerView
 
     private static double FromNow(double t) => (t - PlannerFrame.Now) * DayS;
 
-    private static string When(double t) => RouteText.When(FromNow(t));
+    public static string When(double t) => RouteText.When(FromNow(t));
 
     private static bool Number(string label, ImString id, ref double value, double step, double least, double most, string unit, string tip = "")
     {
@@ -811,6 +827,18 @@ internal static class PlannerView
     private static void DrawPicture(in PageContext ctx, int e, int leg)
     {
         PlanSolution? s = Shown is { Ok: true } ok ? ok : null;
+        if (PlannerMap.Active)
+        {
+            // The map stands in place of the picture, and only the porkchop still needs one.
+            if (e == 0 && s?.Chart is { Rows: > 1, Columns: > 1 } map)
+            {
+                ConsoleUi.SectionHead("PORKCHOP");
+                DrawPorkchop(in ctx, map, s);
+            }
+            else if (e < 0 && leg < 0)
+                CentreRow(s);
+            return;
+        }
         if (e >= 0 && s == null)
         {
             Picture.EmptyState(PlannerSession.Running && Plan.Last > 0 ? "SOLVING" : Plan.Last == 0 ? PlannerText.Empty : "NO SOLUTION");
@@ -823,40 +851,14 @@ internal static class PlannerView
                 _porkchop = view == 1;
             if (_porkchop)
             {
-                if (PlannerPicture.Porkchop(chart, ctx.PictureHeight, PlannerFrame.Now, s.Stops[0].T, s.Stops[1].T) is { } dates)
-                {
-                    PlanEvent[] events = Plan.Events.ToArray();
-                    events[0] = events[0] with { Hold = dates.Depart, LiftOff = LiftOff.Best };
-                    events[1] = events[1] with { Hold = dates.Arrive };
-                    PlannerSession.Set(PlanEdit.Fix(System, Plan.With(events)), "DEPARTURE AND ARRIVAL E2 HELD");
-                }
-                ConsoleUi.MutedWrapped(PlannerText.PorkchopHint);
+                DrawPorkchop(in ctx, chart, s);
                 return;
             }
         }
 
-        PlanBody? centre = null;
-        if (e < 0)
-        {
-            // About the star, or about a planet the plan has legs at.
-            var centres = new List<string> { System.Star };
-            centres.AddRange(Plan.Events.Select(x => System[x.Body]).Select((b, i) => PlanEdit.IsRoot(System, Plan, i) ? b : b.Parent).Where(b => b != null).Select(b => b!.Name).Distinct());
-            if (leg >= 0 && s != null)
-                centre = s.Legs[leg].Centre;
-            else
-            {
-                if (!centres.Contains(_centre))
-                    // A plan that never leaves its planet starts there.
-                    _centre = s != null && s.Legs.All(l => l.Centre != null) ? s.Legs[0].Centre!.Name : System.Star;
-                if (centres.Count > 1)
-                {
-                    int picked = ConsoleUi.ChoiceRow("CENTRE", "AfcPlannerCentre", centres.Select(c => c.ToUpperInvariant()).ToArray(), centres.IndexOf(_centre));
-                    if (picked >= 0)
-                        _centre = centres[picked];
-                }
-                centre = _centre == System.Star ? null : System[_centre];
-            }
-        }
+        if (e < 0 && leg < 0)
+            CentreRow(s);
+        PlanBody? centre = e < 0 ? CentreOf(s, leg) : null;
         string view2 = e >= 0 ? "E" + e + Plan.Events[e].Body : "MAP" + (centre?.Name ?? "");
         string key = view2 + "/" + leg;
         if (_scene == null || _sceneOf != (PlannerSession.Version, key))
@@ -868,18 +870,70 @@ internal static class PlannerView
         PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint);
         if (click.Event >= 0)
             Open(2 * click.Event + 1);
-        else if (click.Body.Length > 0 && System.Has(click.Body))
-        {
-            MissionPlan? next = PlanEdit.Append(System, Plan, click.Body, out string answer);
-            PlannerSession.Set(next, answer);
-            ConsoleUi.ShapeChanged = true;
-        }
+        else if (click.Body.Length > 0)
+            AddBody(click.Body);
         else if (landing && click.Ground is { } ground)
         {
-            double lat = PlanMath.Asin(ground.Z) / PlanMath.Deg, lon = PlanMath.Wrap(PlanMath.Longitude(ground) - _scene.Spin, 360.0);
-            PlannerSession.SetEvent(e, Plan.Events[e] with { Lat = Math.Round(lat, 2), Lon = Math.Round(lon, 2), Site = "" });
+            (double lat, double lon) = PlanPass.Ground(ground, _scene.Spin);
+            MoveSite(e, lat, lon);
         }
     }
+
+    private static void DrawPorkchop(in PageContext ctx, PlanChart chart, PlanSolution s)
+    {
+        if (PlannerPicture.Porkchop(chart, ctx.PictureHeight, PlannerFrame.Now, s.Stops[0].T, s.Stops[1].T) is { } dates)
+        {
+            PlanEvent[] events = Plan.Events.ToArray();
+            events[0] = events[0] with { Hold = dates.Depart, LiftOff = LiftOff.Best };
+            events[1] = events[1] with { Hold = dates.Arrive };
+            PlannerSession.Set(PlanEdit.Fix(System, Plan.With(events)), "DEPARTURE AND ARRIVAL E2 HELD");
+        }
+        ConsoleUi.MutedWrapped(PlannerText.PorkchopHint);
+    }
+
+    // About the star, or about a planet the plan has legs at.
+    private static List<string> Centres()
+    {
+        var centres = new List<string> { System.Star };
+        centres.AddRange(Plan.Events.Select(x => System[x.Body]).Select((b, i) => PlanEdit.IsRoot(System, Plan, i) ? b : b.Parent).Where(b => b != null).Select(b => b!.Name).Distinct());
+        return centres;
+    }
+
+    /// <summary>The body a map of the plan or of a leg is drawn about, or null for the star.</summary>
+    public static PlanBody? CentreOf(PlanSolution? s, int leg)
+    {
+        if (leg >= 0 && s != null)
+            return s.Legs[leg].Centre;
+        // A plan that never leaves its planet starts there.
+        if (!Centres().Contains(_centre))
+            _centre = s != null && s.Legs.All(l => l.Centre != null) ? s.Legs[0].Centre!.Name : System.Star;
+        return _centre == System.Star ? null : System[_centre];
+    }
+
+    private static void CentreRow(PlanSolution? s)
+    {
+        List<string> centres = Centres();
+        if (centres.Count < 2)
+            return;
+        string now = CentreOf(s, -1)?.Name ?? System.Star;
+        int picked = ConsoleUi.ChoiceRow("CENTRE", "AfcPlannerCentre", centres.Select(c => c.ToUpperInvariant()).ToArray(), centres.IndexOf(now));
+        if (picked >= 0)
+            _centre = centres[picked];
+    }
+
+    /// <summary>Adds an event at a body clicked in a map.</summary>
+    public static void AddBody(string body)
+    {
+        if (!System.Has(body))
+            return;
+        MissionPlan? next = PlanEdit.Append(System, Plan, body, out string answer);
+        PlannerSession.Set(next, answer);
+        ConsoleUi.ShapeChanged = true;
+    }
+
+    /// <summary>Moves the site of an event to a place clicked on the ground.</summary>
+    public static void MoveSite(int index, double lat, double lon)
+        => PlannerSession.SetEvent(index, Plan.Events[index] with { Lat = Math.Round(lat, 2), Lon = Math.Round(lon, 2), Site = "" });
 
     private static string Head(PlanSolution? s, int e, int leg, PlanBody? centre)
     {
@@ -911,6 +965,7 @@ internal static class PlannerView
             return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
             {
                 GuidanceWindow.SetRouteLaunch(source, aim);
+                PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
             });
         }

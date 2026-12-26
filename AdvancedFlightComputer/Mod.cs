@@ -133,6 +133,9 @@ public sealed class Mod
         // The planner key routing is soft: without the setter prefix the console's frame check routes the key alone.
         _patches.TryApply("PlannerRoute", PlannerRoute.ApplyPatch);
 
+        // Soft: without it the mission planner opens on the map with the stock UI still there.
+        _patches.TryApply("MissionMap", PlannerMap.ApplyPatches);
+
         if (guidanceMenu)
         {
             ConsoleMenu.Register();

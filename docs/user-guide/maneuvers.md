@@ -35,6 +35,14 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 ## Mission planner
 
+**MISSION > OPEN ON MAP**, or **AFC menu > MISSION MAP**, opens the planner over the full-screen map with the game UI hidden. Esc, the close button of the **MISSION** window or the map key leaves it and brings the UI back.
+
+- **Stages** stand at the top of the screen, and the open one has its inputs in the window at the right. Opening a stage moves the camera to its body. Drag with the right mouse button to turn the view and use the wheel to zoom.
+- **PLAN and legs** are drawn about the real star or planet: bodies where they are now, rings where the craft meets them, arrows for the v-infinity in and out. Click a ring to open its event, or on PLAN a body to add an event there.
+- **Events** show the trajectory about the body with its burns, their delta-v, time, altitude, latitude and longitude, the v-infinity with its asymptote and the b-plane with **T**, **R** and the aim point **B**. The b-plane is of the arrival, or of the departure where there is no arrival. T lies in the equator of the body and R points south. On a landing, click the ground to move the site.
+- The trajectory turns with the ground of the body, so places on the surface are right. The game's sunlight is that of now: the dashed ring is the day-night line at the event.
+- The text at the corners about the body has the times, v-infinity, delta-v and b-plane values of the open stage.
+
 **PLAN > MISSION** on **TRANSFER** plans a whole mission as a sequence of events. It finds the dates and the delta-v and adds no burn.
 
 - The menu at the top has a button for **PLAN**, each event (**E1**, **E2**, ...) with its date, status and delta-v, and each leg between them. A click opens its page. **+ EVENT** opens the insert form.

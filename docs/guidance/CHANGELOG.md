@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - **TRANSFER: PLAN > MISSION.** Plans a sequence of events: flyby, capture, aerobrake, landing, capture to land and rendezvous, at planets, moons and craft of the loaded system, with returns from moons. A strip holds the plan, each event and each leg, with a page and a picture for each. Every edit solves dates and delta-v again in the background. Landings take a site, a pass window and light limits. A departure can start from a launch site, and **SET LAUNCH PLANE** hands its plane to **LAUNCH**. No burn is added.
+- **MISSION: OPEN ON MAP.** The mission planner over the full-screen map, with the stock UI hidden: stages at the top, the open stage at the right, a camera that follows the stage, and the trajectory with its burns, v-infinity, b-plane, latitude and longitude drawn at the real bodies.
 - **MISSION: SEQUENCE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. **REFINE** improves the selected one with deep-space burns. Destinations are what orbits the same body as the craft, and what orbits the centre of that body, craft and stations included. The selected route shows as a strip of events with a page for each. From the ground, **SET LAUNCH PLANE** gives **LAUNCH** a plane that holds the departure direction. **USE** puts a route in the plan with its dates held.
 
 ## [0.22.0] - 2026-12-24

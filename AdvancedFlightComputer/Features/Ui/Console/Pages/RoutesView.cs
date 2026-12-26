@@ -344,6 +344,7 @@ internal static class RoutesView
             return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
             {
                 GuidanceWindow.SetRouteLaunch(source, aim);
+                PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
             });
         }

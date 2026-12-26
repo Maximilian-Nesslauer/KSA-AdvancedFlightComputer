@@ -262,6 +262,9 @@ internal static partial class AfcConsole
     /// <summary>Everything the console holds about the world, for a save load.</summary>
     internal static void ResetWorldState()
     {
+        PlannerMap.Reset();
+        PlannerMapOverlay.Reset();
+        _stageBar = default;
         _subjectId = null;
         _pageUsedThisFlight = false;
         _flightStarted = false;
@@ -304,6 +307,7 @@ internal static partial class AfcConsole
     /// <summary>The first unload step: no frame between unload steps may route the key or draw.</summary>
     internal static void Unload()
     {
+        PlannerMap.Close();
         Enabled = false;
         PlannerRoute.Reset();
         TransferSession.CancelAll();
@@ -337,6 +341,7 @@ internal static partial class AfcConsole
 
         if (Frame.Editor)
         {
+            PlannerMap.Close();
             SetPageFlags(pagesShown: false);
             if (IsOpen && !StockHoldsDock)
                 DrawWindowGuarded();
@@ -345,6 +350,7 @@ internal static partial class AfcConsole
 
         if (Program.ControlledVehicle == null)
         {
+            PlannerMap.Close();
             SetPageFlags(pagesShown: false);
             return;
         }
@@ -355,6 +361,15 @@ internal static partial class AfcConsole
             if (UiConfig.GetBool(KeyOpenAtStart, false))
                 Open();
         }
+
+        if (PlannerMap.Check() && Frame.Subject != null)
+        {
+            SetPageFlags(pagesShown: false);
+            DrawMapGuarded(viewport);
+            DrawFailureBandGuarded();
+            return;
+        }
+        PlannerMap.Close();
 
         bool consoleShown = IsOpen && !StockHoldsDock;
         SetPageFlags(consoleShown);

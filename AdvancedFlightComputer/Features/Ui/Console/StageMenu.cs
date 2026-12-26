@@ -1,6 +1,7 @@
 using System;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Ui.Canvas;
+using AdvancedFlightComputer.Features.Ui.Logic;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using KSA;
@@ -12,47 +13,49 @@ namespace AdvancedFlightComputer.Features.Ui.Console;
 /// <param name="Minor">A step between two stages, drawn smaller and dim.</param>
 internal readonly record struct Stage(string Name, string Detail = "", string Status = "", string Mark = "", bool Good = false, bool Warn = false, bool Danger = false, bool Minor = false);
 
-/// <summary>A menu of the stages of a plan: a row of joined buttons in order, one of them picked, wrapped onto more rows where the page is narrow.</summary>
+/// <summary>A menu of the stages of a plan: a row of joined buttons in order, one of them picked, wrapped onto more rows where there is no room.</summary>
 internal static class StageMenu
 {
+    private static float Pad => 8f * ImGuiHelper.InterfaceScale;
+    private static float Line => 3f * ImGuiHelper.InterfaceScale;
+
+    /// <summary>Draws it over the width of the page.</summary>
     /// <returns>The stage clicked this frame, or -1.</returns>
     public static int Draw(string id, ReadOnlySpan<Stage> stages, int open)
     {
         if (stages.Length == 0)
             return -1;
-        float scale = ImGuiHelper.InterfaceScale;
-        float2 origin = ImGui.GetCursorScreenPos();
         float width = ConsoleStyle.ContentAvailWidth();
-        ImDrawListPtr dl = ImGui.GetWindowDrawList();
-        ConsoleUi.PushRow();
-        float nameH = ImGui.GetFontSize();
-        ConsoleStyle.PopFont();
-        ConsoleUi.PushSmall();
-        float smallH = ImGui.GetFontSize();
-        ConsoleStyle.PopFont();
-        float pad = 8f * scale, line = 3f * scale;
-        bool detail = false, status = false;
-        foreach (Stage stage in stages)
-        {
-            detail |= stage.Detail.Length > 0;
-            status |= stage.Status.Length > 0;
-        }
-        float height = pad * 1.5f + nameH + (detail ? smallH + line : 0f) + (status ? smallH + line : 0f);
+        float2 origin = ImGui.GetCursorScreenPos();
+        int clicked = DrawAt(id, stages, open, origin, width, centred: false, out float2 size);
+        ImGui.SetCursorScreenPos(origin);
+        ImGui.Dummy(new float2(width, size.Y + 4f * ImGuiHelper.InterfaceScale));
+        return clicked;
+    }
 
+    /// <summary>The size it takes with at most this width.</summary>
+    public static float2 Measure(ReadOnlySpan<Stage> stages, float room)
+    {
+        (float nameH, float smallH) = Fonts();
+        (_, float w, float h) = StageLayout.Place(Widths(stages, room), room, Height(stages, nameH, smallH), 2f * ImGuiHelper.InterfaceScale, centred: true);
+        return new float2(w, h);
+    }
+
+    public static int DrawAt(string id, ReadOnlySpan<Stage> stages, int open, float2 origin, float room, bool centred, out float2 size)
+    {
+        float scale = ImGuiHelper.InterfaceScale, pad = Pad, line = Line;
+        (float nameH, float smallH) = Fonts();
+        float height = Height(stages, nameH, smallH);
+        float[] widths = Widths(stages, room);
+        ((float X, float Y)[] places, float across, float down) = StageLayout.Place(widths, room, height, 2f * scale, centred);
+        size = new float2(across, down);
+        ImDrawListPtr dl = ImGui.GetWindowDrawList();
         int clicked = -1;
-        float x = 0f, y = 0f;
         for (int i = 0; i < stages.Length; i++)
         {
             Stage stage = stages[i];
-            float markW = stage.Mark.Length > 0 ? ConsoleUi.SmallWidth(stage.Mark) + 6f * scale : 0f;
-            float nameW = stage.Minor ? ConsoleUi.SmallWidth(stage.Name) : ConsoleUi.LabelWidth(stage.Name);
-            float w = Math.Min(width, pad * 2f + Math.Max(nameW + markW, Math.Max(ConsoleUi.SmallWidth(stage.Detail), ConsoleUi.SmallWidth(stage.Status))));
-            if (x > 0f && x + w > width)
-            {
-                x = 0f;
-                y += height + 2f * scale;
-            }
-            float2 min = origin + new float2(x, y), max = min + new float2(w, height);
+            float w = widths[i], nameW = stage.Minor ? ConsoleUi.SmallWidth(stage.Name) : ConsoleUi.LabelWidth(stage.Name);
+            float2 min = origin + new float2(places[i].X, places[i].Y), max = min + new float2(w, height);
             ImGui.SetCursorScreenPos(min);
             if (ImGui.InvisibleButton(id + "#" + i, new float2(w, height)))
                 clicked = i;
@@ -66,9 +69,7 @@ internal static class StageMenu
             ImColor8 ink = stage.Minor && !picked ? Palette.Dim.Solid : Palette.Text.Solid;
             float top = min.Y + pad * 0.6f;
             if (stage.Minor)
-            {
                 Small(dl, new float2(min.X + (w - nameW) * 0.5f, top + (nameH - smallH) * 0.5f), ink, stage.Name);
-            }
             else
             {
                 ConsoleUi.PushRow();
@@ -79,14 +80,45 @@ internal static class StageMenu
             top += nameH + line;
             float detailX = stage.Minor ? min.X + (w - ConsoleUi.SmallWidth(stage.Detail)) * 0.5f : min.X + pad;
             Small(dl, new float2(detailX, top), Palette.Dim.Solid, stage.Detail);
-            ImColor8 tone = stage.Danger ? Palette.Bad.Solid : stage.Warn ? Palette.Warn.Solid : stage.Good ? Palette.Good.Solid : Palette.Dim.Solid;
-            Small(dl, new float2(min.X + pad, top + smallH + line), tone, stage.Status);
+            Small(dl, new float2(min.X + pad, top + smallH + line), (stage.Danger ? Palette.Bad : stage.Warn ? Palette.Warn : stage.Good ? Palette.Good : Palette.Dim).Solid, stage.Status);
             dl.PopClipRect();
-            x += w;
         }
-        ImGui.SetCursorScreenPos(origin);
-        ImGui.Dummy(new float2(width, y + height + 4f * scale));
         return clicked;
+    }
+
+    private static (float Name, float Small) Fonts()
+    {
+        ConsoleUi.PushRow();
+        float name = ImGui.GetFontSize();
+        ConsoleStyle.PopFont();
+        ConsoleUi.PushSmall();
+        float small = ImGui.GetFontSize();
+        ConsoleStyle.PopFont();
+        return (name, small);
+    }
+
+    private static float Height(ReadOnlySpan<Stage> stages, float nameH, float smallH)
+    {
+        bool detail = false, status = false;
+        foreach (Stage stage in stages)
+        {
+            detail |= stage.Detail.Length > 0;
+            status |= stage.Status.Length > 0;
+        }
+        return Pad * 1.5f + nameH + (detail ? smallH + Line : 0f) + (status ? smallH + Line : 0f);
+    }
+
+    private static float[] Widths(ReadOnlySpan<Stage> stages, float room)
+    {
+        var widths = new float[stages.Length];
+        for (int i = 0; i < widths.Length; i++)
+        {
+            Stage stage = stages[i];
+            float mark = stage.Mark.Length > 0 ? ConsoleUi.SmallWidth(stage.Mark) + 6f * ImGuiHelper.InterfaceScale : 0f;
+            float name = stage.Minor ? ConsoleUi.SmallWidth(stage.Name) : ConsoleUi.LabelWidth(stage.Name);
+            widths[i] = Math.Min(room, Pad * 2f + Math.Max(name + mark, Math.Max(ConsoleUi.SmallWidth(stage.Detail), ConsoleUi.SmallWidth(stage.Status))));
+        }
+        return widths;
     }
 
     private static void Small(ImDrawListPtr dl, float2 at, ImColor8 ink, string text)
