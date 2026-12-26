@@ -51,9 +51,19 @@ $$
 - **Moon injection (`MoonInjectionPlanner`):** coarse Lambert scan (`1.5` rev, `144 x 24`) -> fine refinement of top `6` candidates (`16 x 16`, rejecting `> 1.25 * HohmannDv`) -> secant periapsis aim (`max(2 km, 3 % alt)`).
 - **Mid-course corrections (`CourseCorrector`, `FlybyCourse`):** after a moon flyby departure completes and settles (`30 s` / `30` steps), checks whether periapsis is within `max(10 km, 10 % alt)`. If an encounter exists, `TryNudge` computes a central-difference gradient (`0.05 m/s` step) of hyperbolic impact parameter $b = r_p\sqrt{(e+1)/(e-1)}$ in VLF axes plus up to `6` secant steps (capped at `250 m/s`, `>= 3600 s` flight time); otherwise falls back to `TryAim`. `FlybyCourse` schedules up to `2` Manual correction nodes across candidate leads (`1800 s`, 25/50/75 %, late trims 87.5/93.75/96.875 %).
 
+## Mission planner (`Planner`)
+
+The MISSION view of TRANSFER plans a sequence of events with patched conics. No burn is created.
+
+- **Game-free part (`Features/Planner/Engine`):** `PlanEdit` keeps a sequence flyable after every edit. `PlanSolver` works coasts about the star through a date grid, a best-first pass from the last event to the first, and a downhill polish. `PlanTour` runs a beam search for coasts about one planet. `PlanCosts` prices arrivals, landings and rendezvous, `PlanLaunch` finds lift-offs, and `PlanScene` builds the lines of the pictures. Units are km, km/s and days.
+- **Game part (`PlannerFrame`, `PlannerSession`):** the main thread reads the bodies into a `PlanSystem` in the CCE frame of the star. A body more than `1e-4` of its distance from its ellipse at two later times is left out, with a log line. One worker solves at a time, 350 ms after the last edit.
+- **Pages (`PlannerView`, `PlannerPicture`):** `SEQUENCE > SEARCH` shows the route search below, and `PlannerView.UseRoute` turns a route into events with held dates.
+- **Checks (`tests/AdvancedFlightComputer.Planner.Tests`):** `mockup.json` holds the results of the solver this was ported from. The checks compare against it and fly each leg with a separate integrator. Set `PLANNER_SVG` to a folder to write every picture as an SVG.
+- **Limits:** planets of one star, their moons, and craft around any of these. Sphere of influence effects, launch and final descent are not modelled.
+
 ## Flyby routes (`Routes`)
 
-The FLYBYS view of TRANSFER searches routes past other bodies with the Yarnball engine in `third_party/yarnball`, a Rust library behind a C interface.
+The route search of the mission planner searches routes past other bodies with the Yarnball engine in `third_party/yarnball`, a Rust library behind a C interface.
 It is a list to read: no burn is created.
 
 - **Search:** dynamic programming over a date grid for every flyby sequence, single-revolution Lambert legs, powered flybys. `RouteDefaults` sizes the launch window, the longest leg and the grid step from the two orbital periods, so a moon system gets hours where a planet system gets months.

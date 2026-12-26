@@ -18,7 +18,7 @@ internal static partial class Program
         Check("a part of a burn shows its sign", RouteText.Signed(12.34) == "+12.3 m/s" && RouteText.Signed(-3.0) == "-3.0 m/s" && RouteText.Signed(-0.01) == "0.0 m/s", RouteText.Signed(-0.01));
         Check("progress names the bodies between the ends", RouteText.Running(false, 0.42, ["Earth", "Venus", "Jupiter"], double.PositiveInfinity) == "SEARCHING 42 %  Venus", RouteText.Running(false, 0.42, ["Earth", "Venus", "Jupiter"], double.PositiveInfinity));
         Check("progress shows the best once there is one", RouteText.Running(true, 2.0, [], 5000.0) == "REFINING 100 %  BEST 5000 m/s");
-        Check("each choice has a card", RouteText.Views.Length == RouteText.ViewCards.Length && RouteText.Arrivals.Length == RouteText.ArrivalCards.Length
+        Check("each choice has a card", RouteText.Arrivals.Length == RouteText.ArrivalCards.Length
             && RouteText.Orders.Length == RouteText.OrderCards.Length && RouteText.Arrivals.Length == Enum.GetValues<RouteArrival>().Length);
     }
 }

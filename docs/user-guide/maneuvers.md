@@ -33,9 +33,23 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - With **Require Signal** on, the page says when the craft has no direct signal at the destination, or only for part of each orbit there. The check covers only the direct link to the ground stations of the home body, so relays and control points do not count. The range it names is the one needed at the nearest distance between the two bodies.
 - If probe battery power will run out before the departure burn or during the coast, AFC warns on **TRANSFER** (and in the **MORE** drawer).
 
-## Routes past other bodies
+## Mission planner
 
-**PLAN > FLYBYS** on **TRANSFER** searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It lists routes to read and adds no burn.
+**PLAN > MISSION** on **TRANSFER** plans a whole mission as a sequence of events. It finds the dates and the delta-v and adds no burn.
+
+- The strip holds **PLAN**, then each event (**E1**, **E2**, ...) and each leg between them. A click opens its page.
+- **INSERT EVENT** on **PLAN** adds a body and what to do there: **FLYBY**, **CAPTURE**, **AEROBRAKE**, **LAND**, **CAPTURE TO LAND** or **RENDEZVOUS** with a craft. AFC inserts the parent orbit that a moon needs. A click on a body in the map adds it too.
+- Every edit solves again in the background. **UNDO** takes the last edit back. **RE-SOLVE** reads your craft and the bodies again and moves the window on to now.
+- **EARLIEST DEPARTURE** and **WINDOW** limit the departure, and **MINIMISE** picks delta-v or time. **HOLD ARRIVAL** and **LIMIT ARRIVAL** on an event fix or limit its date. On **E1** the **PORKCHOP** picture shows the delta-v by departure and arrival, and a click holds both dates. **RELEASE DATES** on **PLAN** frees them.
+- The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
+- A landing takes a site from the list or a latitude and longitude, or a click on the globe. **LIGHT AT THE SITE** limits the solar time and the sun elevation. **CAPTURE TO LAND** also takes the hours after capture in which the orbit has to pass over the site. **OTHER WAYS** compares the plan with direct and orbital landings, with and without light.
+- In a picture, a drag turns the view, the wheel zooms, and a middle click resets it.
+
+The planner treats spheres of influence as points, so expect corrections. The delta-v does not include the launch, or the final descent of a landing with an atmosphere.
+
+### Routes past other bodies
+
+**SEQUENCE > SEARCH** on the **PLAN** page searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It lists routes to read and adds no burn.
 
 - Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row picks the route.
 - Destinations are what orbits the same body as your craft, and what orbits the centre of that body. From Earth orbit these are the Moon, other craft around Earth, and the planets. A station around another planet's moon is not one of them.
@@ -45,6 +59,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - The strip under the list has one step for each event of the route: **DEPART**, each flyby by its body, each **BURN**, and **ARRIVE**. A click on a step shows its page, with its date, delta-v, burn directions, flyby altitude or arrival orbit.
 - **OFF ORBIT PLANE** on **DEPART** is the angle between your orbit and the departure direction. Over 1 degree the departure costs more than the route says.
 - From the ground the strip starts with **LAUNCH**. It shows the inclination, node and launch window of a plane that holds the departure direction. **SET LAUNCH PLANE** hands that plane to the **LAUNCH** page, in place of a **TARGET** or a **THEN** moon. **CLEAR** on **LAUNCH** drops it, and a save does not keep it. The delta-v of the route does not include the launch.
+- **USE** replaces the events of the plan with the selected route and holds its dates. The planner burns only at the bodies, so its delta-v differs from that of a refined route.
 - **REFINE** improves the selected route with one burn on each leg. An asterisk marks a refined route.
 - The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
 

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Checks of the mission planner against the results of the mock-up it was ported from. No game reference and no native library. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../AdvancedFlightComputer/Features/Planner/Engine/*.cs" LinkBase="Engine" />
+    <None Include="mockup.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

@@ -43,6 +43,7 @@ $projects = [ordered]@{
     UiLogicTests = "tests/AdvancedFlightComputer.UiLogic.Tests/UiLogic.Tests.csproj"
     RoutesEngine = "AdvancedFlightComputer/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj"
     RoutesTests = "tests/AdvancedFlightComputer.Routes.Tests/AdvancedFlightComputer.Routes.Tests.csproj"
+    PlannerTests = "tests/AdvancedFlightComputer.Planner.Tests/AdvancedFlightComputer.Planner.Tests.csproj"
     NativeChecks = "build/NativeChecks/NativeChecks.csproj"
 }
 foreach ($relativePath in $projects.Values) {
@@ -209,6 +210,16 @@ $routesArguments = @(
     "--runtime", $RuntimeIdentifier
 )
 Invoke-Checked -FilePath "dotnet" -ArgumentList $routesArguments -FailureMessage "The Routes.Tests check failed."
+
+# The mission planner against the solver it was ported from. It needs no native library.
+$plannerProject = Join-Path $RepositoryRoot $projects.PlannerTests
+$plannerArguments = @(
+    "run", "--no-build",
+    "--project", $plannerProject,
+    "--configuration", $Configuration,
+    "--runtime", $RuntimeIdentifier
+)
+Invoke-Checked -FilePath "dotnet" -ArgumentList $plannerArguments -FailureMessage "The Planner.Tests check failed."
 
 $artifactDir = Join-Path $ArtifactsRoot $RuntimeIdentifier
 New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null

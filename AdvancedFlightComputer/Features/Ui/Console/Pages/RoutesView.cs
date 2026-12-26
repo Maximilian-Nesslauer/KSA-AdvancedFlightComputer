@@ -16,23 +16,11 @@ using Vector = AdvancedFlightComputer.Routes.Engine.Vector;
 
 namespace AdvancedFlightComputer.Features.Ui.Console.Pages;
 
-/// <summary>The FLYBYS view of TRANSFER: a background search for routes past other bodies, listed with their dates and costs, and a page for each event of the one picked. It adds no burn, because a route that a burn starts has to be aimed through the spheres of influence first.</summary>
+/// <summary>The route search of the mission planner (<see cref="PlannerView"/>): a background search for routes past other bodies, listed with their dates and costs, and a page for each event of the one picked. It adds no burn, because a route that a burn starts has to be aimed through the spheres of influence first.</summary>
 internal static class RoutesView
 {
     private static readonly List<TransferObject> _destinations = new();
     private static readonly List<string> _bodies = new();
-
-    /// <summary>Whether TRANSFER shows this view in place of the porkchop.</summary>
-    public static bool Active;
-
-    public static void DrawViewRow()
-    {
-        int picked = ConsoleUi.ChoiceRow("PLAN", "AfcTransferView", RouteText.Views, Active ? 1 : 0, default, RouteText.ViewCards);
-        if (picked < 0 || picked == 1 == Active)
-            return;
-        Active = picked == 1;
-        ConsoleUi.ShapeChanged = true;
-    }
 
     public static CommitSpec Draw(in PageContext ctx, Vehicle source)
     {
@@ -167,7 +155,11 @@ internal static class RoutesView
         if (picked >= 0)
             RouteSession.Select(picked);
         if (RouteSession.SelectedRoute is { } route)
+        {
+            if (!RouteSession.Refining && ConsoleUi.ButtonRow("ROUTE IN PLAN", PlannerText.UseVerb, "AfcRouteUse", PlannerText.UseTip))
+                PlannerView.UseRoute(frame.EpochS + route.Depart, route.Legs.Select(leg => (frame.Name(leg.To), frame.EpochS + leg.Arrive)).ToArray(), RouteSession.Capture != null);
             DrawRoute(frame, route, source);
+        }
         ConsoleUi.MutedWrapped(RouteText.PlanOnly);
     }
 
@@ -364,7 +356,6 @@ internal static class RoutesView
 
     public static void Reset()
     {
-        Active = false;
         _destinations.Clear();
         _bodies.Clear();
     }

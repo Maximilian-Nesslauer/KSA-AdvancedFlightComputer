@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.MultiPass;
+using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.Features.Routes;
 using AdvancedFlightComputer.Features.Ui.Logic;
 using Brutal.Logging;
@@ -675,6 +676,7 @@ internal static class TransferSession
     public static void OnVehicleDisposed(Vehicle vehicle)
     {
         RouteSession.OnVehicleDisposed(vehicle);
+        PlannerSession.OnVehicleDisposed(vehicle);
         if (ReferenceEquals(Source, vehicle))
             SetSource(null);
         else if (ReferenceEquals(Destination, vehicle))
@@ -692,6 +694,7 @@ internal static class TransferSession
     public static void CancelAll()
     {
         RouteSession.Reset();
+        PlannerSession.Reset();
         ResetCalculation();
         Source = null;
         Destination = null;

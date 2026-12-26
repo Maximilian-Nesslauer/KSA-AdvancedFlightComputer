@@ -17,6 +17,9 @@
     <Project Path="AdvancedFlightComputer/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj" />
     <Project Path="tests/AdvancedFlightComputer.Routes.Tests/AdvancedFlightComputer.Routes.Tests.csproj" />
   </Folder>
+  <Folder Name="/Planner/">
+    <Project Path="tests/AdvancedFlightComputer.Planner.Tests/AdvancedFlightComputer.Planner.Tests.csproj" />
+  </Folder>
   <Folder Name="/Build/">
     <Project Path="build/NativeChecks/NativeChecks.csproj" />
   </Folder>

@@ -52,7 +52,7 @@ SCS vendors:
 
 ## Yarnball, MIT
 
-Trajectory search engine, used by the FLYBYS view of the TRANSFER page.
+Trajectory search engine, used by the route search in the MISSION view of the TRANSFER page.
 
 - Source: `third_party/yarnball/`, from [cairn5/ksa-yarnball](https://github.com/cairn5/ksa-yarnball), with the changes listed in its `README.md`.
 - Licence: `third_party/yarnball/LICENSE`, shipped as `licenses/Yarnball-MIT.txt`.

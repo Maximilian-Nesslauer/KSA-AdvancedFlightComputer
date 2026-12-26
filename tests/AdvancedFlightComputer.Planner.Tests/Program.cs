@@ -1,0 +1,375 @@
+using System.Diagnostics;
+using System.Text.Json;
+using AdvancedFlightComputer.Planner.Engine;
+using static AdvancedFlightComputer.Planner.Engine.PlanMath;
+
+namespace AdvancedFlightComputer.Planner.Tests;
+
+/// <summary>Runs the planner on the bodies of the mock-up and holds its results against those of the mock-up solver, then flies them with a separate integrator.</summary>
+internal static class Program
+{
+    private static int _checks, _failures;
+
+    private static void Check(bool ok, string what)
+    {
+        _checks++;
+        if (ok)
+            return;
+        _failures++;
+        Console.WriteLine("FAIL " + what);
+    }
+
+    private static void Near(double a, double b, double tolerance, string what) => Check(Math.Abs(a - b) <= tolerance, $"{what}: {a:R} against {b:R}");
+
+    private static int Main(string[] args)
+    {
+        using JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mockup.json")));
+        PlanSystem system = ReadSystem(file.RootElement);
+        Mathematics(system);
+        Sequences(system);
+        foreach (JsonElement one in file.RootElement.GetProperty("cases").EnumerateArray())
+            Compare(system, one, args.Contains("-v"));
+        FromAMoon(system);
+        Holds(system);
+        Stopping(system);
+        Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
+        return _failures == 0 ? 0 : 1;
+    }
+
+    private static V3 Vec(JsonElement e) => new(e[0].GetDouble(), e[1].GetDouble(), e[2].GetDouble());
+
+    private static PlanSystem ReadSystem(JsonElement root)
+    {
+        var bodies = new List<PlanBody>();
+        var made = new Dictionary<string, PlanBody>();
+        foreach (JsonElement b in root.GetProperty("bodies").EnumerateArray())
+        {
+            double N(string key) => b.GetProperty(key).GetDouble();
+            string name = b.GetProperty("name").GetString()!, par = b.GetProperty("par").GetString()!;
+            PlanBody? parent = par.Length > 0 ? made[par] : null;
+            double i = N("i") * Deg, node = N("O") * Deg, arg = (N("w") - N("O")) * Deg;
+            V3 p = new(Math.Cos(arg) * Math.Cos(node) - Math.Sin(arg) * Math.Sin(node) * Math.Cos(i), Math.Cos(arg) * Math.Sin(node) + Math.Sin(arg) * Math.Cos(node) * Math.Cos(i), Math.Sin(arg) * Math.Sin(i));
+            V3 q = new(-Math.Sin(arg) * Math.Cos(node) - Math.Cos(arg) * Math.Sin(node) * Math.Cos(i), -Math.Sin(arg) * Math.Sin(node) + Math.Cos(arg) * Math.Cos(node) * Math.Cos(i), Math.Cos(arg) * Math.Sin(i));
+            // The elements of a moon stand in the frame of the moon: that of its planet, but the ecliptic for the Moon.
+            JsonElement m = b.GetProperty("M");
+            if (parent != null)
+                (p, q) = (Vec(m[0]) * p.X + Vec(m[1]) * p.Y + Vec(m[2]) * p.Z, Vec(m[0]) * q.X + Vec(m[1]) * q.Y + Vec(m[2]) * q.Z);
+            var body = new PlanBody
+            {
+                Name = name, Mu = N("mu"), Radius = N("r"), EntryAlt = N("ei"), Giant = b.GetProperty("giant").GetBoolean(), Small = b.GetProperty("small").GetBoolean(), Craft = b.GetProperty("craft").GetBoolean(),
+                Parent = parent, LowAlt = N("lo"), Sphere = N("soi"), Hill = N("hill"), Spin0 = N("spin0"), SpinRate = N("spin"), FacesParent = parent != null, AxisX = Vec(m[0]), AxisY = Vec(m[1]), AxisZ = Vec(m[2]),
+                Orbit = new PlanEllipse(p, q, N("a"), N("e"), (N("L") - N("w")) * Deg, N("n") * Deg, N("speedMu")),
+            };
+            made[name] = body;
+            bodies.Add(body);
+        }
+        return new PlanSystem("SUN", root.GetProperty("mu").GetDouble(), bodies);
+    }
+
+    private static MissionPlan ReadPlan(JsonElement one)
+    {
+        var events = new List<PlanEvent>();
+        foreach (JsonElement e in one.GetProperty("ev").EnumerateArray())
+        {
+            double N(string key) => e.GetProperty(key).GetDouble();
+            double? O(string key) => e.TryGetProperty(key, out JsonElement v) && v.ValueKind == JsonValueKind.Number ? v.GetDouble() : null;
+            string T(string key) => e.GetProperty(key).ValueKind == JsonValueKind.String ? e.GetProperty(key).GetString()! : "";
+            events.Add(new PlanEvent
+            {
+                Body = T("body"),
+                Goal = T("goal") switch { "DEP" => PlanGoal.Depart, "SLING" => PlanGoal.Flyby, "CAPTURE" => PlanGoal.Capture, "AEROBRAKE" => PlanGoal.Aerobrake, "LAND" => PlanGoal.Land, _ => PlanGoal.Rendezvous },
+                Hold = O("hold"), NoLaterThan = O("nlt"), Pe = N("pe"), Ap = N("ap"), Inc = O("inc"), Stay = N("stay"), Passes = (int)N("passes"), FromSite = T("start") == "SITE",
+                AzMin = N("azmin"), AzMax = N("azmax"), MinAlt = N("minalt"), TourPe = O("pe2"), Dip = N("dip"), FinalAp = N("fin"), BrakePasses = (int)N("n"), Lat = N("lat"), Lon = N("lon"), FromOrbit = T("mode") == "ORBIT",
+                PassMin = N("pmin"), PassMax = N("pmax"), Fpa = N("fpa"), FpaMax = N("fpamax"), EntryVMax = N("vmax"), Light = T("lim") switch { "OFF" => LightLimit.Off, "REQ" => LightLimit.Require, _ => LightLimit.Prefer },
+                LstFrom = N("lst0"), LstTo = N("lst1"), SunElMin = N("elmin"), LightDv = N("pref"), Craft = T("veh"), RdvMax = N("rmax"), RdvWanted = O("rwant"),
+            });
+        }
+        return new MissionPlan { Events = events, Earliest = one.GetProperty("t0").GetDouble(), Window = one.GetProperty("win").GetDouble(), Aim = one.GetProperty("opt").GetString() == "TIME" ? PlanAim.LeastTime : PlanAim.LeastDv };
+    }
+
+    private static void Compare(PlanSystem system, JsonElement one, bool verbose)
+    {
+        string name = one.GetProperty("name").GetString()!;
+        MissionPlan plan = ReadPlan(one);
+        var clock = Stopwatch.StartNew();
+        PlanSolution s = PlanSolver.Solve(system, plan);
+        double took = clock.Elapsed.TotalMilliseconds;
+        Check(s.Ok, name + ": " + s.Failure);
+        if (!s.Ok)
+            return;
+        double dv = one.GetProperty("dv").GetDouble(), pen = one.GetProperty("pen").GetDouble();
+        double[] theirs = one.GetProperty("stops").EnumerateArray().Select(x => x.GetProperty("dv").GetDouble()).ToArray();
+        if (verbose)
+            Console.WriteLine($"{name}: {s.Dv:F0} ({dv:F0})  {string.Join(" ", s.Stops.Select(x => x.Dv.ToString("F0")))} ({string.Join(" ", theirs.Select(x => x.ToString("F0")))}) {took:F0} ms");
+        // The searches start from grids that differ in the last digits, so a result may be better, but not worse.
+        Check(s.Dv + s.Penalty <= dv + pen + 5.0 + 0.005 * dv, $"{name}: {s.Dv + s.Penalty:F1} m/s against {dv + pen:F1}");
+        Check(s.Dv + s.Penalty >= (dv + pen) * 0.95 - 5.0, $"{name}: {s.Dv + s.Penalty:F1} m/s is far under {dv + pen:F1}");
+        Near(s.Stops.Sum(x => x.Dv), s.Dv, 1e-6, name + " total");
+        for (int i = 0; i < s.Legs.Count; i++)
+            FlyLeg(s, i, name);
+        for (int i = 1; i < s.Stops.Count; i++)
+        {
+            Check(s.Stops[i].T > s.Stops[i - 1].T, name + ": events in order");
+            if (s.Stops[i].Meet is { AtNode: false } meet)
+                FlyMeeting(system, plan.Events[i], s.Stops[i], meet, name);
+        }
+        if (s.Stops[^1].Land is { Orbit: { } orbit } land)
+            FlyPass(system[plan.Events[^1].Body], plan.Events[^1], orbit, land, name);
+        if (s.Stops[^1].Land is { Mode: LandingMode.Direct, Ok: true } direct)
+            FlyEntry(system[plan.Events[^1].Body], plan.Events[^1], direct, name);
+
+        Scenes(system, s, plan, name);
+        JsonElement lift = one.GetProperty("launch");
+        if (lift.ValueKind != JsonValueKind.Object)
+            return;
+        LaunchPlan launch = PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest);
+        Check(launch.Best != null, name + ": launch");
+        if (launch.Best is not { } best)
+            return;
+        Near(best.IncDeg, lift.GetProperty("inc").GetDouble(), 0.6, name + " launch inclination");
+        Near(best.RotationLoss + best.OffPlaneDv, lift.GetProperty("pen").GetDouble() + 2.0 * 7788.0 * Math.Sin(lift.GetProperty("off").GetDouble() * Deg / 2.0), 3.0, name + " launch loss");
+        Check(launch.Options.Count == lift.GetProperty("rows").GetInt32(), name + ": launch rows");
+        foreach (LiftOffOption o in launch.Options)
+        {
+            Near(V3.Dot(o.Normal, o.Site), 0.0, 1e-9, name + " site in plane");
+            V3 normal = new(Math.Sin(o.IncDeg * Deg) * Math.Sin(o.LanDeg * Deg), -Math.Sin(o.IncDeg * Deg) * Math.Cos(o.LanDeg * Deg), Math.Cos(o.IncDeg * Deg));
+            Near((normal - o.Normal).Length, 0.0, 1e-9, name + " LAN and inclination give the plane");
+            if (launch.Asymptote is { } v)
+                Near(V3.Dot(o.Normal, v.Unit()), 0.0, 1e-9, name + " asymptote in plane");
+        }
+    }
+
+    // Two-body motion with Runge-Kutta steps.
+    private static (V3 R, V3 V) Fly(double mu, V3 r, V3 v, double days, int steps)
+    {
+        double h = days * DayS / steps;
+        V3 A(V3 x) => x * (-mu / Math.Pow(x.Length, 3.0));
+        for (int i = 0; i < steps; i++)
+        {
+            V3 a = A(r), r2 = r + v * (h / 2), v2 = v + a * (h / 2), a2 = A(r2), r3 = r + v2 * (h / 2), v3 = v + a2 * (h / 2), a3 = A(r3), r4 = r + v3 * h, v4 = v + a3 * h, a4 = A(r4);
+            r += (v + v2 * 2 + v3 * 2 + v4) * (h / 6);
+            v += (a + a2 * 2 + a3 * 2 + a4) * (h / 6);
+        }
+        return (r, v);
+    }
+
+    private static void FlyLeg(PlanSolution s, int i, string name)
+    {
+        PlanLeg leg = s.Legs[i];
+        double span = leg.Days;
+        // A landing leg ends 10 deg of glide after the entry, so its end is not on the conic at the arrival.
+        if (s.Stops[i + 1].Land is { Mode: LandingMode.Return })
+            return;
+        (V3 r, _) = Fly(leg.Mu, leg.From, leg.Velocity, span, 60000);
+        Near((r - leg.To).Length / leg.To.Length, 0.0, 2e-4, $"{name} leg {i + 1} reaches its end");
+        V3[] path = leg.Path(50);
+        Near((path[^1] - leg.To).Length / leg.To.Length, 0.0, 1e-3, $"{name} leg {i + 1} drawn to its end");
+    }
+
+    private static void FlyMeeting(PlanSystem system, PlanEvent e, PlanStop at, Meeting m, string name)
+    {
+        PlanBody b = system[e.Body], craft = system[e.Craft];
+        V3 n = craft.NormalInParent, p = m.ToPeriapsis;
+        double ve = Math.Sqrt(2.0 * b.Mu * (1.0 / m.Radius - 1.0 / (m.Radius + m.ApRadius)));
+        (V3 ra, V3 va) = Fly(b.Mu, p * m.Radius, V3.Cross(m.Normal, p) * ve, m.T / 2.0, 20000);
+        Near((ra + p * m.ApRadius).Length, 0.0, 1.0, name + " apoapsis opposite the capture");
+        V3 turned = V3.Cross(n, -p) * va.Length;
+        Near((turned - va).Length * 1000.0, m.PlaneDv, 0.5, name + " plane change");
+        (V3 r, V3 v) = Fly(b.Mu, ra, turned, m.T / 2.0, 20000);
+        (V3 rs, V3 vs) = craft.Orbit.At(at.T + m.T);
+        Near((r - b.ToBody(rs)).Length, 0.0, 2.0, name + " meets the craft, km");
+        Near((v - b.ToBody(vs)).Length * 1000.0, m.CircleDv, 1.0, name + " last burn");
+    }
+
+    private static void FlyPass(PlanBody b, PlanEvent e, SiteOrbit o, Landing land, string name)
+    {
+        double rp = b.Radius + o.Pe, speed = Math.Sqrt(2.0 * b.Mu * (1.0 / rp - 1.0 / (2.0 * b.Radius + o.Pe + o.Ap)));
+        (V3 r, _) = Fly(b.Mu, o.ToPeriapsis * rp, V3.Cross(o.Pass.Normal, o.ToPeriapsis) * speed, o.PassAt - o.CaptureAt, 200000);
+        V3 site = PlanCosts.Direction(b.Spin(o.PassAt) + e.Lon, e.Lat);
+        Near(Acos(V3.Dot(r.Unit(), site)) * b.Radius, 0.0, 1.0, name + " passes over the site, km");
+        Near(V3.Dot(o.Pass.Normal, land.Arrival.Unit()), 0.0, 1e-9, name + " arrival in the plane");
+        Check(o.DeorbitAt > o.CaptureAt - 0.6 * o.Period && o.DeorbitAt < o.PassAt, name + " deorbit before the pass");
+    }
+
+    private static void FlyEntry(PlanBody b, PlanEvent e, Landing land, string name)
+    {
+        // The site is under the landing point once the arrival has moved by the shift.
+        Near(land.Site!.P.Z, Math.Sin(e.Lat * Deg), 1e-6, name + " latitude of the site");
+        Check(Math.Abs(land.Shift) <= 180.01 / Math.Abs(b.SpinRate), name + " shift within half a turn");
+    }
+
+    private static void Mathematics(PlanSystem system)
+    {
+        var random = new Random(5);
+        for (int i = 0; i < 300; i++)
+        {
+            V3 r = new(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, random.NextDouble() * 0.6 - 0.3), v = new(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, random.NextDouble() * 0.6 - 0.3);
+            r = r.Unit() * (7000.0 + 30000.0 * random.NextDouble());
+            v = v.Unit() * (Math.Sqrt(398600.4 / r.Length) * (0.4 + 0.8 * random.NextDouble()));
+            if (V3.Cross(r, v).Length < 0.05 * r.Length * v.Length)
+                continue;
+            double t = random.NextDouble() * 1000.0;
+            PlanEllipse o = PlanEllipse.Of(r, v, t, 398600.4);
+            (V3 r2, V3 v2) = o.At(t);
+            Check((r2 - r).Length < 1e-3 && (v2 - v).Length < 1e-6, "an ellipse gives back its state");
+        }
+        foreach (PlanBody b in system.All.Where(b => !b.Craft))
+        {
+            (V3 r, V3 v) = b.Orbit.At(1000.0);
+            (V3 later, _) = b.Orbit.At(1000.0 + 1e-3);
+            Near((later - r).Length / (v.Length * 86.4), 1.0, 2e-3, b.Name + " speed");
+            Near(Asin(b.ToBody(b.AxisZ).Z), Math.PI / 2.0, 1e-6, b.Name + " axes");
+        }
+    }
+
+    private static void Scenes(PlanSystem system, PlanSolution s, MissionPlan plan, string name)
+    {
+        LaunchPlan? launch = plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
+        var centres = new List<PlanBody?> { null };
+        centres.AddRange(s.Legs.Where(l => l.Centre != null).Select(l => l.Centre).Distinct());
+        var scenes = centres.Select((c, k) => ("map" + k, PlanScene.Map(system, plan, s, c, 0))).ToList();
+        scenes.AddRange(plan.Events.Select((_, i) => ("e" + (i + 1), PlanScene.Event(system, s, i, launch))));
+        foreach ((string id, PlanScene scene) in scenes)
+        {
+            Check(scene.Lines.Count > 0 && scene.Extent > scene.Radius && Math.Abs(scene.Eye.Length - 1.0) < 1e-9, $"{name} {id}: a scene to draw");
+            Check(scene.Lines.All(l => l.Points.All(p => double.IsFinite(p.X + p.Y + p.Z))) && scene.Marks.All(m => double.IsFinite(m.At.X + m.At.Y + m.At.Z)), $"{name} {id}: finite lines");
+            // An arc joins the next at the burn, so a mark of a burn lies on a line.
+            foreach (SceneMark m in scene.Marks.Where(m => scene.Radius > 0.0 && m.Ink == SceneInk.Burn))
+                Check(scene.Lines.Min(l => l.Points.Min(p => (p - m.At).Length)) < 0.05 * m.At.Length, $"{name} {id}: {m.Label} on a line");
+            if (Environment.GetEnvironmentVariable("PLANNER_SVG") is { Length: > 0 } folder)
+                File.WriteAllText(Path.Combine(folder, (name + " " + id).Replace(',', ' ').Replace(' ', '_') + ".svg"), Svg(scene, name + " " + id));
+        }
+    }
+
+    // The scenes as plain drawings, to look at without the game.
+    private static string Svg(PlanScene scene, string title)
+    {
+        (double yaw, double pitch) = SceneCamera.Aim(scene.Eye);
+        var camera = new SceneCamera(yaw, pitch);
+        double k = 190.0 / scene.Extent;
+        string[] ink = { "#667", "#9ab", "#5cf", "#8d8", "#fb4", "#f66", "#b9f", "#dc6", "#fe8" };
+        var b = new System.Text.StringBuilder("<svg xmlns='http://www.w3.org/2000/svg' width='400' height='400' viewBox='-200 -200 400 400'><rect x='-200' y='-200' width='400' height='400' fill='#0b0d10'/>");
+        b.Append(FormattableString.Invariant($"<circle r='{Math.Max(3.0, scene.Radius * k):F1}' fill='#1a2530' stroke='#678'/><text x='-190' y='-184' fill='#ccc' font-size='11'>{title}</text>"));
+        foreach (SceneLine l in scene.Lines)
+            b.Append($"<polyline fill='none' stroke='{ink[(int)l.Ink]}' {(l.Dashed ? "stroke-dasharray='3 3'" : "")} points='{string.Join(' ', l.Points.Select(camera.See).Where(p => p.Z > 0 || Math.Sqrt(p.X * p.X + p.Y * p.Y) > scene.Radius).Select(p => FormattableString.Invariant($"{p.X * k:F1},{-p.Y * k:F1}")))}'/>");
+        foreach (SceneMark m in scene.Marks)
+        {
+            V3 p = camera.See(m.At);
+            b.Append(FormattableString.Invariant($"<circle cx='{p.X * k:F1}' cy='{-p.Y * k:F1}' r='3.5' fill='{ink[(int)m.Ink]}'/><text x='{p.X * k + 6:F1}' y='{-p.Y * k - 4:F1}' fill='#ddd' font-size='10'>{m.Label}</text>"));
+        }
+        return b.Append("</svg>").ToString();
+    }
+
+    private static PlanEvent Depart(PlanSystem system) => PlanEdit.Make(system["EARTH"], PlanGoal.Depart);
+
+    private static string Shape(MissionPlan plan) => string.Join(" ", plan.Events.Select(e => e.Body + ":" + e.Goal));
+
+    private static void Sequences(PlanSystem system)
+    {
+        MissionPlan plan = new() { Events = new[] { Depart(system) }, Earliest = 10958.0, Window = 500.0 };
+        MissionPlan Add(MissionPlan p, string body, GoalChoice goal, int at = 99) => PlanEdit.Insert(system, p, at, body, goal, out _)!;
+        void Is(MissionPlan p, string want) => Check(Shape(p) == want, Shape(p) + " is not " + want);
+
+        Is(Add(plan, "EUROPA", GoalChoice.Capture), "EARTH:Depart JUPITER:Capture EUROPA:Capture");
+        MissionPlan moon = Add(plan, "MOON", GoalChoice.Capture);
+        Is(moon, "EARTH:Depart MOON:Capture");
+        Is(Add(moon, "MARS", GoalChoice.LandDirect), "EARTH:Depart MOON:Capture EARTH:Capture MARS:Land");
+        MissionPlan mars = Add(plan, "MARS", GoalChoice.LandDirect);
+        Is(Add(mars, "VENUS", GoalChoice.Flyby), "EARTH:Depart MARS:Capture VENUS:Flyby");
+        Is(Add(mars, "VENUS", GoalChoice.Flyby, 1), "EARTH:Depart VENUS:Flyby MARS:Land");
+        Is(Add(plan, "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
+        Is(Add(plan, "EARTH STATION", GoalChoice.Capture), "EARTH:Depart EARTH STATION:Capture");
+        Is(Add(Add(plan, "MARS", GoalChoice.Capture), "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
+        Is(PlanEdit.Append(system, moon, "MOON", out _)!, "EARTH:Depart MOON:Capture MOON:Flyby");
+        Is(PlanEdit.Move(system, Add(mars, "VENUS", GoalChoice.Flyby), 2, -1), "EARTH:Depart VENUS:Flyby MARS:Capture");
+        Is(PlanEdit.Remove(system, Add(moon, "MARS", GoalChoice.Capture), 1), "EARTH:Depart EARTH:Capture MARS:Capture".Replace("EARTH:Capture ", ""));
+        Check(PlanEdit.GoalsAt(system, moon, 1).Contains(GoalChoice.Rendezvous), "a station offers a rendezvous");
+        Check(!PlanEdit.GoalsAt(system, mars, 1).Contains(GoalChoice.Flyby) == false, "a planet offers a flyby");
+        // Every sequence an edit can make has to be one the solver takes.
+        var random = new Random(11);
+        string[] names = system.All.Select(b => b.Name).ToArray();
+        for (int i = 0; i < 4000; i++)
+        {
+            MissionPlan p = plan;
+            for (int k = 0; k < 4; k++)
+            {
+                string name = names[random.Next(names.Length)];
+                List<GoalChoice> goals = PlanEdit.Goals(system, system[name], true);
+                p = PlanEdit.Insert(system, p, 1 + random.Next(p.Events.Count), name, goals[random.Next(goals.Count)], out _) ?? p;
+                if (random.Next(5) == 0 && p.Events.Count > 2)
+                    p = PlanEdit.Remove(system, p, 1 + random.Next(p.Events.Count - 1));
+            }
+            string shape = Shape(p);
+            Check(p.Events[0].Goal == PlanGoal.Depart, shape);
+            for (int k = 1; k < p.Events.Count; k++)
+            {
+                PlanBody at = system[p.Events[k].Body], before = system[p.Events[k - 1].Body];
+                Check(at.Parent == null || before == at.Parent || before.Parent == at.Parent, "moon without its planet: " + shape);
+                Check(before.Parent == null || at == before.Parent || at.Parent == before.Parent, "leaves a moon for elsewhere: " + shape);
+                Check(k == p.Last || p.Events[k].Goal != PlanGoal.Land, "goes on from the ground: " + shape);
+            }
+            Check(Shape(PlanEdit.Fix(system, p)) == shape, "a second pass changes " + shape);
+        }
+    }
+
+    private static void FromAMoon(PlanSystem system)
+    {
+        MissionPlan plan = new() { Events = new[] { PlanEdit.Make(system["MOON"], PlanGoal.Depart) }, Earliest = 10958.0, Window = 500.0 };
+        PlanSolution home = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "EARTH", GoalChoice.Capture, out _)!);
+        Check(home.Ok && home.Stops[0].Dv is > 800.0 and < 1100.0, "Moon to Earth: " + home.Failure + " " + (home.Ok ? home.Stops[0].Dv : 0));
+        PlanSolution mars = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "MARS", GoalChoice.Capture, out _)!);
+        Check(mars.Ok && mars.Stops.Count == 3, "Moon to Mars through an Earth orbit: " + mars.Failure);
+        PlanSolution land = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "EARTH", GoalChoice.CaptureToLand, out _)!);
+        Check(land.Ok && land.Stops[^1].Land!.Ok, "Moon to a site on Earth: " + land.Failure);
+        if (land.Ok)
+            Near(land.Stops.Sum(s => s.Dv), land.Dv, 1e-6, "Moon to a site total");
+        Check(!PlanSolver.Solve(system, plan).Ok, "a plan without a destination has no solution");
+    }
+
+    private static void Holds(PlanSystem system)
+    {
+        MissionPlan plan = new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 500.0 };
+        plan = PlanEdit.Insert(system, plan, 1, "MARS", GoalChoice.Capture, out _)!;
+        PlanSolution free = PlanSolver.Solve(system, plan);
+        double depart = free.Stops[0].T + 10.0, arrive = free.Stops[1].T + 15.0;
+        PlanSolution held = PlanSolver.Solve(system, plan.With(0, plan.Events[0] with { Hold = depart }).With(1, plan.Events[1] with { Hold = arrive }));
+        Near(held.Stops[0].T, depart, 1e-9, "departure held");
+        Near(held.Stops[1].T, arrive, 1e-9, "arrival held");
+        Check(held.Dv >= free.Dv, "a held plan is no cheaper");
+        Check(free.Chart is { } c && c.Dv.Min() >= free.Dv - 30.0 && c.Dv.Min() < free.Dv * 1.05, "the chart shows the same optimum");
+        PlanSolution early = PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { NoLaterThan = free.Stops[1].T - 20.0 }));
+        Check(early.Ok && early.Stops[1].T <= free.Stops[1].T - 19.9, "arrival limit");
+
+        // A route of the search comes in with every date held.
+        MissionPlan tour = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 10958.0, Window = 1500.0 }, 1, "VENUS", GoalChoice.Flyby, out _)!;
+        tour = PlanEdit.Insert(system, PlanEdit.Insert(system, tour, 2, "EARTH", GoalChoice.Flyby, out _)!, 3, "JUPITER", GoalChoice.Capture, out _)!;
+        PlanSolution open = PlanSolver.Solve(system, tour);
+        PlanSolution fixedDates = PlanSolver.Solve(system, tour.With(tour.Events.Select((e, i) => e with { Hold = open.Stops[i].T })));
+        Check(open.Ok && fixedDates.Ok, "a held tour: " + open.Failure + fixedDates.Failure);
+        Near(fixedDates.Dv, open.Dv, 1.0, "a held tour costs the same");
+
+        MissionPlan moon = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 10958.0, Window = 60.0 }, 1, "MOON", GoalChoice.Capture, out _)!;
+        PlanSolution first = PlanSolver.Solve(system, moon);
+        PlanSolution later = PlanSolver.Solve(system, moon.With(0, moon.Events[0] with { Hold = first.Stops[0].T + 3.0 }));
+        Near(later.Stops[0].T, first.Stops[0].T + 3.0, 1e-9, "Moon departure held");
+        Check(PlanStatus.Of(system, first, 1, null).Tone == PlanVerdict.Good, "Moon capture is go");
+    }
+
+    private static void Stopping(PlanSystem system)
+    {
+        MissionPlan plan = new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 500.0 };
+        plan = PlanEdit.Insert(system, plan, 1, "MARS", GoalChoice.Capture, out _)!;
+        using var stop = new CancellationTokenSource();
+        stop.Cancel();
+        bool stopped = false;
+        try
+        {
+            PlanSolver.Solve(system, plan, stop.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            stopped = true;
+        }
+        Check(stopped, "a cancelled solve ends");
+    }
+}

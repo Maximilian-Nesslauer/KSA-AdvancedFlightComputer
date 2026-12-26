@@ -10,11 +10,9 @@ internal enum RouteArrival { Flyby, Ellipse, Low }
 /// <summary>What happens at an event of a route. The same order as RouteEventKind of the route library, which this layer does not see.</summary>
 internal enum RouteStep { Launch, Depart, Burn, Flyby, Arrive }
 
-/// <summary>The words of the FLYBYS view of TRANSFER, as pure rules so they can be tested.</summary>
+/// <summary>The words of the route search of the mission planner, as pure rules so they can be tested.</summary>
 internal static class RouteText
 {
-    public static readonly string[] Views = { "DIRECT", "FLYBYS" };
-    public static readonly string[] ViewCards = { "One transfer burn, from the porkchop.", "Routes past other bodies. A list to read: AFC adds no burn for them." };
     public static readonly string[] Arrivals = { "FLYBY", "ELLIPSE", "LOW ORBIT" };
     public static readonly string[] ArrivalCards =
     {

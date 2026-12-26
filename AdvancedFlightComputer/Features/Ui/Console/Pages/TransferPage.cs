@@ -56,11 +56,11 @@ internal static class TransferPage
         if (!ctx.Flying)
         {
             ctx.ToInputs();
-            RoutesView.DrawViewRow();
-            if (RoutesView.Active)
+            PlannerView.DrawViewRow();
+            if (PlannerView.Active)
             {
                 DrawSourceRow(source, subject);
-                return RoutesView.Draw(in ctx, TransferSession.Source!);
+                return PlannerView.Draw(in ctx, TransferSession.Source!);
             }
         }
 
@@ -1013,6 +1013,6 @@ internal static class TransferPage
         _tracks.Clear();
         _bars.Clear();
         TransferFlownPlan.Reset();
-        RoutesView.Reset();
+        PlannerView.Reset();
     }
 }

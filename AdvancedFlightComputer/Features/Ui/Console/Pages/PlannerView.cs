@@ -1,0 +1,934 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using AdvancedFlightComputer.Core;
+using AdvancedFlightComputer.Features.Guidance;
+using AdvancedFlightComputer.Features.LandingSites;
+using AdvancedFlightComputer.Features.Planner;
+using AdvancedFlightComputer.Features.Ui.Canvas;
+using AdvancedFlightComputer.Features.Ui.Logic;
+using AdvancedFlightComputer.Features.Ui.Pictures;
+using AdvancedFlightComputer.Planner.Engine;
+using Brutal.ImGuiApi;
+using Brutal.Numerics;
+using KSA;
+using LandingMode = AdvancedFlightComputer.Planner.Engine.LandingMode;
+
+namespace AdvancedFlightComputer.Features.Ui.Console.Pages;
+
+/// <summary>
+/// The MISSION view of TRANSFER: a strip with the plan, its events and the legs between them, and the page of the one picked. The plan page lists the events, adds new ones by hand or from the flyby route search
+/// (<see cref="RoutesView"/>), and holds the search window. Every edit solves again in the background. It adds no burn, for the reason given at RoutesView.
+/// </summary>
+internal static class PlannerView
+{
+    private const double DayS = PlannerFrame.DayS;
+
+    /// <summary>Whether TRANSFER shows this view in place of the porkchop.</summary>
+    public static bool Active;
+
+    /// <summary>The plan page shows the route search in place of the insert form.</summary>
+    private static bool _search;
+    private static string _addBody = "";
+    private static GoalChoice _addGoal = GoalChoice.Capture;
+    private static int _addAfter = -1;
+    private static string _centre = "";
+    private static bool _porkchop;
+
+    // The scene of the picture, kept until what it shows changes.
+    private static PlanScene? _scene;
+    private static (int Version, string View) _sceneOf;
+
+    private static PlanSystem System => PlannerSession.System!;
+    private static MissionPlan Plan => PlannerSession.Plan!;
+
+    public static void DrawViewRow()
+    {
+        int picked = ConsoleUi.ChoiceRow("PLAN", "AfcTransferView", PlannerText.Views, Active ? 1 : 0, default, PlannerText.ViewCards);
+        if (picked < 0 || picked == 1 == Active)
+            return;
+        Active = picked == 1;
+        ConsoleUi.ShapeChanged = true;
+    }
+
+    public static CommitSpec Draw(in PageContext ctx, Vehicle source)
+    {
+        PlannerSession.SetSource(source);
+        PlannerSession.Poll();
+        ctx.ToInputs();
+        if (PlannerSession.Plan == null || PlannerSession.System == null)
+        {
+            ctx.ToPicture();
+            Picture.EmptyState(PlannerSession.Failure);
+            return new CommitSpec(PlanVerbs.Calculate, FlownBy.Nobody, Tooltip: PlannerText.SolveTip, Act: PlannerSession.Again, Plans: true);
+        }
+
+        DrawStrip();
+        int e = PlannerSession.EventOfPage, leg = PlannerSession.LegOfPage;
+        if (e < 0 && leg < 0)
+        {
+            int way = ConsoleUi.ChoiceRow("SEQUENCE", "AfcPlannerSequence", PlannerText.Sequences, _search ? 1 : 0, default, PlannerText.SequenceCards);
+            if (way >= 0 && way == 1 != _search)
+            {
+                _search = way == 1;
+                ConsoleUi.ShapeChanged = true;
+            }
+            if (_search)
+                return RoutesView.Draw(in ctx, source);
+            DrawPlanInputs();
+        }
+        else if (e >= 0)
+            DrawEventInputs(e);
+        else
+            DrawLegInputs(leg);
+
+        ctx.ToPicture();
+        // An input above may have changed the plan.
+        e = PlannerSession.EventOfPage;
+        leg = PlannerSession.LegOfPage;
+        DrawPicture(in ctx, e, leg);
+        if (PlannerSession.Note.Length > 0)
+            ConsoleUi.MutedWrapped(PlannerSession.Note);
+        if (PlannerSession.Failure.Length > 0)
+            ConsoleUi.WarningWrapped(PlannerSession.Failure);
+        PlanSolution? s = Shown;
+        if (e < 0 && leg < 0)
+            DrawPlanResults(s, source);
+        else if (s is { Ok: false })
+        {
+            if (Plan.Last > 0)
+                ConsoleUi.WarningWrapped(s.Failure);
+        }
+        else if (s != null && e >= 0)
+            DrawEventResults(s, e, source);
+        else if (s != null)
+            DrawLegResults(s, leg);
+        return BuildCommit(source, s, e);
+    }
+
+    /// <summary>The solution, while it belongs to the events on the page. During a solve the last one stays up if only numbers changed.</summary>
+    private static PlanSolution? Shown
+        => PlannerSession.Solution is { } s && s.Plan.Events.Count == Plan.Events.Count && Enumerable.Range(0, Plan.Events.Count).All(i => s.Plan.Events[i].Body == Plan.Events[i].Body && s.Plan.Events[i].Goal == Plan.Events[i].Goal
+            && s.Plan.Events[i].FromOrbit == Plan.Events[i].FromOrbit && s.Plan.Events[i].Craft == Plan.Events[i].Craft) ? s : null;
+
+    private static void DrawStrip()
+    {
+        var steps = new ChainStep[2 * Plan.Last + 2];
+        var clickable = new bool[steps.Length];
+        PlanSolution? s = Shown;
+        for (int k = 0; k < steps.Length; k++)
+        {
+            clickable[k] = true;
+            bool isEvent = k % 2 == 1;
+            PlanVerdict verdict = isEvent && s is { Ok: true } ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch).Tone : PlanVerdict.None;
+            steps[k] = new ChainStep(PlannerText.Page(k, isEvent ? NameOf(Plan.Events[k / 2]) : ""), Danger: verdict == PlanVerdict.Bad, Warn: verdict == PlanVerdict.Warn);
+        }
+        int picked = ConsoleUi.ChainStrip(steps, id: "AfcPlannerStrip", open: PlannerSession.Page, clickable: clickable, picks: true);
+        if (picked >= 0 && picked != PlannerSession.Page)
+            Open(picked);
+    }
+
+    private static void Open(int page)
+    {
+        PlannerSession.Open(page);
+        ConsoleUi.ShapeChanged = true;
+    }
+
+    private static string NameOf(PlanEvent e) => e.Goal == PlanGoal.Rendezvous ? e.Craft : e.Body;
+
+    private static string GoalOf(PlanEvent e) => e.Goal == PlanGoal.Depart ? "DEPART" : PlannerText.Goal(PlannerText.Goals[(int)PlanEdit.ChoiceOf(e)], System[e.Body].Craft);
+
+    #region Rows
+
+    private static void Row(string key, string value) => ConsoleUi.Readout(key.AsSpan(), value.AsSpan());
+
+    private static void Row(string key, string value, PlanVerdict tone)
+        => ConsoleUi.Readout(key.AsSpan(), value.AsSpan(), tone switch { PlanVerdict.Bad => ConsoleStyle.Danger, PlanVerdict.Warn => ConsoleUi.WarnInk, _ => ConsoleStyle.TextPrimary });
+
+    private static double FromNow(double t) => (t - PlannerFrame.Now) * DayS;
+
+    private static string When(double t) => RouteText.When(FromNow(t));
+
+    private static bool Number(string label, ImString id, ref double value, double step, double least, double most, string unit, string tip = "")
+    {
+        double now = value;
+        if (!ConsoleUi.InputDoubleRow(label.AsSpan(), id, ref now, step, step * 10.0, "%.6g"u8, tip.AsSpan(), unit) || !double.IsFinite(now))
+            return false;
+        now = Math.Clamp(now, least, most);
+        if (now == value)
+            return false;
+        value = now;
+        return true;
+    }
+
+    // A number of an event. The label doubles as the name of the field for UNDO.
+    private static void Field(int index, string label, ImString id, double value, Func<PlanEvent, double, PlanEvent> set, double step, double least, double most, string unit, string tip = "")
+    {
+        if (Number(label, id, ref value, step, least, most, unit, tip))
+            PlannerSession.SetEvent(index, set(Plan.Events[index], value), label);
+    }
+
+    // A number the solver picks while its switch is off.
+    private static void Optional(int index, string label, string id, ImString fieldId, double? value, double start, Func<PlanEvent, double?, PlanEvent> set, double step, double least, double most, string unit, string tip)
+    {
+        bool on = value != null;
+        if (ConsoleUi.CheckboxRow(("SET " + label).AsSpan(), id.AsSpan(), ref on, tip.AsSpan()))
+        {
+            PlannerSession.SetEvent(index, set(Plan.Events[index], on ? start : null));
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
+        if (value is { } now && Number(label, fieldId, ref now, step, least, most, unit, tip))
+            PlannerSession.SetEvent(index, set(Plan.Events[index], now), label);
+    }
+
+    // A date as time from now, which the solver picks, or which has no limit, while its switch is off.
+    private static void Date(int index, string label, string id, double? value, double start, Func<PlanEvent, double?, PlanEvent> set, string tip)
+    {
+        bool on = value != null;
+        if (ConsoleUi.CheckboxRow(label.AsSpan(), (id + "On").AsSpan(), ref on, tip.AsSpan()))
+        {
+            PlannerSession.SetEvent(index, set(Plan.Events[index], on ? start : null));
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
+        if (value is not { } at)
+            return;
+        double seconds = FromNow(at);
+        if (ConsoleUi.TimeRow("FROM NOW", id, ref seconds, tip))
+            PlannerSession.SetEvent(index, set(Plan.Events[index], PlannerFrame.Now + seconds / DayS));
+    }
+
+    #endregion
+
+    #region Plan page
+
+    private static (List<string> Names, List<string> Labels) Bodies()
+    {
+        var names = new List<string>();
+        var labels = new List<string>();
+        void Add(PlanBody body, string label)
+        {
+            names.Add(body.Name);
+            labels.Add(label);
+        }
+        foreach (PlanBody planet in System.All.Where(b => b is { IsMoon: false, Craft: false, Small: false }))
+        {
+            Add(planet, planet.Name);
+            foreach (PlanBody moon in System.All.Where(b => b.Parent == planet && !b.Craft))
+                Add(moon, planet.Name + " / " + moon.Name);
+        }
+        foreach (PlanBody small in System.All.Where(b => b is { IsMoon: false, Craft: false, Small: true }))
+        {
+            Add(small, small.Name);
+            foreach (PlanBody moon in System.All.Where(b => b.Parent == small && !b.Craft))
+                Add(moon, small.Name + " / " + moon.Name);
+        }
+        foreach (PlanBody craft in System.All.Where(b => b.Craft && b.Name != Plan.Events[0].Body))
+            Add(craft, "CRAFT / " + craft.Name + (craft.Parent != null ? " (" + craft.Parent.Name + ")" : ""));
+        return (names, labels);
+    }
+
+    private static void DrawPlanInputs()
+    {
+        ConsoleUi.SectionHead("INSERT EVENT");
+        (List<string> names, List<string> labels) = Bodies();
+        if (names.Count == 0)
+            return;
+        if (!names.Contains(_addBody))
+            _addBody = names.FirstOrDefault(n => n != Plan.Events[0].Body && System[n].Parent == System[Plan.Events[0].Body].Parent) ?? names[0];
+        int body = ConsoleUi.ComboRow("BODY".AsSpan(), "AfcPlannerAddBody".AsSpan(), names.IndexOf(_addBody), labels);
+        if (body >= 0)
+            _addBody = names[body];
+        PlanBody add = System[_addBody];
+        int after = _addAfter < 0 || _addAfter > Plan.Last ? Plan.Last : _addAfter;
+        List<GoalChoice> goals = PlanEdit.Goals(System, add, after == Plan.Last);
+        if (!goals.Contains(_addGoal))
+            _addGoal = goals.Contains(GoalChoice.Capture) ? GoalChoice.Capture : goals[0];
+        int goal = ConsoleUi.ComboRow("EVENT".AsSpan(), "AfcPlannerAddGoal".AsSpan(), goals.IndexOf(_addGoal), goals.Select(g => PlannerText.Goal(PlannerText.Goals[(int)g], add.Craft)).ToArray());
+        if (goal >= 0)
+            _addGoal = goals[goal];
+        if (Plan.Last > 0)
+        {
+            int place = ConsoleUi.ComboRow("AFTER".AsSpan(), "AfcPlannerAddAfter".AsSpan(), after, Plan.Events.Select((e, i) => "E" + (i + 1) + " " + NameOf(e)).ToArray());
+            if (place >= 0)
+                _addAfter = place;
+        }
+        if (ConsoleUi.ButtonRow("NEW EVENT", "INSERT", "AfcPlannerInsert"))
+        {
+            MissionPlan? next = PlanEdit.Insert(System, Plan, after + 1, _addBody, _addGoal, out string answer);
+            PlannerSession.Set(next, answer);
+            _addAfter = -1;
+            ConsoleUi.ShapeChanged = true;
+        }
+
+        ConsoleUi.SectionHead("SEARCH");
+        double earliest = PlannerSession.EarliestS, window = Plan.Window;
+        if (ConsoleUi.TimeRow("EARLIEST DEPARTURE", "AfcPlannerFrom", ref earliest, RouteText.WindowTip))
+            PlannerSession.SetEarliest(earliest);
+        if (Number("WINDOW", "##AfcPlannerWindow"u8, ref window, 10.0, 1.0, 20000.0, "days", "Departure dates searched. A plan that starts to a moon searches at most 40 days."))
+            PlannerSession.Set(Plan with { Window = window }, field: "WINDOW");
+        int aim = ConsoleUi.ChoiceRow("MINIMISE", "AfcPlannerAim", PlannerText.Aims, (int)Plan.Aim, default, PlannerText.AimCards);
+        if (aim >= 0)
+            PlannerSession.Set(Plan with { Aim = (PlanAim)aim });
+        if (Plan.Events.Any(e => e.Hold != null) && ConsoleUi.ButtonRow("DATES HELD", "RELEASE DATES", "AfcPlannerRelease", "Frees every held date, so the solver picks the best ones in the window."))
+            PlannerSession.Set(PlanEdit.Fix(System, Plan.With(Plan.Events.Select(e => e with { Hold = null }))));
+        using (new ImGuiDisabledScope(!PlannerSession.CanUndo))
+        {
+            if (ConsoleUi.ButtonRow("LAST EDIT", "UNDO", "AfcPlannerUndo"))
+                PlannerSession.Undo();
+        }
+        if (Plan.Last > 0 && ConsoleUi.ButtonRow("ALL EVENTS", "CLEAR", "AfcPlannerNew", "Starts again with only the departure. UNDO brings the plan back."))
+            PlannerSession.New();
+    }
+
+    private static void DrawPlanResults(PlanSolution? s, Vehicle source)
+    {
+        if (Plan.Last == 0)
+        {
+            ConsoleUi.MutedWrapped(PlannerText.Empty);
+            return;
+        }
+        if (s is { Ok: false })
+            ConsoleUi.WarningWrapped(s.Failure);
+        bool solved = s is { Ok: true };
+        var rows = new string[Plan.Events.Count][];
+        for (int i = 0; i < rows.Length; i++)
+        {
+            PlanEvent e = Plan.Events[i];
+            rows[i] = new[]
+            {
+                (i + 1).ToString(Fmt.Inv), NameOf(e).ToUpperInvariant() + " " + GoalOf(e), solved ? When(s!.Stops[i].T) : "", solved ? Fmt.DvWhole(s!.Stops[i].Dv) : "",
+                solved ? PlanStatus.Of(System, s!, i, PlannerSession.Launch).Text : "",
+            };
+        }
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerEvents", PlannerText.Heads, rows, -1, headTip: PlannerText.DvTip);
+        if (picked >= 0)
+            Open(2 * picked + 1);
+        if (solved)
+        {
+            Row("TOTAL DV", Fmt.DvWhole(s!.Dv));
+            double onBoard = BurnBudget.OnBoard(BurnBars.StagesOf(source));
+            if (onBoard > 0.0)
+            {
+                Row("ON BOARD", Fmt.DvWhole(onBoard));
+                Row("MARGIN", PlannerText.Signed(onBoard - s.Dv, "F0", " m/s"), BurnBudget.IsShort(onBoard, s.Dv) ? PlanVerdict.Warn : PlanVerdict.None);
+            }
+            Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
+        }
+        ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
+    }
+
+    #endregion
+
+    #region Leg page
+
+    private static void DrawLegInputs(int leg)
+    {
+        ConsoleUi.SectionHead("LEG " + (leg + 1), NameOf(Plan.Events[leg]) + " TO " + NameOf(Plan.Events[leg + 1]));
+        if (!ConsoleUi.ButtonRow("EVENT ON THIS LEG", "INSERT", "AfcPlannerOnLeg", "Opens the insert form of the plan with this place set."))
+            return;
+        _addAfter = leg;
+        _search = false;
+        Open(0);
+    }
+
+    private static void DrawLegResults(PlanSolution s, int index)
+    {
+        PlanLeg leg = s.Legs[index];
+        (double angle, double lowest) = leg.Sweep();
+        string Height(double r) => leg.Centre is { } centre ? Fmt.Km(r - centre.Radius) + " ALT" : PlannerText.Far(r);
+        ConsoleUi.SectionHead("LEG " + (index + 1), NameOf(Plan.Events[index]) + " TO " + NameOf(Plan.Events[index + 1]));
+        Row("CENTRE", leg.Centre?.Name ?? System.Star);
+        Row("DEPART", When(leg.Depart));
+        Row("ARRIVE", When(leg.Arrive));
+        Row("FLIGHT TIME", Fmt.Time(leg.Days * DayS));
+        if (leg.Leaving is { } leaving)
+            Row("V INF OUT", PlannerText.SpeedKm(leaving.Length));
+        if (leg.Arriving is { } arriving)
+            Row("V INF IN", PlannerText.SpeedKm(arriving.Length));
+        Row("TRANSFER ANGLE", Fmt.Deg(angle));
+        Row("PERIAPSIS", Height(lowest));
+        if (leg.Centre != null)
+            Row("APOAPSIS", leg.Apoapsis() is var ap && ap < 1e9 ? Height(ap) : "ESCAPE");
+        if (leg.Arriving is not { } v)
+            return;
+        // What a correction costs when it is made this long before the arrival, along a straight line.
+        double[] togo = new[] { 100.0, 30.0, 10.0, 3.0, 1.0, 0.3 }.Where(d => d < leg.Days).ToArray();
+        ConsoleUi.SectionHead("CORRECTIONS");
+        ConsoleUi.ChoiceTable("AfcPlannerCorrections", PlannerText.SensitivityHeads,
+            togo.Select(d => new[] { Fmt.Time(d * DayS), (1e6 / d / DayS).ToString("F2", Fmt.Inv) + " m/s", Fmt.Dv(v.Length * 3.6e6 / d / DayS) }).ToArray(), -1, headTip: "The burn that moves the aim point by 1000 km, or the arrival by one hour.");
+    }
+
+    #endregion
+
+    #region Event inputs
+
+    private static void DrawEventInputs(int i)
+    {
+        PlanEvent e = Plan.Events[i];
+        PlanBody b = System[e.Body];
+        PlanSolution? s = Shown;
+        double solved = s is { Ok: true } ? s.Stops[i].T : Math.Max(PlannerFrame.Now, Plan.Earliest);
+        ConsoleUi.SectionHead("E" + (i + 1) + " " + NameOf(e).ToUpperInvariant(), GoalOf(e));
+        if (i == 0)
+        {
+            DrawDeparture(e, b, solved);
+            return;
+        }
+
+        (List<string> names, List<string> labels) = Bodies();
+        int body = ConsoleUi.ComboRow("BODY".AsSpan(), "AfcPlannerBody".AsSpan(), names.IndexOf(NameOf(e)), labels);
+        if (body >= 0 && names[body] != NameOf(e))
+        {
+            Edit(PlanEdit.SetBody(System, Plan, i, names[body]));
+            return;
+        }
+        List<GoalChoice> goals = PlanEdit.GoalsAt(System, Plan, i);
+        int goal = ConsoleUi.ComboRow("EVENT".AsSpan(), "AfcPlannerGoal".AsSpan(), goals.IndexOf(PlanEdit.ChoiceOf(e)), goals.Select(g => PlannerText.Goal(PlannerText.Goals[(int)g], b.Craft)).ToArray());
+        if (goal >= 0 && goals[goal] != PlanEdit.ChoiceOf(e))
+        {
+            Edit(PlanEdit.SetGoal(System, Plan, i, goals[goal]));
+            return;
+        }
+        Date(i, "HOLD ARRIVAL", "AfcPlannerHold", e.Hold, solved, (x, t) => x with { Hold = t }, PlannerText.HoldTip);
+        Date(i, "LIMIT ARRIVAL", "AfcPlannerLimit", e.NoLaterThan, solved, (x, t) => x with { NoLaterThan = t }, PlannerText.LimitTip);
+
+        bool last = i == Plan.Last;
+        switch (e.Goal)
+        {
+            case PlanGoal.Flyby when !b.Craft:
+                Field(i, "MIN PE ALT", "##AfcPlannerMinAlt"u8, e.MinAlt, (x, v) => x with { MinAlt = v }, 50.0, 0.0, 1e7, "km");
+                break;
+            case PlanGoal.Capture when !b.Craft:
+                Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 50.0, 0.0, 1e8, "km");
+                Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
+                break;
+            case PlanGoal.Aerobrake:
+                Field(i, "CAPTURE AP", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
+                Field(i, "PASS PE", "##AfcPlannerDip"u8, e.Dip, (x, v) => x with { Dip = v }, 1.0, 0.0, 1e6, "km");
+                Field(i, "FINAL AP", "##AfcPlannerFinal"u8, e.FinalAp, (x, v) => x with { FinalAp = v }, 10.0, 0.0, 1e9, "km");
+                Field(i, "PASSES", "##AfcPlannerBrakes"u8, e.BrakePasses, (x, v) => x with { BrakePasses = (int)v }, 1.0, 1.0, 5000.0, "");
+                break;
+            case PlanGoal.Rendezvous:
+                Field(i, "NO LATER THAN", "##AfcPlannerRdvMax"u8, e.RdvMax, (x, v) => x with { RdvMax = v }, 6.0, 1.0, 5000.0, "h", "Hours from capture to rendezvous.");
+                break;
+            case PlanGoal.Land:
+                DrawLandingInputs(i, e, b);
+                break;
+        }
+        if (e.Goal is PlanGoal.Capture or PlanGoal.Aerobrake && !b.Craft)
+            Optional(i, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 90.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", "Off: the lowest inclination the arrival allows.");
+        if (!last && e.Stops)
+            Field(i, "MIN STAY", "##AfcPlannerStay"u8, e.Stay, (x, v) => x with { Stay = v }, 1.0, 0.0, 20000.0, "days");
+        if (PlanEdit.IsRoot(System, Plan, i))
+            Optional(i, "TOUR PE ALT", "AfcPlannerTourOn", "##AfcPlannerTour"u8, e.TourPe, Math.Round(e.Pe), (x, v) => x with { TourPe = v }, 1000.0, 0.0, 1e9, "km", "The periapsis raised to before the transfer to a moon. Off: the solver picks it.");
+
+        ConsoleUi.Gap();
+        using (new ImGuiDisabledScope(i < 2))
+        {
+            if (ConsoleUi.ButtonRow("ORDER", "EARLIER", "AfcPlannerEarlier"))
+                EditAndOpen(PlanEdit.Move(System, Plan, i, -1), i - 1);
+        }
+        using (new ImGuiDisabledScope(last))
+        {
+            if (ConsoleUi.ButtonRow(" ", "LATER", "AfcPlannerLater") && i < Plan.Last)
+                EditAndOpen(PlanEdit.Move(System, Plan, i, 1), i + 1);
+        }
+        if (ConsoleUi.ButtonRow("E" + (i + 1), "DELETE", "AfcPlannerDelete", "UNDO on PLAN brings it back.") && i <= Plan.Last)
+        {
+            PlannerSession.Set(PlanEdit.Remove(System, Plan, i));
+            Open(0);
+        }
+    }
+
+    private static void Edit(MissionPlan plan)
+    {
+        PlannerSession.Set(plan);
+        ConsoleUi.ShapeChanged = true;
+    }
+
+    private static void EditAndOpen(MissionPlan plan, int index)
+    {
+        Edit(plan);
+        PlannerSession.OpenEvent(Math.Clamp(index, 0, Plan.Last));
+    }
+
+    private static void DrawDeparture(PlanEvent e, PlanBody b, double solved)
+    {
+        if (!e.FromSite || e.LiftOff == LiftOff.Best)
+            Date(0, "HOLD DEPARTURE", "AfcPlannerHold", e.Hold, solved, (x, t) => x with { Hold = t }, PlannerText.HoldTip);
+        if (b.Craft)
+            return;
+        Field(0, "PARK ALT", "##AfcPlannerPark"u8, e.Pe, (x, v) => x with { Pe = v, Ap = v }, 10.0, 0.0, 1e8, "km", "The round orbit the plan leaves from.");
+        Field(0, "PASSES", "##AfcPlannerPasses"u8, e.Passes, (x, v) => x with { Passes = (int)v }, 1.0, 1.0, 20.0, "", "Burns at periapsis the departure is split in.");
+        int start = ConsoleUi.ChoiceRow("START", "AfcPlannerStart", PlannerText.Starts, e.FromSite ? 1 : 0);
+        if (start >= 0 && start == 1 != e.FromSite)
+        {
+            PlannerSession.SetEvent(0, e with { FromSite = start == 1, LiftOff = LiftOff.Best, Hold = null });
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
+        if (!e.FromSite)
+        {
+            Optional(0, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 30.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", "The inclination of the parking orbit. Off: the lowest one that holds the departure direction.");
+            return;
+        }
+        DrawSite(0, e, b);
+        int lift = ConsoleUi.ChoiceRow("LIFT-OFF", "AfcPlannerLiftOff", PlannerText.LiftOffs, (int)e.LiftOff, default, PlannerText.LiftOffCards);
+        if (lift >= 0 && lift != (int)e.LiftOff)
+        {
+            var way = (LiftOff)lift;
+            PlannerSession.SetEvent(0, e with { LiftOff = way, Hold = null, LiftOffAt = way == LiftOff.Time ? PlannerSession.Launch?.Best?.T ?? solved : null });
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
+        if (e.LiftOff == LiftOff.Time)
+        {
+            double seconds = FromNow(e.LiftOffAt ?? solved);
+            if (ConsoleUi.TimeRow("LIFT-OFF IN", "AfcPlannerLiftOffAt", ref seconds, RouteText.WindowTip))
+                PlannerSession.SetEvent(0, e with { LiftOffAt = PlannerFrame.Now + seconds / DayS });
+        }
+        Field(0, "MIN AZIMUTH", "##AfcPlannerAzMin"u8, e.AzMin, (x, v) => x with { AzMin = v }, 1.0, 0.0, 360.0, "deg");
+        Field(0, "MAX AZIMUTH", "##AfcPlannerAzMax"u8, e.AzMax, (x, v) => x with { AzMax = v }, 1.0, 0.0, 360.0, "deg");
+    }
+
+    private static void DrawSite(int i, PlanEvent e, PlanBody b)
+    {
+        IReadOnlyList<LandingSite> sites = LandingSiteRegistry.On(Universe.CurrentSystem?.Get(b.Name) as IParentBody);
+        if (sites.Count > 0)
+        {
+            var names = new List<string> { PlannerText.Custom };
+            names.AddRange(sites.Select(x => x.Name));
+            int picked = ConsoleUi.ComboRow("SITE".AsSpan(), "AfcPlannerSite".AsSpan(), Math.Max(0, names.IndexOf(e.Site)), names);
+            if (picked == 0 && e.Site.Length > 0)
+                PlannerSession.SetEvent(i, e with { Site = "" });
+            else if (picked > 0)
+                PlannerSession.SetEvent(i, e with { Site = names[picked], Lat = sites[picked - 1].LatDeg, Lon = sites[picked - 1].LonDeg });
+        }
+        Field(i, "LATITUDE", "##AfcPlannerLat"u8, e.Lat, (x, v) => x with { Lat = v, Site = "" }, 0.1, -90.0, 90.0, "deg N");
+        Field(i, "LONGITUDE", "##AfcPlannerLon"u8, e.Lon, (x, v) => x with { Lon = v, Site = "" }, 0.1, -180.0, 360.0, "deg E");
+    }
+
+    private static void DrawLandingInputs(int i, PlanEvent e, PlanBody b)
+    {
+        ConsoleUi.SectionHead("SITE");
+        DrawSite(i, e, b);
+        if (!e.FromOrbit)
+        {
+            Field(i, "FPA", "##AfcPlannerFpa"u8, e.Fpa, (x, v) => x with { Fpa = v }, 0.5, 0.5, 80.0, "deg", "Flight path angle at the top of the air.");
+            Field(i, "MAX FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
+            Field(i, "MAX ENTRY SPEED", "##AfcPlannerEntryV"u8, e.EntryVMax, (x, v) => x with { EntryVMax = v }, 0.1, 0.1, 200.0, "km/s");
+        }
+        else
+        {
+            ConsoleUi.SectionHead("PASS OVER THE SITE", "AFTER CAPTURE");
+            Field(i, "NO EARLIER THAN", "##AfcPlannerPassMin"u8, e.PassMin, (x, v) => x with { PassMin = v }, 1.0, 0.0, 5000.0, "h");
+            Field(i, "NO LATER THAN", "##AfcPlannerPassMax"u8, e.PassMax, (x, v) => x with { PassMax = v }, 1.0, 0.0, 5000.0, "h");
+            ConsoleUi.SectionHead("CAPTURE ORBIT");
+            Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 10.0, 0.0, 1e8, "km");
+            Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
+            if (b.EntryAlt > 0.0)
+                Field(i, "MAX ENTRY FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
+        }
+        ConsoleUi.SectionHead("LIGHT AT THE SITE");
+        int light = ConsoleUi.ChoiceRow("LIMIT", "AfcPlannerLight", PlannerText.Lights, (int)e.Light, default, PlannerText.LightCards);
+        if (light >= 0 && light != (int)e.Light)
+        {
+            PlannerSession.SetEvent(i, e with { Light = (LightLimit)light });
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
+        if (e.Light == LightLimit.Off)
+            return;
+        Field(i, "SOLAR TIME FROM", "##AfcPlannerLstFrom"u8, e.LstFrom, (x, v) => x with { LstFrom = v }, 0.5, 0.0, 24.0, "h");
+        Field(i, "SOLAR TIME TO", "##AfcPlannerLstTo"u8, e.LstTo, (x, v) => x with { LstTo = v }, 0.5, 0.0, 24.0, "h");
+        Field(i, "MIN SUN ELEVATION", "##AfcPlannerSunEl"u8, e.SunElMin, (x, v) => x with { SunElMin = v }, 1.0, -90.0, 90.0, "deg");
+        if (e.Light == LightLimit.Prefer)
+            Field(i, "MOST DV", "##AfcPlannerLightDv"u8, e.LightDv, (x, v) => x with { LightDv = v }, 10.0, 0.0, 10000.0, "m/s", "The DV that light at the site is worth.");
+    }
+
+    #endregion
+
+    #region Event results
+
+    private static void DrawEventResults(PlanSolution s, int i, Vehicle source)
+    {
+        PlanEvent e = Plan.Events[i];
+        PlanBody b = System[e.Body];
+        PlanStop at = s.Stops[i];
+        bool last = i == Plan.Last;
+        (PlanVerdict tone, string status) = PlanStatus.Of(System, s, i, PlannerSession.Launch);
+        ConsoleUi.SectionHead("SOLUTION", When(at.T));
+        if (tone is PlanVerdict.Bad or PlanVerdict.Warn)
+            Row("STATUS", status, tone);
+        Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
+        if (PlannerSession.Before is { } before && before.Stops.Count == s.Stops.Count)
+        {
+            double days = at.T - before.Stops[i].T, dv = at.Dv - before.Stops[i].Dv;
+            if (Math.Abs(days) >= 1.0 || Math.Abs(dv) >= 1.0)
+                Row("LAST EDIT", PlannerText.Signed(days, "F0", " d, ") + PlannerText.Signed(dv, "F0", " m/s"));
+        }
+        PlanLeg? into = i > 0 ? s.Legs[i - 1] : null, away = last ? null : s.Legs[i];
+
+        if (i == 0)
+            DrawDepartureResults(s, e, b, at, away!);
+        else if (at.Land is { } land)
+            DrawLandingResults(i, e, b, land, tone);
+        else if (e.Goal == PlanGoal.Rendezvous && at.Meet is { } meet)
+            DrawMeeting(i, e, b, at, meet, last);
+        else if (e.Goal == PlanGoal.Flyby)
+        {
+            if (into?.Arriving is { } vIn)
+                Row("V INF IN", PlannerText.SpeedKm(vIn.Length));
+            if (away?.Leaving is { } vOut)
+                Row("V INF OUT", PlannerText.SpeedKm(vOut.Length));
+            if (!last && !b.Craft)
+            {
+                Row("PE ALT", Fmt.Km(at.PeRadius - b.Radius));
+                Row("TURN", Fmt.Deg(at.TurnDeg));
+                if (at.ShortDv > 1.0)
+                    ConsoleUi.WarningWrapped(PlannerText.TurnShort(at.ShortDv));
+            }
+        }
+        else
+            DrawCapture(s, i, e, b, at, into!);
+
+        if (i > 0 && at.DepartAt is { } leaves)
+        {
+            ConsoleUi.SectionHead("DEPARTURE", When(leaves));
+            Row("DV", Fmt.DvWhole(at.DepartDv ?? 0.0));
+            Row("STAY", Fmt.Time((leaves - at.T) * DayS));
+            if (at.Revs is { } revs)
+            {
+                Row("PHASING", revs + " REV");
+                if (revs > 0)
+                {
+                    Row("PHASING ORBIT", Fmt.Orbit(at.PhasePe, at.PhaseAp));
+                    Row("AP TRIM DV", Fmt.DvWhole(at.PhaseDv));
+                    Row("PLANE, PE RAISE DV", Fmt.DvWhole(at.PlaneDv));
+                }
+                Row("TRANSFER DV", Fmt.DvWhole(at.TransferDv));
+            }
+            if (at.BrakeDays > leaves - at.T)
+                ConsoleUi.WarningWrapped(PlannerText.StayShort("BRAKING", at.BrakeDays.Value));
+        }
+        if (_porkchop || i != 0)
+            return;
+        ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
+    }
+
+    private static void DrawDepartureResults(PlanSolution s, PlanEvent e, PlanBody b, PlanStop at, PlanLeg away)
+    {
+        if (e.Passes > 1)
+            Row("DV PER PASS", Fmt.DvWhole(at.Dv / e.Passes));
+        if (away.Leaving is { } leaving)
+        {
+            Row("V INF", PlannerText.SpeedKm(leaving.Length));
+            Row("C3", (leaving.Length * leaving.Length).ToString("F2", Fmt.Inv) + " km2/s2");
+            if (PlanStatus.LeastInclination(System, s, 0) is { } least)
+            {
+                Row("DECLINATION", Fmt.Deg(PlanMath.Asin(b.ToBody(leaving).Unit().Z) / PlanMath.Deg));
+                if (!e.FromSite && e.Inc is { } inc && least > Math.Min(inc, 180.0 - inc) + 0.05)
+                    ConsoleUi.WarningWrapped(PlannerText.LowInc(least));
+            }
+        }
+        else
+        {
+            Row("TRANSFER AP", away.Apoapsis() is var ap && ap < 1e8 ? Fmt.Km(ap - b.Radius) : "ESCAPE");
+            Row("FLIGHT TIME", Fmt.Time(away.Days * DayS));
+        }
+        if (!e.FromSite || PlannerSession.Launch is not { } launch)
+            return;
+        ConsoleUi.SectionHead("LAUNCH", launch.Best is { } first ? When(first.T) : "");
+        if (launch.Best is not { } best)
+            ConsoleUi.WarningWrapped(PlannerText.NoLiftOff);
+        else
+        {
+            Row("AZIMUTH", Fmt.Deg(best.AzimuthDeg), best.InLimits ? PlanVerdict.None : PlanVerdict.Bad);
+            Row("INC", Fmt.Deg(best.IncDeg));
+            Row("LAN", Fmt.Deg(best.LanDeg));
+            Row("ROTATION LOSS", Fmt.DvWhole(best.RotationLoss));
+            if (launch.ToCraftPlane)
+            {
+                Row("OFF TARGET PLANE", Fmt.Deg(best.OffPlaneDeg), best.OffPlaneDeg > 0.5 ? PlanVerdict.Warn : PlanVerdict.None);
+                Row("PLANE CHANGE DV", Fmt.DvWhole(best.OffPlaneDv));
+                if (best.OffPlaneDeg > 0.5)
+                    ConsoleUi.WarningWrapped(PlannerText.OutOfPlane);
+            }
+            else
+                Row("BURN AFTER LIFT-OFF", Fmt.Time((best.BurnAt - best.T) * DayS));
+        }
+        string[][] rows = launch.Options.Select(o => new[] { When(o.T), o.AzimuthDeg.ToString("F0", Fmt.Inv), o.IncDeg.ToString("F1", Fmt.Inv), Fmt.DvWhole(o.RotationLoss + o.OffPlaneDv) }).ToArray();
+        int active = launch.Best == null ? -1 : launch.Options.ToList().FindIndex(o => Math.Abs(o.T - launch.Best.T) < 2.0 / 1440.0);
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerLiftOffs", PlannerText.LiftOffHeads, rows, active, dim: launch.Options.Select(o => !o.InLimits).ToArray(), radio: true);
+        if (picked >= 0 && picked != active && launch.Options[picked].InLimits)
+            PlannerSession.SetEvent(0, Plan.Events[0] with { LiftOff = LiftOff.Time, LiftOffAt = launch.Options[picked].T });
+    }
+
+    private static void DrawCapture(PlanSolution s, int i, PlanEvent e, PlanBody b, PlanStop at, PlanLeg into)
+    {
+        if (into.Arriving is { } v)
+            Row(b.Craft ? "RELATIVE SPEED" : "V INF", PlannerText.SpeedKm(v.Length));
+        if (at.CaptureDv is { } capture)
+        {
+            Row("CAPTURE DV", Fmt.DvWhole(capture));
+            Row("PE RAISE DV", Fmt.DvWhole(at.RaiseDv ?? 0.0));
+            Row("BRAKING TIME", Fmt.Time((at.BrakeDays ?? 0.0) * DayS));
+        }
+        else if (at.ArriveDv is { } arrive)
+            Row(b.Craft ? "RENDEZVOUS DV" : "CAPTURE DV", Fmt.DvWhole(arrive));
+        if (b.Craft)
+            return;
+        if (b.Sphere > 0.0 && e.Ap + b.Radius > b.Sphere)
+            ConsoleUi.WarningWrapped("AP OUTSIDE THE SPHERE OF INFLUENCE (" + Fmt.Km(b.Sphere - b.Radius).ToUpperInvariant() + " ALT).");
+        if (PlanStatus.LeastInclination(System, s, i) is not { } least)
+            return;
+        double inc = e.Inc is { } want ? Math.Max(least, Math.Min(180.0 - least, want)) : least;
+        bool off = e.Inc is { } asked && Math.Abs(asked - inc) > 0.05;
+        Row("INC", Fmt.Deg(inc), off ? PlanVerdict.Warn : PlanVerdict.None);
+        if (off)
+            ConsoleUi.WarningWrapped(PlannerText.LowInc(least));
+    }
+
+    private static void DrawMeeting(int i, PlanEvent e, PlanBody b, PlanStop at, Meeting m, bool last)
+    {
+        Row("RENDEZVOUS", When(at.T + m.T));
+        if (!m.FromMoon)
+            Row("V INF", PlannerText.SpeedKm(m.Arrival.Length));
+        Row("OFF TARGET PLANE", Fmt.Deg(m.OffPlaneDeg));
+        Row("PLANE CHANGE", Fmt.Deg(m.TurnDeg));
+        if (!m.AtNode)
+            Row("TRANSFER AP", Fmt.Km(m.ApRadius - b.Radius));
+        Row("CAPTURE DV", Fmt.DvWhole(m.CaptureDv));
+        Row(m.AtNode ? "PLANE DV AT NODE" : "PLANE DV AT AP", Fmt.DvWhole(m.PlaneDv));
+        Row(m.AtNode ? "PHASING DV" : "CIRCULAR DV", Fmt.DvWhole(m.CircleDv));
+        if (!last && at.DepartAt < at.T + m.T)
+            ConsoleUi.WarningWrapped(PlannerText.StayShort("RENDEZVOUS", m.T));
+        if (m.Options.Count < 2)
+            return;
+        ConsoleUi.SectionHead("OPTIONS");
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerMeetings", PlannerText.RdvHeads,
+            m.Options.Select(o => new[] { Fmt.Time(o.T * DayS), Fmt.Km(o.ApRadius - b.Radius), Fmt.DvWhole(o.Dv) }).ToArray(), m.Picked, radio: true);
+        if (picked >= 0 && picked != m.Picked)
+            PlannerSession.SetEvent(i, e with { RdvWanted = m.Options[picked].T * 24.0 });
+    }
+
+    private static void DrawLandingResults(int i, PlanEvent e, PlanBody b, Landing land, PlanVerdict tone)
+    {
+        if (land.NoPass)
+            ConsoleUi.WarningWrapped(PlannerText.NoPass(e.PassMin, e.PassMax));
+        else if (!land.Ok)
+            ConsoleUi.WarningWrapped(land.Mode == LandingMode.Return ? PlannerText.Missed(land.MissDeg * PlanMath.Deg * b.Radius) : PlannerText.OutOfReach(land.FpaNeeded, e.FpaMax));
+        else if (land.TooFast)
+            ConsoleUi.WarningWrapped(PlannerText.TooFast(land.EntrySpeed, e.EntryVMax));
+        else if (!land.Lit)
+            ConsoleUi.WarningWrapped(PlannerText.Dark(land.Site!.Lst, land.Site.SunEl));
+
+        if (!land.FromMoon)
+            Row("V INF", PlannerText.SpeedKm(land.Arrival.Length));
+        if (land.Site is { } site)
+        {
+            Row("SOLAR TIME", PlannerText.Hour(site.Lst), land.Lit ? PlanVerdict.None : tone);
+            Row("SUN ELEVATION", PlannerText.Signed(site.SunEl, "F1", " deg"));
+        }
+        if (land.Orbit is { } o)
+        {
+            PassOption p = o.Pass;
+            Row("CAPTURE", When(o.CaptureAt));
+            Row("DEORBIT BURN", When(o.DeorbitAt));
+            Row("SITE PASS", When(o.PassAt) + ", REV " + p.Rev);
+            Row("ORBIT PERIOD", Fmt.Time(o.Period * DayS));
+            Row("INC", Fmt.Deg(p.IncDeg));
+            Row("FPA", Fmt.Deg(-p.Fpa));
+            Row("CAPTURE DV", Fmt.DvWhole(land.CaptureDv));
+            Row("DEORBIT DV", Fmt.DvWhole(p.DeorbitDv));
+            if (p.BrakeDv > 0.0)
+                Row("BRAKING DV", Fmt.DvWhole(p.BrakeDv));
+            if (Math.Abs(p.Shift) > 0.0007)
+                Row("ARRIVAL MOVED", PlannerText.Signed(p.Shift * 24.0, "F1", " h, ") + Fmt.Dv(p.ShiftDv));
+            ConsoleUi.SectionHead("PASSES");
+            int picked = ConsoleUi.ChoiceTable("AfcPlannerPasses", PlannerText.PassHeads, o.Options.Select(x => new[]
+            {
+                Fmt.Time(x.After * DayS), x.IncDeg.ToString("F1", Fmt.Inv), PlannerText.Hour(x.Lst), PlannerText.Signed(x.SunEl, "F0", ""), Fmt.DvWhole(land.CaptureDv + x.Dv),
+            }).ToArray(), 0, headTip: "A pick narrows the pass window to that pass.", dim: o.Options.Select(x => x.Violation > 1e-6).ToArray(), radio: true);
+            if (picked > 0)
+                PlannerSession.SetEvent(i, e with { PassMin = Math.Max(0.0, Math.Round(o.Options[picked].After * 24.0 - 0.5, 1)), PassMax = Math.Round(o.Options[picked].After * 24.0 + 0.5, 1) });
+            if (o.Later.Count > 0)
+            {
+                ConsoleUi.SectionHead("NEXT PASSES", "SAME ORBIT");
+                ConsoleUi.ChoiceTable("AfcPlannerLater", PlannerText.LaterHeads,
+                    o.Later.Select(x => new[] { Fmt.Time(x.After * DayS), Fmt.Km(x.OffKm), PlannerText.Hour(x.Lst), PlannerText.Signed(x.SunEl, "F0", "") }).ToArray(), -1);
+            }
+        }
+        else if (land.Ok)
+        {
+            Row("ENTRY SPEED", PlannerText.SpeedKm(land.EntrySpeed), land.TooFast ? PlanVerdict.Bad : PlanVerdict.None);
+            Row("ENTRY FPA", Fmt.Deg(-(land.Site?.Fpa ?? 0.0)));
+            Row("APPROACH INC", Fmt.Deg(land.IncDeg));
+            if (Math.Abs(land.Shift) > 0.0007)
+                Row("ARRIVAL MOVED", PlannerText.Signed(land.Shift * 24.0, "F1", " h, ") + Fmt.Dv(land.ShiftDv));
+        }
+
+        IReadOnlyList<PlannerTrade> trades = PlannerSession.Trades;
+        if (trades.Count == 0)
+            return;
+        ConsoleUi.SectionHead("OTHER WAYS", "WHOLE PLAN");
+        static bool Works(PlannerTrade t) => t.Solution is { Ok: true } s && s.Stops[^1].Land is { Ok: true, TooFast: false } l && (l.Lit || t.Light != LightLimit.Require);
+        string[][] rows = trades.Select(t => new[] { t.Name, t.Solution == null ? "..." : Works(t) ? Fmt.DvWhole(t.Solution.Dv) : "NO GO", Works(t) ? PlannerText.Hour(t.Solution!.Stops[^1].Land!.Site!.Lst) : "" }).ToArray();
+        int now = trades.ToList().FindIndex(t => t.FromOrbit == e.FromOrbit && t.Light == e.Light);
+        int trade = ConsoleUi.ChoiceTable("AfcPlannerTrades", PlannerText.TradeHeads, rows, now, dim: trades.Select(t => !Works(t)).ToArray(), radio: true);
+        if (trade >= 0 && trade != now && Works(trades[trade]))
+        {
+            PlannerSession.SetEvent(i, e with { FromOrbit = trades[trade].FromOrbit, Light = trades[trade].Light });
+            ConsoleUi.ShapeChanged = true;
+        }
+    }
+
+    #endregion
+
+    #region Picture
+
+    private static void DrawPicture(in PageContext ctx, int e, int leg)
+    {
+        PlanSolution? s = Shown is { Ok: true } ok ? ok : null;
+        if (e >= 0 && s == null)
+        {
+            Picture.EmptyState(PlannerSession.Running && Plan.Last > 0 ? "SOLVING" : Plan.Last == 0 ? PlannerText.Empty : "NO SOLUTION");
+            return;
+        }
+        if (e == 0 && s!.Chart is { Rows: > 1, Columns: > 1 } chart)
+        {
+            int view = ConsoleUi.ChoiceRow("PICTURE", "AfcPlannerPicture", new[] { "ORBIT", "PORKCHOP" }, _porkchop ? 1 : 0);
+            if (view >= 0)
+                _porkchop = view == 1;
+            if (_porkchop)
+            {
+                if (PlannerPicture.Porkchop(chart, ctx.PictureHeight, PlannerFrame.Now, s.Stops[0].T, s.Stops[1].T) is { } dates)
+                {
+                    PlanEvent[] events = Plan.Events.ToArray();
+                    events[0] = events[0] with { Hold = dates.Depart, LiftOff = LiftOff.Best };
+                    events[1] = events[1] with { Hold = dates.Arrive };
+                    PlannerSession.Set(PlanEdit.Fix(System, Plan.With(events)), "DEPARTURE AND ARRIVAL E2 HELD");
+                }
+                ConsoleUi.MutedWrapped(PlannerText.PorkchopHint);
+                return;
+            }
+        }
+
+        PlanBody? centre = null;
+        if (e < 0)
+        {
+            // About the star, or about a planet the plan has legs at.
+            var centres = new List<string> { System.Star };
+            centres.AddRange(Plan.Events.Select(x => System[x.Body]).Select((b, i) => PlanEdit.IsRoot(System, Plan, i) ? b : b.Parent).Where(b => b != null).Select(b => b!.Name).Distinct());
+            if (leg >= 0 && s != null)
+                centre = s.Legs[leg].Centre;
+            else
+            {
+                if (!centres.Contains(_centre))
+                    // A plan that never leaves its planet starts there.
+                    _centre = s != null && s.Legs.All(l => l.Centre != null) ? s.Legs[0].Centre!.Name : System.Star;
+                if (centres.Count > 1)
+                {
+                    int picked = ConsoleUi.ChoiceRow("CENTRE", "AfcPlannerCentre", centres.Select(c => c.ToUpperInvariant()).ToArray(), centres.IndexOf(_centre));
+                    if (picked >= 0)
+                        _centre = centres[picked];
+                }
+                centre = _centre == System.Star ? null : System[_centre];
+            }
+        }
+        string view2 = e >= 0 ? "E" + e + Plan.Events[e].Body : "MAP" + (centre?.Name ?? "");
+        string key = view2 + "/" + leg;
+        if (_scene == null || _sceneOf != (PlannerSession.Version, key))
+        {
+            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch) : PlanScene.Map(System, Plan, s, centre, leg);
+            _sceneOf = (PlannerSession.Version, key);
+        }
+        bool landing = e >= 0 && Plan.Events[e].Goal == PlanGoal.Land;
+        PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint);
+        if (click.Event >= 0)
+            Open(2 * click.Event + 1);
+        else if (click.Body.Length > 0 && System.Has(click.Body))
+        {
+            MissionPlan? next = PlanEdit.Append(System, Plan, click.Body, out string answer);
+            PlannerSession.Set(next, answer);
+            ConsoleUi.ShapeChanged = true;
+        }
+        else if (landing && click.Ground is { } ground)
+        {
+            double lat = PlanMath.Asin(ground.Z) / PlanMath.Deg, lon = PlanMath.Wrap(PlanMath.Longitude(ground) - _scene.Spin, 360.0);
+            PlannerSession.SetEvent(e, Plan.Events[e] with { Lat = Math.Round(lat, 2), Lon = Math.Round(lon, 2), Site = "" });
+        }
+    }
+
+    private static string Head(PlanSolution? s, int e, int leg, PlanBody? centre)
+    {
+        string state = PlannerSession.Running && Plan.Last > 0 ? "SOLVING  " : "";
+        if (s == null)
+            return state + (centre?.Name ?? System.Star).ToUpperInvariant();
+        if (leg >= 0)
+            return state + "LEG " + (leg + 1) + "  " + Fmt.Time(s.Legs[leg].Days * DayS);
+        return state + (e >= 0 ? NameOf(Plan.Events[e]).ToUpperInvariant() + "  " + When(s.Stops[e].T) + "  " + Fmt.DvWhole(s.Stops[e].Dv) : (centre?.Name ?? System.Star).ToUpperInvariant() + "  " + Fmt.DvWhole(s.Dv));
+    }
+
+    #endregion
+
+    private static CommitSpec BuildCommit(Vehicle source, PlanSolution? s, int e)
+    {
+        if (Plan.Last > 0 && PlannerSession.Running)
+            return CommitSpec.StatusOnly("SOLVING");
+        var again = new CommitAction(PlannerText.SolveVerb, "", PlannerText.SolveTip, PlannerSession.Again, Danger: false, Ungated: true);
+        if (s is not { Ok: true })
+            return CommitSpec.StatusOnly(Plan.Last == 0 ? "NO DESTINATION" : s?.Failure ?? "") with { Secondary = again };
+        if (e == 0 && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
+        {
+            PlanLeg leg = s.Legs[0];
+            V3 to = launch.Asymptote ?? System[Plan.Events[0].Body].ToBody(leg.To);
+            var aim = new RouteLaunchAim(new double3(to.X, to.Y, to.Z), Plan.Events[0].Body, leg.Depart * DayS, "plan to " + NameOf(Plan.Events[1]));
+            string no = launch.ToCraftPlane ? PlannerText.CraftPlane : GuidanceWindow.RouteLaunchRefusal(source);
+            if (no.Length == 0)
+                no = GuidanceWindow.RouteLaunchPlane(source, aim) is not { } found ? RouteText.NoLaunchPlane : found.WaitSec > FromNow(leg.Depart) ? RouteText.WindowTooLate : "";
+            return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
+            {
+                GuidanceWindow.SetRouteLaunch(source, aim);
+                AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
+            });
+        }
+        return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };
+    }
+
+    /// <summary>Takes a route of the search as the events of the plan, with its dates held.</summary>
+    /// <param name="stops">The bodies after the departure with their dates, s of game time.</param>
+    public static void UseRoute(double departS, IReadOnlyList<(string Body, double TimeS)> stops, bool capture)
+    {
+        if (PlannerSession.Plan == null || stops.Count == 0)
+            return;
+        MissionPlan plan = Plan.With(Plan.Events.Take(1).Select(x => x with { Hold = departS / DayS, LiftOff = LiftOff.Best }));
+        for (int i = 0; i < stops.Count; i++)
+        {
+            bool last = i == stops.Count - 1;
+            if (!System.Has(stops[i].Body) || PlanEdit.Insert(System, plan, plan.Events.Count, stops[i].Body, last && capture ? GoalChoice.Capture : GoalChoice.Flyby, out _) is not { } next)
+            {
+                PlannerSession.Note = "NOT IN THE PLANNER: " + stops[i].Body;
+                return;
+            }
+            plan = next.With(next.Events.Count - 1, next.Events[^1] with { Hold = stops[i].TimeS / DayS });
+        }
+        PlannerSession.SetHeld(plan, departS / DayS, PlannerText.UseNote);
+        _search = false;
+        _addAfter = -1;
+        Open(0);
+    }
+
+    public static void Reset()
+    {
+        Active = _search = _porkchop = false;
+        _addBody = _centre = "";
+        _addGoal = GoalChoice.Capture;
+        _addAfter = -1;
+        _scene = null;
+        PlannerPicture.Reset();
+        RoutesView.Reset();
+    }
+}

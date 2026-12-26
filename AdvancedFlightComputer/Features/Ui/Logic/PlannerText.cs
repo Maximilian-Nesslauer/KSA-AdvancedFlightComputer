@@ -1,0 +1,81 @@
+namespace AdvancedFlightComputer.Features.Ui.Logic;
+
+/// <summary>The words of the MISSION view of TRANSFER, as pure rules so they can be tested.</summary>
+internal static class PlannerText
+{
+    public static readonly string[] Views = { "DIRECT", "MISSION" };
+    public static readonly string[] ViewCards = { "One transfer burn, from the porkchop.", "A sequence of events: flybys, captures, landings, rendezvous. AFC adds no burn for it." };
+    public static readonly string[] Sequences = { "MANUAL", "SEARCH" };
+    public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. USE puts a route in the plan." };
+
+    /// <summary>In the order of GoalChoice of the planner engine, which this layer does not see.</summary>
+    public static readonly string[] Goals = { "FLYBY", "CAPTURE", "AEROBRAKE", "LAND", "CAPTURE TO LAND", "RENDEZVOUS" };
+    public static readonly string[] Aims = { "DV", "TIME" };
+    public static readonly string[] AimCards = { "Lowest DV.", "Each day costs 4 m/s about the star, and 20 m/s about a planet." };
+    public static readonly string[] Starts = { "ORBIT", "SITE" };
+    public static readonly string[] LiftOffs = { "NOW", "TIME", "BEST" };
+    public static readonly string[] LiftOffCards = { "Lift-off at the start of the search window.", "Lift-off at the time below.", "The lift-off with the lowest loss in the day before the departure." };
+    public static readonly string[] Lights = { "OFF", "PREFER", "REQUIRE" };
+    public static readonly string[] LightCards = { "No limit.", "Pays up to the DV below for light at the site.", "Only landings inside the limits." };
+    public static readonly string[] Heads = { "#", "EVENT", "DATE", "DV", "STATUS" };
+    public static readonly string[] SensitivityHeads = { "TIME TO GO", "1000 KM AIM", "1 H ARRIVAL" };
+    public static readonly string[] LiftOffHeads = { "LIFT-OFF", "AZ", "INC", "LOSS" };
+    public static readonly string[] PassHeads = { "AFTER", "INC", "LST", "SUN EL", "DV" };
+    public static readonly string[] LaterHeads = { "AFTER", "OFFSET", "LST", "SUN EL" };
+    public static readonly string[] RdvHeads = { "AFTER", "AP", "DV" };
+    public static readonly string[] TradeHeads = { "OPTION", "DV", "LST" };
+
+    public const string Custom = "CUSTOM";
+    public const string SolveVerb = "RE-SOLVE";
+    public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves.";
+    public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";
+    public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
+    public const string DvTip = "Spheres of influence are points here, so expect corrections.";
+    public const string UseVerb = "USE";
+    public const string UseTip = "Replaces the events of the plan with this route. Its dates are held: RELEASE DATES frees them.";
+    public const string UseNote = "ROUTE IN PLAN. DATES HELD.";
+    public const string HoldTip = "Fixes the time. Off: the solver picks it.";
+    public const string LimitTip = "The latest arrival.";
+    public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";
+    public const string MapHint = "CLICK EVENT: OPEN. CLICK BODY: ADD. DRAG: ROTATE. WHEEL: ZOOM";
+    public const string GlobeHint = "DRAG: ROTATE. WHEEL: ZOOM";
+    public const string SiteHint = "CLICK GLOBE: MOVE SITE. DRAG: ROTATE. WHEEL: ZOOM";
+    public const string CraftPlane = "USE TARGET ON LAUNCH";
+    public const string NoLiftOff = "NO LIFT-OFF INSIDE AZ LIMITS";
+    public const string OutOfPlane = "SITE NOT UNDER TARGET PLANE. PICK A LIFT-OFF BELOW.";
+
+    public static string Goal(string goal, bool craft) => craft && goal == "CAPTURE" ? "RENDEZVOUS" : goal;
+
+    /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
+    public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);
+
+    public static string Hour(double hours)
+    {
+        int minutes = (int)System.Math.Round(hours * 60.0) % 1440;
+        return (minutes / 60).ToString("00", Fmt.Inv) + ":" + (minutes % 60).ToString("00", Fmt.Inv);
+    }
+
+    public static string Signed(double value, string format, string unit) => (value >= 0.0 ? "+" : "") + value.ToString(format, Fmt.Inv) + unit;
+
+    public static string SpeedKm(double kmPerS) => kmPerS.ToString("F3", Fmt.Inv) + " km/s";
+
+    /// <summary>A distance in km, or in AU when it is one between planets.</summary>
+    public static string Far(double km) => km >= 1.5e7 ? (km / 149597870.7).ToString("F3", Fmt.Inv) + " AU" : Fmt.Km(km);
+
+    public static string LowInc(double leastDeg) => "INC UNDER THE DECLINATION OF V INF. LOWEST INC " + Fmt.Deg(leastDeg).ToUpperInvariant() + ".";
+
+    public static string NoPass(double fromH, double toH) => string.Create(Fmt.Inv, $"NO PASS OVER THE SITE {fromH:F0}-{toH:F0} H AFTER CAPTURE. RAISE NO LATER OR LOWER AP.");
+
+    public static string Missed(double km) => string.Create(Fmt.Inv, $"SITE MISSED BY {km:F0} KM. RAISE MAX FPA OR THE LATEST ARRIVAL.");
+
+    public static string OutOfReach(double neededFpa, double maxFpa)
+        => neededFpa > 0.0 ? string.Create(Fmt.Inv, $"LATITUDE OUT OF REACH. NEEDS FPA {neededFpa:F1} DEG, MAX {maxFpa:F1}.") : "LATITUDE OUT OF REACH AT ANY FPA.";
+
+    public static string TooFast(double speed, double most) => string.Create(Fmt.Inv, $"ENTRY SPEED {speed:F2} KM/S, MAX {most:F1}.");
+
+    public static string Dark(double lst, double sunEl) => "LST " + Hour(lst) + ", SUN EL " + Signed(sunEl, "F0", " DEG") + ". OUTSIDE THE LIMITS.";
+
+    public static string StayShort(string what, double days) => string.Create(Fmt.Inv, $"{what} EXCEEDS THE STAY. SET MIN STAY {System.Math.Ceiling(days):F0} D.");
+
+    public static string TurnShort(double ms) => string.Create(Fmt.Inv, $"TURN SHORT AT MIN PE. {ms:F0} M/S TO CLOSE.");
+}

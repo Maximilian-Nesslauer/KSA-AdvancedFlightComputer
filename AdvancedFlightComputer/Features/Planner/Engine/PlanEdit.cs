@@ -1,0 +1,259 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace AdvancedFlightComputer.Planner.Engine;
+
+/// <summary>The edits of a plan. Every one ends in <see cref="Fix"/>, which keeps the sequence flyable.</summary>
+public static class PlanEdit
+{
+    /// <summary>An event with the limits that suit the body.</summary>
+    public static PlanEvent Make(PlanBody body, GoalChoice goal, string craft = "")
+        => Make(body, goal switch
+        {
+            GoalChoice.Flyby => PlanGoal.Flyby,
+            GoalChoice.Capture => PlanGoal.Capture,
+            GoalChoice.Aerobrake => PlanGoal.Aerobrake,
+            GoalChoice.Rendezvous => PlanGoal.Rendezvous,
+            _ => PlanGoal.Land,
+        }, goal == GoalChoice.CaptureToLand, craft);
+
+    public static PlanEvent Make(PlanBody body, PlanGoal goal, bool fromOrbit = false, string craft = "")
+    {
+        bool low = body.IsMoon || body.Small;
+        double lowest = Math.Max(low ? body.LowAlt : 300.0, body.LowAlt);
+        if (body.Craft)
+            lowest = 0.0;
+        double park = goal == PlanGoal.Depart ? (body.Craft ? 0.0 : Math.Max(body.IsMoon || body.Small ? body.LowAlt : 200.0, Math.Ceiling(1.25 * body.EntryAlt / 10.0) * 10.0)) : double.NaN;
+        return new PlanEvent
+        {
+            Body = body.Name,
+            Goal = goal,
+            FromOrbit = goal == PlanGoal.Land && (fromOrbit || body.LandsFromOrbit),
+            MinAlt = body.Craft ? 0.0 : body.Giant ? 20000.0 : low ? Math.Max(body.LowAlt, 1.2 * body.EntryAlt) : lowest,
+            Pe = goal == PlanGoal.Depart ? park : body.Craft ? 0.0 : body.Giant ? 5000.0 : lowest,
+            Ap = goal == PlanGoal.Depart ? park : body.Craft ? 0.0 : body.Giant ? 5e6 : low ? lowest : 33000.0,
+            Stay = goal == PlanGoal.Rendezvous ? 5.0 : body.Giant ? 0.0 : body.IsMoon ? 3.0 : 30.0,
+            Dip = Math.Round(body.EntryAlt * 0.85),
+            FinalAp = body.Giant ? 1e6 : body.IsMoon ? 1500.0 : Math.Max(400.0, Math.Ceiling(1.5 * body.EntryAlt / 10.0) * 10.0),
+            EntryVMax = body.Name.ToUpperInvariant() switch { "MARS" => 7.5, "EARTH" => 12.5, _ => 12.0 },
+            LstFrom = body.IsMoon ? 8.0 : 10.0,
+            LstTo = body.IsMoon ? 16.0 : 14.0,
+            Craft = craft,
+        };
+    }
+
+    /// <summary>The same place and times with another goal.</summary>
+    private static PlanEvent Again(PlanSystem system, PlanEvent e, PlanGoal goal)
+        => Make(system[e.Body], goal) with { Hold = e.Hold, NoLaterThan = e.NoLaterThan };
+
+    /// <summary>Drops what the system no longer has, keeps landings at the end, and puts in the orbits about a planet that a moon before or after them needs.</summary>
+    public static MissionPlan Fix(PlanSystem system, MissionPlan plan)
+    {
+        List<PlanEvent> events = plan.Events.Where((e, i) => i == 0 || system.Has(e.Body)).ToList();
+        PlanEvent first = events[0];
+        if (first.FromSite && first.LiftOff != LiftOff.Best)
+            events[0] = first with { Hold = (first.LiftOff == LiftOff.Now ? plan.Earliest : first.LiftOffAt ?? plan.Earliest) + AscentToBurn, LiftOffAt = first.LiftOff == LiftOff.Time ? first.LiftOffAt ?? plan.Earliest : first.LiftOffAt };
+
+        for (int i = 1; i < events.Count; i++)
+        {
+            PlanEvent e = events[i];
+            PlanBody body = system[e.Body];
+            PlanBody? before = system.Find(events[i - 1].Body);
+            if (e.Goal == PlanGoal.Rendezvous)
+            {
+                PlanBody? next = i + 1 < events.Count ? system[events[i + 1].Body] : null;
+                bool gone = system.Find(e.Craft)?.Parent != body;
+                // A moon after it needs an orbit that can go on in any plane, unless the craft comes from a moon.
+                if (gone || (next?.Parent == body && before?.Parent != body))
+                    events[i] = Again(system, e, PlanGoal.Capture);
+            }
+            else if (body.Craft && body.Parent is { } parent && before?.Parent == parent && !before.Craft)
+                events[i] = Make(parent, PlanGoal.Rendezvous, craft: e.Body) with { Hold = e.Hold, NoLaterThan = e.NoLaterThan };
+        }
+
+        var result = new List<PlanEvent>();
+        for (int i = 0; i < events.Count; i++)
+        {
+            PlanEvent e = events[i];
+            PlanBody body = system[e.Body];
+            if (i > 0 && e.Goal == PlanGoal.Land && (i < events.Count - 1 || body.Giant || body.Craft))
+                e = Again(system, e, PlanGoal.Capture);
+            if (e.Goal == PlanGoal.Aerobrake && !(body.EntryAlt > 0.0))
+                e = Again(system, e, PlanGoal.Capture);
+            if (result.Count > 0)
+            {
+                PlanEvent last = result[^1];
+                PlanBody at = system[last.Body];
+                if (body.Parent is { } parent)
+                {
+                    if (at == parent)
+                    {
+                        if (!last.InOrbit)
+                            result[^1] = Again(system, last, PlanGoal.Capture);
+                    }
+                    else if (at.Parent != parent)
+                    {
+                        if (at.Parent is { } from)
+                            result.Add(Make(from, PlanGoal.Capture) with { Auto = true });
+                        result.Add(Make(parent, PlanGoal.Capture));
+                    }
+                }
+                else if (at.Parent is { } from)
+                {
+                    if (body != from)
+                        result.Add(Make(from, PlanGoal.Capture) with { Auto = true });
+                    else if (e.Goal == PlanGoal.Flyby)
+                        e = Again(system, e, PlanGoal.Capture);
+                }
+                else if (at == body && last.InOrbit && e.Auto)
+                    continue;
+            }
+            result.Add(e);
+        }
+        while (result.Count > 2 && result[^1].Auto)
+            result.RemoveAt(result.Count - 1);
+        return plan.With(result);
+    }
+
+    /// <summary>Days from lift-off to the departure burn that a time of lift-off assumes.</summary>
+    private const double AscentToBurn = 0.03;
+
+    /// <summary>A craft is a body to fly to from its own primary, and a rendezvous at the primary from elsewhere.</summary>
+    public static PlanEvent ForCraft(PlanSystem system, PlanBody craft, PlanEvent? before, GoalChoice goal)
+        => craft.Parent is not { } parent || (before != null && parent.Parent == null && before.Body == parent.Name)
+            ? Make(craft, goal == GoalChoice.Flyby ? PlanGoal.Flyby : PlanGoal.Capture)
+            : Make(parent, PlanGoal.Rendezvous, craft: craft.Name);
+
+    /// <summary>Puts an event in at a place, or says why it can't.</summary>
+    public static MissionPlan? Insert(PlanSystem system, MissionPlan plan, int at, string name, GoalChoice goal, out string answer)
+    {
+        PlanBody body = system[name];
+        at = Math.Clamp(at, 1, plan.Events.Count);
+        PlanEvent before = plan.Events[at - 1];
+        if (body is { Craft: true, Parent: { } parent } && goal != GoalChoice.Flyby && before.Body == parent.Name && (at > 1 || parent.IsMoon))
+        {
+            if (at < 2)
+            {
+                answer = "NOT MODELLED: RENDEZVOUS WITHOUT LEAVING A MOON";
+                return null;
+            }
+            if (before.Goal == PlanGoal.Land)
+            {
+                answer = "E" + at + " ENDS ON THE SURFACE";
+                return null;
+            }
+            answer = "E" + at + " CHANGED TO RENDEZVOUS, " + name;
+            return Fix(system, plan.With(at - 1, Make(parent, PlanGoal.Rendezvous, craft: name) with { Hold = before.Hold }));
+        }
+        List<PlanEvent> events = plan.Events.ToList();
+        events.Insert(at, body.Craft ? ForCraft(system, body, before, goal) : Make(body, goal));
+        int count = events.Count;
+        MissionPlan now = Fix(system, plan.With(events));
+        int extra = now.Events.Count - count;
+        answer = name + " ADDED" + (extra > 0 ? ". " + extra + " ORBIT EVENT" + (extra > 1 ? "S" : "") + " INSERTED" : "");
+        return now;
+    }
+
+    /// <summary>Adds a body where it belongs: a moon after the last event of its planet, all else at the end.</summary>
+    public static MissionPlan? Append(PlanSystem system, MissionPlan plan, string name, out string answer)
+    {
+        PlanBody body = system[name];
+        if (body.Craft && body.Parent == null)
+            return Insert(system, plan, plan.Events.Count, name, GoalChoice.Capture, out answer);
+        int at = plan.Events.Count;
+        if (body.Parent is { } parent)
+        {
+            int k = -1;
+            for (int i = 0; i < plan.Events.Count; i++)
+            {
+                PlanBody there = system[plan.Events[i].Body];
+                if (there == parent || there.Parent == parent)
+                    k = i;
+            }
+            if (k >= 0)
+                at = k + 1;
+            if (k > 0 && IsReturn(system, plan, k))
+                at = k;
+        }
+        if (at > 1 && plan.Events[at - 1].Goal == PlanGoal.Land)
+            plan = plan.With(at - 1, Again(system, plan.Events[at - 1], PlanGoal.Flyby));
+        return Insert(system, plan, at, name, body is { IsMoon: true, Craft: false } ? GoalChoice.Flyby : GoalChoice.Capture, out answer);
+    }
+
+    public static MissionPlan Remove(PlanSystem system, MissionPlan plan, int index)
+        => Fix(system, plan.With(plan.Events.Where((_, i) => i != index)));
+
+    /// <summary>Swaps two events. The times asked for belong to the old order, so they go.</summary>
+    public static MissionPlan Move(PlanSystem system, MissionPlan plan, int index, int by)
+    {
+        PlanEvent[] events = plan.Events.Select(e => e with { Hold = null }).ToArray();
+        (events[index], events[index + by]) = (events[index + by], events[index]);
+        return Fix(system, plan.With(events));
+    }
+
+    public static MissionPlan SetBody(PlanSystem system, MissionPlan plan, int index, string name)
+    {
+        PlanBody body = system[name];
+        PlanEvent old = plan.Events[index];
+        PlanEvent now = body.Craft ? ForCraft(system, body, index > 0 ? plan.Events[index - 1] : null, ChoiceOf(old))
+            : Make(body, old.Goal == PlanGoal.Rendezvous ? PlanGoal.Capture : old.Goal, old.FromOrbit);
+        return Fix(system, plan.With(index, now));
+    }
+
+    public static MissionPlan SetGoal(PlanSystem system, MissionPlan plan, int index, GoalChoice goal)
+    {
+        PlanEvent old = plan.Events[index];
+        PlanBody body = system[old.Body];
+        string craft = goal == GoalChoice.Rendezvous && !body.Craft ? CraftAt(system, body).First().Name : "";
+        return Fix(system, plan.With(index, Make(body, goal, craft) with { Hold = old.Hold, NoLaterThan = old.NoLaterThan }));
+    }
+
+    public static IEnumerable<PlanBody> CraftAt(PlanSystem system, PlanBody body) => system.All.Where(b => b.Craft && b.Parent == body);
+
+    public static GoalChoice ChoiceOf(PlanEvent e) => e.Goal switch
+    {
+        PlanGoal.Flyby => GoalChoice.Flyby,
+        PlanGoal.Aerobrake => GoalChoice.Aerobrake,
+        PlanGoal.Land => e.FromOrbit ? GoalChoice.CaptureToLand : GoalChoice.LandDirect,
+        PlanGoal.Rendezvous => GoalChoice.Rendezvous,
+        _ => GoalChoice.Capture,
+    };
+
+    public static List<GoalChoice> Goals(PlanSystem system, PlanBody body, bool last)
+    {
+        // Meeting a craft is a capture of a body without gravity.
+        if (body.Craft)
+            return new() { GoalChoice.Capture, GoalChoice.Flyby };
+        var goals = new List<GoalChoice> { GoalChoice.Flyby, GoalChoice.Capture };
+        if (body.EntryAlt > 0.0)
+            goals.Add(GoalChoice.Aerobrake);
+        if (last && !body.Giant)
+        {
+            if (!body.LandsFromOrbit)
+                goals.Add(GoalChoice.LandDirect);
+            goals.Add(GoalChoice.CaptureToLand);
+        }
+        if (CraftAt(system, body).Any())
+            goals.Add(GoalChoice.Rendezvous);
+        return goals;
+    }
+
+    public static List<GoalChoice> GoalsAt(PlanSystem system, MissionPlan plan, int index)
+    {
+        List<GoalChoice> goals = Goals(system, system[plan.Events[index].Body], index == plan.Last);
+        if (IsReturn(system, plan, index))
+            goals.Remove(GoalChoice.Flyby);
+        else if (IsRoot(system, plan, index))
+            goals.RemoveAll(g => g is not GoalChoice.Capture and not GoalChoice.Aerobrake);
+        return goals;
+    }
+
+    /// <summary>The craft comes back from a moon to the body it orbits.</summary>
+    public static bool IsReturn(PlanSystem system, MissionPlan plan, int index)
+        => index > 0 && system[plan.Events[index - 1].Body].IsMoon && !system[plan.Events[index].Body].IsMoon;
+
+    /// <summary>The craft goes on to a moon of this body.</summary>
+    public static bool IsRoot(PlanSystem system, MissionPlan plan, int index)
+        => index < plan.Last && system[plan.Events[index + 1].Body].Parent?.Name == plan.Events[index].Body;
+}
