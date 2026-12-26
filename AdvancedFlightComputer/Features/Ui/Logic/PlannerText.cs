@@ -26,6 +26,7 @@ internal static class PlannerText
     public static readonly string[] TradeHeads = { "OPTION", "DV", "LST" };
 
     public const string Custom = "CUSTOM";
+    public const string AddEvent = "+ EVENT";
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves.";
     public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";

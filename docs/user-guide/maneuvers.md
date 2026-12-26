@@ -37,7 +37,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 **PLAN > MISSION** on **TRANSFER** plans a whole mission as a sequence of events. It finds the dates and the delta-v and adds no burn.
 
-- The strip holds **PLAN**, then each event (**E1**, **E2**, ...) and each leg between them. A click opens its page.
+- The menu at the top has a button for **PLAN**, each event (**E1**, **E2**, ...) with its date, status and delta-v, and each leg between them. A click opens its page. **+ EVENT** opens the insert form.
 - **INSERT EVENT** on **PLAN** adds a body and what to do there: **FLYBY**, **CAPTURE**, **AEROBRAKE**, **LAND**, **CAPTURE TO LAND** or **RENDEZVOUS** with a craft. AFC inserts the parent orbit that a moon needs. A click on a body in the map adds it too.
 - Every edit solves again in the background. **UNDO** takes the last edit back. **RE-SOLVE** reads your craft and the bodies again and moves the window on to now.
 - **EARLIEST DEPARTURE** and **WINDOW** limit the departure, and **MINIMISE** picks delta-v or time. **HOLD ARRIVAL** and **LIMIT ARRIVAL** on an event fix or limit its date. On **E1** the **PORKCHOP** picture shows the delta-v by departure and arrival, and a click holds both dates. **RELEASE DATES** on **PLAN** frees them.

@@ -172,14 +172,13 @@ internal static class RoutesView
         if (events.Count == 0)
             return;
         ConsoleUi.Gap();
-        var steps = new ChainStep[events.Count];
-        var clickable = new bool[events.Count];
+        var steps = new Stage[events.Count];
         for (int i = 0; i < steps.Length; i++)
         {
-            steps[i] = new ChainStep(RouteText.Step((RouteStep)events[i].Kind, frame.Name(events[i].Body)), Warn: RouteSession.FromNow(events[i].Time) < 0.0);
-            clickable[i] = true;
+            double wait = RouteSession.FromNow(events[i].Time);
+            steps[i] = new Stage(RouteText.Step((RouteStep)events[i].Kind, frame.Name(events[i].Body)), Status: RouteText.When(wait), Warn: wait < 0.0);
         }
-        int picked = ConsoleUi.ChainStrip(steps, id: "AfcRouteEvents", open: RouteSession.SelectedEvent, clickable: clickable, picks: true);
+        int picked = StageMenu.Draw("AfcRouteEvents", steps, RouteSession.SelectedEvent);
         if (picked >= 0 && picked != RouteSession.SelectedEvent)
         {
             RouteSession.SelectEvent(picked);

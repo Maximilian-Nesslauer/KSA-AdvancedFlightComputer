@@ -113,18 +113,37 @@ internal static class PlannerView
 
     private static void DrawStrip()
     {
-        var steps = new ChainStep[2 * Plan.Last + 2];
-        var clickable = new bool[steps.Length];
-        PlanSolution? s = Shown;
-        for (int k = 0; k < steps.Length; k++)
+        // The plan, its events with the legs between them, and the button that adds an event.
+        int pages = 2 * Plan.Last + 2;
+        var stages = new Stage[pages + 1];
+        PlanSolution? s = Shown is { Ok: true } ok ? ok : null;
+        for (int k = 0; k < pages; k++)
         {
-            clickable[k] = true;
-            bool isEvent = k % 2 == 1;
-            PlanVerdict verdict = isEvent && s is { Ok: true } ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch).Tone : PlanVerdict.None;
-            steps[k] = new ChainStep(PlannerText.Page(k, isEvent ? NameOf(Plan.Events[k / 2]) : ""), Danger: verdict == PlanVerdict.Bad, Warn: verdict == PlanVerdict.Warn);
+            if (k == 0)
+            {
+                stages[k] = new Stage("PLAN", Plan.Events.Count + (Plan.Events.Count == 1 ? " EVENT" : " EVENTS"), s != null ? Fmt.DvWhole(s.Dv) : Plan.Last > 0 && PlannerSession.Running ? "SOLVING" : "");
+                continue;
+            }
+            if (k % 2 == 0)
+            {
+                stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Fmt.Time(s.Legs[k / 2 - 1].Days * DayS) : "--", Minor: true);
+                continue;
+            }
+            PlanEvent e = Plan.Events[k / 2];
+            (PlanVerdict tone, string word) = s != null ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch) : (PlanVerdict.None, "--");
+            double dv = s?.Stops[k / 2].Dv ?? 0.0;
+            stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), GoalOf(e) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : "",
+                Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
         }
-        int picked = ConsoleUi.ChainStrip(steps, id: "AfcPlannerStrip", open: PlannerSession.Page, clickable: clickable, picks: true);
-        if (picked >= 0 && picked != PlannerSession.Page)
+        stages[pages] = new Stage(PlannerText.AddEvent);
+        int picked = StageMenu.Draw("AfcPlannerStrip", stages, PlannerSession.Page);
+        if (picked == pages)
+        {
+            _addAfter = -1;
+            _search = false;
+            Open(0);
+        }
+        else if (picked >= 0 && picked != PlannerSession.Page)
             Open(picked);
     }
 
