@@ -18,7 +18,7 @@ internal static class PassCompletionPatch
     private const int MaxConsecutiveScheduleFailures = 5;
 
     // Runs after FlightComputer.RaisePendingAlerts with the workers joined, so the plan can be changed directly.
-    // keptByStock says whether the burn is still the first executable burn of the plan. FlightComputer.EndAutoBurn leaves only the last planned burn there, and a stage-ran-dry stop keeps the burn whatever follows it.
+    // keptByStock says whether the burn is still in the plan. FlightComputer.EndAutoBurn leaves only the last planned burn there, and a stage-ran-dry stop keeps the burn whatever follows it.
     internal static void OnStockBurnEnded(Vehicle vehicle, Burn burn, bool completed, bool keptByStock)
     {
         if (!MultiPassRegistry.TryGet(vehicle.Id, out MultiPassExecution? exec)
@@ -356,7 +356,7 @@ internal static class PassCompletionPatch
 
     private static bool TryScheduleNext(Vehicle vehicle, MultiPassExecution exec)
     {
-        string? failure = MultiPassCommitter.TryCommitNext(vehicle, exec);
+        string? failure = MultiPassCommitter.TryCommitNext(vehicle, exec, running: true);
         if (failure != null)
         {
             // An intent already met is successful completion. Do not count it as a planning failure and retry.

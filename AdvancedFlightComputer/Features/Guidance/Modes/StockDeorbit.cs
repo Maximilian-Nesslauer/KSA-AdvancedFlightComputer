@@ -141,7 +141,6 @@ public static partial class GuidanceWindow
         _s.DeorbitNodeTime = _s.DeorbitNode.ImpulseTime.Seconds();
         _s.DeorbitNode.IsGizmoActive = false;
         fc.AddBurn(_s.DeorbitNode);
-        CommsGate.MarkUploadState(vehicle, _s.DeorbitNode);
         CommsGate.RegisterProgramBurn(_s.DeorbitNode);
         _s.DeorbitTarget = fc.Burn;
         if (!ReferenceEquals(fc.BurnPlan.FindFirstExecutableBurn(), _s.DeorbitNode) || !StockDeorbitTargetUnchanged)

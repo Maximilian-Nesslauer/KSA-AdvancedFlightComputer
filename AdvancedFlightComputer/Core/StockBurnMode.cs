@@ -30,10 +30,10 @@ internal static class StockBurnMode
         if (fc.BurnMode != FlightComputerBurnMode.Manual || heldTarget == null || !ReferenceEquals(fc.Burn, heldTarget)
             || !CommsGate.HasControl(vehicle))
             return false;
-        // Below full control stock flies only an uploaded burn (Vehicle.HoldWithoutSignal), and the signal hold lets an armed program fly its own burn. Auto on any other burn would go back to Manual at once.
+        // Below full control the craft can fly only a burn that has arrived on board, or the burn of an armed program.
         if (!CommsGate.MayCommand(vehicle) && !MayFlyBelowFull(vehicle, fc.BurnPlan.FindFirstExecutableBurn()))
         {
-            AfcAlerts.Warning(vehicle.Id + ": " + LStrings.FlightComputerTooltipBurnNotUploaded.Format(), vehicle);
+            AfcAlerts.Warning(vehicle.Id + ": " + LStrings.VehicleMissionTooltipUploadArrives.Format(), vehicle);
             return false;
         }
         if (!takesStopBack && WouldStopAtOnce(vehicle, heldTarget))
@@ -53,7 +53,7 @@ internal static class StockBurnMode
     /// <summary>
     /// Selects Auto for the loaded burn of an armed program, such as the next MultiPass pass or a burn of the chain to a moon.
     /// At full control this is the press of the burn mode button (<c>Vehicle.SetEnum</c>), which the RCS executor intercepts for a burn that resolves to RCS.
-    /// Below full control stock refuses Auto on a burn changed without signal and on any burn without attitude control (<c>Vehicle.SetEnum</c>, <c>ControlsLockout.AlertIfNoAttitudeControl</c>), so the program selects it itself, through the RCS executor first as the button would.
+    /// Below full control stock refuses Auto on every burn (<c>Vehicle.SetEnum</c>, <c>ControlsLockout.AlertIfNoFullControl</c>), so the program selects it itself, through the RCS executor first as the button would.
     /// </summary>
     internal static void ProgramAuto(Vehicle vehicle)
     {

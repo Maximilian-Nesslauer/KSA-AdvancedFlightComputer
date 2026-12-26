@@ -45,6 +45,10 @@ internal static class CourseCorrector
         return fc.BurnPlan.BurnCount > 0 || fc.Burn != null || fc.BurnMode == FlightComputerBurnMode.Auto;
     }
 
+    /// <summary>The sim second after which <see cref="TryPlan"/> finds no place for a correction any more, or NaN when there is none now.</summary>
+    public static double LatestCheckS(Vehicle vehicle, Celestial moon, double now)
+        => MoonInjectionPlanner.LastCorrectionTime(vehicle, moon, new UniverseTime(now)) is UniverseTime last ? last.Seconds() - FirstCorrectionS : double.NaN;
+
     /// <summary>
     /// Plans the correction at the earliest place whose burn is large enough to be flown well, or at the last place that has a plan.
     /// Returns the refusal of the first place when no place has one, and an empty text with the plan otherwise.
@@ -129,7 +133,7 @@ internal static class CourseCorrector
     /// <summary>
     /// Adds the node of a planned burn to an empty burn plan and checks that stock loaded it. FlightComputer.AddBurn loads the first executable burn in Manual, so the node flies only when somebody selects Auto for it.
     /// Call it on the main thread while no vehicle worker runs. Returns the refusal, empty when the node is loaded.
-    /// Planning follows the stock rule of InputEvents.BurnUpdateData.Apply: a node added below full control is kept but not uploaded (CommsGate.MarkUploadState).
+    /// FlightComputer.AddBurn itself asks for no signal, so a node that is no step of an armed program is refused here as stock refuses a queued one (CommsGate.PlanRefusal).
     /// <paramref name="armed"/> says the node is a step of a program started at full control. It needs a craft with control and counts as a program burn, so the program that selects Auto for it flies it without signal.
     /// </summary>
     public static string TryAddNode(Vehicle vehicle, UniverseTime burnTime, double3 dvVlf, bool armed, out Burn? node)
@@ -139,6 +143,8 @@ internal static class CourseCorrector
             return "A BURN IS ALREADY PLANNED";
         if (armed && !CommsGate.MayFly(vehicle, armed))
             return "THE CRAFT HAS NO CONTROL";
+        if (!armed && CommsGate.PlanRefusal(vehicle) is { Length: > 0 } noSignal)
+            return noSignal.TrimEnd('.');
         PatchedConic? patch = vehicle.FlightPlan.TryFindPatch(burnTime);
         if (patch == null)
             return "NO FLIGHT-PLAN PATCH AT THE BURN";
@@ -152,7 +158,6 @@ internal static class CourseCorrector
                 fc.RemoveBurn(added);
             return "STOCK COULD NOT LOAD THE BURN";
         }
-        CommsGate.MarkUploadState(vehicle, added);
         if (armed)
             CommsGate.RegisterProgramBurn(added);
         node = added;

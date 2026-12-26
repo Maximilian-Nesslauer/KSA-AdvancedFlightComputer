@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Flyby;
+using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
 using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Features.Ui.Canvas;
@@ -83,6 +84,9 @@ internal static class TransferPage
         StageFuel[]? stages = DrawPicture(in ctx, source);
         DrawLegendLine(source);
         DrawSelectionResult(source);
+        string signal = DestinationSignal(source, TransferSession.Destination);
+        if (signal.Length > 0)
+            ConsoleUi.AdviceWrapped(signal);
         DrawMissionSupply(source, ctx.Flying);
         CollectBars();
         _fuelFact = BurnBars.Draw(source, _bars, precomputedStages: stages);
@@ -179,7 +183,7 @@ internal static class TransferPage
         {
             TransferSession.SetDestination(picked);
             if (_setTarget)
-                InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData { Vehicle = source, Target = picked });
+                OrbitToolForm.QueueTargetChange(source, picked);
         }
     }
 
@@ -197,6 +201,24 @@ internal static class TransferPage
                 selected = option;
         }
         return selected;
+    }
+
+    /// <summary>The line TransferPlanner.DrawSignalShortfall draws in the stock planner, or empty when the antennas of the craft reach the destination at all times.</summary>
+    internal static string DestinationSignal(Vehicle source, IOrbiter? destination)
+    {
+        if (destination is not Celestial body)
+            return "";
+        CommsBodyCheck check = CommsMissionCheck.CheckBody(source.Parts, body);
+        if (check.Status == CommsMissionCheckStatus.NotChecked)
+            return "";
+        if (check.Status == CommsMissionCheckStatus.NoAntenna)
+            return PageText.DestinationNoSignal(body.Id, noAntenna: true, "");
+        if (check.Body.Reach == SignalReach.Always)
+            return "";
+        if (check.Body.Reach == SignalReach.PartOfOrbit)
+            return PageText.DestinationPartSignal(body.Id);
+        double nearest = check.Body.Span.Nearest;
+        return PageText.DestinationNoSignal(body.Id, noAntenna: false, double.IsFinite(nearest) ? Fmt.Km(nearest / 1000.0) : "");
     }
 
     private static void DrawMissionSupply(Vehicle source, bool flying)
@@ -760,11 +782,7 @@ internal static class TransferPage
                 "Sets the destination as the stock target, as SET TARGET does in the stock planner.".AsSpan(), stockChip: true))
         {
             _setTarget = setTarget;
-            InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData
-            {
-                Vehicle = source,
-                Target = setTarget ? TransferSession.Destination : null,
-            });
+            OrbitToolForm.QueueTargetChange(source, setTarget ? TransferSession.Destination : null);
         }
     }
 
@@ -786,15 +804,14 @@ internal static class TransferPage
             string created = PageText.TransferCreated(departure.DeltaVVlf.Length(),
                 FormatHelper.FormatDuration(Math.Max(0.0, (departure.Time - Universe.GetElapsedTime()).Seconds())));
             if (TransferSession.CorrectionOffered && !TransferSession.CorrectionCalculating)
-                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, "", "TRANSFER MISSES TARGET", true,
+                return new CommitSpec("CREATE CORRECTION", FlownBy.StockAuto, CommsGate.PlanRefusal(source), "TRANSFER MISSES TARGET", true,
                     "Solves a correction burn that sets the periapsis at the target to the altitude above.",
                     Act: TransferSession.StartCorrection, Owner: Owner.AfcPlansStockFlies, Outcome: PageText.CorrectionOutcome, Plans: true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
                 return CommitSpec.StatusOnly(created, false, FlownBy.StockAuto);
             if (BurnModeInput.StockAutoOnNode(source))
                 return PageKit.StockAutoFlies(source);
-            CommitSpec fly = PageKit.FlyNextNode(source, created);
-            return fly.Verb.Length > 0 ? fly with { Caution = _fuelFact } : fly;
+            return PageKit.FlyNextNode(source, created).WithFuelFact(_fuelFact);
         }
 
         if (TransferSession.Calculating)
@@ -804,7 +821,7 @@ internal static class TransferPage
         if (FlybyCourse.Follows(source) && FlybyCourse.Stage != FlybyCourseStage.Departure)
         {
             if (FlybyCourse.Stage == FlybyCourseStage.Check)
-                return CommitSpec.StatusOnly(PageText.FlybyCourseCheck, true);
+                return CommitSpec.StatusOnly(FlybyCourse.WaitsForSignal ? PageText.FlybyCourseNoSignal : PageText.FlybyCourseCheck, true);
             if (!ReferenceEquals(source, Program.ControlledVehicle))
                 return CommitSpec.StatusOnly(FlybyCourse.LastResult, false, FlownBy.StockAuto);
             return BurnModeInput.StockAutoOnNode(source) ? PageKit.StockAutoFlies(source) : PageKit.FlyNextNode(source, FlybyCourse.LastResult);

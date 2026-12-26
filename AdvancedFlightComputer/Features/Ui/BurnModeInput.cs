@@ -1,3 +1,4 @@
+using System;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using KSA;
@@ -7,27 +8,50 @@ namespace AdvancedFlightComputer.Features.Ui;
 /// <summary>The node commands of the console, sent through the stock input buffers that InputEvents.ApplyInputEvents drains with the solvers joined.</summary>
 internal static class BurnModeInput
 {
-    /// <summary>Flies the loaded node of the controlled craft: stock AUTO, or the RCS executor when the node resolves to RCS.</summary>
+    // The craft whose FLY press is still on its way under Signal Delay.
+    private static readonly WeakReference<Vehicle?> _flySentTo = new(null);
+
+    /// <summary>
+    /// Flies the loaded node of the controlled craft: stock AUTO, or the RCS executor when the node resolves to RCS.
+    /// Under Signal Delay the press travels to the craft like the one of the stock AUTO button, so it cannot overtake the burn it is meant for.
+    /// </summary>
     public static void FlyWithAuto(Vehicle vehicle)
     {
         if (!ReferenceEquals(vehicle, Program.ControlledVehicle))
             return;
-        InputEvents.FlightComputerInputBuffer.Add(new InputEvents.FlightComputerInputData
+        using (CommandDelay.From(vehicle))
         {
-            Vehicle = vehicle,
-            Toggle = false,
-            EnumValue = FlightComputerBurnMode.Auto,
-        });
+            InputEvents.FlightComputerInputBuffer.Add(new InputEvents.FlightComputerInputData
+            {
+                Vehicle = vehicle,
+                Toggle = false,
+                EnumValue = FlightComputerBurnMode.Auto,
+            });
+        }
+        _flySentTo.SetTarget(vehicle);
+    }
+
+    // Commands arrive in the order they were sent, so the press has arrived once nothing is held for the craft.
+    private static bool FlyPressOnItsWay(Vehicle vehicle)
+    {
+        if (!_flySentTo.TryGetTarget(out Vehicle? sentTo) || !ReferenceEquals(sentTo, vehicle))
+            return false;
+        if (InputEvents.HeldFor(vehicle).Count > 0)
+            return true;
+        _flySentTo.SetTarget(null);
+        return false;
     }
 
     /// <summary>
     /// Why flying a node with stock AUTO is refused, or empty. While guidance holds the craft, the Auto burn mode counts as
     /// a player takeover of the engine and releases guidance (GuidanceWindow.ApplyAutopilot), so the verb
     /// is refused instead of stopping the running mode without a word.
+    /// A second press while the first one is on its way is refused too, because it would cancel the RCS burn that the first one starts.
     /// </summary>
     public static string FlyRefusal(Vehicle vehicle)
         => !CommsGate.MayCommand(vehicle, out string refusal) ? refusal
-            : VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.Guidance ? "AFC: GUIDANCE" : "";
+            : VehicleControlOwnership.HolderOf(vehicle) == ControlClaimant.Guidance ? "AFC: GUIDANCE"
+            : FlyPressOnItsWay(vehicle) ? "FLY COMMAND IS ON ITS WAY" : "";
 
     /// <summary>
     /// Why flying the next node is refused, or empty. Every place that offers the verb for the next node
@@ -45,6 +69,29 @@ internal static class BurnModeInput
                 return rcs;
         }
         return FlyRefusal(vehicle);
+    }
+
+    /// <summary>
+    /// The seconds left to press FLY for <paramref name="node"/>, or null when nothing presses. A craft that needs the signal refuses the press after the loss, while a burn it has accepted flies without signal.
+    /// The game forecasts the signal of the controlled craft only (CommsForecast).
+    /// </summary>
+    public static double? SecondsToFlyBeforeLoss(Vehicle vehicle, Burn node)
+    {
+        if (vehicle.AuthorityWithoutSignal == ControlAuthority.Full || !CommsGate.MayCommand(vehicle))
+            return null;
+        UniverseTime now = Universe.GetElapsedTime();
+        UniverseTime ignition = now + SecondsToIgnition(vehicle, node);
+        if (CommsForecast.SignalAt(vehicle, now, ignition) != ForecastSignal.NoSignal)
+            return null;
+        // The signal can go and return before the outage that covers the ignition, so the last loss counts.
+        UniverseTime? last = null;
+        UniverseTime from = now;
+        while (CommsForecast.NextChange(CommsForecastChange.Lost, from) is CommsForecastEvent lost && lost.Time <= ignition)
+        {
+            last = lost.Time;
+            from = lost.Time + CommsForecast.RESOLUTION_SECONDS;
+        }
+        return last is UniverseTime loss ? (loss - now).Seconds() - CommandDelay.SecondsFor(vehicle, Universe.Rules) : null;
     }
 
     /// <summary>Why the RCS executor cannot fly <paramref name="node"/>, or empty. The estimate uses the current craft and the node's attitude option.</summary>
@@ -75,7 +122,7 @@ internal static class BurnModeInput
         return exec?.FindOptions(node.Time.Seconds(), node.DeltaVVlf.Length());
     }
 
-    /// <summary>Sets the burn mode back to MANUAL. The node stays in the plan.</summary>
+    /// <summary>Sets the burn mode back to MANUAL. The node stays in the plan. A stop acts at once, also without signal or with Signal Delay on.</summary>
     public static void StopAuto(Vehicle vehicle)
     {
         if (!ReferenceEquals(vehicle, Program.ControlledVehicle))
@@ -96,7 +143,10 @@ internal static class BurnModeInput
     public static bool WarpingToBurn(Vehicle vehicle)
         => Universe.IsAutoWarpActive && vehicle.FlightComputer.Burn is BurnTarget burn && Universe.AutoWarpTime == burn.IgnitionTime;
 
-    /// <summary>The same event the WARP button of the stock BURN gauge sends in GaugeButtonFlightComputer.OnReleased.</summary>
+    /// <summary>
+    /// The event of the WARP button of the stock BURN gauge. GaugeButtonFlightComputer.OnReleased sends it as a command, which needs a signal and waits for Signal Delay.
+    /// Here it acts at once, because the warp only moves the time of the player and commands nothing on the craft.
+    /// </summary>
     public static void ToggleWarpToBurn(Vehicle vehicle)
     {
         if (!ReferenceEquals(vehicle, Program.ControlledVehicle))
@@ -109,6 +159,10 @@ internal static class BurnModeInput
         });
     }
 
+    /// <summary>Why deleting <paramref name="burn"/> is refused, or empty. The burn of a running program can always be deleted, because that cancels the program.</summary>
+    public static string DeleteRefusal(Vehicle vehicle, Burn burn)
+        => CommsGate.OfRunningProgram(vehicle, burn) ? "" : CommsGate.PlanRefusal(vehicle);
+
     public static void DeleteNode(Vehicle vehicle, Burn burn)
     {
         if (vehicle?.FlightComputer == null || burn == null)
@@ -118,6 +172,7 @@ internal static class BurnModeInput
             Burn = burn,
             FlightComputer = vehicle.FlightComputer,
             DeleteBurn = true,
+            Autonomous = CommsGate.OfRunningProgram(vehicle, burn),
         });
     }
 

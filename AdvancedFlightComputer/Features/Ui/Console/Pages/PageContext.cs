@@ -76,12 +76,12 @@ internal static class PageKit
         bool rcs = BurnModeInput.ResolvesToRcs(craft);
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
+            ? new CommitAction(PlanVerbs.DeleteBurn, BurnModeInput.DeleteRefusal(craft, next), PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         PointingCheck pointing = rcs ? PointingCheck.None : BurnPointing.CheckNextNode(craft);
         return new CommitSpec(PlanVerbs.FlyBurn, rcs ? FlownBy.Afc : FlownBy.StockAuto, BurnModeInput.FlyNextRefusal(craft), status, false,
             WithPointing(rcs ? PageText.FlyRcsTip : PageText.FlyStockTip, in pointing), Act: () => BurnModeInput.FlyWithAuto(craft), Owner: rcs ? Owner.Afc : Owner.Stock,
-            Secondary: delete, Caution: pointing.Caution);
+            Secondary: delete, Caution: pointing.Caution).WithSignalLoss(next != null ? BurnModeInput.SecondsToFlyBeforeLoss(craft, next) : null);
     }
 
     /// <summary>The verb card of a node that stock AUTO is about to fly, with the pointing warning first.</summary>
@@ -138,7 +138,7 @@ internal static class PageKit
     {
         Burn? next = BurnModeInput.NextNode(craft);
         CommitAction? delete = next != null
-            ? new CommitAction(PlanVerbs.DeleteBurn, "", PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
+            ? new CommitAction(PlanVerbs.DeleteBurn, BurnModeInput.DeleteRefusal(craft, next), PageText.DeleteNodeTip, () => BurnModeInput.DeleteNode(craft, next), Ungated: true)
             : null;
         return CommitSpec.StatusOnly("STOCK AUTO: BURN", true, FlownBy.StockAuto) with { Secondary = TurnWarpOr(craft, delete) };
     }
@@ -232,7 +232,7 @@ internal static class PageKit
         string endsLabel = view.EndsOnly ? PlanVerbs.EndsOnly(StopResolver.Label(running, in activity)) : "";
         bool hoverRefused = mode == GuidanceModeId.Hover && gates.HoverProblem.Length > 0;
         string refused = GuidanceWindow.RefusedAnswer(mode, ctx.Frame.Lines, hoverRefused ? gates.HoverProblem : view.Fit.Text);
-        return new CommitSpec(view.Verb, flownBy, "", status, readyPending, tooltip, view.NeedsTakeOver,
+        return new CommitSpec(view.Verb, flownBy, CommsGate.StartRefusal(subject), status, readyPending, tooltip, view.NeedsTakeOver,
             () => GuidanceWindow.Commit(subject, mode, view, running, registered), owner, outcome,
             Secondary: NextLink(view.Fit, subject), TakeOverFrom: from, Caution: refused.Length > 0 ? refused : view.Fit.Text,
             Calm: (refused.Length == 0 || gates.HoverProblem == PageText.HoverNoThrust) && view.Fit.Calm,

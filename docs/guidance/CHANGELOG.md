@@ -4,6 +4,24 @@
 
 - **TRANSFER: PLAN > FLYBYS.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. **REFINE** improves the selected one with deep-space burns. Destinations are what orbits the same body as the craft, and what orbits the centre of that body, craft and stations included. It is a list to read: no burn is added.
 
+## [0.22.0] - 2026-12-24
+
+- **An armed RCS burn no longer triggers the game's signal warp stop.** The game takes every burn in Manual for one the player flies by hand, stopped the warp before a signal loss that covers it and advised to switch the burn to Auto, which would have cancelled the RCS burn. AFC flies an armed RCS burn without signal, so the game now leaves it alone (`CommsWarpStop.Update`).
+- **AUTOSTAGE with Signal Delay.** A press of the gauge button sends on or off instead of a toggle, so it no longer does the opposite when the switch changed before the press reached the craft.
+- **Guidance starts wait for commands on the way.** With Signal Delay on, a start that overtook a FLY press was ended by that press. The start is now refused with "WAIT: COMMANDS ON THE WAY" until the craft has received them. Guidance that already flies can still change its mode.
+- **TRANSFER names a destination without direct signal,** with the same check as the stock planner: no antenna, out of range, or signal for only a part of each orbit. The check covers the link to the ground stations of the home body and no relays or control points, so the text says "NO DIRECT SIGNAL AT", except for a craft without an antenna. The range it names is the one needed at the nearest distance.
+- **FLY names the time left before the signal is lost.** When the game's forecast has no signal at the ignition of the next burn, the footer says "NO SIGNAL AT IGNITION: FLY WITHIN 12m 34s", because the press is refused after the loss while an armed burn flies without signal. The line stands on MANEUVER, TRANSFER and BURNS and goes before a fuel or pointing warning, which moves to the hover card of the button. Only for the controlled craft, which is the one the game forecasts, and only when it needs the signal.
+- **MANEUVER and TRANSFER show the pointing cautions of FLY again.** An empty fuel warning had replaced them.
+
+## [0.21.1] - 2026-12-24
+
+AFC runs on KSA 2026.12.16.6121 and needs it.
+
+- **Signal rules of the new build.** Without able crew and without signal the game now refuses every command, plans included, so the buttons that add, change or delete a burn are disabled with the game's own reason. A program started with signal still flies to its end, a later pass that it adds counts as made on board, and it can always be cancelled. Keys held at the loss of signal are let go.
+- **Signal Delay.** FLY waits until the press has reached the craft, a second press is refused meanwhile, and an RCS burn does not start on a burn that is still on its way. SET AS CRAFT TARGET is sent as a command too.
+- **A first pass that nobody has flown is a plan, not a running program.** Without signal it can be neither deleted nor cancelled, so the execution no longer vanishes while its burn stays in the plan.
+- **The flyby course check waits for the signal** instead of ending for good, and gives up only when a correction would come too late.
+
 ## [0.21.0] - 2026-12-13
 
 - **Comms control rule** (KSA 2026.12.7.6067): AFC follows `Vehicle.Authority`. With signal, with able crew in the command module or with Require Signal off it works fully. Without signal it takes no new command: the verbs that fly or engage, guidance settings, landing site picks, node commands and the AUTOSTAGE switch are disabled with the stock reason ("NO SIGNAL: ..."). Planning works at every authority, as stock planning does: CREATE adds the burns, which are not uploaded (`CommsGate.WaitsForUpload`) and fly only after the next contact and a press of the player. A program started with signal (guidance and its chain steps, booster hand-overs, the MultiPass passes after the first, the moon chain, RCS burns, AutoStage) flies to its end without signal, as a stock uploaded burn does: a prefix on `Vehicle.HoldWithoutSignal` keeps the stock signal hold from cutting its engine or dropping its track target. A burn such a program adds without signal is marked not uploaded, as stock marks it, and still flies; a burn the player changes without signal follows the stock upload rule. Stop, cancel and delete always work. AFC hand flying works at attitude only, like the stock rotation keys. If the prefix cannot be applied, AFC programs stop at the loss of signal instead.

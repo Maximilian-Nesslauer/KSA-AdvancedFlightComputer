@@ -19,7 +19,7 @@ namespace AdvancedFlightComputer;
 [StarMapMod]
 public sealed class Mod
 {
-    private const string TestedGameVersion = "v2026.12.7.6067";
+    private const string TestedGameVersion = "v2026.12.16.6121";
 
     private static readonly FeaturePatchSet _patches = new("com.maxi.advancedflightcomputer");
 
@@ -85,6 +85,9 @@ public sealed class Mod
             SharedVehicleHooks.RcsEnabled = _patches.TryApply("RcsTranslation", PatchRcsTranslation);
             if (!SharedVehicleHooks.RcsEnabled)
                 DisableRcsTranslation();
+            else
+                // Soft: without it the game stops the warp before a signal loss that an armed RCS burn flies through.
+                _patches.TryApply("SignalWarpStop", SharedVehicleHooks.ApplyWarpStopPatch);
         }
 
         // Keep the menu available when the driver fails, because it holds the guidance off switch.

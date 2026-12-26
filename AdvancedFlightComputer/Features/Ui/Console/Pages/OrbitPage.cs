@@ -89,8 +89,8 @@ internal static class OrbitPage
         }
 
         CommitSpec commit = OrbitToolsPanel.BuildCommit(key, source, in plan, Refusal(in plan), _budgetMs);
-        if (plan.State == OrbitToolsPanel.CommitState.NodeCreated && commit.Verb.Length > 0)
-            commit = commit with { Caution = _fuelFact };
+        if (plan.State == OrbitToolsPanel.CommitState.NodeCreated)
+            commit = commit.WithFuelFact(_fuelFact);
         CraftActivity activity = ctx.Frame.Activity;
         bool ascentFlies = !otherSource && activity.AscentRunning;
         bool otherFlies = !otherSource && !ascentFlies && activity.AnyGuidanceLive;

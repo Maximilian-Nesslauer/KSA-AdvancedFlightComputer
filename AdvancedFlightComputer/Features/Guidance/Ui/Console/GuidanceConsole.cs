@@ -181,6 +181,12 @@ public static partial class GuidanceWindow
     /// <summary>This burn is the stock burn of the deorbit of the bound craft, so a delete of it ends the landing (StepStockDeorbit).</summary>
     internal static bool IsDeorbitBurn(Burn burn) => _s.DeorbitNodeClaimed && ReferenceEquals(_s.DeorbitNode, burn);
 
+    /// <summary>This burn is the deorbit burn or the burn of the chain to a moon that guidance of <paramref name="vehicle"/> waits for or flies now.</summary>
+    internal static bool RunsBurn(Vehicle vehicle, Burn burn)
+        => VehicleAutopilotState.TryGet(vehicle, out VehicleAutopilotState s)
+            && ((s.DeorbitNodeClaimed && ReferenceEquals(s.DeorbitNode, burn))
+                || (s.MoonChain != MoonChainStage.Idle && ReferenceEquals(s.MoonChainNode, burn)));
+
     internal static bool BelowBrakingStart(Vehicle vehicle)
     {
         Orbit orbit = vehicle?.Orbit;
@@ -731,11 +737,13 @@ public static partial class GuidanceWindow
             return;
         // The footer refuses the verb already, but a confirmed take-over runs on a later frame, when the signal may have gone.
         // The second pass after the landing engines are ready continues a press accepted at full control, so it needs only the fly gate.
-        if (enginesPrepared ? !CommsGate.MayFly(vehicle, _s.ArmedAtFull) : !CommsGate.MayCommand(vehicle))
+        string noStart = enginesPrepared ? "" : CommsGate.StartRefusal(vehicle);
+        if (noStart.Length > 0 || (enginesPrepared && !CommsGate.MayFly(vehicle, _s.ArmedAtFull)))
         {
-            string noControl = CommsGate.Refusal(vehicle);
-            PendingCommitNote = noControl;
-            GuidanceLog.Info(vehicle, $"commit for {mode} refused: {noControl}");
+            if (noStart.Length == 0)
+                noStart = CommsGate.Refusal(vehicle);
+            PendingCommitNote = noStart;
+            GuidanceLog.Info(vehicle, $"commit for {mode} refused: {noStart}");
             return;
         }
         if (CommsGate.MayCommand(vehicle))

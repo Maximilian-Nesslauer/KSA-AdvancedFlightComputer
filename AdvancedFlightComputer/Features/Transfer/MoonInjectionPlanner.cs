@@ -378,6 +378,13 @@ internal static class MoonInjectionPlanner
         return false;
     }
 
+    /// <summary>The last burn time a correction may have that <see cref="TryPlanCorrection"/> still plans, or null when the flown orbit gives no arrival.</summary>
+    public static UniverseTime? LastCorrectionTime(Vehicle vehicle, Celestial moon, UniverseTime now)
+        => moon is IParentBody moonBody && moon.Orbit?.Parent is IParentBody home && vehicle.Orbit is Orbit orbit && orbit.Parent?.Id == home.Id
+            && ArrivalOnFlownOrbit(vehicle, orbit, moon, moonBody, now) is UniverseTime arrival
+            ? arrival - MinCorrectionFlightS
+            : null;
+
     // The arrival the correction keeps: the periapsis of the encounter on the flight plan, or without an encounter the closest approach of the flown orbit to the moon within one revolution.
     private static UniverseTime? ArrivalOnFlownOrbit(Vehicle vehicle, Orbit orbit, Celestial moon, IParentBody moonBody, UniverseTime from)
     {

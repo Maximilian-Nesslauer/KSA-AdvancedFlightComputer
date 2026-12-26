@@ -530,14 +530,17 @@ internal static class OrbitToolForm
 
     public static bool SetsCraftTarget => _setTarget;
 
-    private static void QueueTargetChange(Vehicle source, IOrbiter? target)
+    internal static void QueueTargetChange(Vehicle source, IOrbiter? target)
     {
-        // Queue target changes as TransferPlanner.DrawPlanWindow does because workers remain active while the UI runs.
-        InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData
+        // Queue target changes as TransferPlanner.DrawPlanWindow does because workers remain active while the UI runs. The target is a command to the craft, so it needs a signal and waits for Signal Delay.
+        using (CommandDelay.From(source))
         {
-            Vehicle = source,
-            Target = target,
-        });
+            InputEvents.ChangeTargetBuffer.Add(new InputEvents.ChangeTargetData
+            {
+                Vehicle = source,
+                Target = target,
+            });
+        }
     }
 
     #endregion

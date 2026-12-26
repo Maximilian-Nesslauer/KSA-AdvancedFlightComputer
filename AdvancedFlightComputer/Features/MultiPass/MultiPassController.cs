@@ -22,6 +22,8 @@ internal static class MultiPassController
         Vehicle source, IManeuverIntent intent, int passCount, SplitMode mode)
     {
         if (source.Orbit?.Parent == null) return;
+        // The game would drop the first pass in the next frame and leave an execution without a burn. The check raises the stock alert.
+        if (CommandDelay.Check(source) == CommandReach.NoSignal) return;
 
         var exec = new MultiPassExecution
         {
@@ -38,7 +40,7 @@ internal static class MultiPassController
                 $"[AFC] MultiPassController.StartWith: vehicle='{source.Id}' kind='{intent.Kind}' " +
                 $"passes={passCount} mode={mode} saveId='{exec.SaveId}'");
 
-        string? failure = MultiPassCommitter.TryCommitNext(source, exec);
+        string? failure = MultiPassCommitter.TryCommitNext(source, exec, running: false);
         if (failure != null)
         {
             DefaultCategory.Log.Warning(
@@ -50,25 +52,32 @@ internal static class MultiPassController
         MultiPassRegistry.Add(exec);
     }
 
+    /// <summary>
+    /// Ends the execution and deletes its planned pass. A running execution can always be cancelled.
+    /// A first pass nobody has flown is a plan of the player, which the game keeps without signal, so the execution stays with it and the stock alert says why.
+    /// </summary>
     internal static bool Cancel(Vehicle source)
     {
         if (source == null || !MultiPassRegistry.TryGet(source.Id, out var exec))
             return false;
-        CancelExecution(source, exec);
-        return true;
+        return CancelExecution(source, exec);
     }
 
-    private static void CancelExecution(Vehicle source, MultiPassExecution exec)
+    private static bool CancelExecution(Vehicle source, MultiPassExecution exec)
     {
         // Retain the completed trajectory and remove only the queued burn.
         Burn? pending = exec.TryResolveCurrentBurn(source.FlightComputer.BurnPlan);
         if (pending != null)
         {
+            bool runs = CommsGate.Runs(exec);
+            if (!runs && CommandDelay.Check(source) == CommandReach.NoSignal)
+                return false;
             InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData
             {
                 Burn = pending,
                 FlightComputer = source.FlightComputer,
                 DeleteBurn = true,
+                Autonomous = runs,
             });
         }
         if (MultiPassDebug.Enabled)
@@ -79,6 +88,7 @@ internal static class MultiPassController
         MultiPassRegistry.Remove(source.Id);
         // A transfer multi-pass also drops its preview, so the overlay cannot outlive its registry entry.
         HohmannMultiPassUI.OnExecutionEnded(source.Id);
+        return true;
     }
 
     private static IManeuverIntent? BuildIntent(Vehicle source, string typeKey)

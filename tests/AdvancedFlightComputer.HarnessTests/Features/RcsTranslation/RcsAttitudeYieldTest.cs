@@ -175,24 +175,34 @@ public sealed class RcsAttitudeYieldTest : AfcTest
     {
         Fly(t, home, save, "HarnessYieldCustomAlign", (vehicle, driver) =>
         {
+            vehicle.SetEnum(FlightComputerRollMode.Up);
             if (!Engage(t, vehicle, driver, RcsAttitudeStrategy.Align, out RcsExecution? exec,
                     forceAxis: 2))
                 return;
             FlightComputer fc = vehicle.FlightComputer;
-            if (fc.AttitudeTrackTarget != FlightComputerAttitudeTrackTarget.Custom)
-            {
-                t.Skip("the chosen control axis fell back to a built-in target on this save.");
+            if (!t.Check("the non-X align owns a custom target in the burn frame",
+                    exec.ResolvedAxis == 2 && exec.AlignCommanded
+                    && fc.AttitudeFrame == VehicleReferenceFrame.BurnBody
+                    && fc.AttitudeTrackTarget == FlightComputerAttitudeTrackTarget.Custom))
                 return;
-            }
 
             double3 angles = fc.CustomAttitudeTarget;
             double3 changed = angles + new double3(0.0, 0.0, 0.1);
             fc.CustomAttitudeTarget = changed;
             driver.Step(0.05, 8);
-            t.Check("changed euler angles make the custom align yield", exec.AttitudeYielded);
+            t.Check("changed euler angles make the custom align yield",
+                exec.AttitudeYielded && !exec.AlignCommanded && exec.CommandedAttitude == null
+                && exec.ResolvedStrategy == RcsAttitudeStrategy.Hold);
+            t.Check("the changed angles survive the steps after the yield",
+                fc.CustomAttitudeTarget.Equals(changed));
 
             if (exec.IsActive)
+            {
+                t.Check("the yielded custom align drops both worker attitude gates",
+                    RcsCommandChannel.TryGet(fc.BurnPlan, out RcsWorkerCommand cmd)
+                    && cmd.Active && !cmd.RequireAttitude && !cmd.RequireRoll);
                 RcsExecutor.Cancel(vehicle, exec, "test release");
+            }
             t.Check("the release keeps the angles it does not own",
                 fc.CustomAttitudeTarget.Equals(changed));
         });
