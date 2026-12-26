@@ -3,7 +3,8 @@ using System.Collections.Generic;
 using AdvancedFlightComputer.Routes.Engine;
 using Brutal.Numerics;
 using KSA;
-// The game may have a type of the same name.
+// The game may have types of the same names.
+using Route = AdvancedFlightComputer.Routes.Engine.Route;
 using Vector = AdvancedFlightComputer.Routes.Engine.Vector;
 
 namespace AdvancedFlightComputer.Features.Routes;
@@ -28,6 +29,19 @@ internal sealed class RouteFrame : IDisposable
     public required int From { get; init; }
     public required int To { get; init; }
     public required EndOrbit Parking { get; init; }
+    /// <summary>The route starts at the craft itself, not at the body it orbits.</summary>
+    public required bool FromCraft { get; init; }
+    /// <summary>The craft stood on the body the route leaves, so it launches first.</summary>
+    public required bool FromGround { get; init; }
+    /// <summary>From the CCI frame of the centre to that of the body the route leaves. Both keep their orientation in space.</summary>
+    public required doubleQuat ToStart { get; init; }
+
+    /// <summary>The direction a route leaves the start body in, in the CCI frame of that body.</summary>
+    public Vector Asymptote(Route route)
+    {
+        Vector v = route.Legs[0].VinfOut;
+        return ToVector(new double3(v.X, v.Y, v.Z).Transform(ToStart));
+    }
 
     public string Name(int body) => System.Bodies[body].Name;
 
@@ -129,7 +143,17 @@ internal sealed class RouteFrame : IDisposable
             system.Dispose();
             throw;
         }
-        return new RouteFrame { System = system, EpochS = epoch, From = 0, To = 1, Parking = start.FromCraft ? default : ParkingOf(source) };
+        return new RouteFrame
+        {
+            System = system,
+            EpochS = epoch,
+            From = 0,
+            To = 1,
+            Parking = start.FromCraft ? default : ParkingOf(source),
+            FromCraft = start.FromCraft,
+            FromGround = !start.FromCraft && source.Situation.HasAnyContact(),
+            ToStart = start.FromCraft ? doubleQuat.Identity : doubleQuat.Concatenate(start.Centre.GetCci2Cce(), source.Parent.GetCce2Cci()),
+        };
     }
 
     private static (IOrbiter From, IParentBody Centre, bool FromCraft)? Start(Vehicle source, IOrbiter destination)

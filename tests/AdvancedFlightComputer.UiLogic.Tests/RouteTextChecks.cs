@@ -13,9 +13,9 @@ internal static partial class Program
         Check("no time has no text", RouteText.When(double.NaN).Length == 0);
         string[] row = RouteText.Row(["Venus"], Day, 100.0 * Day, 4321.4, refined: true);
         Check("a row has one cell per head", row.Length == RouteText.Heads.Length && row[0] == "Venus *" && row[2] == "100d" && row[3] == "4321 m/s", string.Join('|', row));
-        Check("a flyby without a burn shows none", RouteText.Flyby(Day, 250e3, 0.2) == "IN 1d  ALT 250.0 km", RouteText.Flyby(Day, 250e3, 0.2));
-        Check("a flyby with a burn shows it", RouteText.Flyby(Day, 250e3, 12.0).EndsWith("DV 12 m/s", StringComparison.Ordinal));
-        Check("an arrival without capture shows the speed", RouteText.Arrive(Day, 0.0, 900.0, capture: false).EndsWith("SPEED 900 m/s", StringComparison.Ordinal));
+        Check("the strip names a flyby by its body", RouteText.Step(RouteStep.Flyby, "Venus") == "VENUS" && RouteText.Step(RouteStep.Burn, "Venus") == "BURN");
+        Check("every event has a head", Enum.GetValues<RouteStep>().All(k => RouteText.Head(k, "Venus").Length > 0 && RouteText.Step(k, "Venus").Length > 0));
+        Check("a part of a burn shows its sign", RouteText.Signed(12.34) == "+12.3 m/s" && RouteText.Signed(-3.0) == "-3.0 m/s" && RouteText.Signed(-0.01) == "0.0 m/s", RouteText.Signed(-0.01));
         Check("progress names the bodies between the ends", RouteText.Running(false, 0.42, ["Earth", "Venus", "Jupiter"], double.PositiveInfinity) == "SEARCHING 42 %  Venus", RouteText.Running(false, 0.42, ["Earth", "Venus", "Jupiter"], double.PositiveInfinity));
         Check("progress shows the best once there is one", RouteText.Running(true, 2.0, [], 5000.0) == "REFINING 100 %  BEST 5000 m/s");
         Check("each choice has a card", RouteText.Views.Length == RouteText.ViewCards.Length && RouteText.Arrivals.Length == RouteText.ArrivalCards.Length

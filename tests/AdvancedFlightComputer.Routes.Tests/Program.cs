@@ -20,6 +20,8 @@ internal static class Program
             ("a station as target and as departure", Stations),
             ("fixed sequence", FixedSequence),
             ("porkchop", PorkchopGrid),
+            ("departure planes", DeparturePlanes),
+            ("events", Events),
             ("bad input", BadInput),
             ("default ranges", Defaults),
             ("jobs", Jobs),
@@ -216,6 +218,52 @@ internal static class Program
         Route direct = system.Compute(Problem(test, 2, 3) with { LaunchEnd = 2.0 * period, MaxLegTime = 2.0 * period }, [2, 3], [depart, depart + flight]);
         Near(direct.VinfLaunch, grid.Departure[best], 1e-9, "porkchop departure speed");
         Near(direct.VinfArrive, grid.Arrival[best], 1e-9, "porkchop arrival speed");
+    }
+
+    private static void DeparturePlanes()
+    {
+        const double Rad = Math.PI / 180.0;
+        foreach (double declination in new[] { -89.0, -35.0, -5.0, 0.0, 12.0, 28.6, 60.0, 90.0 })
+            foreach (double latitude in new[] { -62.0, -28.5, 0.0, 26.0, 89.95 })
+                foreach (double along in new[] { 0.0, 100.0, 250.0 })
+                {
+                    string name = $"asymptote {declination}/{along}, latitude {latitude}";
+                    var s = new Vector(Math.Cos(declination * Rad) * Math.Cos(along * Rad), Math.Cos(declination * Rad) * Math.Sin(along * Rad), Math.Sin(declination * Rad)) * 3000.0;
+                    (OrbitPlane first, OrbitPlane second) = DepartureAim.Planes(s, latitude);
+                    foreach (OrbitPlane plane in new[] { first, second })
+                    {
+                        double i = plane.IncDeg * Rad, node = plane.LanDeg * Rad;
+                        var normal = new Vector(Math.Sin(i) * Math.Sin(node), -Math.Sin(i) * Math.Cos(node), Math.Cos(i));
+                        // At the least inclination the plane only touches the asymptote, where rounding counts most.
+                        True(DepartureAim.OffPlaneDeg(normal, s) < 1e-5, $"{name} lies {DepartureAim.OffPlaneDeg(normal, s):E1} deg off the plane");
+                        True(plane.IncDeg >= Math.Min(90.0, Math.Abs(latitude)) && plane.IncDeg <= 90.0, $"{name} has inclination {plane.IncDeg}");
+                        True(plane.LanDeg is >= 0.0 and < 360.0, $"{name} has node {plane.LanDeg}");
+                    }
+                }
+        Near(DepartureAim.OffPlaneDeg(new Vector(0, 0, 2), new Vector(3, 0, 3)), 45.0, 1e-9, "angle off the equator");
+        // On a circle in the XY plane at +X, moving to +Y.
+        (double prograde, double up, double outward) = DepartureAim.Parts(new Vector(3, 1, 2), new Vector(7, 0, 0), new Vector(0, 5, 0));
+        True(Math.Abs(prograde - 1) < 1e-12 && Math.Abs(up - 2) < 1e-12 && Math.Abs(outward - 3) < 1e-12, $"burn parts {prograde}, {up}, {outward}");
+    }
+
+    private static void Events()
+    {
+        TestSystem test = TestSystem.Jupiter;
+        using RouteSystem system = test.Create(2);
+        RouteProblem problem = Problem(test, 2, 3);
+        Route route = system.Search(problem).First(r => r.Flybys > 0);
+        using var refiner = new RouteRefiner(system, problem, route.Bodies(), route.Dates(), 3);
+        refiner.Evolve(300);
+        foreach (Route each in new[] { route, refiner.Best() })
+        {
+            List<RouteEvent> events = RouteEvents.Of(each, fromGround: false);
+            True(events[0].Kind == RouteEventKind.Depart && events[^1].Kind == RouteEventKind.Arrive, "events begin or end wrongly");
+            True(events.Count(e => e.Kind == RouteEventKind.Flyby) == each.Flybys, "a flyby has no event");
+            True(events.Count(e => e.Kind == RouteEventKind.Burn) == each.Legs.Count(l => l.Burn.Length >= RouteEvents.LeastBurn), "a burn has no event");
+            True(events.Zip(events.Skip(1)).All(p => p.First.Time <= p.Second.Time), "events are out of order");
+            List<RouteEvent> launched = RouteEvents.Of(each, fromGround: true);
+            True(launched[0].Kind == RouteEventKind.Launch && launched.Skip(1).SequenceEqual(events), "a launch changes the other events");
+        }
     }
 
     private static void BadInput()

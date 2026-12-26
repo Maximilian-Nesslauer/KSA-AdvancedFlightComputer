@@ -83,14 +83,15 @@ public static partial class GuidanceWindow
 
     /// <summary>
     /// Keeps the plane target of a launch with THEN set: the moon's own orbit plane when the site passes under it, and otherwise the plane just above the site's latitude that holds the moon at the soonest arrival the launch can make.
-    /// A picked target vessel wins, because its chase orbit is the player's explicit choice of plane. Without a moon there is no plane target.
+    /// A picked target vessel wins, because its chase orbit is the player's explicit choice of plane. Without a moon the plane is that of a route from TRANSFER (RouteLaunchTarget), or there is none.
     /// </summary>
     private static void RefreshMoonLaunchPlane(Vehicle vehicle, IParentBody parent)
     {
         if (_s.Running || _s.LaunchArmed || _s.MoonChain != MoonChainStage.Idle)
             return;
         Celestial moon = _s.TargetId.Length == 0 && _s.MoonTransferId.Length > 0 ? FindMoon(parent, _s.MoonTransferId) : null;
-        _s.PlaneTarget = moon != null && TryMoonLaunchPlane(vehicle, moon, _s.PeKm, _s.ApKm, out AscentPlaneTarget target) ? target : null;
+        _s.PlaneTarget = moon != null && TryMoonLaunchPlane(vehicle, moon, _s.PeKm, _s.ApKm, out AscentPlaneTarget target) ? target
+            : moon == null ? RouteLaunchTarget(vehicle) : null;
     }
 
     internal static bool TryMoonLaunchPlane(Vehicle vehicle, Celestial moon, double peKm, double apKm, out AscentPlaneTarget target)
@@ -139,6 +140,12 @@ public static partial class GuidanceWindow
     /// <summary>Called where the ascent completes. Only a craft with a moon picked starts the chain, with the moon, the periapsis and the capture choice as they stand then.</summary>
     private static void QueueMoonTransfer(Vehicle vehicle)
     {
+        if (_s.RouteLaunch != null)
+        {
+            // The craft is in the plane of the route, so the plane has done its work.
+            _s.RouteLaunch = null;
+            _s.PlaneTarget = null;
+        }
         if (_s.MoonTransferId.Length == 0)
             return;
         ClearMoonChainBurn();

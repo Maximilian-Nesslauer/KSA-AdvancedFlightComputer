@@ -1238,9 +1238,10 @@ internal static class ConsoleUi
 
     /// <summary>A read-only strip of steps with a mark between them, in the small level: a stock step as plain text in the stock colour with a STOCK chip after it, an end that is a crash in the danger colour,...</summary>
     /// <param name="id">With <paramref name="clickable"/>, the steps marked there are buttons under this id: a step underlines under the mouse, the <paramref name="open"/> step stays underlined on a faint band, and a click returns its index.</param>
+    /// <param name="picks">One step is always open, so there is nothing to hide and no hover text.</param>
     /// <param name="live">The step that flies now, drawn in brackets as the head's phase chain draws it; -1 for none.</param>
     /// <returns>The index of the step clicked this frame, or -1.</returns>
-    public static int ChainStrip(ReadOnlySpan<ChainStep> steps, bool cannotFly = false, string id = "", int open = -1, ReadOnlySpan<bool> clickable = default, int live = -1)
+    public static int ChainStrip(ReadOnlySpan<ChainStep> steps, bool cannotFly = false, string id = "", int open = -1, ReadOnlySpan<bool> clickable = default, int live = -1, bool picks = false)
     {
         SectionRow();
         if (steps.Length == 0)
@@ -1302,7 +1303,7 @@ internal static class ConsoleUi
                     float underY = at.Y + textY + ImGui.GetFontSize() + 1f * scale;
                     dl.AddLine(new float2(at.X, underY), new float2(at.X + w, underY), afcInk, (i == open ? 1.5f : 1f) * scale);
                 }
-                if (hovered)
+                if (hovered && !picks)
                     Tooltip((i == open ? "Hide the settings of " + step.Text + "." : "The settings of " + step.Text + ".").AsSpan());
             }
             x += w;

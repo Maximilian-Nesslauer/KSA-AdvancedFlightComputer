@@ -64,6 +64,7 @@ public static partial class GuidanceWindow
         {
             DrawTargetPicker(vehicle);
             DrawMoonTransferPicker(vehicle);
+            DrawRouteLaunchRow();
             DrawTargetFacts(status, in plan);
             DrawReachRow(orbit, parent, status, in plan);
             DrawTwrRow();

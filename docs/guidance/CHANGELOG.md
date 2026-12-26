@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- **TRANSFER: PLAN > FLYBYS.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. **REFINE** improves the selected one with deep-space burns. Destinations are what orbits the same body as the craft, and what orbits the centre of that body, craft and stations included. It is a list to read: no burn is added.
+- **TRANSFER: PLAN > FLYBYS.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. **REFINE** improves the selected one with deep-space burns. Destinations are what orbits the same body as the craft, and what orbits the centre of that body, craft and stations included. The selected route shows as a strip of events with a page for each. From the ground, **SET LAUNCH PLANE** gives **LAUNCH** a plane that holds the departure direction. No burn is added.
 
 ## [0.22.0] - 2026-12-24
 

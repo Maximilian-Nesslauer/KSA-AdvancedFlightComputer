@@ -7,6 +7,9 @@ namespace AdvancedFlightComputer.Features.Ui.Logic;
 /// <summary>How a route ends: past the target, in a long ellipse, or in the lowest orbit.</summary>
 internal enum RouteArrival { Flyby, Ellipse, Low }
 
+/// <summary>What happens at an event of a route. The same order as RouteEventKind of the route library, which this layer does not see.</summary>
+internal enum RouteStep { Launch, Depart, Burn, Flyby, Arrive }
+
 /// <summary>The words of the FLYBYS view of TRANSFER, as pure rules so they can be tested.</summary>
 internal static class RouteText
 {
@@ -35,8 +38,15 @@ internal static class RouteText
     public const string None = "NO ROUTE IN THESE LIMITS";
     public const string Changed = "INPUTS CHANGED";
     public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
-    public const string Departed = "DEPARTED";
-    public const string AddFlyby = "ADD";
+    public const string Departed = "PASSED";
+    public const string LaunchVerb = "SET LAUNCH PLANE";
+    public const string LaunchTip = "Sets INC and LAN on LAUNCH to a plane that holds the departure direction, and its launch window. Replaces TARGET and THEN. PE and AP stay as they are on LAUNCH.";
+    public const string LaunchNotCounted = "DV OF THE LAUNCH NOT INCLUDED";
+    public const string NoLaunchPlane = "NO LAUNCH PLANE FROM THIS SITE";
+    public const string WindowTooLate = "DEPARTURE IS BEFORE THE LAUNCH WINDOW";
+    /// <summary>An orbit this far off the departure direction costs more than the route says.</summary>
+    public const double PlaneOffLimitDeg = 1.0;
+    public const string PlaneOff = "ORBIT PLANE MISSES THE DEPARTURE DIRECTION. DV IS HIGHER THAN SHOWN.";
     public const string NoMore = "NONE";
 
     /// <summary>The bodies flown past, whole names while they fit in a column, else the first letters of each.</summary>
@@ -53,14 +63,28 @@ internal static class RouteText
     public static string[] Row(IReadOnlyList<string> flybys, double departIn, double flight, double dvMs, bool refined)
         => new[] { Via(flybys) + (refined ? " *" : ""), When(departIn), Fmt.Time(flight), Fmt.DvWhole(dvMs) };
 
-    /// <summary>A flyby in the list of a route. A burn under half a metre per second is no burn.</summary>
-    public static string Flyby(double secondsFromNow, double altitudeM, double dvMs)
-        => When(secondsFromNow) + "  ALT " + Fmt.Distance(altitudeM) + (dvMs >= 0.5 ? "  DV " + Fmt.DvWhole(dvMs) : "");
+    /// <summary>The name of an event in the strip: what happens, or the body flown past.</summary>
+    public static string Step(RouteStep kind, string body) => kind switch
+    {
+        RouteStep.Launch => "LAUNCH",
+        RouteStep.Depart => "DEPART",
+        RouteStep.Burn => "BURN",
+        RouteStep.Flyby => body.ToUpperInvariant(),
+        _ => "ARRIVE",
+    };
 
-    public static string Burn(double secondsFromNow, double dvMs) => When(secondsFromNow) + "  DV " + Fmt.DvWhole(dvMs);
+    public static string Head(RouteStep kind, string body) => kind switch
+    {
+        RouteStep.Launch => "LAUNCH FROM " + body.ToUpperInvariant(),
+        RouteStep.Depart => "DEPART " + body.ToUpperInvariant(),
+        RouteStep.Burn => "DEEP SPACE BURN",
+        RouteStep.Flyby => "FLYBY " + body.ToUpperInvariant(),
+        _ => "ARRIVE " + body.ToUpperInvariant(),
+    };
 
-    public static string Arrive(double secondsFromNow, double dvMs, double speedMs, bool capture)
-        => When(secondsFromNow) + (capture ? "  DV " + Fmt.DvWhole(dvMs) : "  SPEED " + Fmt.DvWhole(speedMs));
+    public static string After(double seconds) => "AFTER " + Fmt.Time(seconds);
+
+    public static string Signed(double ms) => (ms >= 0.05 ? "+" : "") + Fmt.Dv(Math.Abs(ms) < 0.05 ? 0.0 : ms);
 
     public static string Running(bool refining, double share, IReadOnlyList<string> now, double bestMs)
     {

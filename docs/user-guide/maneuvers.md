@@ -37,11 +37,14 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 **PLAN > FLYBYS** on **TRANSFER** searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It lists routes to read and adds no burn.
 
-- Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row shows its dates, flyby altitudes and burns.
+- Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row picks the route.
 - Destinations are what orbits the same body as your craft, and what orbits the centre of that body. From Earth orbit these are the Moon, other craft around Earth, and the planets. A station around another planet's moon is not one of them.
 - **ARRIVAL** sets the end: **FLYBY** (no burn), **ELLIPSE** (capture into a long ellipse) or **LOW ORBIT**.
 - **ORDER** tries every order of bodies up to **MAX FLYBYS**, or only the one you pick with **FIXED**.
 - **EARLIEST DEPARTURE**, **LATEST DEPARTURE** and **MAX LEG TIME** limit the dates. **TIME COST** says how much delta-v a day less of flight is worth.
+- The strip under the list has one step for each event of the route: **DEPART**, each flyby by its body, each **BURN**, and **ARRIVE**. A click on a step shows its page, with its date, delta-v, burn directions, flyby altitude or arrival orbit.
+- **OFF ORBIT PLANE** on **DEPART** is the angle between your orbit and the departure direction. Over 1 degree the departure costs more than the route says.
+- From the ground the strip starts with **LAUNCH**. It shows the inclination, node and launch window of a plane that holds the departure direction. **SET LAUNCH PLANE** hands that plane to the **LAUNCH** page, in place of a **TARGET** or a **THEN** moon. **CLEAR** on **LAUNCH** drops it, and a save does not keep it. The delta-v of the route does not include the launch.
 - **REFINE** improves the selected route with one burn on each leg. An asterisk marks a refined route.
 - The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
 

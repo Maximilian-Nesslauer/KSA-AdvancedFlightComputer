@@ -36,6 +36,11 @@ internal static class RouteSession
     public static bool FixedSequence;
 
     public static int Selected { get; private set; } = -1;
+    /// <summary>The event of the selected route whose page shows, as an index into <see cref="Events"/>.</summary>
+    public static int SelectedEvent { get; private set; }
+    public static IReadOnlyList<RouteEvent> Events => _events;
+    /// <summary>The orbit the arrival burn enters, or null for a flyby.</summary>
+    public static EndOrbit? Capture => _problem is { Capture: true } problem ? problem.CaptureOrbit : null;
     public static string Failure { get; private set; } = "";
     public static bool Refining { get; private set; }
     public static bool Running => _job != null;
@@ -48,6 +53,7 @@ internal static class RouteSession
     private static RouteJob? _job;
     private static RouteProblem? _problem;
     private static readonly List<Route> _routes = new();
+    private static List<RouteEvent> _events = new();
     private static readonly HashSet<Route> _refined = new(ReferenceEqualityComparer.Instance);
     private static RouteQuery _solvedQuery;
 
@@ -189,12 +195,29 @@ internal static class RouteSession
                 return;
             _routes[Selected] = job.Routes[0];
             _refined.Add(job.Routes[0]);
+            ShowEvents();
             return;
         }
         _routes.AddRange(job.Routes.Take(ShownRoutes));
         Solved = true;
         Selected = _routes.Count > 0 ? 0 : -1;
+        ShowEvents();
     }
+
+    // A refinement adds and moves burns, so the page goes back to the departure with a new list.
+    private static void ShowEvents()
+    {
+        _events = SelectedRoute is { } route && Frame is { } frame ? RouteEvents.Of(route, frame.FromGround) : new();
+        SelectedEvent = Math.Max(0, _events.FindIndex(e => e.Kind == RouteEventKind.Depart));
+    }
+
+    public static void SelectEvent(int index)
+    {
+        if (index >= 0 && index < _events.Count)
+            SelectedEvent = index;
+    }
+
+    public static RouteEvent? CurrentEvent => SelectedEvent < _events.Count ? _events[SelectedEvent] : null;
 
     public static Route? SelectedRoute => Selected >= 0 && Selected < _routes.Count ? _routes[Selected] : null;
 
@@ -203,8 +226,10 @@ internal static class RouteSession
     public static void Select(int index)
     {
         // A refinement replaces the selected route, so the selection holds until it ends.
-        if (!Refining && index >= 0 && index < _routes.Count)
-            Selected = index;
+        if (Refining || index < 0 || index >= _routes.Count || index == Selected)
+            return;
+        Selected = index;
+        ShowEvents();
     }
 
     /// <summary>Seconds from now to a time of a route.</summary>
@@ -229,6 +254,8 @@ internal static class RouteSession
         _refined.Clear();
         _problem = null;
         Selected = -1;
+        _events = new();
+        SelectedEvent = 0;
         Solved = false;
         Failure = "";
         // A call that still runs on it ends first, inside the library.
