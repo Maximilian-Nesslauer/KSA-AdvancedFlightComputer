@@ -221,7 +221,7 @@ internal static class PlannerView
 
     public static string NameOf(PlanEvent e) => e.Then == Outcome.Craft ? e.Craft : e.Body;
 
-    public static string GoalOf(PlanEvent e) => e.Then == Outcome.Start ? "DEPART" : PlannerText.Goal(PlannerText.Goals[(int)PlanEdit.ChoiceOf(e)], System[e.Body].Craft);
+    public static string GoalOf(PlanEvent e) => e.Then == Outcome.Start ? "DEPART" : e.Auto ? "ON THE WAY" : PlannerText.Goal(PlannerText.Goals[(int)PlanEdit.ChoiceOf(e)], System[e.Body].Craft);
 
     #region Rows
 
@@ -546,14 +546,20 @@ internal static class PlannerView
             return;
         }
         bool last = i == Plan.Last;
+        if (e.Auto && ConsoleUi.ButtonRow("ON THE WAY", "MAKE EVENT", "AfcPlannerOwn", "Stops in orbit here. Without it the craft stops only where that is cheaper."))
+        {
+            PlannerSession.SetEvent(i, e with { Auto = false });
+            ConsoleUi.ShapeChanged = true;
+            return;
+        }
         switch (e.Then)
         {
             case Outcome.Orbit when !e.Lowers && !b.Craft:
-                bool ways = PlanEdit.PicksMoonPath(System, Plan, i);
+                bool wayIn = PlanEdit.WayIn(System, Plan, i), ways = wayIn || (e.Auto && PlanEdit.WayOut(System, Plan, i));
                 if (ways)
                 {
-                    // DIRECT needs the moon to be the last stop.
-                    MoonPath[] paths = PlanEdit.DirectToMoon(System, Plan, i) ? new[] { MoonPath.Best, MoonPath.Orbit, MoonPath.Direct, MoonPath.Set } : new[] { MoonPath.Orbit, MoonPath.Set };
+                    // On the way out of a planet there is no orbit to set.
+                    MoonPath[] paths = !wayIn ? new[] { MoonPath.Best, MoonPath.Orbit, MoonPath.Direct } : PlanEdit.DirectToMoon(System, Plan, i) ? new[] { MoonPath.Best, MoonPath.Orbit, MoonPath.Direct, MoonPath.Set } : new[] { MoonPath.Orbit, MoonPath.Set };
                     int now = Math.Max(0, Array.IndexOf(paths, e.Moon));
                     int path = ConsoleUi.ChoiceRow("TO " + Plan.Events[i + 1].Body.ToUpperInvariant(), "AfcPlannerMoonPath", paths.Select(p => PlannerText.MoonPaths[(int)p]).ToArray(), now, default, paths.Select(p => PlannerText.MoonPathCards[(int)p]).ToArray());
                     if (path >= 0 && path != now)
@@ -565,7 +571,7 @@ internal static class PlannerView
                 }
                 if (!ways || e.Moon != MoonPath.Direct)
                     Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 50.0, 0.0, 1e8, "km");
-                if (!ways || e.Moon == MoonPath.Set)
+                if (!wayIn || e.Moon == MoonPath.Set)
                     Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
                 break;
             case Outcome.Orbit when e.Lowers:
@@ -1374,7 +1380,7 @@ internal static class PlannerView
             plan = plan.With(end, capture with { Pe = pe, Ap = ap });
         // The arrival at the planet of a moon moves by up to half a turn of the moon to meet it, so it is not held.
         if (end < plan.Last)
-            plan = plan.With(end, plan.Events[end] with { Hold = null, Moon = MoonPath.Best }).With(plan.Last, RoutesView.MoonEvent(System[plan.Events[^1].Body], RouteSession.SolvedArrival));
+            plan = plan.With(end, plan.Events[end] with { Hold = null, Moon = MoonPath.Best, Auto = true }).With(plan.Last, RoutesView.MoonEvent(System[plan.Events[^1].Body], RouteSession.SolvedArrival));
         if (!frame.AtStart && plan.Events[1].Auto)
             plan = plan.With(1, plan.Events[1] with { Stay = 1.0 });
         bool star = frame.Centre == System.Star;

@@ -58,6 +58,8 @@ public sealed record FlownStop
     public bool FreeAp { get; init; }
     /// <summary>The moon the craft goes past this body to, or empty. The arrival has to keep its time then.</summary>
     public string Through { get; init; } = "";
+    /// <summary>The velocity far from this body, when the craft goes from its moon straight to the star. There is no other aim here then. Zero otherwise.</summary>
+    public V3 Away { get; init; }
 }
 
 /// <summary>A solved plan as the craft flies it: the legs and stops with their aims, and how far the craft is.</summary>
@@ -107,6 +109,8 @@ public sealed record PlanFlight
         V3 Plane() => v.Length > 0.0 ? b.FromBody(PlanLimits.Plane(b.ToBody(v), e).Normal) : back;
         if (b.Craft)
             return stop;
+        if (s.Direct && into.Centre == b)
+            return stop with { Then = Outcome.PassOn, Normal = into.Normal, Away = away?.Leaving ?? V3.Zero };
         if (s.Direct && away != null)
         {
             V3 h = V3.Cross(away.From, away.Velocity);

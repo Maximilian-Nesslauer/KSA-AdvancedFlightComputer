@@ -7,12 +7,9 @@ using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
-/// <summary>The craft at a moon, straight from the arrival at its planet. Vectors about the planet in the common frame.</summary>
-internal readonly record struct Encounter(double T, V3 R, V3 V, V3 Relative, ArrivalCost Cost);
-
 /// <summary>
 /// What it costs to reach a moon from an arrival at its planet, by way of an orbit about the planet or straight. The searches about the star read it from a table over the arrival speed and the angle to the plane
-/// of the moon, and over the roll of the capture plane when the event limits it. The table takes a round orbit and a moon that is where it has to be. <see cref="PlanTour"/> and <see cref="Meet"/> find the real transfer.
+/// of the moon, and over the roll of the capture plane when the event limits it. The table takes a round orbit and a moon that is where it has to be. <see cref="PlanTour"/> finds the real transfer.
 /// </summary>
 internal sealed class MoonCost
 {
@@ -237,7 +234,7 @@ internal sealed class MoonCost
             double least = 1e5;
             for (int side = -1; side <= 1; side += 2)
             {
-                if (Through(r, arrive, side) is { } w)
+                if (PlanHyperbola.Through(_planet, r, arrive, side) is { } w)
                     least = Math.Min(least, AtMoon((w.V - v).Length));
             }
             return least;
@@ -258,65 +255,5 @@ internal sealed class MoonCost
             }
         }
         return best;
-    }
-
-    // The hyperbola with an arrival velocity far out that passes a point on the near or the far side of the planet: the velocity there, and the days since periapsis.
-    private (V3 V, double Days)? Through(V3 r, V3 arrive, int side)
-    {
-        double mu = _planet.Mu, d = r.Length, speed = arrive.Length;
-        V3 u = arrive.Unit(), out_ = r.Unit();
-        double open = 1.0 - V3.Dot(u, out_);
-        if (open < 1e-9)
-            return null;
-        double k = side * Math.Sqrt(mu / (d * open) + speed * speed / 4.0);
-        V3 v = u * (k + speed / 2.0) - out_ * (k - speed / 2.0), h = V3.Cross(r, v);
-        double p = V3.Dot(h, h) / mu;
-        if (p < 1e-6 * d)
-            return null;
-        double e = (V3.Cross(v, h) * (1.0 / mu) - out_).Length, rp = p / (1.0 + e), climb = V3.Dot(r, v);
-        // On the way out it has passed the planet.
-        if (climb > 0.0 && rp < _planet.Radius + _planet.EntryAlt)
-            return null;
-        double days = TimeFromPeriapsis(e, rp, mu, Acos((p / d - 1.0) / e));
-        return (v, climb < 0.0 ? -days : days);
-    }
-
-    /// <summary>The cheaper of the two straight ways to the moon for an arrival at a time, or null when both hit the planet first.</summary>
-    /// <param name="t">When the craft would pass the planet.</param>
-    public Encounter? Meet(double t, V3 arrive)
-    {
-        Encounter? best = null;
-        for (int side = -1; side <= 1; side += 2)
-        {
-            double at = t;
-            for (int i = 0; i < 60; i++)
-            {
-                (V3 r, V3 v) = _moon.Orbit.At(at);
-                if (Through(r, arrive, side) is not { } way)
-                    break;
-                double miss = t + way.Days - at;
-                if (Math.Abs(miss) > 1e-8)
-                {
-                    at += i < 20 ? miss : 0.5 * miss;
-                    continue;
-                }
-                V3 relative = way.V - v;
-                ArrivalCost cost = Arrive(_system, _next, at, relative, _planet.Orbit.At(at).R);
-                if (_next.Limits[LimitOn.Time] is { } dates)
-                    cost.Penalty += PlanTour.LateDv * dates.Off(at);
-                if (best == null || cost.Dv + cost.Penalty < best.Value.Cost.Dv + best.Value.Cost.Penalty)
-                    best = new Encounter(at, r, way.V, relative, cost);
-                break;
-            }
-        }
-        return best;
-    }
-
-    /// <summary>The way in to the moon, drawn from well outside its orbit.</summary>
-    public PlanLeg LegOf(in Encounter z)
-    {
-        double days = 2.5 * z.R.Length / z.V.Length / DayS;
-        (V3 r, V3 back) = Coast(z.R, -z.V, days, _planet.Mu);
-        return new PlanLeg { Depart = z.T - days, Arrive = z.T, From = r, Velocity = -back, To = z.R, Arriving = z.Relative, Centre = _planet, Mu = _planet.Mu };
     }
 }

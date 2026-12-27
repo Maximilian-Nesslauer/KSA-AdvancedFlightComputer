@@ -72,7 +72,10 @@ public static class PlanCheck
     private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Lowers: false } && !v.Stop.Direct && !v.Body.Craft;
 
     // The solver picks the apoapsis on the way to a moon, unless the event sets it.
-    private static bool PicksAp(PlanVisit v) => v.Event.Moon != MoonPath.Set && PlanEdit.PicksMoonPath(v.System, v.Solution.Plan, v.Index);
+    private static bool PicksAp(PlanVisit v) => v.Event.Moon != MoonPath.Set && PlanEdit.WayIn(v.System, v.Solution.Plan, v.Index);
+
+    // The craft meets the moon before the periapsis of its way in, or leaves without one.
+    private static bool Never(PlanVisit v) => v.Stop.Direct && (v.Away is not { } away || away.Arrive < v.At.T || away.Centre != v.Body);
 
     private static double Plane(PlanVisit v) => Acos(v.Body.ToBody(v.At.Normal).Z) / Deg;
 
@@ -103,7 +106,7 @@ public static class PlanCheck
         new("MISS", "km", v => v.Meets && v.End is { } end ? (end.R - v.Body.Orbit.At(v.Time).R).Length : null, _ => (null, 0.0),
             v => Math.Max(v.Body.Sphere > 0.0 ? 0.01 * v.Body.Sphere : 10.0, 1e-5 * v.Into!.To.Length)),
         // The price of a flyby has its periapsis from the turn between the legs.
-        new("PE ALT", "km", v => v.Event.Then == Outcome.PassOn && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft ? v.At.Pe - v.Body.Radius : null, v =>
+        new("PE ALT", "km", v => v.Event.Then == Outcome.PassOn && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft && !Never(v) ? v.At.Pe - v.Body.Radius : null, v =>
             v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Then == Outcome.PassOn ? Asked(v, LimitOn.Pe) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
                 : Air(v) is { } air ? (Math.Min(air.PeLow, air.PeHigh), Math.Max(air.PeLow, air.PeHigh)) : (null, null), Length),
         new("AP ALT", "km", v => Orbits(v) && v.At.Ap > 0.0 ? v.At.Ap - v.Body.Radius : null, v => PicksAp(v) ? (null, null) : (Math.Max(v.Event.Pe, v.Event.Ap), Math.Max(v.Event.Pe, v.Event.Ap)), Length),

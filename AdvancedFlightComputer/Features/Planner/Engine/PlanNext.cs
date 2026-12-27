@@ -85,16 +85,30 @@ public static class PlanNext
             // The craft itself is the start: its departure is a burn on its own orbit about the star.
             if (leg.From == flight.Craft && leg.Depart > now.T + limits.LeadDays * 0.5)
                 return FromOrbit(system, leg, to, target, now, limits, stop);
+            if (After(flight, flight.Leg) is { } far && ThroughPass(system, leg, to, far.Leg, far.To, target, now, limits, stop) is { } past)
+                return past;
             return Correct(system, leg, to, target, now, limits, stop);
         }
         if (system.Find(now.Centre) is { } here && (here.Parent?.Name ?? "") == leg.Centre)
         {
             if (now.Centre != leg.From)
                 return NextBurn.No("PLAN LEAVES FROM " + leg.From.ToUpperInvariant() + ", CRAFT IS AT " + now.Centre.ToUpperInvariant(), leg.To);
-            return Escape(system, leg, to, here, target, now, limits, stop);
+            return Escape(system, leg, to, here, target, now, limits, stop, on: Star(flight, flight.Leg));
         }
         return NextBurn.No("CRAFT IS NOT ON THE WAY OF THE PLAN", leg.To);
     }
+
+    // The leg that the craft flies on after a pass without a burn, with its end.
+    private static (FlownLeg Leg, FlownStop To)? After(PlanFlight flight, int leg)
+    {
+        FlownStop at = flight.Stops[leg + 1];
+        if (at.Then != Outcome.PassOn || at.FlybyDv > 1.0 || at.Through.Length > 0 || at.Away.Length > 0.0 || leg + 1 >= flight.Legs.Count)
+            return null;
+        return Star(flight, leg + 1) ?? (flight.Legs[leg + 1], flight.Stops[leg + 2]);
+    }
+
+    // The leg about the star after a leg that only leaves a planet, with its end.
+    private static (FlownLeg Leg, FlownStop To)? Star(PlanFlight flight, int leg) => flight.Stops[leg + 1].Away.Length > 0.0 && leg + 1 < flight.Legs.Count ? (flight.Legs[leg + 1], flight.Stops[leg + 2]) : null;
 
     private static double Mu(PlanSystem system, string centre) => centre.Length == 0 ? system.Mu : system[centre].Mu;
 
@@ -529,6 +543,104 @@ public static class PlanNext
         };
     }
 
+    /// <summary>
+    /// The correction before a pass that has no burn. The plan has its bodies as points, and a pass makes a small error a large one. So the aim is the body after it, through the spheres on the way, and not
+    /// the place that the plan has. Null when no small burn gets there, and the plan's own aim counts then.
+    /// </summary>
+    private static NextBurn? ThroughPass(PlanSystem system, FlownLeg way, FlownStop past, FlownLeg leg, FlownStop to, PlanBody body, CraftState now, CraftLimits limits, CancellationToken stop)
+    {
+        if (system.Find(leg.To) is not { } goal || !(body.Sphere > 0.0))
+            return null;
+        PlanBody? centre = system.Find(way.Centre);
+        double mu = Mu(system, way.Centre), span = centre != null ? Turn(now, mu) ?? 400.0 : Math.Max(2.0 * (past.T - now.T), 0.3 * (way.Arrive - way.Depart)), near = now.T + Nearest(body, now, mu, 0.0, span).T;
+        double least = Math.Min(past.Pe, body.Radius + PlanLimits.SafeAlt(body)) - 0.01 * body.Radius, enough = Math.Max(1e-3, 2.0 * limits.CutoffMs / 1000.0), last = near - 2.0 * limits.LeadDays - 1.3 * body.Sphere / RelativeSpeed(body, now, near, mu) / DayS;
+        NextBurn? none = null, best = null;
+        foreach (double share in new[] { 0.0, 0.5, 0.85, 0.97 })
+        {
+            stop.ThrowIfCancellationRequested();
+            double at = now.T + Math.Max(limits.LeadDays, share * (near - now.T));
+            if (!(at < last))
+                break;
+            (V3 r, V3 v) = Coast(now.R, now.V, at - now.T, mu);
+            CraftState? In(V3 dv)
+            {
+                double x = near;
+                (V3 d, V3 w) = (V3.Zero, V3.Zero);
+                for (int i = 0; i < 20; i++)
+                {
+                    (V3 rc, V3 vc) = Coast(r, v + dv, x - at, mu);
+                    (V3 rm, V3 vm) = body.Orbit.At(x);
+                    (d, w) = (rc - rm, vc - vm);
+                    double shift = -V3.Dot(d, w) / V3.Dot(w, w) / DayS, most = 0.1 * (near - at);
+                    x = Math.Max(at + 1e-4, x + Math.Clamp(shift, -most, most));
+                    if (Math.Abs(shift) < 1e-9)
+                        break;
+                }
+                return d.Length < body.Sphere ? Entering(body, r, v + dv, at, x, d, w, mu) : null;
+            }
+            CraftState? Fly(V3 dv) => In(dv) is { } i && Leave(body, i.R, i.V, i.T) is { } o ? centre != null && leg.Centre != way.Centre ? Leave(centre, o.R, o.V, o.T) : o : null;
+            double outer = Mu(system, leg.Centre), beside = RelativeSpeed(body, new CraftState(way.Centre, r, v, at), near, mu), late = 0.25 * (leg.Arrive - leg.Depart);
+            Miss Far(V3 dv) => Fly(dv) is { } s ? Arrive(system, leg, to, goal, s.R, s.V, s.T, Math.Max(leg.Arrive, s.T + 0.1 * late), outer) : new Miss(1e12, 1e12, 0.0, 0.0, V3.Zero, false);
+            bool dated = leg.BurnAt != null || goal.Craft;
+            // From the course as it is, and from passes at several heights in the plane of the plan.
+            var starts = new List<(V3 Change, double Off)> { (V3.Zero, dated ? 0.0 : Far(V3.Zero).Size) };
+            foreach (double high in new[] { 0.7, 0.85, 1.0, 1.1, 1.2, 1.35, 1.5, 1.8, 2.3, 3.0, 4.0 })
+            {
+                double pe1 = Math.Max(least, past.Pe * high);
+                if (Aim(system, way, past with { Pe = pe1 }, body, r, v, at, near, mu, false, false, beside) is { } there && there.Change.Length < 0.3 && In(there.Change) != null)
+                    starts.Add((there.Change, dated ? Math.Abs(high - 1.0) : Far(there.Change).Size));
+            }
+            V3? sight = null;
+            foreach ((V3 guess, _) in starts.OrderBy(x => x.Off).Take(3).Append(starts[0]).Distinct())
+            {
+                V3? one = null;
+                if (dated)
+                    one = Sight(system, leg, to, goal, Fly, guess, outer);
+                // The date there moves with the pass: to hold it takes a burn as large as the error of the speed.
+                else if (Fly(guess) != null && Aim(dv => Far(guess + dv), null, 1.0) is { } aim && aim.After.Size < Near(leg, goal) && Math.Abs(aim.After.Time - leg.Arrive) < late)
+                    one = guess + aim.Change;
+                if (one is { } found && (sight == null || found.Length < sight.Value.Length))
+                    sight = found;
+            }
+            if (sight is not { } fix || fix.Length > 0.3 || In(fix) is not { } pass || Shape(pass.R, pass.V, body.Mu).Pe is var pe && pe < least)
+                continue;
+            if (fix.Length < enough)
+            {
+                none ??= NextBurn.No("ON COURSE", body.Name) with { PeRadius = pe };
+                continue;
+            }
+            // An early burn is small for most errors, but not for all, and a burn that waits has to be worth it.
+            if (none == null && (best == null || fix.Length < 0.6 * best.Dv / 1000.0))
+                best = new NextBurn { Kind = NextKind.Correction, Centre = way.Centre, Target = body.Name, T = at, Change = fix, PeRadius = pe, TrimLater = true };
+        }
+        return best ?? none;
+    }
+
+    // What a correction after the pass takes out for next to nothing.
+    private static double Near(FlownLeg leg, PlanBody goal) => goal.Name == leg.Centre ? 200.0 : Math.Max(1e5, 0.05 * goal.Sphere);
+
+    /// <summary>The same inside the sphere of the body, before its periapsis. Null when there is nothing to gain, and the plan's own aim counts then.</summary>
+    /// <param name="centre">What the craft is about after the body, or empty for the star.</param>
+    private static NextBurn? ThroughSphere(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody body, string centre, CraftState now, double periapsis, CraftLimits limits)
+    {
+        if (system.Find(leg.To) is not { } goal || goal.Craft || leg.BurnAt != null)
+            return null;
+        double at = now.T + limits.LeadDays, outer = Mu(system, leg.Centre), late = 0.25 * (leg.Arrive - leg.Depart);
+        if (!(at < periapsis - limits.LeadDays))
+            return NextBurn.No("NO BURN AT THIS FLYBY", body.Name) with { PeRadius = Shape(now.R, now.V, body.Mu).Pe };
+        PlanBody? parent = leg.Centre != centre ? system.Find(centre) : null;
+        (V3 r, V3 v) = Coast(now.R, now.V, limits.LeadDays, body.Mu);
+        CraftState? Fly(V3 dv) => Leave(body, r, v + dv, at) is { } o ? parent != null ? Leave(parent, o.R, o.V, o.T) : o : null;
+        Miss Far(V3 dv) => Fly(dv) is { } s ? Arrive(system, leg, to, goal, s.R, s.V, s.T, Math.Max(leg.Arrive, s.T + 0.1 * late), outer) : new Miss(1e12, 1e12, 0.0, 0.0, V3.Zero, false);
+        if (Fly(V3.Zero) == null || Aim(Far, null, 1.0) is not { } aim || aim.After.Size > Near(leg, goal) || Math.Abs(aim.After.Time - leg.Arrive) > late || aim.Change.Length > 0.3)
+            return null;
+        double pe = Shape(r, v + aim.Change, body.Mu).Pe;
+        if (pe < Math.Min(Shape(r, v, body.Mu).Pe, body.Radius + PlanLimits.SafeAlt(body)) - 0.01 * body.Radius)
+            return null;
+        return aim.Change.Length < Math.Max(1e-3, 2.0 * limits.CutoffMs / 1000.0)
+            ? NextBurn.No("NO BURN AT THIS FLYBY", body.Name) with { PeRadius = pe }
+            : new NextBurn { Kind = NextKind.Correction, Centre = body.Name, Target = goal.Name, T = at, Change = aim.Change, PeRadius = pe, TrimLater = true };
+    }
     private static double RelativeSpeed(PlanBody target, in CraftState now, double t, double mu) => (Coast(now.R, now.V, Math.Max(0.0, t - now.T), mu).V - target.Orbit.At(t).V).Length;
 
     #endregion
@@ -542,8 +654,9 @@ public static class PlanNext
     /// The burn that brings the craft to the target beside its body. It first finds the way to the place itself, and then the small change that sets the periapsis and the plane, with the arrival time
     /// free: half a turn away no burn moves the path out of its plane, and the centre is still in reach.
     /// </summary>
+    /// <param name="dearer">Takes the side and the plane asked for also when they cost much more than any other.</param>
     /// <param name="fly">The state after a change of velocity once it is about the centre of the leg, or null when it never gets there.</param>
-    private static V3? Sight(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, Func<V3, CraftState?> fly, V3 guess, double mu)
+    private static V3? Sight(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, Func<V3, CraftState?> fly, V3 guess, double mu, bool dearer = false)
     {
         (V3 P, double T) aim = First(leg, target);
         if (Reach(dv => fly(dv) is { } s && s.T < aim.T ? Coast(s.R, s.V, aim.T - s.T, mu).R : null, aim.P, guess) is not { } found)
@@ -555,13 +668,19 @@ public static class PlanNext
         Miss Fly(V3 dv) => fly(found.Change + dv) is { } s ? Arrive(system, leg, to, target, s.R, s.V, s.T, aim.T, mu) : new Miss(1e12, 1e12, 0.0, 0.0, V3.Zero, false);
         double? time = to.Through.Length > 0 ? to.T : null;
         double speed = fly(found.Change) is { } out1 ? RelativeSpeed(target, out1, aim.T, mu) : 1.0, enough = Math.Max(100.0, 0.05 * to.Pe);
-        if (Aim(Fly, time, speed) is { } sight && sight.After.Size < enough && (found.Change + sight.Change).Length < 0.03 + 1.01 * found.Change.Length)
-            return found.Change + sight.Change;
+        V3? dear = null;
+        if (Aim(Fly, time, speed) is { } sight && sight.After.Size < enough)
+        {
+            dear = found.Change + sight.Change;
+            if (dear.Value.Length < 0.03 + 1.01 * found.Change.Length)
+                return dear;
+        }
         // Half a turn away the burn cannot pick the side of the body. The craft passes on the side that is in reach, and a correction on the way picks the plane. On the way to a moon of the body the time
         // counts more than the side, so the burn aims at the body itself.
         if (time != null)
             return found.Change;
-        return Aim(Fly, null, speed, Impact(target, to.Pe, speed)) is { } any && Math.Abs(any.After.Pe - to.Pe) < enough ? found.Change + any.Change : null;
+        return Aim(Fly, null, speed, Impact(target, to.Pe, speed)) is { } any && Math.Abs(any.After.Pe - to.Pe) < enough ? found.Change + any.Change
+            : dearer && dear?.Length < 0.3 + found.Change.Length ? dear : null;
     }
 
     /// <summary>
@@ -571,10 +690,10 @@ public static class PlanNext
     private static (V3 Change, FlownLeg Leg)? Freed(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, Func<V3, CraftState?> fly, Func<FlownLeg, V3> guess, double mu)
     {
         (V3 Change, FlownLeg Leg, double Cost)? best = null;
-        void Try(double t)
+        void Try(double t, bool dearer = false)
         {
             FlownLeg moved = leg with { Arrive = t };
-            if (Sight(system, moved, to, target, fly, guess(moved), mu) is not { } change || fly(change) is not { } s)
+            if (Sight(system, moved, to, target, fly, guess(moved), mu, dearer) is not { } change || fly(change) is not { } s)
                 return;
             double cost = change.Length + (t > s.T ? (Coast(s.R, s.V, t - s.T, mu).V - target.Orbit.At(t).V).Length : 0.0);
             if (best == null || cost < best.Value.Cost)
@@ -592,6 +711,8 @@ public static class PlanNext
                 middle = best?.Leg.Arrive ?? middle;
             }
         }
+        if (best == null)
+            Try(leg.Arrive, dearer: true);
         return best is { } found ? (found.Change, found.Leg) : null;
     }
 
@@ -904,7 +1025,7 @@ public static class PlanNext
     }
 
     /// <summary>The burn that leaves a body for a place far away, from the orbit about it or at a flyby.</summary>
-    private static NextBurn Escape(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody here, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, double? fixedAt = null)
+    private static NextBurn Escape(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody here, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, double? fixedAt = null, (FlownLeg Leg, FlownStop To)? on = null)
     {
         double mu = here.Mu, outer = Mu(system, leg.Centre), alpha = 2.0 / now.R.Length - V3.Dot(now.V, now.V) / mu, from = now.T + limits.LeadDays;
         bool bound = alpha > 0.0 && Shape(now.R, now.V, mu) is var o && o.Pe / (1.0 - o.E) * (1.0 + o.E) < here.Sphere;
@@ -916,6 +1037,13 @@ public static class PlanNext
         // The velocity far away that the leg needs when it starts at t.
         V3 Needs(double t, FlownLeg? other = null)
         {
+            if (to.Away.Length > 0.0)
+            {
+                // From where the moon is then, past the planet to the velocity of the leg after this one.
+                (V3 rm, V3 vm) = here.Orbit.At(t);
+                V3[] ways = new[] { -1, 1 }.Select(side => PlanHyperbola.Out(target, rm, to.Away, side)).Where(w => w != null).Select(w => w!.Value.V - vm).ToArray();
+                return ways.Length > 0 ? ways.MinBy(w => (w - wanted).Length) : wanted;
+            }
             if (home)
                 return wanted;
             (V3 rb, V3 vb) = here.Orbit.At(t);
@@ -955,6 +1083,13 @@ public static class PlanNext
         }
         (V3 R, V3 V) s = Coast(now.R, now.V, best - now.T, mu);
         V3 guess = Outbound(s.R, Needs(best), mu) - s.V, change = guess;
+        if (on is { } star)
+        {
+            // Through the sphere of the planet to the next body: the craft is weeks inside it, and the legs meet at a point.
+            if (Sight(system, star.Leg, star.To, system[star.Leg.To], dv => Leave(here, s.R, s.V + dv, best) is { } o ? Leave(target, o.R, o.V, o.T) : null, guess, Mu(system, star.Leg.Centre)) is { } through)
+                change = through;
+            return new NextBurn { Kind = fixedAt == null ? NextKind.Departure : NextKind.Flyby, Centre = now.Centre, Target = target.Name, T = best, Change = change, TrimLater = true };
+        }
         if (home)
         {
             // Back down to the planet of a moon: the periapsis and the plane there are the aim.
@@ -1041,6 +1176,16 @@ public static class PlanNext
         bool open = !(e < 1.0) || pe / (1.0 - e) * (1.0 + e) > b.Sphere, inbound = V3.Dot(now.R, now.V) < 0.0;
         // Back from a moon the craft arrives on a closed orbit. It is there once the apoapsis is down.
         bool back = !open && leg.To == leg.Centre && leg.From != leg.Centre && (to.Entry || pe / (1.0 - e) * (1.0 + e) > 1.1 * to.Ap + 100.0);
+        if (Star(flight, flight.Leg) is { } far && system.Find(far.Leg.To) is { } goal)
+        {
+            // What the moon left of the error is cheapest to take out at once.
+            double soon = now.T + limits.LeadDays;
+            (V3 r, V3 v) = Coast(now.R, now.V, limits.LeadDays, b.Mu);
+            if (Leave(b, r, v, soon) != null && Sight(system, far.Leg, far.To, goal, dv => Leave(b, r, v + dv, soon), V3.Zero, Mu(system, far.Leg.Centre)) is { } fix && fix.Length > Math.Max(1e-3, 2.0 * limits.CutoffMs / 1000.0))
+                return new NextBurn { Kind = NextKind.Correction, Centre = b.Name, Target = goal.Name, T = soon, Change = fix, TrimLater = true };
+        }
+        if (to.Away.Length > 0.0)
+            return NextBurn.No("LEAVING " + b.Name.ToUpperInvariant() + ". CORRECTION AFTER THE SPHERE OF INFLUENCE", next?.To ?? b.Name);
         if (open || back)
         {
             // The burn that leaves an orbit can be shortly before periapsis.
@@ -1049,6 +1194,8 @@ public static class PlanNext
             if (!inbound && !back)
                 return next != null && to.Then == Outcome.PassOn ? NextBurn.No("LEAVING " + b.Name.ToUpperInvariant(), next.To) : NextBurn.No("PERIAPSIS HAS PASSED", b.Name);
             double toPe = TimeTo(now.R, now.V, b.Mu, pe * (1.0 + 1e-12), outward: true), at = now.T + toPe;
+            if (next != null && After(flight, flight.Leg) is { } later && ThroughSphere(system, later.Leg, later.To, b, next.Centre, now, at, limits) is { } through)
+                return through;
             // First the last look at the approach.
             NextBurn trim = Correct(system, leg, to, b, now, limits, stop, inside: true);
             if (trim.Ready)
@@ -1063,7 +1210,7 @@ public static class PlanNext
             {
                 if (next == null || !(to.FlybyDv > 1.0) || next.Centre == b.Name || !(at > now.T + limits.LeadDays))
                     return NextBurn.No("NO BURN AT THIS FLYBY", b.Name) with { PeRadius = pe };
-                return Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop, at);
+                return Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop, at, Star(flight, flight.Leg + 1));
             }
             if (!(at > now.T + limits.LeadDays))
                 return NextBurn.No("PERIAPSIS IS TOO CLOSE", b.Name) with { PeRadius = pe };
@@ -1076,7 +1223,7 @@ public static class PlanNext
         if (to.Dip > 0.0 && Passes(b, to, now, pe, ap, limits) is { } pass)
             return pass;
         if (next != null)
-            return next.Centre == b.Name ? Onward(system, next, flight.Stops[flight.Leg + 2], system[next.To], now, limits, stop) : Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop);
+            return next.Centre == b.Name ? Onward(system, next, flight.Stops[flight.Leg + 2], system[next.To], now, limits, stop) : Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop, on: Star(flight, flight.Leg + 1));
         return NextBurn.No(to.Then switch
         {
             Outcome.Ground => "IN ORBIT. LAND > DEORBIT FLIES THE LANDING",

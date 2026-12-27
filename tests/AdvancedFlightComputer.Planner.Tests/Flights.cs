@@ -99,7 +99,7 @@ internal static class Flights
         return new PlanSystem(system.Star, system.Mu, made.Values);
     }
 
-    public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0)
+    public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0, string? only = null)
     {
         PlanSystem system = WithSpheres(points, Entries.Air);
         PlanEvent From(string body) => PlanEdit.Start(system[body]);
@@ -129,10 +129,18 @@ internal static class Flights
             ("EARTH MOON EARTH OWN AIR", new[] { From("EARTH"), E("MOON", GoalChoice.Flyby), E("EARTH", GoalChoice.LandDirect, e => e with { Ship = Entries.Ship }) }),
             ("MOON EARTH", new[] { From("MOON"), E("EARTH", GoalChoice.Capture) }),
             ("EARTH TITAN DIRECT BY AIR", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", GoalChoice.Aerobrake, e => e with { Means = Means.Air, Ship = Entries.Ship }) }),
+            // Moons passed on the way in to a planet, and moons left or passed straight for the star.
+            ("EARTH TITAN PASS SATURN", new[] { From("EARTH"), E("TITAN", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture, e => e with { Pe = 100000.0 }) }),
+            ("EARTH CALLISTO PASS GANYMEDE", new[] { From("EARTH"), E("CALLISTO", GoalChoice.Flyby), E("GANYMEDE", GoalChoice.Capture) }),
+            ("EARTH CALLISTO PASS SATURN", new[] { From("EARTH"), E("CALLISTO", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
+            ("EARTH JUPITER PASS SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
+            ("GANYMEDE EARTH", new[] { From("GANYMEDE"), E("EARTH", GoalChoice.Capture) }),
             // The craft leaves again, from the ellipse it was caught in.
             ("EARTH MARS EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }),
             ("EARTH MARS POLAR VENUS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Inc, Bound.At(90.0)) }), E("VENUS", GoalChoice.Capture) }),
         };
+        if (only != null)
+            cases = cases.Where(c => c.Name.Contains(only)).ToArray();
         var lines = new string[cases.Length];
         var fails = new List<(bool, string)>[cases.Length];
         Parallel.For(0, cases.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
@@ -226,7 +234,7 @@ internal static class Flights
     private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check)
     {
         var log = new System.Text.StringBuilder("FLIGHT " + name);
-        PlanSolution s = PlanSolver.Solve(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }, default, new PlanRefine { Islands = 1 });
+        PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
         check(s.Ok, name + ": " + s.Failure);
         if (!s.Ok)
             return log.ToString();
@@ -303,7 +311,9 @@ internal static class Flights
         check(captured || last.Entry || last.AirAp > 0.0, name + ": captured");
         // The plan has a moon as a point, and a pass of a moon that takes half a day leaves the way home a few hundred m/s off.
         bool moonPass = flight.Stops.Any(x => x.Then == Outcome.PassOn && system[x.Body].IsMoon);
-        check(spent < plan * 1.05 + (moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
+        // A moon passed without a burn on the way through the sphere of its planet and out again: the turn at the planet is another one in the real sphere, and the moon can't make up for it.
+        bool through = flight.Stops.Zip(flight.Stops.Skip(1)).Any(x => x.First is { Then: Outcome.PassOn } && system[x.First.Body].IsMoon && x.Second.Away.Length > 0.0);
+        check(spent < plan * 1.05 + (through ? 1100.0 : moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
         return log.ToString();
     }
 }

@@ -31,6 +31,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} entry checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("passes"))
+        {
+            Passes.Run(system, Check, true);
+            Console.WriteLine($"{_failures} of {_checks} pass checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("moons"))
         {
             MoonPaths(system, true);
@@ -43,31 +49,50 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} limit checks failed");
             return _failures == 0 ? 0 : 1;
         }
-        for (int round = 0; round < (args.Contains("flights") ? 6 : 2); round++)
-            Flights.Run(system, Check, args.Contains("-v"), round);
-        Flights.Timing(system, Check, args.Contains("-v"));
-        if (args.Contains("flights"))
+        // "rest" and "refined" are all that the other arguments do not run, so a script can run the parts side by side. Flights take "early" or "late" for one half of them.
+        bool flights = args.Contains("flights"), refined = args.Contains("refined"), rest = refined || args.Contains("rest"), verbose = args.Contains("-v");
+        for (int round = args.Contains("late") ? 3 : 0; !rest && round < (!flights ? 2 : args.Contains("early") ? 3 : 6); round++)
+            Flights.Run(system, Check, verbose, round, args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+        if (flights)
         {
+            Flights.Timing(system, Check, verbose);
             Console.WriteLine($"{_failures} of {_checks} flight checks failed");
             return _failures == 0 ? 0 : 1;
         }
-        Entries.Run(system, Check, args.Contains("-v"));
-        Limits.Run(system, Check, args.Contains("-v"));
-        Flights.Saves(system, Check);
-        Mathematics(system);
-        Sequences(system);
-        foreach (JsonElement one in file.RootElement.GetProperty("cases").EnumerateArray())
-            Compare(system, one, args.Contains("-v"));
-        FromAMoon(system);
-        Holds(system);
-        Stopping(system);
-        Coasts();
-        Refined(system, file.RootElement, args.Contains("-v"));
-        Resolves(system, args.Contains("-v"));
-        Starts(system);
-        MoonToMoon(system);
-        PastACraft(system);
-        MoonPaths(system, args.Contains("-v"));
+        if (!rest)
+        {
+            Entries.Run(system, Check, verbose);
+            Limits.Run(system, Check, verbose);
+            Flights.Timing(system, Check, verbose);
+            Passes.Run(system, Check, verbose);
+            MoonPaths(system, verbose);
+        }
+        void Part(string name, Action run)
+        {
+            if (rest && refined != (name == "refined"))
+                return;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            run();
+            if (verbose)
+                Console.Error.WriteLine($"{name}: {clock.ElapsedMilliseconds} ms");
+        }
+        Part("saves", () => Flights.Saves(system, Check));
+        Part("mathematics", () => Mathematics(system));
+        Part("sequences", () => Sequences(system));
+        Part("mock-up", () =>
+        {
+            foreach (JsonElement one in file.RootElement.GetProperty("cases").EnumerateArray())
+                Compare(system, one, verbose);
+        });
+        Part("from a moon", () => FromAMoon(system));
+        Part("holds", () => Holds(system));
+        Part("stopping", () => Stopping(system));
+        Part("coasts", Coasts);
+        Part("refined", () => Refined(system, file.RootElement, verbose));
+        Part("resolves", () => Resolves(system, verbose));
+        Part("starts", () => Starts(system));
+        Part("moon to moon", () => MoonToMoon(system));
+        Part("past a craft", () => PastACraft(system));
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
         return _failures == 0 ? 0 : 1;
     }
@@ -405,7 +430,7 @@ internal static class Program
                 Check(before.Parent == null || at == before.Parent || at.Parent == before.Parent, "leaves a moon for elsewhere: " + shape);
                 Check(k == p.Last || p.Events[k].Then != Outcome.Ground, "goes on from the ground: " + shape);
             }
-            Check(Shape(PlanEdit.Fix(system, p)) == shape, "a second pass changes " + shape);
+            Check(Shape(PlanEdit.Fix(system, p)) == shape, "a second pass changes " + shape + " to " + Shape(PlanEdit.Fix(system, p)));
         }
     }
 

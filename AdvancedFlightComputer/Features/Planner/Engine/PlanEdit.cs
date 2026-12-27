@@ -65,6 +65,13 @@ public static class PlanEdit
         if (first.FromSite && first.LiftOff != LiftOff.Best)
             events[0] = first with { Hold = (first.LiftOff == LiftOff.Now ? plan.Earliest : first.LiftOffAt ?? plan.Earliest) + AscentToBurn, LiftOffAt = first.LiftOff == LiftOff.Time ? first.LiftOffAt ?? plan.Earliest : first.LiftOffAt };
 
+        // The craft is in orbit there already.
+        for (int i = events.Count - 1; i > 0; i--)
+        {
+            if (events[i].Auto && events[i - 1].Body == events[i].Body && events[i - 1].InOrbit && i > 1)
+                events.RemoveAt(i);
+        }
+
         for (int i = 1; i < events.Count; i++)
         {
             PlanEvent e = events[i];
@@ -106,7 +113,7 @@ public static class PlanEdit
                     {
                         if (at.Parent is { } from)
                             result.Add(Make(from, GoalChoice.Capture) with { Auto = true });
-                        result.Add(Make(parent, GoalChoice.Capture));
+                        result.Add(Make(parent, GoalChoice.Capture) with { Auto = true });
                     }
                 }
                 else if (at.Parent is { } from)
@@ -270,14 +277,24 @@ public static class PlanEdit
     public static bool IsReturn(PlanSystem system, MissionPlan plan, int index)
         => index > 0 && system[plan.Events[index - 1].Body].IsMoon && !system[plan.Events[index].Body].IsMoon;
 
-    /// <summary>The craft arrives from elsewhere, stops, and goes on to a moon of this body.</summary>
-    public static bool PicksMoonPath(PlanSystem system, MissionPlan plan, int index)
-        => index > 0 && plan.Events[index] is { Then: Outcome.Orbit, Lowers: false } && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
-            && (system[plan.Events[index - 1].Body].Parent?.Name ?? plan.Events[index - 1].Body) != plan.Events[index].Body;
+    private static string Centre(PlanSystem system, MissionPlan plan, int index) => system[plan.Events[index].Body].Parent?.Name ?? plan.Events[index].Body;
 
-    /// <summary>The moon is the last stop, so the craft can reach it without an orbit about its planet.</summary>
+    /// <summary>The craft arrives from elsewhere and goes on to a moon of this body.</summary>
+    public static bool WayIn(PlanSystem system, MissionPlan plan, int index)
+        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Lowers: false } && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
+            && Centre(system, plan, index - 1) != plan.Events[index].Body;
+
+    /// <summary>The craft comes from a moon of this body and leaves for elsewhere.</summary>
+    public static bool WayOut(PlanSystem system, MissionPlan plan, int index)
+        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Lowers: false } && IsReturn(system, plan, index) && system[plan.Events[index - 1].Body].Parent?.Name == plan.Events[index].Body
+            && Centre(system, plan, index + 1) != plan.Events[index].Body;
+
+    /// <summary>The craft only needs this planet to reach a moon or to leave one, so the way there is a choice.</summary>
+    public static bool PicksMoonPath(PlanSystem system, MissionPlan plan, int index) => WayIn(system, plan, index) || WayOut(system, plan, index);
+
+    /// <summary>The craft can go on without an orbit about the planet.</summary>
     public static bool DirectToMoon(PlanSystem system, MissionPlan plan, int index)
-        => PicksMoonPath(system, plan, index) && index == plan.Last - 1 && plan.Events[index + 1].Then is Outcome.Orbit or Outcome.Ground;
+        => PicksMoonPath(system, plan, index) && plan.Events[WayIn(system, plan, index) ? index + 1 : index - 1].Then is Outcome.Orbit or Outcome.Ground or Outcome.PassOn or Outcome.Start;
 
     /// <summary>The craft goes on to a moon of this body.</summary>
     public static bool IsRoot(PlanSystem system, MissionPlan plan, int index)

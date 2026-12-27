@@ -50,11 +50,11 @@ public static partial class PlanSolver
     /// <summary>What the dates and burns of a plan about the star cost.</summary>
     private sealed record StarPlan(PlanSystem System, List<StarEvent> Chain, MissionPlan Plan, double Start, double DayDv, bool[] Held, double[] Longest)
     {
-        public double Cost(double[] t, PlanSeed?[]? burns)
+        public double Cost(double[] t, PlanSeed?[]? burns, double[]?[]? ways = null)
         {
             if (t[0] < Start && !Held[0])
                 return 1e8;
-            if (Evaluate(System, Chain, t, burns) is not { } s)
+            if (Evaluate(System, Chain, t, burns, ways) is not { } s)
                 return 1e8;
             return s.Dv + s.Penalty + DayDv * (s.Stops[^1].T - s.Stops[0].T) + (Held[0] ? 0.0 : Math.Max(0.0, s.Stops[0].T - Start - Plan.Window) * 300.0);
         }

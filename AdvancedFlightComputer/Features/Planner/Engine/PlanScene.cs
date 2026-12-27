@@ -131,6 +131,12 @@ public sealed class PlanScene
         {
             if (index == 0)
                 scene.Departure(b, e, away!, leaving, launch);
+            else if (at.Direct && into?.Centre == b)
+            {
+                scene.Lines.Add(new SceneLine(into.Path(Steps * 2).Select(b.ToBody).ToArray(), SceneInk.PathNow, Leg: index - 1));
+                scene.Extent = 1.2 * into.To.Length;
+                scene.Eye = Side(b.ToBody(into.Normal));
+            }
             else if (at.Direct)
             {
                 V3 normal = b.ToBody(V3.Cross(away!.From, away.Velocity)).Unit();
@@ -157,7 +163,7 @@ public sealed class PlanScene
                 if (into != null)
                     scene.FromMoon(b, into);
             }
-            if (index > 0 && leaving is { } next)
+            if (index > 0 && leaving is { } next && !(at.Direct && into?.Centre == b))
                 scene.Hyperbola(b, next, at.Orbit is { HasPlane: true } from ? b.ToBody(from.Normal) : PlanLimits.Plane(next, e).Normal, b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
         }
         return scene;

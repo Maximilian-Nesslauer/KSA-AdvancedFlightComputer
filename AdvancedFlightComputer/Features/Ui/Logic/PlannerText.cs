@@ -14,7 +14,7 @@ internal static class PlannerText
     {
         "Capture orbit as entered.",
         "Capture orbit first. The solver picks its apoapsis and plane.",
-        "Straight to the moon. No burn at the planet.",
+        "Past the planet. No burn there.",
         "The cheaper of ORBIT and DIRECT.",
     };
 
