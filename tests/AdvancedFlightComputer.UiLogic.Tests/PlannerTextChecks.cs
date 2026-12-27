@@ -14,6 +14,8 @@ internal static partial class Program
         Check("a solar time has hours and minutes", PlannerText.Hour(9.5) == "09:30" && PlannerText.Hour(23.9999) == "00:00", PlannerText.Hour(23.9999));
         Check("a capture of a craft is a rendezvous", PlannerText.Goal("CAPTURE", craft: true) == "RENDEZVOUS" && PlannerText.Goal("CAPTURE", craft: false) == "CAPTURE");
         Check("a change shows its sign", PlannerText.Signed(3.0, "F0", " m/s") == "+3 m/s" && PlannerText.Signed(-3.0, "F0", " m/s") == "-3 m/s");
+        Check("a broken limit gives the value and the limit", PlannerText.OffLimit("PE ALT", 212.5, 300.0, "km") == "PE ALT 212.5 KM. LIMIT 300." && PlannerText.OffDate("ARRIVE", 3.24) == "ARRIVE 3.2 D AFTER THE LIMIT."
+            && PlannerText.OffDate("DEPART", -2.0) == "DEPART 2 D BEFORE THE LIMIT.", PlannerText.OffLimit("PE ALT", 212.5, 300.0, "km"));
         Check("far distances are in AU", PlannerText.Far(149597870.7) == "1.000 AU" && PlannerText.Far(1000.0) == "1000 km", PlannerText.Far(149597870.7));
         Check("burns on legs give their count and cost", PlannerText.Burns(2, 312.4) == "2, 312 m/s" && PlannerText.Burns(0, 0.0) == "", PlannerText.Burns(2, 312.4));
         Check("the entry angles have cards, and a window its unit", PlannerText.EntryAngles.Length == PlannerText.EntryAngleCards.Length && PlannerText.Window(4.65, 5.35) is "4.7 - 5.4 deg" or "4.6 - 5.3 deg" or "4.7 - 5.3 deg" or "4.6 - 5.4 deg");

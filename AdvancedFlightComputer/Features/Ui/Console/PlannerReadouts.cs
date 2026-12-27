@@ -82,7 +82,7 @@ internal static class PlannerReadouts
         text.TopLeft.Add((index == 0 ? "DEPARTURE" : "ARRIVAL", PlannerView.When(at.T)));
         if (index > 0 && at.DepartAt is { } leaves)
             text.TopLeft.Add(("DEPARTURE", PlannerView.When(leaves)));
-        text.TopLeft.Add(("STATUS", PlanStatus.Of(system, s, index, PlannerSession.Launch).Text));
+        text.TopLeft.Add(("STATUS", PlanStatus.Of(system, s, index, PlannerSession.Launch, PlannerSession.Breaches).Text));
 
         if (into?.Arriving is { } arriving)
             text.TopRight.Add((b.Craft ? "REL SPEED IN" : "V INF IN", Speed(arriving.Length)));

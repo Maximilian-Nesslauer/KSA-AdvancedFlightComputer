@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Engine;
@@ -12,7 +14,14 @@ public static class PlanStatus
     private const double PlaneLimitDeg = 0.5;
     private const double PoweredDv = 50.0;
 
-    public static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch)
+    /// <param name="breaches">What <see cref="PlanCheck"/> found.</param>
+    public static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch, IReadOnlyList<PlanReading>? breaches = null)
+    {
+        (PlanVerdict tone, string text) = Of(system, solution, index, launch);
+        return tone == PlanVerdict.Good && breaches != null && breaches.Any(b => b.Event == index) ? (PlanVerdict.Warn, "OFF LIMIT") : (tone, text);
+    }
+
+    private static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch)
     {
         if (!solution.Ok)
             return (PlanVerdict.None, "--");

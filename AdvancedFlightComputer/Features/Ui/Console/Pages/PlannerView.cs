@@ -184,7 +184,7 @@ internal static class PlannerView
                 continue;
             }
             PlanEvent e = Plan.Events[k / 2];
-            (PlanVerdict tone, string word) = s != null ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch) : (PlanVerdict.None, "--");
+            (PlanVerdict tone, string word) = s != null ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch, PlannerSession.Breaches) : (PlanVerdict.None, "--");
             double dv = s?.Stops[k / 2].Dv ?? 0.0;
             stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), GoalOf(e) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : "",
                 Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
@@ -796,10 +796,13 @@ internal static class PlannerView
         PlanBody b = System[e.Body];
         PlanStop at = s.Stops[i];
         bool last = i == Plan.Last;
-        (PlanVerdict tone, string status) = PlanStatus.Of(System, s, i, PlannerSession.Launch);
+        (PlanVerdict tone, string status) = PlanStatus.Of(System, s, i, PlannerSession.Launch, PlannerSession.Breaches);
         ConsoleUi.SectionHead("SOLUTION", When(at.T));
         if (tone is PlanVerdict.Bad or PlanVerdict.Warn)
             Row("STATUS", status, tone);
+        // The other rows of the event warn of these three themselves.
+        foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("INC" or "TIME AFTER BRAKING" or "ENTRY WINDOW") && double.IsFinite(r.Value)))
+            ConsoleUi.WarningWrapped(r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
         Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
         if (PlannerSession.Before is { } before && before.Stops.Count == s.Stops.Count)
         {

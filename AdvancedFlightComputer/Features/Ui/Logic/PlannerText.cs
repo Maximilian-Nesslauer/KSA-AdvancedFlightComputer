@@ -106,6 +106,11 @@ internal static class PlannerText
 
     public static string LowInc(double leastDeg) => "INC UNDER THE DECLINATION OF V INF. LOWEST INC " + Fmt.Deg(leastDeg).ToUpperInvariant() + ".";
 
+    public static string OffLimit(string what, double value, double limit, string unit)
+        => string.Create(Fmt.Inv, $"{what} {value:0.##} {unit.ToUpperInvariant()}. LIMIT {limit:0.##}.");
+
+    public static string OffDate(string what, double days) => string.Create(Fmt.Inv, $"{what} {System.Math.Abs(days):0.#} D {(days > 0.0 ? "AFTER" : "BEFORE")} THE LIMIT.");
+
     public static string NoPass(double fromH, double toH) => string.Create(Fmt.Inv, $"NO PASS OVER THE SITE {fromH:F0}-{toH:F0} H AFTER CAPTURE. RAISE NO LATER OR LOWER AP.");
 
     public static string Missed(double km) => string.Create(Fmt.Inv, $"SITE MISSED BY {km:F0} KM. RAISE MAX FPA OR THE LATEST ARRIVAL.");

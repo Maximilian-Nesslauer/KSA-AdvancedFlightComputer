@@ -19,7 +19,7 @@ internal static class PlannerSession
 {
     private const int MostUndo = 50;
 
-    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch, Exception? Error = null);
+    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch, IReadOnlyList<PlanReading> Breaches, Exception? Error = null);
 
     private sealed class Job
     {
@@ -56,6 +56,8 @@ internal static class PlannerSession
     /// <summary>The one before it, when it had the same events.</summary>
     public static PlanSolution? Before { get; private set; }
     public static LaunchPlan? Launch { get; private set; }
+    /// <summary>The limits <see cref="Solution"/> does not hold.</summary>
+    public static IReadOnlyList<PlanReading> Breaches { get; private set; } = Array.Empty<PlanReading>();
     public static IReadOnlyList<PlannerTrade> Trades { get; private set; } = Array.Empty<PlannerTrade>();
     public static string Failure { get; private set; } = "";
     /// <summary>What the last edit did beyond what was asked.</summary>
@@ -281,7 +283,7 @@ internal static class PlannerSession
         {
             PlanSolution s = PlanSolver.Solve(system, plan, token, how, near);
             LaunchPlan? launch = s.Ok && plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
-            return new Answer(s, launch);
+            return new Answer(s, launch, PlanCheck.Breaches(system, s));
         }
         Task<Answer> main = Task.Run(() => Solve(null), token);
         Task<Answer> refined = main.ContinueWith(first =>
@@ -330,6 +332,7 @@ internal static class PlannerSession
         Before = Solution is { Ok: true } old && answer.Solution.Ok && Shape(old.Plan) == Shape(answer.Solution.Plan) ? old : null;
         Solution = answer.Solution;
         Launch = answer.Launch;
+        Breaches = answer.Breaches;
         Failure = "";
         _solvedKey = key;
         Version++;
@@ -346,6 +349,7 @@ internal static class PlannerSession
             return;
         Solution = answer.Solution;
         Launch = answer.Launch;
+        Breaches = answer.Breaches;
         Version++;
     }
 
@@ -354,6 +358,7 @@ internal static class PlannerSession
         Solution = PlanSolution.Fail(Plan!, "SOLVER FAILED. SEE LOG.");
         Before = null;
         Launch = null;
+        Breaches = Array.Empty<PlanReading>();
         _solvedKey = key;
         Version++;
         LogHelper.WarnOnce("planner:solve", $"[AFC] The mission planner failed: {ex}");
@@ -374,6 +379,7 @@ internal static class PlannerSession
         Plan = null;
         Solution = Before = null;
         Launch = null;
+        Breaches = Array.Empty<PlanReading>();
         Trades = Array.Empty<PlannerTrade>();
         Failure = Note = "";
         EarliestS = 0.0;
