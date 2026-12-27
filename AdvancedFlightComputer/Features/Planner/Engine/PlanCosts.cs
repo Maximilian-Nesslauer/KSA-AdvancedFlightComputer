@@ -78,6 +78,8 @@ public sealed record Landing
     public double EntrySpeed { get; init; }
     /// <summary>The flight path angle that would reach the site, or 0.</summary>
     public double FpaNeeded { get; init; }
+    /// <summary>The angles this landing was planned with.</summary>
+    public EntryUse Angles { get; init; }
     /// <summary>How far a return misses the site, deg.</summary>
     public double MissDeg { get; init; }
     public SitePass? Site { get; init; }
@@ -129,10 +131,47 @@ public struct ArrivalCost
 
 public readonly record struct FlybyCost(double Dv, double PeRadius, double TurnDeg, double ShortDv);
 
+/// <summary>The entry angles to plan with, deg below the horizon, and the glide after them, deg of arc.</summary>
+/// <param name="FromCraft">The angles are the window of the craft, and not the ones typed.</param>
+/// <param name="Bears">The craft has a window at this speed.</param>
+public readonly record struct EntryUse(double From, double To, double Glide, bool FromCraft, bool Bears = true)
+{
+    public const double UsualGlide = 10.0;
+    /// <summary>The angles to look at, the best first: the middle of a window, or the shallowest typed.</summary>
+    public IEnumerable<double> Tries()
+    {
+        if (FromCraft)
+        {
+            double middle = 0.5 * (From + To), half = 0.5 * (To - From);
+            yield return middle;
+            for (int i = 1; i <= 3 && half > 0.0; i++)
+            {
+                yield return middle - half * i / 3.0;
+                yield return middle + half * i / 3.0;
+            }
+            yield break;
+        }
+        for (double g = From; g <= To + 0.01; g += 0.5)
+            yield return g;
+    }
+
+    /// <param name="speed">At the top of the air, km/s.</param>
+    public static EntryUse Of(PlanBody b, PlanEvent e, double speed)
+    {
+        if (b.Air == null || e.Ship is not { } ship || e.SetAngles)
+            return new EntryUse(e.Fpa, e.FpaMax, UsualGlide, false);
+        EntryAngles a = b.Air.For(ship).At(speed);
+        // The site can be nearer or further than the middle of the glide, but not on the far side of the body.
+        return a.Ok ? new EntryUse(a.Low, a.High, Math.Clamp(a.GlideDeg, 3.0, 90.0), true) : new EntryUse(a.Shallow, a.Shallow, UsualGlide, true, Bears: false);
+    }
+}
+
 public readonly record struct EntryConic(double Impact, double E, double P, double Nu, double Inbound, double Speed)
 {
-    /// <summary>Degrees from the approach axis to the landing, with 10 deg of glide.</summary>
-    public double Down => Inbound - Nu + 10.0;
+    /// <summary>The way over the ground from the top of the air to the landing, deg.</summary>
+    public double Glide { get; init; } = EntryUse.UsualGlide;
+    /// <summary>Degrees from the approach axis to the landing.</summary>
+    public double Down => Inbound - Nu + Glide;
 }
 
 /// <summary>The burns of a plan with every sphere of influence as a point, delta-v in m/s.</summary>
@@ -184,11 +223,11 @@ public static class PlanCosts
     }
 
     /// <summary>The landing point of an entry at an angle around the approach axis.</summary>
-    public static V3 RingPoint(PlanBody b, V3 arrive, double fpaDeg, double angle)
+    public static V3 RingPoint(PlanBody b, V3 arrive, double fpaDeg, double angle, double glide)
     {
         V3 v = arrive.Unit();
         (V3 u, V3 w) = Basis(v);
-        double z = (180.0 - Entry(b, arrive.Length, fpaDeg).Down) * Deg;
+        double z = (180.0 - (Entry(b, arrive.Length, fpaDeg) with { Glide = glide }).Down) * Deg;
         return v * Math.Cos(z) + (u * Math.Cos(angle) + w * Math.Sin(angle)) * Math.Sin(z);
     }
 
@@ -228,6 +267,7 @@ public static class PlanCosts
         bool orbit = b.LandsFromOrbit || e.FromOrbit;
         SitePass? pass, other = null;
         double capture = 0.0, deorbit = 0.0, brake = 0.0, dv = 0.0;
+        EntryUse use = orbit ? default : EntryUse.Of(b, e, Math.Sqrt(v * v + EscapeSq(b, b.Radius + b.EntryAlt)));
         if (orbit)
         {
             double at = site;
@@ -248,10 +288,10 @@ public static class PlanCosts
             pass = null;
             double Reach(double fpa)
             {
-                double z = (180.0 - Entry(b, v, fpa).Down) * Deg;
+                double z = (180.0 - (Entry(b, v, fpa) with { Glide = use.Glide }).Down) * Deg;
                 return (Math.Sin(e.Lat * Deg) - Math.Cos(z) * axis.Z) / (Math.Sin(z) * cos);
             }
-            for (double g = e.Fpa; g <= e.FpaMax + 0.01; g += 0.5)
+            foreach (double g in use.Tries())
             {
                 double c = Reach(g);
                 if (!(Math.Abs(c) <= 1.0))
@@ -260,7 +300,7 @@ public static class PlanCosts
                     continue;
                 }
                 double angle = Math.Acos(c);
-                SitePass one = Pass(b, e, RingPoint(b, vb, g, angle), sun, g, angle), two = Pass(b, e, RingPoint(b, vb, g, -angle), sun, g, -angle);
+                SitePass one = Pass(b, e, RingPoint(b, vb, g, angle, use.Glide), sun, g, angle), two = Pass(b, e, RingPoint(b, vb, g, -angle, use.Glide), sun, g, -angle);
                 if (two.Violation < one.Violation || (two.Violation == one.Violation && two.SunEl > one.SunEl))
                     (one, two) = (two, one);
                 if (pass == null || one.Violation < pass.Violation - 1e-6)
@@ -271,7 +311,7 @@ public static class PlanCosts
             if (pass == null)
             {
                 double need = 0.0;
-                for (double g = e.FpaMax; g <= 80.0; g += 0.5)
+                for (double g = use.To; g <= 80.0; g += 0.5)
                 {
                     if (Math.Abs(Reach(g)) <= 1.0)
                     {
@@ -279,14 +319,15 @@ public static class PlanCosts
                         break;
                     }
                 }
-                return new Landing { Arrival = vb, Sun = sun, Mode = LandingMode.Direct, Ok = false, Penalty = 9000.0 + 4000.0 * gap, FpaNeeded = need };
+                return new Landing { Arrival = vb, Sun = sun, Mode = LandingMode.Direct, Angles = use, Ok = false, Penalty = 9000.0 + 4000.0 * gap, FpaNeeded = need };
             }
         }
         double shift = b.Slow ? 0.0 : Wrap(Longitude(pass.P) - site, 360.0) / b.SpinRate;
         double speed = orbit ? 0.0 : Entry(b, v, pass.Fpa).Speed;
-        bool fast = speed > e.EntryVMax;
+        bool fast = speed > e.EntryVMax, burns = !orbit && !use.Bears;
         return new Landing
         {
+            Angles = use,
             Arrival = vb,
             Sun = sun,
             Mode = orbit ? LandingMode.Orbit : LandingMode.Direct,
@@ -300,8 +341,8 @@ public static class PlanCosts
             ShiftDv = orbit ? 0.0 : v * Math.Abs(shift) / 100.0 * 1000.0,
             IncDeg = Acos(Math.Abs(V3.Cross(vb.Unit(), pass.P).Unit().Z)) / Deg,
             EntrySpeed = speed,
-            TooFast = fast,
-            Penalty = LightPenalty(e, pass.Violation) + (fast ? 6000.0 + 4000.0 * (speed - e.EntryVMax) : 0.0),
+            TooFast = fast || burns,
+            Penalty = LightPenalty(e, pass.Violation) + (burns ? 6000.0 + 400.0 * speed : 0.0) + (fast ? 6000.0 + 4000.0 * (speed - e.EntryVMax) : 0.0),
         };
     }
 
@@ -351,14 +392,15 @@ public static class PlanCosts
                     BrakeDv = b.EntryAlt > 0.0 ? 0.0 : 1000.0 * vs, FromRadius = ra, ToRadius = low, Circular = true,
                 };
             }
-            double x = Half(angle) - (b.EntryAlt > 0.0 ? 10.0 * Deg : 0.0);
+            EntryUse use = EntryUse.Of(b, e, Math.Sqrt(2.0 * mu * (1.0 / r - 1.0 / (ra + r))));
+            double x = Half(angle) - (b.EntryAlt > 0.0 ? use.Glide * Deg : 0.0);
             if (x > 0.0 || x < -150.0 * Deg)
                 return null;
             double e2 = (ra - r) / (ra + r * Math.Cos(x)), rq = ra * (1.0 - e2) / (1.0 + e2);
             if (!(e2 < 1.0) || rq <= 0.0 || (b.EntryAlt > 0.0 && rq > b.Radius + 0.6 * b.EntryAlt))
                 return null;
             double fpa = Math.Abs(Math.Atan(e2 * Math.Sin(x) / (1.0 + e2 * Math.Cos(x)))) / Deg;
-            if (fpa > (b.EntryAlt > 0.0 ? e.FpaMax : 30.0))
+            if (fpa > (b.EntryAlt > 0.0 ? use.To : 30.0) || (use.FromCraft && fpa < use.From))
                 return null;
             double half = (ra + rq) / 2.0;
             return new PassOption

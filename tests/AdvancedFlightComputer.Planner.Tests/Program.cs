@@ -25,6 +25,12 @@ internal static class Program
     {
         using JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mockup.json")));
         PlanSystem system = ReadSystem(file.RootElement);
+        if (args.Contains("entries"))
+        {
+            Entries.Run(system, Check, true);
+            Console.WriteLine($"{_failures} of {_checks} entry checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         for (int round = 0; round < (args.Contains("flights") ? 6 : 2); round++)
             Flights.Run(system, Check, args.Contains("-v"), round);
         Flights.Timing(system, Check, args.Contains("-v"));
@@ -33,6 +39,7 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} flight checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        Entries.Run(system, Check, args.Contains("-v"));
         Mathematics(system);
         Sequences(system);
         foreach (JsonElement one in file.RootElement.GetProperty("cases").EnumerateArray())

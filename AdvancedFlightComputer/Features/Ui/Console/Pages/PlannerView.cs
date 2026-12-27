@@ -69,6 +69,7 @@ internal static class PlannerView
             ShowRoute();
         PlannerSession.Poll();
         PlannerBurns.Poll(source);
+        PlannerEntry.Poll();
         ctx.ToInputs();
         if (PlannerSession.Plan == null || PlannerSession.System == null)
         {
@@ -681,14 +682,60 @@ internal static class PlannerView
         Field(i, "LONGITUDE", "##AfcPlannerLon"u8, e.Lon, (x, v) => x with { Lon = v, Site = "" }, 0.1, -180.0, 360.0, "deg E");
     }
 
+    /// <summary>What the craft bears in the air, or the entry angles as typed.</summary>
+    private static void DrawEntryInputs(int i, PlanEvent e, PlanBody b)
+    {
+        ConsoleUi.SectionHead("ENTRY");
+        if (e.Goal == PlanGoal.Land)
+        {
+            int own = ConsoleUi.ChoiceRow("ANGLE", "AfcPlannerAngles", PlannerText.EntryAngles, e.SetAngles ? 1 : 0, default, PlannerText.EntryAngleCards);
+            if (own >= 0 && own == 1 != e.SetAngles)
+            {
+                PlannerSession.SetEvent(i, e with { SetAngles = own == 1 });
+                ConsoleUi.ShapeChanged = true;
+                return;
+            }
+        }
+        if (e.SetAngles || e.Ship is not { } ship)
+        {
+            if (!e.FromOrbit)
+                Field(i, "FPA", "##AfcPlannerFpa"u8, e.Fpa, (x, v) => x with { Fpa = v }, 0.5, 0.5, 80.0, "deg", "Flight path angle at the top of the air.");
+            Field(i, "MAX FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
+            return;
+        }
+        double ld = ship.LiftToDrag, mass = ship.Ballistic, load = ship.MaxG;
+        if (Number("L/D", "##AfcPlannerShipLd"u8, ref ld, 0.05, 0.0, 5.0, "", "Lift over drag in the entry attitude, at high speed.")
+            | Number("MASS / DRAG AREA", "##AfcPlannerShipB"u8, ref mass, 10.0, 1.0, 100000.0, "kg/m2")
+            | Number("MAX LOAD", "##AfcPlannerShipG"u8, ref load, 0.5, 0.5, 100.0, "g"))
+            PlannerEntry.Use(new EntryCraft(mass, ld, load));
+        if (PlannerSession.Source is { } craft && ConsoleUi.ButtonRow("CRAFT", PlannerEntry.Running ? PlannerText.Measuring : PlannerText.Measure, "AfcPlannerMeasure", PlannerText.MeasureTip) && !PlannerEntry.Running)
+            PlannerEntry.Measure(craft, b.Name);
+        if (PlannerEntry.Status.Length > 0)
+            ConsoleUi.MutedWrapped(PlannerEntry.Status);
+    }
+
+    /// <summary>The angles the craft can enter at, and the one planned.</summary>
+    private static void EntryRows(PlanEvent e, PlanBody b, Landing land, double fpa)
+    {
+        double speed = land.EntrySpeed;
+        if (b.Air == null || e.SetAngles || e.Ship is not { } ship || !(speed > 0.0))
+            return;
+        EntryAngles a = b.Air.For(ship).At(speed);
+        if (!a.Ok)
+        {
+            ConsoleUi.WarningWrapped(PlannerText.NoWindow(speed, ship.MaxG));
+            return;
+        }
+        Row("ENTRY WINDOW", PlannerText.Window(a.Shallow, a.Steep), fpa >= a.Shallow && fpa <= a.Steep ? PlanVerdict.None : PlanVerdict.Bad);
+        Row("PE OF WINDOW", PlannerText.Window(b.Air.For(ship).PeOf(speed, a.Steep) - b.Radius, b.Air.For(ship).PeOf(speed, a.Shallow) - b.Radius, "km"));
+    }
+
     private static void DrawLandingInputs(int i, PlanEvent e, PlanBody b)
     {
         ConsoleUi.SectionHead("SITE");
         DrawSite(i, e, b);
         if (!e.FromOrbit)
         {
-            Field(i, "FPA", "##AfcPlannerFpa"u8, e.Fpa, (x, v) => x with { Fpa = v }, 0.5, 0.5, 80.0, "deg", "Flight path angle at the top of the air.");
-            Field(i, "MAX FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
             Field(i, "MAX ENTRY SPEED", "##AfcPlannerEntryV"u8, e.EntryVMax, (x, v) => x with { EntryVMax = v }, 0.1, 0.1, 200.0, "km/s");
         }
         else
@@ -699,9 +746,9 @@ internal static class PlannerView
             ConsoleUi.SectionHead("CAPTURE ORBIT");
             Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 10.0, 0.0, 1e8, "km");
             Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
-            if (b.EntryAlt > 0.0)
-                Field(i, "MAX ENTRY FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
         }
+        if (b.EntryAlt > 0.0)
+            DrawEntryInputs(i, e, b);
         ConsoleUi.SectionHead("LIGHT AT THE SITE");
         int light = ConsoleUi.ChoiceRow("LIMIT", "AfcPlannerLight", PlannerText.Lights, (int)e.Light, default, PlannerText.LightCards);
         if (light >= 0 && light != (int)e.Light)
@@ -913,8 +960,8 @@ internal static class PlannerView
         if (land.NoPass)
             ConsoleUi.WarningWrapped(PlannerText.NoPass(e.PassMin, e.PassMax));
         else if (!land.Ok)
-            ConsoleUi.WarningWrapped(land.Mode == LandingMode.Return ? PlannerText.Missed(land.MissDeg * PlanMath.Deg * b.Radius) : PlannerText.OutOfReach(land.FpaNeeded, e.FpaMax));
-        else if (land.TooFast)
+            ConsoleUi.WarningWrapped(land.Mode == LandingMode.Return ? PlannerText.Missed(land.MissDeg * PlanMath.Deg * b.Radius) : PlannerText.OutOfReach(land.FpaNeeded, land.Angles.To));
+        else if (land.TooFast && land.EntrySpeed > e.EntryVMax)
             ConsoleUi.WarningWrapped(PlannerText.TooFast(land.EntrySpeed, e.EntryVMax));
         else if (!land.Lit)
             ConsoleUi.WarningWrapped(PlannerText.Dark(land.Site!.Lst, land.Site.SunEl));
@@ -959,6 +1006,7 @@ internal static class PlannerView
         {
             Row("ENTRY SPEED", PlannerText.SpeedKm(land.EntrySpeed), land.TooFast ? PlanVerdict.Bad : PlanVerdict.None);
             Row("ENTRY FPA", Fmt.Deg(-(land.Site?.Fpa ?? 0.0)));
+            EntryRows(e, b, land, land.Site?.Fpa ?? 0.0);
             Row("APPROACH INC", Fmt.Deg(land.IncDeg));
             if (Math.Abs(land.Shift) > 0.0007)
                 Row("ARRIVAL MOVED", PlannerText.Signed(land.Shift * 24.0, "F1", " h, ") + Fmt.Dv(land.ShiftDv));

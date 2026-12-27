@@ -22,6 +22,36 @@ public readonly record struct EntryAngles(double Shallow, double Steep, double G
     public double Middle => 0.5 * (Shallow + Steep);
 }
 
+/// <summary>The air of a body, and the entry windows found in it so far, one for each craft. Safe on any thread.</summary>
+public sealed class EntryAir
+{
+    private readonly double[] _logDensity;
+    private readonly ConcurrentDictionary<EntryCraft, EntryWindow> _windows = new();
+
+    internal double Mu { get; }
+    internal double Radius { get; }
+    /// <summary>Altitude of the top, km.</summary>
+    internal double Top { get; }
+
+    /// <param name="density">Density in kg/m^3 at an altitude in km. Read here only.</param>
+    public EntryAir(double mu, double radius, double top, Func<double, double> density)
+    {
+        (Mu, Radius, Top) = (mu, radius, top);
+        _logDensity = new double[Math.Clamp((int)Math.Ceiling(top), 50, 2000) + 1];
+        for (int i = 0; i < _logDensity.Length; i++)
+            _logDensity[i] = Math.Log(Math.Max(1e-30, density(top * i / (_logDensity.Length - 1.0))));
+    }
+
+    public double Density(double h)
+    {
+        double x = Math.Clamp(h / Top, 0.0, 1.0) * (_logDensity.Length - 1.0);
+        int i = Math.Min((int)x, _logDensity.Length - 2);
+        return Math.Exp(_logDensity[i] + (x - i) * (_logDensity[i + 1] - _logDensity[i]));
+    }
+
+    public EntryWindow For(EntryCraft craft) => _windows.GetOrAdd(craft, c => new EntryWindow(this, c));
+}
+
 /// <summary>
 /// Finds the entry angles of a craft at a body by flying it: a point mass in a plane, at one bank, through the air of the game. The body does not turn here. Safe on any thread.
 /// </summary>
@@ -30,19 +60,12 @@ public sealed class EntryWindow
     private const double G0 = 9.80665e-3;
     private const double SpeedStep = 0.25;
     private readonly double _mu, _radius, _top;
-    private readonly double[] _logDensity;
+    private readonly EntryAir _air;
     private readonly ConcurrentDictionary<(int Speed, int Orbit), EntryAngles> _known = new();
 
     public EntryCraft Craft { get; }
 
-    /// <param name="density">Density in kg/m^3 at an altitude in km. Read here only.</param>
-    public EntryWindow(double mu, double radius, double top, Func<double, double> density, EntryCraft craft)
-    {
-        (_mu, _radius, _top, Craft) = (mu, radius, top, craft);
-        _logDensity = new double[Math.Clamp((int)Math.Ceiling(top), 50, 2000) + 1];
-        for (int i = 0; i < _logDensity.Length; i++)
-            _logDensity[i] = Math.Log(Math.Max(1e-30, density(top * i / (_logDensity.Length - 1.0))));
-    }
+    internal EntryWindow(EntryAir air, EntryCraft craft) => (_air, _mu, _radius, _top, Craft) = (air, air.Mu, air.Radius, air.Top, craft);
 
     /// <summary>How the flight at one bank ends.</summary>
     /// <param name="Apoapsis">The apoapsis radius after an exit, km, infinite when it escapes, or 0 when it stays in the air.</param>
@@ -51,12 +74,7 @@ public sealed class EntryWindow
         public bool Stays => Apoapsis == 0.0;
     }
 
-    private double Density(double h)
-    {
-        double x = Math.Clamp(h / _top, 0.0, 1.0) * (_logDensity.Length - 1.0);
-        int i = Math.Min((int)x, _logDensity.Length - 2);
-        return Math.Exp(_logDensity[i] + (x - i) * (_logDensity[i + 1] - _logDensity[i]));
-    }
+    private double Density(double h) => _air.Density(h);
 
     /// <summary>Flies from the top of the air. Speeds in km/s, angles in deg, the entry angle positive down.</summary>
     public Flight Fly(double speed, double fpaDeg, double bankDeg)
@@ -156,13 +174,17 @@ public sealed class EntryWindow
         return h * h / _mu / (1.0 + e);
     }
 
-    /// <summary>The error of the periapsis that an entry can bear, km: a quarter of the window of the craft, or 3 km without one.</summary>
-    internal static double PeError(PlanBody b, double vinf)
+    /// <summary>The error of the periapsis that an entry can bear, km: a quarter of the window of the craft, less close to an edge of it, or 3 km without one.</summary>
+    internal static double PeError(PlanBody b, EntryCraft? ship, double vinf, double pe)
     {
-        if (b.Entry is not { } w)
+        if (b.Air == null || ship is not { } craft)
             return 3.0;
+        EntryWindow w = b.Air.For(craft);
         double speed = Math.Sqrt(vinf * vinf + PlanCosts.EscapeSq(b, b.Radius + b.EntryAlt));
         EntryAngles a = w.At(speed);
-        return a.Ok ? Math.Max(0.5, 0.25 * (w.PeOf(speed, a.Shallow) - w.PeOf(speed, a.Steep))) : 1.0;
+        if (!a.Ok)
+            return 1.0;
+        double high = w.PeOf(speed, a.Shallow), low = w.PeOf(speed, a.Steep);
+        return Math.Max(0.5, Math.Min(0.25 * (high - low), 0.7 * Math.Min(high - pe, pe - low)));
     }
 }

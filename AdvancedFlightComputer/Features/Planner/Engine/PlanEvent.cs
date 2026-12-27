@@ -62,6 +62,10 @@ public sealed record PlanEvent
     /// <summary>Hours after capture in which the orbit passes over the site.</summary>
     public double PassMin { get; init; } = 6.0;
     public double PassMax { get; init; } = 72.0;
+    /// <summary>The craft in the air. With it the entry angle comes from <see cref="EntryWindow"/>, unless <see cref="SetAngles"/> is on.</summary>
+    public EntryCraft? Ship { get; init; }
+    /// <summary>The entry angles are the two below, whatever the craft bears.</summary>
+    public bool SetAngles { get; init; }
     public double Fpa { get; init; } = 12.0;
     public double FpaMax { get; init; } = 14.0;
     public double EntryVMax { get; init; } = 12.0;

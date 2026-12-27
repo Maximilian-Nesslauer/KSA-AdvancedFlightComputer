@@ -113,6 +113,20 @@ internal static class PlannerText
     public static string OutOfReach(double neededFpa, double maxFpa)
         => neededFpa > 0.0 ? string.Create(Fmt.Inv, $"LATITUDE OUT OF REACH. NEEDS FPA {neededFpa:F1} DEG, MAX {maxFpa:F1}.") : "LATITUDE OUT OF REACH AT ANY FPA.";
 
+    public static readonly string[] EntryAngles = { "FROM CRAFT", "SET" };
+    public static readonly string[] EntryAngleCards =
+    {
+        "The entry angles that the lift and the load limit of the craft allow at the arrival speed.",
+        "The entry angles typed below, whatever the craft bears.",
+    };
+    public const string Measure = "MEASURE";
+    public const string Measuring = "MEASURING";
+    public const string MeasureTip = "Sweeps the craft belly first, as entry guidance does, and takes its L/D, its drag area, its mass now and the load limit set on LAND.";
+
+    public static string Window(double low, double high, string unit = "deg") => low.ToString("F1", Fmt.Inv) + " - " + high.ToString("F1", Fmt.Inv) + " " + unit;
+
+    public static string NoWindow(double speed, double load) => string.Create(Fmt.Inv, $"NO ENTRY AT {speed:F1} KM/S: ENOUGH DRAG TO STAY IN THE AIR EXCEEDS {load:F1} G.");
+
     public static string TooFast(double speed, double most) => string.Create(Fmt.Inv, $"ENTRY SPEED {speed:F2} KM/S, MAX {most:F1}.");
 
     public static string Dark(double lst, double sunEl) => "LST " + Hour(lst) + ", SUN EL " + Signed(sunEl, "F0", " DEG") + ". OUTSIDE THE LIMITS.";

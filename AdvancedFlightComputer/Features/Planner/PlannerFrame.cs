@@ -104,6 +104,10 @@ internal static class PlannerFrame
         if (parent != null || small)
             low = Math.Max(low, Math.Max(5.0, Math.Round(0.06 * radius / 10.0) * 10.0));
 
+        EntryAir? over = null;
+        if (air > 0.0 && body.GetPhysicalAtmosphere() is { Height: > 0.0 } physical)
+            over = new EntryAir(body.Mu / 1e9, radius, air, h => h * 1000.0 < physical.Height ? physical.ComputeConditionsAtAltitude(h * 1000.0).Density : 0.0);
+
         doubleQuat toCommon = body.GetCci2Cce();
         double t = now.Seconds(), rate = Math.Abs(body.GetAngularVelocity()) * DayS / PlanMath.Deg;
         double here = PrimeMeridian(body, now);
@@ -112,7 +116,7 @@ internal static class PlannerFrame
             rate = -rate;
         return new PlanBody
         {
-            Name = id, Parent = parent, Orbit = ellipse, Mu = body.Mu / 1e9, Radius = radius, EntryAlt = air, LowAlt = low, Small = small, Giant = radius > GiantRadius,
+            Name = id, Parent = parent, Orbit = ellipse, Mu = body.Mu / 1e9, Radius = radius, EntryAlt = air, Air = over, LowAlt = low, Small = small, Giant = radius > GiantRadius,
             Sphere = sphere, Hill = sphere > radius ? sphere : 1e12, SpinRate = rate, Spin0 = PlanMath.Turn(here - rate * (t / DayS), 360.0),
             AxisX = Vector(double3.UnitX.Transform(toCommon)), AxisY = Vector(double3.UnitY.Transform(toCommon)), AxisZ = Vector(double3.UnitZ.Transform(toCommon)),
         };

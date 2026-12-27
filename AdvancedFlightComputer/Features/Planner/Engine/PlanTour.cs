@@ -95,7 +95,9 @@ internal static class PlanTour
     /// <summary>From a moon straight to entry. The flight time sets the energy, the entry angle the arc from the moon to the site, and the site turns under it.</summary>
     private static ReturnEntry? Entry(PlanBody b, PlanEvent e, V3 r, V3 normal, double depart, double days, V3 fromStar)
     {
-        double mu = b.Mu, re = b.Radius + b.EntryAlt, d = r.Length, rp0 = re * Math.Pow(Math.Cos(e.Fpa * Deg), 2.0);
+        double mu = b.Mu, re = b.Radius + b.EntryAlt, d = r.Length;
+        EntryUse use = EntryUse.Of(b, e, Math.Sqrt(2.0 * mu * (1.0 / re - 1.0 / (d + re))));
+        double rp0 = re * Math.Pow(Math.Cos(use.From * Deg), 2.0);
         if (Apse.Of(r, normal, rp0, days, mu, -1) is not { } z)
             return null;
         double energy = z.PeSpeed * z.PeSpeed / 2.0 - mu / rp0, speed = Math.Sqrt(2.0 * (energy + mu / re));
@@ -108,13 +110,13 @@ internal static class PlanTour
                 return null;
             double far = Math.Acos(Math.Min(1.0, c)), near = Acos((p / re - 1.0) / ec), t = depart + TimeFromPeriapsis(ec, rp, mu, far) - TimeFromPeriapsis(ec, rp, mu, near);
             V3 site = Direction(b.Spin(t) + e.Lon, e.Lat);
-            double arc = (far - near) / Deg + 10.0, away = Acos(V3.Dot(u, site)) / Deg, x = away - arc, y = 360.0 - away - arc;
+            double arc = (far - near) / Deg + use.Glide, away = Acos(V3.Dot(u, site)) / Deg, x = away - arc, y = 360.0 - away - arc;
             bool longWay = Math.Abs(y) < Math.Abs(x);
             return (g, h, p, ec, far, near, t, site, arc, longWay ? y : x, longWay);
         }
 
-        var a = At(e.Fpa);
-        var c = At(e.FpaMax);
+        var a = At(use.From);
+        var c = At(use.To);
         if (a == null && c == null)
             return null;
         a ??= c;
@@ -142,15 +144,15 @@ internal static class PlanTour
         if (o.Long)
             w = -w;
         V3 across = V3.Cross(w, u), velocity = u * (-mu / o.H * o.E * Math.Sin(o.Far)) + across * (o.H / d), sun = b.ToBody(-fromStar).Unit();
-        double lst = SolarTime(b, o.Site, sun), el = SunElevation(o.Site, sun), outside = LightViolation(e, lst, el), miss = Math.Abs(o.Miss), down = (o.Arc - 10.0) * Deg;
-        bool ok = miss < 0.005, fast = speed > e.EntryVMax;
+        double lst = SolarTime(b, o.Site, sun), el = SunElevation(o.Site, sun), outside = LightViolation(e, lst, el), miss = Math.Abs(o.Miss), down = (o.Arc - use.Glide) * Deg;
+        bool ok = miss < 0.005, fast = speed > e.EntryVMax || !use.Bears;
         var land = new Landing
         {
-            Mode = LandingMode.Return, FromMoon = true, Arrival = u * -speed, Sun = sun, Ok = ok, TooFast = fast, EntrySpeed = speed, MissDeg = miss, IncDeg = Acos(w.Z) / Deg,
+            Mode = LandingMode.Return, Angles = use, FromMoon = true, Arrival = u * -speed, Sun = sun, Ok = ok, TooFast = fast, EntrySpeed = speed, MissDeg = miss, IncDeg = Acos(w.Z) / Deg,
             Site = new SitePass(o.Site, lst, el, outside, o.G), Arc = new BodyArc(u, w, o.E, o.P, o.Far, o.Near, d),
         };
         return new ReturnEntry(o.T, b.FromBody(velocity), b.FromBody(u * Math.Cos(down) + across * Math.Sin(down)), re, land,
-            (ok ? 0.0 : 2500.0 + 300.0 * miss) + (fast ? 6000.0 + 4000.0 * (speed - e.EntryVMax) : 0.0) + LightPenalty(e, outside));
+            (ok ? 0.0 : 2500.0 + 300.0 * miss) + (fast ? 6000.0 + 4000.0 * Math.Max(0.0, speed - e.EntryVMax) : 0.0) + LightPenalty(e, outside));
     }
 
     /// <summary>One coast. <paramref name="wait"/> is in days, or in turns of an orbit that is not round. <paramref name="raise"/> is the periapsis altitude to leave from.</summary>

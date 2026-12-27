@@ -72,7 +72,7 @@ public sealed class PlanBody
     public bool Craft { get; init; }
 
     /// <summary>What the craft can fly in the air here, or null while its aerodynamics are not known.</summary>
-    public EntryWindow? Entry { get; init; }
+    public EntryAir? Air { get; init; }
 
     public bool IsMoon => Parent != null;
 

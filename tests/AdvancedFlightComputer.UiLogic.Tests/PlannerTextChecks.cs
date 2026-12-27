@@ -16,6 +16,7 @@ internal static partial class Program
         Check("a change shows its sign", PlannerText.Signed(3.0, "F0", " m/s") == "+3 m/s" && PlannerText.Signed(-3.0, "F0", " m/s") == "-3 m/s");
         Check("far distances are in AU", PlannerText.Far(149597870.7) == "1.000 AU" && PlannerText.Far(1000.0) == "1000 km", PlannerText.Far(149597870.7));
         Check("burns on legs give their count and cost", PlannerText.Burns(2, 312.4) == "2, 312 m/s" && PlannerText.Burns(0, 0.0) == "", PlannerText.Burns(2, 312.4));
+        Check("the entry angles have cards, and a window its unit", PlannerText.EntryAngles.Length == PlannerText.EntryAngleCards.Length && PlannerText.Window(4.65, 5.35) is "4.7 - 5.4 deg" or "4.6 - 5.3 deg" or "4.7 - 5.3 deg" or "4.6 - 5.4 deg");
         Check("a burn has a name and a verb", PlannerText.BurnVerb("DeepSpace") == "CREATE DEEP SPACE BURN" && PlannerText.BurnName("Capture", "Mars") == "CAPTURE AT MARS" && PlannerText.BurnName("Correction", "Mars") == "CORRECTION TO MARS");
         Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));

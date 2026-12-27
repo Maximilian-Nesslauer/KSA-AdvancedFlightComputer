@@ -81,7 +81,7 @@ internal static class Flights
     }
 
     /// <summary>The mock-up has points for planets. The game gives them a sphere of a (m / M)^(2/5).</summary>
-    public static PlanSystem WithSpheres(PlanSystem system, Func<PlanBody, EntryWindow?>? entry = null)
+    public static PlanSystem WithSpheres(PlanSystem system, Func<PlanBody, EntryAir?>? air = null)
     {
         var made = new Dictionary<string, PlanBody>();
         foreach (PlanBody b in system.All)
@@ -91,7 +91,7 @@ internal static class Flights
             {
                 Name = b.Name, Orbit = b.Orbit, Mu = b.Mu, Radius = b.Radius, EntryAlt = b.EntryAlt, Giant = b.Giant, Small = b.Small, Parent = b.Parent is { } p ? made[p.Name] : null, LowAlt = b.LowAlt,
                 Sphere = sphere, Hill = b.Craft ? b.Hill : sphere, Spin0 = b.Spin0, SpinRate = b.SpinRate, FacesParent = b.FacesParent, AxisX = b.AxisX, AxisY = b.AxisY, AxisZ = b.AxisZ, Craft = b.Craft,
-                Entry = entry?.Invoke(b),
+                Air = air?.Invoke(b),
             };
         }
         return new PlanSystem(system.Star, system.Mu, made.Values);
@@ -99,7 +99,7 @@ internal static class Flights
 
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0)
     {
-        PlanSystem system = WithSpheres(points);
+        PlanSystem system = WithSpheres(points, Entries.Air);
         PlanEvent E(string body, PlanGoal goal, Func<PlanEvent, PlanEvent>? with = null)
         {
             PlanEvent e = PlanEdit.Make(system[body], goal);
@@ -121,6 +121,8 @@ internal static class Flights
             ("EARTH MOON EARTH LAND", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land) }),
             ("JUPITER GANYMEDE", new[] { E("JUPITER", PlanGoal.Depart), E("GANYMEDE", PlanGoal.Capture) }),
             ("MARS EARTH", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land) }),
+            ("MARS EARTH OWN AIR", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
+            ("EARTH MOON EARTH OWN AIR", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
             ("MOON EARTH", new[] { E("MOON", PlanGoal.Depart), E("EARTH", PlanGoal.Capture) }),
         };
         var lines = new string[cases.Length];
@@ -243,9 +245,18 @@ internal static class Flights
         if (sim.S.Centre != last.Body)
             return log.ToString();
         double high = last.Pe - target.Radius;
+        if (last is { Entry: true, Ship: { } ship })
+        {
+            double top = target.Radius + target.EntryAlt, speed = Math.Sqrt(V3.Dot(sim.S.V, sim.S.V) + 2.0 * target.Mu * (1.0 / top - 1.0 / sim.S.R.Length));
+            EntryWindow w = target.Air!.For(ship);
+            EntryAngles a = w.At(speed);
+            check(pe <= w.PeOf(speed, a.Shallow) && pe >= w.PeOf(speed, a.Steep), $"{name}: flown periapsis {pe - target.Radius:F1} km, window {w.PeOf(speed, a.Steep) - target.Radius:F1} to {w.PeOf(speed, a.Shallow) - target.Radius:F1} km");
+        }
         check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");
         check(captured || last.Entry, name + ": captured");
-        check(spent < plan * 1.05 + 150.0, $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
+        // The plan has a moon as a point, and a pass of a moon that takes half a day leaves the way home a few hundred m/s off.
+        bool moonPass = flight.Stops.Any(x => x.Goal == PlanGoal.Flyby && system[x.Body].IsMoon);
+        check(spent < plan * 1.05 + (moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
         return log.ToString();
     }
 }

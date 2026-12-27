@@ -41,6 +41,8 @@ public sealed record FlownStop
     public bool Entry { get; init; }
     /// <summary>The air takes the speed off, not the engine: the exit apoapsis, km, or 0.</summary>
     public double AirAp { get; init; }
+    /// <summary>The craft in the air, for the error an entry can bear.</summary>
+    public EntryCraft? Ship { get; init; }
     /// <summary>The orbit after drag passes, as a radius, and the lowest radius of the passes, km. 0 without passes.</summary>
     public double FinalAp { get; init; }
     public double Dip { get; init; }
@@ -90,7 +92,7 @@ public sealed record PlanFlight
 
     private static FlownStop Stop(PlanBody b, PlanEvent e, PlanStop s, PlanLeg into, PlanLeg? away, string next)
     {
-        var stop = new FlownStop { Body = b.Name, Goal = e.Goal };
+        var stop = new FlownStop { Body = b.Name, Goal = e.Goal, Ship = e.Ship };
         // A return from a moon arrives on an orbit about the centre itself.
         V3 v = into.Arriving ?? V3.Zero;
         V3 back = into.Normal != V3.Zero ? into.Normal : into.To.Length > 0.0 && into.Velocity.Length > 0.0 ? V3.Cross(into.From, into.Velocity).Unit() : V3.Zero;

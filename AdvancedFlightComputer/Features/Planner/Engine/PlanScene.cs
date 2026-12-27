@@ -242,10 +242,10 @@ public sealed class PlanScene
         }
         else if (land.Mode == LandingMode.Direct)
         {
-            double fpa = land.Site?.Fpa ?? e.FpaMax;
+            double fpa = land.Site?.Fpa ?? land.Angles.To;
             var ring = new V3[Steps + 1];
             for (int i = 0; i <= Steps; i++)
-                ring[i] = PlanCosts.RingPoint(b, v, fpa, 2.0 * Math.PI * i / Steps) * (b.Radius * 1.003);
+                ring[i] = PlanCosts.RingPoint(b, v, fpa, 2.0 * Math.PI * i / Steps, land.Angles.Glide) * (b.Radius * 1.003);
             Lines.Add(new SceneLine(ring, SceneInk.Target));
             if (land.Site != null)
             {

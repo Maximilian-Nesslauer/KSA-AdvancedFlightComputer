@@ -137,6 +137,7 @@ internal static class PlannerSession
         Note = note;
         if (plan == null || Plan == null || plan.Key() == Key)
             return;
+        plan = PlannerEntry.Fill(System!, plan);
         long now = Environment.TickCount64;
         if (!replace && (field.Length == 0 || field != _lastField || now - _lastEditMs > SameEditMs))
             Remember();
@@ -390,6 +391,7 @@ internal static class PlannerSession
     public static void Reset()
     {
         PlannerBurns.Reset();
+        PlannerEntry.Reset();
         Drop();
         Source = null;
     }

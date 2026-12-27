@@ -436,7 +436,7 @@ public static class PlanNext
         if (to.Through.Length > 0)
             return Math.Max(200.0, 0.02 * to.Pe);
         double high = to.Pe - b.Radius;
-        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, vinf) : Math.Max(10.0, (to.Goal == PlanGoal.Flyby ? 0.01 : 0.05) * high);
+        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe) : Math.Max(10.0, (to.Goal == PlanGoal.Flyby ? 0.01 : 0.05) * high);
         if (b.Sphere > b.Radius)
             pe = Math.Min(pe, 0.2 * (b.Sphere - b.Radius));
         // The offset changes faster than the periapsis, because the body pulls the path in.

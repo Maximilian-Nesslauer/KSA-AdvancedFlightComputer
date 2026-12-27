@@ -886,4 +886,38 @@ public static partial class GuidanceWindow
         index = best;
         return true;
     }
+
+    #region The craft for the mission planner
+
+    /// <summary>Starts the belly-first sweep that an entry of this craft would fly on, in the air of any body. Main thread.</summary>
+    internal static bool StartEntryMeasure(Vehicle vehicle, IParentBody body, out KsaAeroSweep.Job job, out string error)
+        => KsaAeroSweep.TryStart(vehicle, body, SimNow(), out job, out error, bellyFirst: true, bellySide: VehicleAutopilotState.For(vehicle).BellySideWanted());
+
+    /// <summary>The craft as a point in the air at high speed, from that sweep and its entry settings: mass now over drag area, kg/m^2, L/D, and the load limit, g.</summary>
+    internal static bool EntryMeasured(Vehicle vehicle, KsaAeroSweep.Result aero, out double ballistic, out double liftToDrag, out double maxG, out string why)
+    {
+        const double FastMach = 20.0;
+        ballistic = liftToDrag = maxG = 0.0;
+        why = "";
+        if (aero?.Belly == null || !(aero.ReferenceArea > 0.0))
+            return false;
+        VehicleAutopilotState shown = _s;
+        try
+        {
+            // The trim reads the entry settings of the craft it is for.
+            _s = VehicleAutopilotState.For(vehicle);
+            if (!TryBuildEntryTrim(aero, out EntryTrim trim, out _, out why))
+                return false;
+            ballistic = vehicle.TotalMass / (trim.CdAt(FastMach) * aero.ReferenceArea);
+            liftToDrag = trim.LiftToDragAt(FastMach);
+            maxG = _s.OrbitalEntryGMax;
+            return double.IsFinite(ballistic) && ballistic > 0.0;
+        }
+        finally
+        {
+            _s = shown;
+        }
+    }
+
+    #endregion
 }
