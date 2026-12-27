@@ -7,6 +7,7 @@ using AdvancedFlightComputer.Features.HyperbolicTargets;
 using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
+using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Ui.Console;
 using Brutal.Logging;
@@ -176,6 +177,9 @@ public sealed class Mod
     {
         SharedVehicleHooks.ApplyPatches(harmony);
         SaveLoadObserver.ApplyPatches(harmony);
+        // The mission plans the craft fly are kept with the save.
+        SaveLoadObserver.SaveLoaded += PlannerBurns.OnSaveLoaded;
+        SaveLoadObserver.SaveWritten += PlannerBurns.OnSaveWritten;
 
         // Keep the shared command sink installed when an individual feature fails to load.
         VehicleCommandSink.ApplyPatches(harmony);

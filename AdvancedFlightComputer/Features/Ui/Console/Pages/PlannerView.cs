@@ -6,6 +6,7 @@ using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.LandingSites;
 using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.Features.Routes;
+using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Features.Ui.Canvas;
 using AdvancedFlightComputer.Features.Ui.Logic;
 using AdvancedFlightComputer.Features.Ui.Pictures;
@@ -22,7 +23,7 @@ namespace AdvancedFlightComputer.Features.Ui.Console.Pages;
 
 /// <summary>
 /// The MISSION view of TRANSFER: a strip with the plan, its events and the legs between them, and the page of the one picked. The plan page lists the events, adds new ones by hand or from the flyby route search
-/// (<see cref="RoutesView"/>), and holds the search window. Every edit solves again in the background. It adds no burn, for the reason given at RoutesView.
+/// (<see cref="RoutesView"/>), and holds the search window. Every edit solves again in the background. The burns come one at a time from <see cref="PlannerBurns"/>.
 /// </summary>
 internal static class PlannerView
 {
@@ -67,6 +68,7 @@ internal static class PlannerView
         if (RouteInPlan && RouteSession.SelectedRoute is { } better && !ReferenceEquals(better, _route))
             ShowRoute();
         PlannerSession.Poll();
+        PlannerBurns.Poll(source);
         ctx.ToInputs();
         if (PlannerSession.Plan == null || PlannerSession.System == null)
         {
@@ -101,6 +103,7 @@ internal static class PlannerView
                         ConsoleUi.MutedWrapped(PlannerSession.Note);
                     DrawPlanResults(Shown, source);
                 }
+                DrawNextBurn(source);
                 return search;
             }
             DrawPlanInputs();
@@ -121,7 +124,10 @@ internal static class PlannerView
             ConsoleUi.WarningWrapped(PlannerSession.Failure);
         PlanSolution? s = Shown;
         if (e < 0 && leg < 0)
+        {
             DrawPlanResults(s, source);
+            DrawNextBurn(source);
+        }
         else if (s is { Ok: false })
         {
             if (Plan.Last > 0)
@@ -384,7 +390,68 @@ internal static class PlannerView
         }
         if (PlannerSession.Refining)
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);
-        ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
+    }
+
+    /// <summary>The burn the footer makes, from where the craft is now.</summary>
+    private static void DrawNextBurn(Vehicle? source)
+    {
+        bool held = PlannerBurns.Holds(source);
+        if (source == null || (!held && PlannerBurns.Next == null))
+        {
+            if (Plan.Last > 0)
+                ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
+            return;
+        }
+        ConsoleUi.SectionHead("NEXT BURN");
+        PlanFlight? flight = PlannerBurns.Flight;
+        if (flight != null)
+            Row("FLIES", PlannerText.Flies(held, flight.Leg + 1, flight.Legs.Count));
+        if (PlannerBurns.Next is { Ready: true } burn)
+        {
+            Row("BURN", PlannerText.BurnName(burn.Kind.ToString(), burn.Target));
+            Row("IN", When(burn.T));
+            Row("DV", Fmt.Dv(burn.Dv));
+            Row("CUTOFF ERROR", "+-" + Fmt.Dv(PlannerBurns.CutoffMs));
+            if (System.Find(burn.Target) is { Craft: false } target)
+            {
+                if (double.IsFinite(burn.PeRadius) && burn.PeRadius > 0.0)
+                    Row("PE AT " + burn.Target.ToUpperInvariant(), PlannerText.Far(burn.PeRadius - target.Radius));
+                if (double.IsFinite(burn.ApRadius) && burn.Kind != NextKind.Phasing)
+                    Row("AP AFTER", PlannerText.Far(burn.ApRadius - target.Radius));
+            }
+            if (burn.Kind == NextKind.Correction)
+            {
+                Row("MISS NOW", PlannerText.Far(burn.MissBefore));
+                Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
+                if (burn.TrimLater)
+                    ConsoleUi.MutedWrapped(PlannerText.TrimLater);
+            }
+        }
+        else if (PlannerBurns.Next is { } none)
+        {
+            ConsoleUi.MutedWrapped(none.Why);
+            if (double.IsFinite(none.MissBefore))
+                Row("MISS NOW", PlannerText.Far(none.MissBefore));
+            if (double.IsFinite(none.PeRadius) && System.Find(none.Target) is { Craft: false } target)
+                Row("PE AT " + none.Target.ToUpperInvariant(), PlannerText.Far(none.PeRadius - target.Radius));
+        }
+        if (PlannerBurns.CanTakeShown(source) && ConsoleUi.ButtonRow("PLAN SHOWN", PlannerText.TakeShown, "AfcPlannerTakeShown", PlannerText.TakeShownTip))
+            PlannerBurns.TakeShown(source);
+        if (held && ConsoleUi.ButtonRow("PLAN FLOWN", PlannerText.DropHeld, "AfcPlannerDropHeld", PlannerText.DropHeldTip))
+            PlannerBurns.Drop(source);
+    }
+
+    /// <summary>The footer for the next burn, or null when the craft flies no plan and has none to start.</summary>
+    private static CommitSpec? BurnCommit(Vehicle source, CommitAction again)
+    {
+        if (CourseCorrector.BurnPlanned(source) && PlannerBurns.Holds(source))
+            return ReferenceEquals(source, Program.ControlledVehicle) && !BurnModeInput.StockAutoOnNode(source) ? PageKit.FlyNextNode(source, "BURN CREATED") : CommitSpec.StatusOnly("BURN PLANNED");
+        if (PlannerBurns.Next is not { } burn)
+            return PlannerBurns.Holds(source) ? CommitSpec.StatusOnly("WORKING OUT BURN", true) with { Secondary = again } : null;
+        if (!burn.Ready)
+            return CommitSpec.StatusOnly(burn.Why) with { Secondary = again };
+        return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
+            Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true);
     }
 
     public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Count(leg => leg.Burn != null), s.Legs.Sum(leg => leg.Burn?.Dv ?? 0.0));
@@ -1043,9 +1110,11 @@ internal static class PlannerView
 
     private static CommitSpec BuildCommit(Vehicle? source, PlanSolution? s, int e)
     {
+        var again = new CommitAction(PlannerText.SolveVerb, "", PlannerText.SolveTip, PlannerSession.Again, Danger: false, Ungated: true);
+        if (source != null && PlannerBurns.Holds(source) && BurnCommit(source, again) is { } flown)
+            return flown;
         if (Plan.Last > 0 && PlannerSession.Running)
             return CommitSpec.StatusOnly("SOLVING");
-        var again = new CommitAction(PlannerText.SolveVerb, "", PlannerText.SolveTip, PlannerSession.Again, Danger: false, Ungated: true);
         if (s is not { Ok: true })
             return CommitSpec.StatusOnly(Plan.Last == 0 ? "NO DESTINATION" : s?.Failure ?? "") with { Secondary = again };
         if (e == 0 && source != null && PlannerSession.StartsAtCraft && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
@@ -1063,6 +1132,8 @@ internal static class PlannerView
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
             });
         }
+        if (source != null && BurnCommit(source, again) is { } first)
+            return first;
         return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };
     }
 

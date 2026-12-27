@@ -5,7 +5,7 @@ This page explains how the mission planner gets from a destination to dates, bur
 - For the controls, see [Mission planner](../user-guide/maneuvers.md#mission-planner) in the User Guide.
 - For the short code overview, see [Maneuvers and transfers](maneuvers-and-transfers.md#mission-planner-planner).
 
-The planner only calculates. It creates no burn in the flight plan.
+The planner only calculates. The burns come one at a time from `PlannerBurns`: see [The next burn](#the-next-burn).
 
 ## The chain
 
@@ -347,3 +347,21 @@ The finished plan shows the exact values, not the estimate.
 | [sade.rs](../../third_party/yarnball/engine/src/sade.rs) | `Sade` | Self-adaptive differential evolution |
 
 `tests/AdvancedFlightComputer.Planner.Tests` and `tests/AdvancedFlightComputer.Routes.Tests` check both searches without the game.
+
+## The next burn
+
+A mission takes months, and no burn ends exactly where it should. So the planner never puts a whole plan into the flight computer. `PlannerBurns` creates one burn, waits until it has flown, and works out the next one from the orbit the craft is really on.
+
+- `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it.
+- `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture or a trim of a drag pass.
+- The search runs again when the orbit changes, when the burn comes near, and every 20 s.
+
+### When to correct
+
+A correction costs less the earlier it is. But the cutoff error of the burn also has longer to grow, so an early burn can miss by more than the error it removes. The planner compares the times along the leg by the total cost: the burn itself, plus the later trim that its own cutoff error makes necessary. The trim is at the first place where a cutoff error stays inside half of the miss the arrival can bear.
+
+- Far off course, the burn itself is the large part, so it comes early.
+- Close to the course, the cutoff error is the large part, so the burn waits until it is less sensitive.
+- Inside the bearable miss, there is no burn.
+
+The cutoff error is 0.1 m/s, plus the speed gained in one 0.02 s frame at full thrust, plus 0.3 % of the burn.

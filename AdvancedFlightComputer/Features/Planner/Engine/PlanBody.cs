@@ -71,6 +71,9 @@ public sealed class PlanBody
     /// <summary>A craft: a point to meet, without gravity.</summary>
     public bool Craft { get; init; }
 
+    /// <summary>What the craft can fly in the air here, or null while its aerodynamics are not known.</summary>
+    public EntryWindow? Entry { get; init; }
+
     public bool IsMoon => Parent != null;
 
     /// <summary>It turns too slowly to pick a landing site by the arrival time.</summary>

@@ -1,0 +1,301 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using AdvancedFlightComputer.Core;
+using AdvancedFlightComputer.Features.Transfer;
+using AdvancedFlightComputer.Planner.Engine;
+using Brutal.Logging;
+using Brutal.Numerics;
+using KSA;
+
+namespace AdvancedFlightComputer.Features.Planner;
+
+/// <summary>
+/// Makes the burns of a mission plan, one at a time: each is worked out from where the craft is, after the one before it has flown. The first burn made holds the plan for the craft, with the save, so later
+/// edits on the page do not move what the craft flies. The game is read on the main thread, and a worker finds the burn.
+/// </summary>
+internal static class PlannerBurns
+{
+    private const double DayS = PlannerFrame.DayS;
+    internal const string FileName = "afc-mission-plan.json";
+
+    // The time to turn to the burn and to look at it, s, and how old an answer gets before it is worked out again, ms.
+    private const double PrepareS = 600.0;
+    private const long FreshMs = 20000, LeastMs = 1000;
+    // An orbit that has changed by more than these shares gives another burn.
+    private const double OrbitShare = 2e-6;
+
+    private sealed record Work(PlanFlight Flight, CraftState From, CraftLimits Limits, CancellationTokenSource Stop, Task<(PlanFlight Flight, NextBurn Burn)> Run);
+
+    private static readonly Dictionary<string, PlanFlight> _held = new(StringComparer.Ordinal);
+    private static Work? _work;
+    private static Work? _done;
+    private static long _doneMs;
+    private static (PlanSolution? Of, string Craft, PlanFlight? Flight) _candidate;
+    private static string _craft = "";
+
+    /// <summary>The next burn of the craft on the page, or null while there is no answer.</summary>
+    public static NextBurn? Next { get; private set; }
+    /// <summary>The plan that burn belongs to, with the leg the craft is on.</summary>
+    public static PlanFlight? Flight { get; private set; }
+    /// <summary>The expected cutoff error of that burn, m/s.</summary>
+    public static double CutoffMs { get; private set; }
+
+    public static bool Holds(Vehicle? craft) => craft != null && _held.ContainsKey(craft.Id);
+
+    /// <summary>The solution on the page is not the plan the craft holds, and the craft can start it.</summary>
+    public static bool CanTakeShown(Vehicle? craft) => craft != null && Holds(craft) && Candidate(craft) is { } shown && !Same(shown, _held[craft.Id]);
+
+    private static bool Same(PlanFlight a, PlanFlight b) => a.Legs.Count == b.Legs.Count && a.Legs.Count > 0 && a.Legs[0] == b.Legs[0] && a.Stops[^1] == b.Stops[^1];
+
+    /// <summary>The plan on the page as a flight, when it is solved and starts at the craft in its orbit.</summary>
+    private static PlanFlight? Candidate(Vehicle craft)
+    {
+        if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite)
+            return null;
+        if (!ReferenceEquals(_candidate.Of, s) || _candidate.Craft != craft.Id)
+            _candidate = (s, craft.Id, PlanFlight.Of(PlannerSession.System!, s, craft.Id));
+        return _candidate.Flight;
+    }
+
+    /// <summary>Takes a finished burn and starts the next search. Called by the page each frame it draws.</summary>
+    public static void Poll(Vehicle? craft)
+    {
+        if (craft is not { IsDisposed: false } || PlannerSession.System is not { } system || (_held.GetValueOrDefault(craft.Id) ?? Candidate(craft)) is not { } flight || Read(craft) is not { } now)
+        {
+            Clear();
+            return;
+        }
+        if (_craft != craft.Id)
+            Clear();
+        _craft = craft.Id;
+        if (_work is { Run.IsCompleted: true } ended)
+        {
+            _work = null;
+            if (ended.Run.IsCompletedSuccessfully && ReferenceEquals(ended.Flight, flight))
+            {
+                (Flight, Next) = ended.Run.Result;
+                CutoffMs = ended.Limits.CutoffMs + 1000.0 * ended.Limits.ShareError * Next.Change.Length;
+                (_done, _doneMs) = (ended, Environment.TickCount64);
+                // The leg only moves on, and a held plan remembers it.
+                if (_held.ContainsKey(craft.Id) && Flight.Leg != flight.Leg)
+                {
+                    _held[craft.Id] = Flight;
+                    _done = ended with { Flight = Flight };
+                    flight = Flight;
+                }
+            }
+            else if (ended.Run.IsFaulted)
+            {
+                Next = NextBurn.No("NO BURN FOUND. SEE LOG.");
+                (_done, _doneMs) = (ended, Environment.TickCount64);
+                LogHelper.WarnOnce("planner:burn", $"[AFC] The next burn of the mission plan could not be worked out: {ended.Run.Exception}");
+            }
+            ended.Stop.Dispose();
+        }
+        if (_work is { } running)
+        {
+            if (!ReferenceEquals(running.Flight, flight))
+                running.Stop.Cancel();
+            return;
+        }
+        CraftLimits limits = Limits(craft);
+        if (_done is { } done && ReferenceEquals(done.Flight, flight) && !Stale(system, done, now, limits))
+            return;
+        if (_done is { } other && !ReferenceEquals(other.Flight, flight))
+            Next = null;
+        var stop = new CancellationTokenSource();
+        CancellationToken token = stop.Token;
+        _work = new Work(flight, now, limits, stop, Task.Run(() =>
+        {
+            PlanFlight at = flight.At(system, now);
+            return (at, PlanNext.Find(system, at, now, limits, token));
+        }, token));
+    }
+
+    private static bool Stale(PlanSystem system, Work done, in CraftState now, in CraftLimits limits)
+    {
+        long age = Environment.TickCount64 - _doneMs;
+        if (age < LeastMs)
+            return false;
+        if (age > FreshMs || done.From.Centre != now.Centre || Math.Abs(limits.LeadDays - done.Limits.LeadDays) > 0.5 * done.Limits.LeadDays || (Next is { Ready: true } burn && burn.T < now.T + 0.5 * limits.LeadDays))
+            return true;
+        double mu = now.Centre.Length == 0 ? system.Mu : system.Find(now.Centre)?.Mu ?? 0.0;
+        if (!(mu > 0.0))
+            return false;
+        // The momentum and the energy stay on a coast.
+        V3 h0 = V3.Cross(done.From.R, done.From.V), h1 = V3.Cross(now.R, now.V);
+        static double Energy(in CraftState s, double m) => 0.5 * V3.Dot(s.V, s.V) - m / s.R.Length;
+        double e0 = Energy(done.From, mu), scale = mu / Math.Min(done.From.R.Length, now.R.Length);
+        return (h1 - h0).Length > OrbitShare * h0.Length || Math.Abs(Energy(now, mu) - e0) > OrbitShare * scale;
+    }
+
+    /// <summary>The craft on its coast, or null on the ground.</summary>
+    private static CraftState? Read(Vehicle craft)
+    {
+        if (craft.Orbit is not { Parent: { } parent } orbit || craft.Situation.HasAnyContact())
+            return null;
+        doubleQuat toCommon = parent.GetCci2Cce();
+        var state = orbit.GetStateVectorsAt(Universe.GetElapsedTime());
+        return new CraftState(parent is IOrbiter ? parent.Id : "", Vector(state.PositionCci.Transform(toCommon)) * 1e-3, Vector(state.VelocityCci.Transform(toCommon)) * 1e-3, PlannerFrame.Now);
+    }
+
+    /// <summary>What a burn of the craft gets wrong. The engines stop on a frame, so a strong engine ends further off, and the pointing error grows with the burn.</summary>
+    private static CraftLimits Limits(Vehicle craft)
+    {
+        const double LeastMs = 0.1, FrameS = 0.02, Share = 0.003;
+        ReadOnlySpan<FiniteBurnPhase> phases = FiniteBurns.FullThrottlePhases(craft);
+        double accel = FiniteBurns.HasThrust(phases) && craft.TotalMass > 0.0 ? phases[0].Thrust / craft.TotalMass : 0.0;
+        double half = accel > 0.0 && Next is { Ready: true } burn ? 0.5 * burn.Dv / accel : 0.0;
+        return new CraftLimits(LeastMs + FrameS * accel, Share, (PrepareS + half) / DayS);
+    }
+
+    #region Create
+
+    /// <summary>Why the burn on the page can't be made now, or empty.</summary>
+    public static string Refusal(Vehicle craft)
+    {
+        if (Next is not { Ready: true } burn)
+            return Next == null ? "WORKING OUT BURN" : Next.Why;
+        if (!Holds(craft) && PlannerSession.Refining)
+            return Ui.Logic.PlannerText.Refining;
+        if (CourseCorrector.BurnPlanned(craft))
+            return "A BURN IS ALREADY PLANNED";
+        if (burn.T <= PlannerFrame.Now)
+            return "WORKING OUT BURN";
+        if (PatchAt(craft, burn) == null)
+            return "BURN NOT ON TRAJECTORY";
+        return CommsGate.PlanRefusal(craft);
+    }
+
+    private static PatchedConic? PatchAt(Vehicle craft, NextBurn burn)
+        => craft.FlightPlan.TryFindPatch(new UniverseTime(burn.T * DayS)) is { } patch && patch.Orbit?.Parent is { } parent && (parent is IOrbiter ? parent.Id : "") == burn.Centre ? patch : null;
+
+    /// <summary>Adds the burn on the page to the flight plan of the craft and holds the plan for it.</summary>
+    public static void Create(Vehicle craft)
+    {
+        if (Refusal(craft).Length > 0 || Next is not { } next || Flight is not { } flight || PatchAt(craft, next) is not { } patch)
+            return;
+        var time = new UniverseTime(next.T * DayS);
+        var state = patch.Orbit.GetStateVectorsAt(time);
+        double3 change = new double3(next.Change.X, next.Change.Y, next.Change.Z) * 1000.0;
+        double3 dvVlf = change.Transform(patch.Orbit.Parent.GetCci2Cce().Inverse()).Transform(state.GetVlf2ParentCci().OrIdentity().Inverse());
+        FiniteBurnGoal goal = next.Kind switch
+        {
+            NextKind.Capture or NextKind.PassTrim or NextKind.PassRaise => FiniteBurnGoal.Apsis,
+            NextKind.Departure or NextKind.Flyby => FiniteBurnGoal.Transfer(null),
+            _ => FiniteBurnGoal.SameOrbit,
+        };
+        (UniverseTime at, double3 refined) = FiniteBurns.Refine(patch.Orbit, time, dvVlf, FiniteBurns.FullThrottlePhases(craft), goal);
+        Burn burn = Burn.Create(patch.Orbit.GetPointAt(at), at.Seconds(), refined, patch, craft);
+        burn.IsGizmoActive = false;
+        InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = craft.FlightComputer, AddBurn = true });
+        _held[craft.Id] = flight;
+        // The same flight object, so the answer on the page stays.
+        if (_done is { } done)
+            _done = done with { Flight = flight };
+        DefaultCategory.Log.Info($"[AFC] Mission plan of {craft.Id}: {next.Kind} to {next.Target} in {(next.T - PlannerFrame.Now) * DayS:F0} s, {next.Dv:F1} m/s, {refined.Length():F1} m/s with the burn time.");
+    }
+
+    /// <summary>The craft flies the plan on the page from now on.</summary>
+    public static void TakeShown(Vehicle craft)
+    {
+        if (Candidate(craft) is not { } shown)
+            return;
+        _held[craft.Id] = shown;
+        Clear();
+    }
+
+    public static void Drop(Vehicle craft)
+    {
+        _held.Remove(craft.Id);
+        Clear();
+    }
+
+    #endregion
+
+    #region Save
+
+    internal static void OnSaveWritten(string oldSaveId, string newSaveId)
+    {
+        if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
+            return;
+        string path = Path.Combine(folder.FullName, FileName), temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            if (_held.Count == 0)
+            {
+                File.Delete(path);
+                return;
+            }
+            File.WriteAllText(temp, JsonSerializer.Serialize(_held));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("planner:write:" + ex.GetType().Name, $"[AFC] The mission plans the craft fly could not be written into save '{newSaveId}': {ex}");
+        }
+        finally
+        {
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    internal static void OnSaveLoaded()
+    {
+        _held.Clear();
+        Clear();
+        if (SaveLoadObserver.CurrentSaveDirectory is not { } folder || Path.Combine(folder.FullName, FileName) is var path && !File.Exists(path))
+            return;
+        try
+        {
+            foreach ((string craft, PlanFlight flight) in JsonSerializer.Deserialize<Dictionary<string, PlanFlight>>(File.ReadAllText(path)) ?? new())
+            {
+                if (flight is { Legs.Count: > 0 } && flight.Stops.Count == flight.Legs.Count + 1 && flight.Leg >= 0 && flight.Leg < flight.Legs.Count)
+                    _held[craft] = flight;
+            }
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("planner:read:" + ex.GetType().Name, $"[AFC] The mission plans in save '{SaveLoadObserver.CurrentSaveId}' could not be read: {ex}");
+        }
+    }
+
+    public static void RenameVehicle(string from, string to)
+    {
+        if (from == to || !_held.Remove(from, out PlanFlight? flight))
+            return;
+        // A leg that starts at the craft itself carries its name.
+        _held[to] = flight with { Craft = to };
+        Clear();
+    }
+
+    #endregion
+
+    private static void Clear()
+    {
+        // The worker holds no game object, so it may run out on its own.
+        _work?.Stop.Cancel();
+        _work = _done = null;
+        Next = null;
+        Flight = null;
+        _craft = "";
+        _candidate = default;
+    }
+
+    public static void Reset()
+    {
+        _held.Clear();
+        Clear();
+    }
+
+    private static V3 Vector(double3 v) => new(v.X, v.Y, v.Z);
+}

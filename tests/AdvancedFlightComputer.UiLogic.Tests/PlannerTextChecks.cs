@@ -16,6 +16,8 @@ internal static partial class Program
         Check("a change shows its sign", PlannerText.Signed(3.0, "F0", " m/s") == "+3 m/s" && PlannerText.Signed(-3.0, "F0", " m/s") == "-3 m/s");
         Check("far distances are in AU", PlannerText.Far(149597870.7) == "1.000 AU" && PlannerText.Far(1000.0) == "1000 km", PlannerText.Far(149597870.7));
         Check("burns on legs give their count and cost", PlannerText.Burns(2, 312.4) == "2, 312 m/s" && PlannerText.Burns(0, 0.0) == "", PlannerText.Burns(2, 312.4));
+        Check("a burn has a name and a verb", PlannerText.BurnVerb("DeepSpace") == "CREATE DEEP SPACE BURN" && PlannerText.BurnName("Capture", "Mars") == "CAPTURE AT MARS" && PlannerText.BurnName("Correction", "Mars") == "CORRECTION TO MARS");
+        Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);

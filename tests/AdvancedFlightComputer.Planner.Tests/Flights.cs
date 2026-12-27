@@ -1,0 +1,251 @@
+using AdvancedFlightComputer.Planner.Engine;
+using static AdvancedFlightComputer.Planner.Engine.PlanMath;
+
+namespace AdvancedFlightComputer.Planner.Tests;
+
+/// <summary>Flies whole plans with the burns of <see cref="PlanNext"/>, each with an error at its cutoff, through spheres of influence of their real size.</summary>
+internal static class Flights
+{
+    /// <summary>The way of the craft: patched conics in short steps, apart from the code under test.</summary>
+    private sealed class Sim(PlanSystem system, CraftState state)
+    {
+        public CraftState S = state;
+        public List<string> Log = new();
+
+        private double Mu => S.Centre.Length == 0 ? system.Mu : system[S.Centre].Mu;
+
+        private (CraftState State, bool Crossed) Look(double t)
+        {
+            (V3 r, V3 v) = Coast(S.R, S.V, t - S.T, Mu);
+            if (S.Centre.Length > 0 && r.Length > system[S.Centre].Sphere)
+            {
+                PlanBody b = system[S.Centre];
+                (V3 rb, V3 vb) = b.Orbit.At(t);
+                return (new CraftState(b.Parent?.Name ?? "", r + rb, v + vb, t), true);
+            }
+            foreach (PlanBody b in system.All)
+            {
+                if (b.Craft || (b.Parent?.Name ?? "") != S.Centre)
+                    continue;
+                (V3 rb, V3 vb) = b.Orbit.At(t);
+                if ((r - rb).Length < b.Sphere * (1.0 - 1e-9))
+                    return (new CraftState(b.Name, r - rb, v - vb, t), true);
+            }
+            return (new CraftState(S.Centre, r, v, t), false);
+        }
+
+        public void To(double end, bool stopAtSphere = false)
+        {
+            for (int guard = 0; S.T < end && guard < 200000; guard++)
+            {
+                // A small part of the time it takes to fall here.
+                double r = S.R.Length, dt = Math.Min(end - S.T, 0.02 * Math.Sqrt(r * r * r / Mu) / DayS);
+                // Never past a small sphere in one step.
+                foreach (PlanBody b in system.All)
+                {
+                    if (b.Craft || (b.Parent?.Name ?? "") != S.Centre)
+                        continue;
+                    (V3 rb, V3 vb) = b.Orbit.At(S.T);
+                    double gap = (S.R - rb).Length - b.Sphere;
+                    dt = Math.Min(dt, Math.Max(0.4 * gap, 0.1 * b.Sphere) / Math.Max(1e-4, (S.V - vb).Length) / DayS);
+                }
+                (CraftState next, bool crossed) = Look(S.T + dt);
+                if (crossed)
+                {
+                    double a = S.T, b = S.T + dt;
+                    for (int i = 0; i < 50; i++)
+                    {
+                        double m = 0.5 * (a + b);
+                        if (Look(m).Crossed)
+                            b = m;
+                        else
+                            a = m;
+                    }
+                    next = Look(b).State;
+                    Log.Add($"  {next.T:F2} d: {S.Centre} -> {(next.Centre.Length == 0 ? "STAR" : next.Centre)}");
+                }
+                S = next;
+                if (crossed && stopAtSphere)
+                    return;
+            }
+        }
+
+        /// <summary>On to the next change of sphere, or for some days.</summary>
+        public void Cross(double most)
+        {
+            string at = S.Centre;
+            double end = S.T + most;
+            while (S.Centre == at && S.T < end)
+                To(end, stopAtSphere: true);
+        }
+    }
+
+    /// <summary>The mock-up has points for planets. The game gives them a sphere of a (m / M)^(2/5).</summary>
+    public static PlanSystem WithSpheres(PlanSystem system, Func<PlanBody, EntryWindow?>? entry = null)
+    {
+        var made = new Dictionary<string, PlanBody>();
+        foreach (PlanBody b in system.All)
+        {
+            double sphere = b.Craft ? b.Sphere : b.Orbit.SemiMajor * Math.Pow(b.Mu / (b.Parent?.Mu ?? system.Mu), 0.4);
+            made[b.Name] = new PlanBody
+            {
+                Name = b.Name, Orbit = b.Orbit, Mu = b.Mu, Radius = b.Radius, EntryAlt = b.EntryAlt, Giant = b.Giant, Small = b.Small, Parent = b.Parent is { } p ? made[p.Name] : null, LowAlt = b.LowAlt,
+                Sphere = sphere, Hill = b.Craft ? b.Hill : sphere, Spin0 = b.Spin0, SpinRate = b.SpinRate, FacesParent = b.FacesParent, AxisX = b.AxisX, AxisY = b.AxisY, AxisZ = b.AxisZ, Craft = b.Craft,
+                Entry = entry?.Invoke(b),
+            };
+        }
+        return new PlanSystem(system.Star, system.Mu, made.Values);
+    }
+
+    public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0)
+    {
+        PlanSystem system = WithSpheres(points);
+        PlanEvent E(string body, PlanGoal goal, Func<PlanEvent, PlanEvent>? with = null)
+        {
+            PlanEvent e = PlanEdit.Make(system[body], goal);
+            return with == null ? e : with(e);
+        }
+        var cases = new (string Name, PlanEvent[] Events)[]
+        {
+            ("EARTH MARS", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Capture) }),
+            ("EARTH VENUS MARS", new[] { E("EARTH", PlanGoal.Depart), E("VENUS", PlanGoal.Flyby), E("MARS", PlanGoal.Capture) }),
+            ("EARTH MOON", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Capture) }),
+            ("EARTH CALLISTO", new[] { E("EARTH", PlanGoal.Depart), E("JUPITER", PlanGoal.Capture), E("CALLISTO", PlanGoal.Capture) }),
+            ("EARTH TITAN DIRECT", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", PlanGoal.Capture) }),
+            ("EARTH MARS AEROBRAKE", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Aerobrake) }),
+            ("EARTH MARS LAND", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Land) }),
+            ("EARTH VENUS EARTH JUPITER", new[] { E("EARTH", PlanGoal.Depart), E("VENUS", PlanGoal.Flyby), E("EARTH", PlanGoal.Flyby), E("JUPITER", PlanGoal.Capture) }),
+            ("GANYMEDE CALLISTO", new[] { E("GANYMEDE", PlanGoal.Depart), E("CALLISTO", PlanGoal.Capture) }),
+            ("EARTH MARS DEIMOS", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Capture), E("DEIMOS", PlanGoal.Capture) }),
+            ("EARTH SATURN TITAN SET", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Set }), E("TITAN", PlanGoal.Capture) }),
+            ("EARTH MOON EARTH LAND", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land) }),
+            ("JUPITER GANYMEDE", new[] { E("JUPITER", PlanGoal.Depart), E("GANYMEDE", PlanGoal.Capture) }),
+            ("MARS EARTH", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land) }),
+            ("MOON EARTH", new[] { E("MOON", PlanGoal.Depart), E("EARTH", PlanGoal.Capture) }),
+        };
+        var lines = new string[cases.Length];
+        var fails = new List<(bool, string)>[cases.Length];
+        Parallel.For(0, cases.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
+        {
+            var found = new List<(bool, string)>();
+            var took = System.Diagnostics.Stopwatch.StartNew();
+            lines[i] = One(system, cases[i].Name, cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)));
+            fails[i] = found;
+            if (verbose)
+                Console.Error.WriteLine($"{cases[i].Name}: {took.ElapsedMilliseconds} ms");
+        });
+        for (int i = 0; i < cases.Length; i++)
+        {
+            if (verbose || fails[i].Any(x => !x.Item1))
+                Console.WriteLine(lines[i]);
+            foreach ((bool ok, string what) in fails[i])
+                check(ok, what);
+        }
+    }
+
+    /// <summary>When a correction happens: early for a course far off, late for a small error, and not at all for a good course.</summary>
+    public static void Timing(PlanSystem points, Action<bool, string> check, bool verbose)
+    {
+        PlanSystem system = WithSpheres(points);
+        PlanSolution s = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), PlanEdit.Make(system["MARS"], PlanGoal.Capture) }, Earliest = 12053.0, Window = 700.0 });
+        PlanFlight flight = PlanFlight.Of(system, s, "TEST");
+        PlanLeg leg = s.Legs[0];
+        var limits = new CraftLimits(0.15, 0.003, 0.02);
+        // A state on the way that hits: an exact burn from the start of the leg.
+        double t = leg.Depart + 10.0;
+        (V3 r, V3 v) = Coast(leg.From, leg.Velocity, 10.0, leg.Mu);
+        for (int i = 0; i < 4; i++)
+        {
+            NextBurn first = PlanNext.Find(system, flight, new CraftState("", r, v, t), new CraftLimits(1e-6, 0.0, 1e-6));
+            if (!first.Ready)
+                break;
+            (V3 r2, V3 v2) = Coast(r, v, first.T - t, leg.Mu);
+            (r, v, t) = (r2, v2 + first.Change, first.T);
+        }
+        NextBurn Look(double ms) => PlanNext.Find(system, flight, new CraftState("", r, v + new V3(0.6, 0.64, 0.48) * (ms / 1000.0), t), limits);
+        double Share(NextBurn b) => (b.T - t) / (leg.Arrive - t);
+        NextBurn none = Look(0.0), little = Look(0.3), some = Look(3.0), much = Look(100.0);
+        if (verbose)
+            Console.WriteLine($"timing: none {none.Why}, 0.3 m/s at {Share(little):P0} dv {little.Dv:F2}, 3 m/s at {Share(some):P0} dv {some.Dv:F2}, 100 m/s at {Share(much):P0} dv {much.Dv:F1}");
+        check(!none.Ready && none.Why == "ON COURSE", "timing: a good course needs no burn, " + none.Why);
+        check(little.Ready && some.Ready && much.Ready, "timing: burns for the others");
+        check(Share(much) < 0.35, $"timing: a course far off is corrected early, {Share(much):P0}");
+        check(Share(much) <= Share(some) && Share(some) <= Share(little), "timing: the smaller the error, the later the burn");
+        check(Share(little) > 0.4, $"timing: a small error waits, {Share(little):P0}");
+        // The flight is kept with a save.
+        string text = System.Text.Json.JsonSerializer.Serialize(flight);
+        PlanFlight back = System.Text.Json.JsonSerializer.Deserialize<PlanFlight>(text)!;
+        NextBurn again = PlanNext.Find(system, back, new CraftState("", r, v + new V3(0.1, 0.0, 0.0), t), limits), before = PlanNext.Find(system, flight, new CraftState("", r, v + new V3(0.1, 0.0, 0.0), t), limits);
+        check(again == before && again.Ready, "a kept flight gives the same burn");
+    }
+
+    private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check)
+    {
+        var log = new System.Text.StringBuilder("FLIGHT " + name);
+        PlanSolution s = PlanSolver.Solve(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }, default, new PlanRefine { Islands = 1 });
+        check(s.Ok, name + ": " + s.Failure);
+        if (!s.Ok)
+            return log.ToString();
+        log.Append($" plan {s.Dv:F0} m/s, stops {string.Join(" ", s.Stops.Select(x => x.Dv.ToString("F0")))}, legs {string.Join(" ", s.Legs.Select(l => l.Days.ToString("F0") + (l.Burn is { } b ? "+" + b.Dv.ToString("F0") : "")))}\n");
+        // A round parking orbit in the plane the plan leaves in.
+        PlanBody home = system[events[0].Body];
+        double rp = home.Radius + events[0].Pe, t0 = Math.Max(start, s.Stops[0].T - 2.0);
+        PlanLeg first = s.Legs[0];
+        V3 normal = first.Leaving is { } far ? home.FromBody(PlanCosts.PlaneThrough(home.ToBody(far), null)) : V3.Cross(first.From, first.Velocity).Unit();
+        V3 u = Basis(normal).U;
+        var sim = new Sim(system, new CraftState(home.Name, u * rp, V3.Cross(normal, u) * Math.Sqrt(home.Mu / rp), t0));
+        PlanFlight flight = PlanFlight.Of(system, s, "TEST");
+        var limits = new CraftLimits(0.15, 0.003, 0.02);
+        var random = new Random(seed);
+        double Bell() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
+        double spent = 0.0, trims = 0.0, lastDv = 0.0;
+        int burns = 0;
+        bool captured = false;
+        FlownStop last = flight.Stops[^1];
+        for (int step = 0; step < 60 && !captured; step++)
+        {
+            flight = flight.At(system, sim.S);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            NextBurn b = PlanNext.Find(system, flight, sim.S, limits);
+            log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d leg {flight.Leg + 1} at {(sim.S.Centre.Length == 0 ? "STAR" : sim.S.Centre)}: {b.Kind} {b.Target} dv {b.Dv:F2} at {b.T:F2} miss {b.MissBefore:F0} -> {b.MissAfter:F0} (bears {b.Bearable:F0}) pe {b.PeRadius:F0} {b.Why} {clock.ElapsedMilliseconds} ms\n");
+            if (!b.Ready)
+            {
+                if (sim.S.Centre == last.Body && flight.Leg == flight.Legs.Count - 1)
+                    break;
+                bool waits = b.Why.StartsWith("ON COURSE") || b.Why.StartsWith("NEXT TRIM") || b.Why.StartsWith("LEAVING") || b.Why.StartsWith("NO BURN AT");
+                if (!waits || clock.ElapsedMilliseconds > 20000)
+                    break;
+                int before = sim.Log.Count;
+                sim.Cross(4000.0);
+                log.Append(string.Join("\n", sim.Log.Skip(before)) + "\n");
+                continue;
+            }
+            check(b.T > sim.S.T && double.IsFinite(b.Dv), $"{name}: burn {b.Kind} in the future");
+            sim.To(b.T);
+            check(sim.S.Centre == b.Centre, $"{name}: burn {b.Kind} about {b.Centre}, craft at {sim.S.Centre}");
+            if (sim.S.Centre != b.Centre)
+                break;
+            double e = limits.CutoffMs / 1000.0 * 0.6 + limits.ShareError * b.Change.Length * 0.4;
+            sim.S = sim.S with { V = sim.S.V + b.Change + new V3(Bell(), Bell(), Bell()) * (e / Math.Sqrt(3.0)) };
+            spent += b.Dv;
+            lastDv = b.Dv;
+            burns++;
+            if (b.Kind == NextKind.Correction)
+                trims += b.Dv;
+            captured = b.Kind == NextKind.Capture && b.Centre == last.Body;
+        }
+        (double pe, double ec, V3 at) = PlanNext.Shape(sim.S.R, sim.S.V, sim.S.Centre.Length == 0 ? system.Mu : system[sim.S.Centre].Mu);
+        PlanBody target = system[last.Body];
+        double plan = s.Dv - (last.FinalAp > 0.0 ? s.Stops[^1].RaiseDv ?? 0.0 : 0.0);
+        log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  END at {sim.S.Centre}, pe {pe - target.Radius:F0} km ({last.Pe - target.Radius:F0} asked), e {ec:F3}, off plane {Acos(V3.Dot(at, last.Normal)) / Deg:F2} deg, {burns} burns, {spent:F0} m/s ({plan:F0} planned), corrections {trims:F0} m/s");
+        name += $" seed {seed}";
+        check(sim.S.Centre == last.Body, $"{name}: arrives at {last.Body}, not {sim.S.Centre}");
+        if (sim.S.Centre != last.Body)
+            return log.ToString();
+        double high = last.Pe - target.Radius;
+        check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");
+        check(captured || last.Entry, name + ": captured");
+        check(spent < plan * 1.05 + 150.0, $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
+        return log.ToString();
+    }
+}

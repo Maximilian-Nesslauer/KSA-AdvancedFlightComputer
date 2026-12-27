@@ -4,7 +4,7 @@ namespace AdvancedFlightComputer.Features.Ui.Logic;
 internal static class PlannerText
 {
     public static readonly string[] Views = { "DIRECT", "MISSION" };
-    public static readonly string[] ViewCards = { "One transfer burn, from the porkchop.", "A sequence of events: flybys, captures, landings, rendezvous. AFC adds no burn for it." };
+    public static readonly string[] ViewCards = { "One transfer burn, from the porkchop.", "A sequence of events: flybys, captures, landings, rendezvous. The burns are created one at a time." };
     public static readonly string[] Sequences = { "SEQUENCE", "SEARCH" };
     public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. A click on a route puts it in the plan." };
 
@@ -41,7 +41,13 @@ internal static class PlannerText
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves from the dates and burns of the plan.";
     public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";
-    public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
+    public const string PlanOnly = "NO CRAFT IN ORBIT AT THE START: PLAN ONLY";
+    public const string TrimLater = "TRIM EXPECTED AFTER THIS BURN";
+    public const string TakeShown = "FLY THIS PLAN";
+    public const string TakeShownTip = "The craft drops the plan it flies and takes the solution shown.";
+    public const string DropHeld = "DROP";
+    public const string DropHeldTip = "The craft flies no plan any more. Burns already in the flight plan stay.";
+    public const string BurnTip = "Adds this one burn to the flight plan. The next one is worked out after it has flown, from the orbit it leaves.";
     public const string LegBurns = "BURNS ON LEGS";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
@@ -55,6 +61,27 @@ internal static class PlannerText
     public const string CraftPlane = "USE TARGET ON LAUNCH";
     public const string NoLiftOff = "NO LIFT-OFF INSIDE AZ LIMITS";
     public const string OutOfPlane = "SITE NOT UNDER TARGET PLANE. PICK A LIFT-OFF BELOW.";
+
+    /// <summary>Which plan the next burn belongs to.</summary>
+    public static string Flies(bool held, int leg, int legs) => (held ? "HELD PLAN" : "PLAN SHOWN") + ", LEG " + leg.ToString(Fmt.Inv) + "/" + legs.ToString(Fmt.Inv);
+
+    /// <summary>The word for a kind of burn, by the name of the kind in the planner engine, which this layer does not see.</summary>
+    public static string BurnWord(string kind) => kind switch
+    {
+        "Departure" => "DEPARTURE",
+        "DeepSpace" => "DEEP SPACE BURN",
+        "Correction" => "CORRECTION",
+        "Capture" => "CAPTURE",
+        "Flyby" => "FLYBY BURN",
+        "PassTrim" => "PE TRIM",
+        "PassRaise" => "PE RAISE",
+        "Phasing" => "PHASING BURN",
+        _ => "BURN",
+    };
+
+    public static string BurnVerb(string kind) => "CREATE " + BurnWord(kind);
+
+    public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" ? " AT " : " TO ") + target.ToUpperInvariant();
 
     public static string Goal(string goal, bool craft) => craft && goal == "CAPTURE" ? "RENDEZVOUS" : goal;
 

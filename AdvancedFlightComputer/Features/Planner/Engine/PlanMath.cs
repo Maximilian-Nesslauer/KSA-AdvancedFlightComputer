@@ -123,10 +123,12 @@ public static class PlanMath
                 hi = at;
             else
                 lo = at;
-            double next = at - miss / now.Radius;
-            if (!(next > lo && next < hi))
-                next = (lo + hi) / 2.0;
-            bool done = Math.Abs(next - at) <= 1e-14 * Math.Abs(at);
+            double step = miss / now.Radius, next = at - step;
+            // Checked on the step itself: at the root the rounding can put it outside the bounds, and half the bounds is far away.
+            bool done = Math.Abs(step) <= 1e-14 * Math.Abs(at) || (k > 60 && Math.Abs(step) <= 1e-11 * Math.Abs(at));
+            if (!done && !(next > lo && next < hi))
+                next = Math.Abs(step) <= 1e-12 * Math.Abs(at) ? at : (lo + hi) / 2.0;
+            done |= next == at;
             at = next;
             if (done)
                 break;

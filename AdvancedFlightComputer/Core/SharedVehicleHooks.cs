@@ -4,6 +4,7 @@ using AdvancedFlightComputer.Features.Flyby;
 using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.ManeuverTools;
 using AdvancedFlightComputer.Features.MultiPass;
+using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.Features.RcsTorque;
 using AdvancedFlightComputer.Features.RcsTranslation;
 using AdvancedFlightComputer.Features.Transfer;
@@ -236,6 +237,7 @@ internal static class SharedVehicleHooks
         // A failed feature can still have loaded entries that the save observer will persist.
         RcsExecRegistry.RenameVehicle(oldId, vehicle.Id);
         MultiPassRegistry.RenameVehicle(oldId, vehicle.Id);
+        PlannerBurns.RenameVehicle(oldId, vehicle.Id);
         StagingConfig.RenameVehicle(oldId, vehicle.Id);
         HohmannMultiPassUI.OnVehicleDisposed(oldId);
         HohmannMultiPassPlanner.OnVehicleDisposed(oldId);

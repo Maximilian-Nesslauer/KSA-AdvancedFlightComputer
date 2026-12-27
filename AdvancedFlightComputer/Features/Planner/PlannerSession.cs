@@ -13,7 +13,7 @@ namespace AdvancedFlightComputer.Features.Planner;
 internal sealed record PlannerTrade(string Name, bool FromOrbit, LightLimit Light, PlanSolution? Solution);
 
 /// <summary>
-/// The mission plan of TRANSFER. Every edit solves the plan again on one worker, and the page takes the result while it draws. It only reads the game: it adds no burn.
+/// The mission plan of TRANSFER. Every edit solves the plan again on one worker, and the page takes the result while it draws. It only reads the game: <see cref="PlannerBurns"/> makes the burns.
 /// </summary>
 internal static class PlannerSession
 {
@@ -389,6 +389,7 @@ internal static class PlannerSession
 
     public static void Reset()
     {
+        PlannerBurns.Reset();
         Drop();
         Source = null;
     }
