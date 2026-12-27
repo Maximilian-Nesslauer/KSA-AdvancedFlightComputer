@@ -65,13 +65,13 @@ internal sealed class MoonCost
         return (n, V3.Cross(u, n));
     }
 
-    /// <summary>The roll of the capture plane about the arrival, rad from the plane next to that of the moon, when the event asks for an inclination.</summary>
+    /// <summary>The roll of the capture plane about the arrival, rad from the plane next to that of the moon, when the event limits it.</summary>
     public double? Roll(V3 arrive)
     {
-        if (_at.Inc == null)
+        if (!PlanLimits.HasPlane(_at))
             return null;
         (V3 near, V3 across) = Planes(arrive);
-        V3 n = _planet.FromBody(PlaneThrough(_planet.ToBody(arrive), _at.Inc));
+        V3 n = _planet.FromBody(PlanLimits.Plane(_planet.ToBody(arrive), _at, _planet.ToBody(near)).Normal);
         return Math.Atan2(V3.Dot(n, across), V3.Dot(n, near));
     }
 
@@ -263,10 +263,8 @@ internal sealed class MoonCost
                 }
                 V3 relative = way.V - v;
                 ArrivalCost cost = Arrive(_system, _next, at, relative, _planet.Orbit.At(at).R);
-                if (_next.NoLaterThan is { } limit && at > limit)
-                    cost.Penalty += 300.0 * (at - limit);
-                if (_next.Hold is { } hold)
-                    cost.Penalty += 300.0 * Math.Abs(at - hold);
+                if (_next.Limits[LimitOn.Time] is { } dates)
+                    cost.Penalty += PlanTour.LateDv * dates.Off(at);
                 if (best == null || cost.Dv + cost.Penalty < best.Value.Cost.Dv + best.Value.Cost.Penalty)
                     best = new Encounter(at, r, way.V, relative, cost);
                 break;

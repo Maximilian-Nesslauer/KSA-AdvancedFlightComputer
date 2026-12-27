@@ -52,8 +52,33 @@ internal static class PlannerText
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
     public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON.";
-    public const string HoldTip = "Fixes the time. Off: the solver picks it.";
-    public const string LimitTip = "The latest arrival.";
+    public const string MoreTip = "LAN, TOUR PE ALT, V INF, DV.";
+    public const string Clashing = "LIMITS NOT HELD. LOOKING FOR THE CLASH";
+    public const string Nearest = "LIMITS NOT HELD. NEAREST PLAN SHOWN.";
+    public const string NoBurns = "LIMITS NOT HELD";
+    public static readonly string[] ClashHeads = { "LIMIT", "WITHOUT IT", "TOTAL DV" };
+    public const string ClashTip = "No plan was found that holds these together. Each row has the value and the total DV with that limit off.";
+    public static readonly string[] ReasonHeads = { "QUANTITY", "VALUE", "STATE", "LIMIT COSTS" };
+    public const string ReasonTip = "FREE: the solver picked it. AT MIN, AT MAX: the limit holds it. LIMIT COSTS: the DV saved with the limit off.";
+
+    /// <summary>The word for a state of LimitState of the planner engine.</summary>
+    public static string Limit<T>(T state) where T : struct, System.Enum => state.ToString().ToUpperInvariant();
+
+    /// <summary>What a limit is on, by its name in LimitOn of the planner engine.</summary>
+    public static string LimitTip(string on) => on switch
+    {
+        "Time" => "Free: the solver picks the date.",
+        "Stay" => "Time between the arrival and the departure.",
+        "Pe" => "Altitude of the closest pass. Free: above the lowest safe altitude.",
+        "Inc" => "Inclination of the orbit or the pass. Free: the lowest one, or the one the next leg needs.",
+        "Lan" => "Longitude of the ascending node, body equator. FROM to TO runs up through 360.",
+        "TourPe" => "The periapsis raised to before the transfer to a moon.",
+        "Speed" => "Arrival speed far from the body.",
+        "Burn" => "All burns at this event.",
+        _ => "",
+    };
+
+    public static string Price(double dvMs) => System.Math.Abs(dvMs) < 1.0 ? "0 m/s" : Signed(dvMs, "F0", " m/s");
     public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";
     public const string MapHint = "CLICK EVENT: OPEN. CLICK BODY: ADD. DRAG: ROTATE. WHEEL: ZOOM";
     public const string GlobeHint = "DRAG: ROTATE. WHEEL: ZOOM";

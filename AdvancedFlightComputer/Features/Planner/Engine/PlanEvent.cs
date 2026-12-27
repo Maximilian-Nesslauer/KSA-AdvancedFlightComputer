@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
@@ -28,13 +29,43 @@ public sealed record PlanEvent
     /// <summary>Drag passes lower the orbit to <see cref="FinalAp"/> after the capture.</summary>
     public bool Lowers { get; init; }
 
+    /// <summary>What the event asks of each quantity in <see cref="LimitOn"/>. The properties below that read it are short ways to one bound.</summary>
+    public LimitSet Limits { get; init; } = LimitSet.None;
+
     /// <summary>The time asked for, or null for the solver to pick.</summary>
-    public double? Hold { get; init; }
-    public double? NoLaterThan { get; init; }
+    [JsonIgnore]
+    public double? Hold
+    {
+        get => Limits[LimitOn.Time] is { IsSet: true } at ? at.Least : null;
+        init => Limits = value is { } t ? Limits.With(LimitOn.Time, Bound.At(t)) : Hold != null ? Limits.With(LimitOn.Time, null) : Limits;
+    }
+
+    /// <summary>The latest time while none is asked for.</summary>
+    [JsonIgnore]
+    public double? NoLaterThan
+    {
+        get => Hold == null ? Limits[LimitOn.Time]?.Most : null;
+        init => Limits = Hold == null ? Limits.With(LimitOn.Time, new Bound(Limits[LimitOn.Time]?.Least, value)) : Limits;
+    }
+
     public double Pe { get; init; }
     public double Ap { get; init; }
-    public double? Inc { get; init; }
-    public double Stay { get; init; }
+    /// <summary>The one inclination asked for.</summary>
+    [JsonIgnore]
+    public double? Inc
+    {
+        get => Limits[LimitOn.Inc] is { IsSet: true } at ? at.Least : null;
+        init => Limits = Limits.With(LimitOn.Inc, value is { } inc ? Bound.At(inc) : null);
+    }
+
+    /// <summary>The least time to stay, days.</summary>
+    [JsonIgnore]
+    public double Stay
+    {
+        get => Limits[LimitOn.Stay]?.Least ?? 0.0;
+        init => Limits = Limits.With(LimitOn.Stay, new Bound(value, Limits[LimitOn.Stay] is { Most: { } most } ? Math.Max(most, value) : null));
+    }
+
     /// <summary>The planner put this event in to make the plan flyable.</summary>
     public bool Auto { get; init; }
 
@@ -47,12 +78,23 @@ public sealed record PlanEvent
     public double AzMax { get; init; } = 180.0;
 
     // Flyby
-    public double MinAlt { get; init; }
+    /// <summary>The lowest periapsis of the pass.</summary>
+    [JsonIgnore]
+    public double MinAlt
+    {
+        get => Limits[LimitOn.Pe]?.Least ?? 0.0;
+        init => Limits = Limits.With(LimitOn.Pe, new Bound(value, Limits[LimitOn.Pe] is { Most: { } most } ? Math.Max(most, value) : null));
+    }
 
     /// <summary>Counts at the arrival at a planet with a moon next (see <see cref="PlanEdit.PicksMoonPath"/>).</summary>
     public MoonPath Moon { get; init; }
     /// <summary>The periapsis to raise to before a transfer to a moon, or null for the solver to pick.</summary>
-    public double? TourPe { get; init; }
+    [JsonIgnore]
+    public double? TourPe
+    {
+        get => Limits[LimitOn.TourPe]?.Least;
+        init => Limits = Limits.With(LimitOn.TourPe, value is { } pe ? Bound.At(pe) : null);
+    }
 
     // Aerobrake
     public double Dip { get; init; }

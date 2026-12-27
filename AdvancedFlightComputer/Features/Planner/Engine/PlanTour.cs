@@ -77,6 +77,9 @@ internal readonly record struct Apse(V3 Velocity, V3 ToPeriapsis, double PeSpeed
 /// <summary>Coasts about one planet between its moons, its craft and an orbit about itself: a beam search over waits and flight times, then a downhill polish.</summary>
 internal static class PlanTour
 {
+    /// <summary>What the search counts for each day outside the dates of an event at a moon, m/s.</summary>
+    internal const double LateDv = 1e4;
+
     private static double Radius(PlanBody body, PlanBody centre) => body == centre ? 0.0 : body.Orbit.SemiMajor;
 
     private static V3 Normal(PlanBody body) => body.Orbit.Normal;
@@ -84,12 +87,7 @@ internal static class PlanTour
     /// <summary>The plane of a return about the centre: through the moon, at the inclination asked for, on the side nearest to the plane of the moon.</summary>
     private static V3 ReturnPlane(PlanBody centre, PlanEvent e, V3 r, V3 normal)
     {
-        if (e.Inc == null)
-            return normal;
-        V3 u = centre.ToBody(r), a = PlaneThrough(u, e.Inc);
-        (V3 x, V3 y) = Basis(u.Unit());
-        V3 c = x * V3.Dot(a, x) - y * V3.Dot(a, y), m = centre.ToBody(normal);
-        return centre.FromBody(V3.Dot(a, m) >= V3.Dot(c, m) ? a : c);
+        return PlanLimits.HasPlane(e) ? centre.FromBody(PlanLimits.Plane(centre.ToBody(r), e, centre.ToBody(normal)).Normal) : normal;
     }
 
     /// <summary>From a moon straight to entry. The flight time sets the energy, the entry angle the arc from the moon to the site, and the site turns under it.</summary>
@@ -266,7 +264,7 @@ internal static class PlanTour
             }
             if (e.Then == Outcome.PassOn)
             {
-                flyby = PlanCosts.Flyby(from, state.Arriving!.Value, leg.Leaving!.Value, e.MinAlt);
+                flyby = PlanCosts.Flyby(from, state.Arriving!.Value, leg.Leaving!.Value, e);
                 leave = flyby.Dv;
             }
             else
@@ -322,10 +320,17 @@ internal static class PlanTour
         }
         else if (f.Then != Outcome.PassOn)
             arrival = Arrive(system, f, t2, leg.Arriving!.Value, b.Orbit.At(t2).R);
-        if (f.NoLaterThan is { } limit && t2 > limit)
-            arrival.Penalty += 300.0 * (t2 - limit);
+        if (to == b && PlanLimits.HasPlane(f) && leg.Normal != V3.Zero)
+            arrival.Penalty += PlanLimits.Tilted(PlanLimits.Plane(b.ToBody(leg.From), f, b.ToBody(leg.Normal)).OffDeg);
+        if (f.Limits[LimitOn.Time] is { } dates)
+            arrival.Penalty += LateDv * dates.Off(t2);
+        arrival.Penalty += flyby.Penalty + PlanLimits.Burnt(e, leave) + PlanLimits.Burnt(f, arrival.Dv);
         return new Hop { Leg = leg, LeaveDv = leave, Flyby = flyby, Phasing = phasing, Arrival = arrival, After = after2 };
     }
+
+    // The flights that end inside the dates, and the ones that end on an edge.
+    private static double[] Inside(double[] flights, Bound dates, double depart)
+        => flights.Select(days => dates.Clamp(depart + days) - depart).Where(days => days > 0.0).Distinct().OrderBy(days => days).ToArray();
 
     private static double[] Spread(double from, double to, int count) => Enumerable.Range(0, count).Select(i => from + (to - from) * i / (count - 1)).ToArray();
 
@@ -362,7 +367,7 @@ internal static class PlanTour
             double moonPeriod = (to == b ? from : to).Period;
             var found = new List<(TourState State, double Cost, double[] Path)>();
             // Dates asked for need the whole grid.
-            bool seeded = k == 0 && entry != null && f.Hold == null && e.TourPe == null && entry.Starts.Count > 0;
+            bool seeded = k == 0 && entry != null && f.Limits[LimitOn.Time] == null && e.TourPe == null && entry.Starts.Count > 0;
             if (seeded)
             {
                 foreach (double[] path in entry!.Starts)
@@ -441,7 +446,7 @@ internal static class PlanTour
                         if (raise != 0.0 && wait == 0.0)
                             continue;
                         double depart = from == b && !state.Orbit!.Value.Round ? state.Orbit.Value.T + wait * PeriodOf(b, state.Orbit.Value.Pe, state.Orbit.Value.Ap) : state.T + wait;
-                        double[] times = f.Hold is { } at ? new[] { at - depart } : flights;
+                        double[] times = f.Limits[LimitOn.Time] is { } dates ? Inside(flights, dates, depart) : flights;
                         var row = new (TourState State, double Cost)?[times.Length];
                         for (int i = 0; i < times.Length; i++)
                         {
@@ -503,10 +508,10 @@ internal static class PlanTour
             return (hops, state, cost + dayDv * (state.T - start.T));
         }
 
-        // Times asked for fix the flight before them.
+        // Dates asked for hold the flight before them.
         double[] Pin(double[] g)
         {
-            if (events.All(e => e.Event.Hold == null))
+            if (events.All(e => e.Event.Limits[LimitOn.Time] == null))
                 return g;
             if (Begin(g) is not { } from)
                 return g;
@@ -514,8 +519,8 @@ internal static class PlanTour
             for (int k = 0; k < n; k++)
             {
                 double depart = At(k) == b && state.Orbit is { Round: false } o ? o.T + g[o0 + 3 * k] * PeriodOf(b, o.Pe, o.Ap) : state.T + g[o0 + 3 * k];
-                if (events[k + 1].Event.Hold is { } at)
-                    g[o0 + 3 * k + 1] = at - depart;
+                if (events[k + 1].Event.Limits[LimitOn.Time] is { } dates)
+                    g[o0 + 3 * k + 1] = dates.Clamp(depart + g[o0 + 3 * k + 1]) - depart;
                 if (!(g[o0 + 3 * k + 1] > 0.0) || Fly(system, b, events[k].Event, events[k + 1].Event, k == 0, state, g[o0 + 3 * k], g[o0 + 3 * k + 1], g[o0 + 3 * k + 2]) is not { } hop)
                     return g;
                 state = hop.After;

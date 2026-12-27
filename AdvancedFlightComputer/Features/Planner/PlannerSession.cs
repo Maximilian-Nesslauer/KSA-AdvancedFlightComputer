@@ -19,7 +19,11 @@ internal static class PlannerSession
 {
     private const int MostUndo = 50;
 
-    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch, IReadOnlyList<PlanReading> Breaches, Exception? Error = null);
+    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch, Exception? Error = null);
+
+    /// <summary>Why the plan breaks its limits.</summary>
+    /// <param name="Instead">A plan to show in place of the solution, or null.</param>
+    private sealed record Clashed(PlanClash Clash, Answer? Instead);
 
     private sealed class Job
     {
@@ -28,8 +32,12 @@ internal static class PlannerSession
         public required Task<Answer> Main;
         /// <summary>The same plan with burns on the legs. It never faults, because the plain solution stands without it.</summary>
         public required Task<Answer> Refined;
-        public bool TookRefined;
+        public bool TookRefined, TookClash, TookTrades;
+        /// <summary>The limits in the way of a plan that breaks one, or null.</summary>
+        public required Task<Clashed?> Clash;
         public required Task<PlannerTrade[]> Trades;
+        /// <summary>What each limit costs. The last of the job.</summary>
+        public required Task<LimitTrial[]> Prices;
     }
 
     /// <summary>A number field edits on every key, so the solver waits this long, and edits closer than the other count as one for UNDO, ms.</summary>
@@ -44,6 +52,7 @@ internal static class PlannerSession
     private static string _solvedKey = "";
     private static bool _reread;
     private static (MissionPlan Plan, PlanNear Near)? _near;
+    private static MissionPlan? _restore;
 
     /// <summary>The craft to plan for, or null.</summary>
     public static Vehicle? Source { get; private set; }
@@ -57,7 +66,13 @@ internal static class PlannerSession
     public static PlanSolution? Before { get; private set; }
     public static LaunchPlan? Launch { get; private set; }
     /// <summary>The limits <see cref="Solution"/> does not hold.</summary>
-    public static IReadOnlyList<PlanReading> Breaches { get; private set; } = Array.Empty<PlanReading>();
+    public static IReadOnlyList<PlanReading> Breaches => Solution?.Broken ?? Array.Empty<PlanReading>();
+    /// <summary>The limits that no plan was found to hold together, once they are known, or null.</summary>
+    public static PlanClash? Clash { get; private set; }
+    /// <summary>The plan without each of its limits. Empty while they are worked out, and for a plan that breaks one.</summary>
+    public static IReadOnlyList<LimitTrial> Prices { get; private set; } = Array.Empty<LimitTrial>();
+    /// <summary>The plan breaks a limit, and a worker looks for the ones in the way.</summary>
+    public static bool Clashing => !Running && Solution is { Holds: false } && Clash == null && _job is { TookClash: false } job && job.Key == Key;
     public static IReadOnlyList<PlannerTrade> Trades { get; private set; } = Array.Empty<PlannerTrade>();
     public static string Failure { get; private set; } = "";
     /// <summary>What the last edit did beyond what was asked.</summary>
@@ -96,9 +111,25 @@ internal static class PlannerSession
         Source = source;
         if (Plan is { Last: > 0 })
             return;
+        MissionPlan? kept = _restore;
         Drop();
         New();
+        if (Plan == null)
+            _restore = kept;
+        if (kept == null || Plan == null || !kept.Events.All(e => System!.Has(e.Body)))
+            return;
+        // The window may have begun since.
+        double now = PlannerFrame.Now;
+        Plan = PlanEdit.Fix(System!, kept with { Earliest = Math.Max(now, kept.Earliest), Window = Math.Max(1.0, kept.Earliest + kept.Window - Math.Max(now, kept.Earliest)) });
+        EarliestS = (Plan.Earliest - now) * PlannerFrame.DayS;
+        Version++;
     }
+
+    /// <summary>The plan on the page, for the save.</summary>
+    public static MissionPlan? ToKeep => Plan is { Last: > 0 } ? Plan : _restore;
+
+    /// <summary>Takes the plan of a save. The page puts it in place once it reads the bodies.</summary>
+    public static void Restore(MissionPlan plan) => _restore = plan;
 
     /// <summary>A plan with only the departure.</summary>
     public static void New()
@@ -244,18 +275,16 @@ internal static class PlannerSession
             if (job.Key == key && !_reread && !job.TookRefined && _solvedKey == key && job.Refined.IsCompletedSuccessfully)
                 TakeRefined(job);
             // One worker at a time: the next starts when the old one has stopped.
-            if (!job.Main.IsCompleted || !job.Trades.IsCompleted)
+            if (job.Key == key && !_reread && job.TookRefined)
+                TakeRest(job);
+            if (!job.Main.IsCompleted || !job.Prices.IsCompleted)
                 return;
             if (job.Key == key && !_reread)
             {
                 if (job.Main.IsFaulted)
                     Fail(job.Main.Exception!, key);
-                else if (job.Trades.IsCanceled && job.Main.IsCompletedSuccessfully)
+                else if (job.Prices.IsCanceled && job.Main.IsCompletedSuccessfully && !job.Clash.IsFaulted && !job.Trades.IsFaulted)
                     _solvedKey = "";
-                else if (job.Trades.IsCompletedSuccessfully)
-                    Trades = job.Trades.Result;
-                else if (job.Trades.IsFaulted)
-                    LogHelper.WarnOnce("planner:trades", $"[AFC] The landing trades of the mission planner failed: {job.Trades.Exception}");
             }
             job.Stop.Dispose();
             _job = null;
@@ -279,14 +308,16 @@ internal static class PlannerSession
         Trades = trades;
         var refine = new PlanRefine { Islands = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) };
         PlanNear? near = _near is { } known && ReferenceEquals(known.Plan, plan) ? known.Near : Solution is { Ok: true } last ? PlanNear.Of(last) : null;
+        Task<Answer>? main = null, refined = null;
         Answer Solve(PlanRefine? how)
         {
             PlanSolution s = PlanSolver.Solve(system, plan, token, how, near);
-            LaunchPlan? launch = s.Ok && plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
-            return new Answer(s, launch, PlanCheck.Breaches(system, s));
+            return new Answer(s, Lift(s));
         }
-        Task<Answer> main = Task.Run(() => Solve(null), token);
-        Task<Answer> refined = main.ContinueWith(first =>
+        LaunchPlan? Lift(PlanSolution s) => s.Ok && plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
+        PlanSolution Best() => main!.Result.Solution is var plain && refined!.Result.Solution is var other && Better(other, plain) ? other : plain;
+        main = Task.Run(() => Solve(null), token);
+        refined = main.ContinueWith(first =>
         {
             // Coasts about a planet to its moons have no burn on the way.
             if (first.Result.Solution.Legs.All(leg => leg.Centre != null))
@@ -300,12 +331,26 @@ internal static class PlannerSession
                 return first.Result with { Error = ex };
             }
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        Task<PlannerTrade[]> others = refined.ContinueWith(_ => trades.Select(t =>
+        // What stands in the way comes first, then the other ways to land, and what the limits cost last.
+        Task<Clashed?> clash = refined.ContinueWith(_ =>
+        {
+            PlanSolution best = Best();
+            if (best.Holds)
+                return null;
+            PlanClash found = PlanClash.Find(system, plan, token, best.Ok ? PlanNear.Of(best) : near);
+            PlanSolution? instead = found.Found;
+            if (instead == null && !best.Ok && found.Nearest is { } nearest)
+                instead = PlanClash.As(system, nearest, plan);
+            return new Clashed(found, instead != null ? new Answer(instead, Lift(instead)) : null);
+        }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        Task<PlannerTrade[]> others = clash.ContinueWith(_ => trades.Select(t =>
         {
             PlanEvent landing = plan.Events[plan.Last] with { Means = t.FromOrbit ? Means.Engine : Means.Air, Light = t.Light };
             return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near) };
         }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Trades = others };
+        Task<LimitTrial[]> prices = others.ContinueWith(_ => Best() is { Holds: true } best ? PlanClash.Prices(system, plan, PlanNear.Of(best), refine, token).ToArray() : Array.Empty<LimitTrial>(),
+            token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Clash = clash, Trades = others, Prices = prices };
     }
 
     private static string Shape(MissionPlan plan) => string.Join('|', plan.Events.Select(e => e.Body));
@@ -330,12 +375,46 @@ internal static class PlannerSession
     {
         Answer answer = job.Main.Result;
         Before = Solution is { Ok: true } old && answer.Solution.Ok && Shape(old.Plan) == Shape(answer.Solution.Plan) ? old : null;
-        Solution = answer.Solution;
-        Launch = answer.Launch;
-        Breaches = answer.Breaches;
+        Clash = null;
+        Prices = Array.Empty<LimitTrial>();
+        Show(answer);
         Failure = "";
         _solvedKey = key;
+    }
+
+    private static void Show(Answer answer)
+    {
+        Solution = answer.Solution;
+        Launch = answer.Launch;
+        Ui.Canvas.Palette.LegsGrey = answer.Solution is { Ok: true, Holds: false };
         Version++;
+    }
+
+    // The moons of a planet come after the search about the star, so the whole can cost more all the same.
+    private static bool Better(PlanSolution refined, PlanSolution plain)
+        => refined.Ok && plain.Ok && (refined.Holds != plain.Holds ? refined.Holds : PlanSolver.Cost(refined) < PlanSolver.Cost(plain) - 0.5);
+
+    /// <summary>What comes after the two solutions, each as it is done.</summary>
+    private static void TakeRest(Job job)
+    {
+        if (!job.TookClash && job.Clash.IsCompletedSuccessfully)
+        {
+            job.TookClash = true;
+            Clash = job.Clash.Result?.Clash;
+            if (job.Clash.Result?.Instead is { } instead)
+                Show(instead);
+            Version++;
+        }
+        if (!job.TookTrades && job.Trades.IsCompletedSuccessfully)
+        {
+            job.TookTrades = true;
+            Trades = job.Trades.Result;
+        }
+        if (job.Prices.IsCompletedSuccessfully)
+            Prices = job.Prices.Result;
+        foreach ((string what, Task task) in new (string, Task)[] { ("clash of the limits", job.Clash), ("landing trades", job.Trades), ("prices of the limits", job.Prices) })
+            if (task.IsFaulted)
+                LogHelper.WarnOnce("planner:" + what, $"[AFC] The {what} of the mission planner failed: {task.Exception}");
     }
 
     private static void TakeRefined(Job job)
@@ -344,23 +423,17 @@ internal static class PlannerSession
         Answer answer = job.Refined.Result;
         if (answer.Error != null)
             LogHelper.WarnOnce("planner:refine", $"[AFC] The refinement of the mission planner failed: {answer.Error}");
-        // The moons of a planet come after the search about the star, so the whole can cost more all the same.
-        if (Solution is not { Ok: true } plain || !answer.Solution.Ok || !(PlanSolver.Cost(answer.Solution) < PlanSolver.Cost(plain) - 0.5))
-            return;
-        Solution = answer.Solution;
-        Launch = answer.Launch;
-        Breaches = answer.Breaches;
-        Version++;
+        if (Solution is { } plain && Better(answer.Solution, plain))
+            Show(answer);
     }
 
     private static void Fail(Exception ex, string key)
     {
-        Solution = PlanSolution.Fail(Plan!, "SOLVER FAILED. SEE LOG.");
         Before = null;
-        Launch = null;
-        Breaches = Array.Empty<PlanReading>();
+        Clash = null;
+        Prices = Array.Empty<LimitTrial>();
+        Show(new Answer(PlanSolution.Fail(Plan!, "SOLVER FAILED. SEE LOG."), null));
         _solvedKey = key;
-        Version++;
         LogHelper.WarnOnce("planner:solve", $"[AFC] The mission planner failed: {ex}");
     }
 
@@ -379,7 +452,10 @@ internal static class PlannerSession
         Plan = null;
         Solution = Before = null;
         Launch = null;
-        Breaches = Array.Empty<PlanReading>();
+        Clash = null;
+        Prices = Array.Empty<LimitTrial>();
+        _restore = null;
+        Ui.Canvas.Palette.LegsGrey = false;
         Trades = Array.Empty<PlannerTrade>();
         Failure = Note = "";
         EarliestS = 0.0;

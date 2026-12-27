@@ -146,7 +146,7 @@ public sealed class PlanScene
             else if (arriving is { } v)
             {
                 double pe = PlanCosts.ArrivalPe(b, e, v.Length);
-                V3 n = PlanCosts.PlaneThrough(v, e.Inc);
+                V3 n = PlanLimits.Plane(v, e).Normal;
                 V3 toPe = scene.Hyperbola(b, v, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true);
                 scene.Captured(b, e, toPe, n, pe);
             }
@@ -157,7 +157,7 @@ public sealed class PlanScene
                     scene.FromMoon(b, into);
             }
             if (index > 0 && leaving is { } next)
-                scene.Hyperbola(b, next, PlanCosts.PlaneThrough(next, e.Inc), b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
+                scene.Hyperbola(b, next, PlanLimits.Plane(next, e).Normal, b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
         }
         return scene;
     }
@@ -170,7 +170,7 @@ public sealed class PlanScene
         V3 normal;
         if (leaving is { } v)
         {
-            normal = lift?.Normal ?? PlanCosts.PlaneThrough(v, e.Inc);
+            normal = lift?.Normal ?? PlanLimits.Plane(v, e).Normal;
             V3 toPe = Hyperbola(b, v, normal, rp, inbound: false, SceneInk.PathNow);
             Marks.Add(new SceneMark(toPe * rp, "DEPARTURE BURN", SceneInk.Burn));
         }
@@ -196,10 +196,10 @@ public sealed class PlanScene
         Extent = Math.Max(3.0 * b.Radius, 2.6 * rp);
         if (arriving is not { } a)
             return;
-        V3 normal = leaving is { } c && V3.Cross(a, c).Length > 1e-9 * a.Length * c.Length ? V3.Cross(a, c).Unit() : PlanCosts.PlaneThrough(a, null);
+        V3 normal = at.PassNormal != V3.Zero ? at.PassNormal : leaving is { } c && V3.Cross(a, c).Length > 1e-9 * a.Length * c.Length ? V3.Cross(a, c).Unit() : PlanLimits.Lowest(a);
         V3 toPe = Hyperbola(b, a, normal, rp, inbound: true, SceneInk.PathNow);
         if (leaving is { } d)
-            Hyperbola(b, d, normal, rp, inbound: false, SceneInk.PathNow);
+            Hyperbola(b, (d - normal * V3.Dot(d, normal)).Unit() * d.Length, normal, rp, inbound: false, SceneInk.PathNow);
         Marks.Add(new SceneMark(toPe * rp, at.Dv > 1.0 ? "PE BURN" : "PE", at.Dv > 1.0 ? SceneInk.Burn : SceneInk.Orbit));
         Eye = Side(normal);
     }

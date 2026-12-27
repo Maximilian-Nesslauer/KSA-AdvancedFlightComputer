@@ -12,6 +12,8 @@ internal static class Limits
     {
         PlanSystem system = Flights.WithSpheres(points, Entries.Air);
         Catches(system, check);
+        States(system, check);
+        Each(system, check);
         Random(system, check, verbose);
     }
 
@@ -54,25 +56,75 @@ internal static class Limits
         // A leg that starts wrong misses.
         PlanLeg leg = mars.Legs[0], off = new() { Depart = leg.Depart, Arrive = leg.Arrive, From = leg.From, To = leg.To, Velocity = leg.Velocity * 1.001, Leaving = leg.Leaving, Arriving = leg.Arriving, Mu = leg.Mu };
         check(PlanCheck.Breaches(system, new PlanSolution { Plan = mars.Plan, Legs = new[] { off }, Stops = mars.Stops }).Any(r => r.Quantity.Name == "MISS"), "a leg that starts wrong misses");
-        // The lowest inclination of an arrival is above 0.
-        PlanSolution low = Solve(home, E("MARS", GoalChoice.Capture) with { Inc = 0.0 });
-        check(PlanCheck.Breaches(system, low) is [{ Quantity.Name: "INC", Limit: 0.0, Value: > 1.0 }] breaches && PlanStatus.Of(system, low, 1, null, breaches) is { Tone: PlanVerdict.Warn, Text: "OFF LIMIT" }, "an inclination out of reach is off its limit");
+        // The lowest inclination of an arrival is seldom 0, so the dates move until it is. With the dates of another arrival it can't be.
+        PlanSolution low = Solve(home, E("MARS", GoalChoice.Capture) with { Inc = 0.0 }), held = Solve(home with { Hold = mars.Stops[0].T }, E("MARS", GoalChoice.Capture) with { Inc = 0.0, Hold = mars.Stops[1].T });
+        check(low.Holds && low.Dv > mars.Dv, $"an inclination of 0 has its own dates: {low.Dv:F0} against {mars.Dv:F0} m/s");
+        check(held.Broken is [{ Quantity.Name: "INC", Limit: 0.0, Value: > 1.0 }] && PlanStatus.Of(system, held, 1, null, held.Broken) is { Tone: PlanVerdict.Warn, Text: "OFF LIMIT" }, "an inclination out of reach is off its limit");
     }
 
-    // What the solver breaks today, and why. Everything else holds.
-    private static string? Known(PlanSystem system, PlanSolution s, PlanReading r)
+    // The states of the page, and a plan through the save.
+    private static void States(PlanSystem system, Action<bool, string> check)
     {
-        PlanBody b = system[s.Plan.Events[r.Event].Body];
-        return r.Quantity.Name switch
+        MissionPlan plan = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system["VENUS"], GoalChoice.Flyby), PlanEdit.Make(system["MARS"], GoalChoice.Capture), PlanEdit.Make(system["EARTH"], GoalChoice.Capture) } });
+        for (int i = 0; i < plan.Events.Count; i++)
         {
-            "ARRIVE" when b.IsMoon => "the search about the star does not see a date at a moon",
-            "INC" => "moved to the nearest inclination",
-            "TIME AFTER BRAKING" => "drag passes are not part of the stay",
-            "ENTRY WINDOW" or "ENTRY ANGLE" when PlanStatus.Of(system, s, r.Event, null).Tone == PlanVerdict.Bad => "no window at this speed",
-            "ENTRY SPEED" or "SITE MISS" or "SUN ELEVATION" or "SOLAR TIME" when PlanStatus.Of(system, s, r.Event, null).Tone == PlanVerdict.Bad => "the event says so",
-            "PE ALT" or "AP ALT" when b.Sphere < 4.0 * b.Radius || s.Plan.Events[r.Event].Ap + b.Radius > 0.9 * b.Sphere => "the sphere of influence is too small",
-            _ => null,
+            foreach (LimitRow row in PlanLimits.Rows(system, plan, i))
+            {
+                check(row.On == LimitOn.Stay || row.StateOf(plan.Events[i].Limits[row.On]) == LimitState.Free, $"E{i + 1} {row.Name} starts free");
+                foreach (LimitState state in row.States)
+                {
+                    foreach (double value in new[] { 350.26, 12.34 })
+                    {
+                        Bound? bound = row.Start(state, null, value);
+                        double x = row.On == LimitOn.Pe ? Math.Max(value, PlanLimits.SafeAlt(system["VENUS"]) + (state == LimitState.Min ? row.Step : 0.0)) : Math.Clamp(value, row.Lowest, row.Highest);
+                        bool inside = state == LimitState.Set || bound is not { } b || (row.On == LimitOn.Lan ? b.OffAngle(x) : b.Off(x)) < 1e-9;
+                        check(row.StateOf(bound) == state && inside, $"{row.Name} {state} from {value} is {bound}");
+                    }
+                }
+            }
+        }
+        LimitRow inc = PlanLimits.Rows(system, plan, 2).First(r => r.On == LimitOn.Inc);
+        check(inc.Typed(new Bound(10.0, 20.0), 30.0, null) == new Bound(30.0, 30.0) && inc.Typed(new Bound(10.0, 20.0), null, 5.0) == new Bound(5.0, 5.0), "the other end of a range gives way");
+        check(new Bound(350.0, 20.0).OffAngle(5.0) == 0.0 && Math.Abs(new Bound(350.0, 20.0).OffAngle(30.0) - 10.0) < 1e-9, "a range of angles runs through 0");
+
+        MissionPlan limited = plan.With(1, plan.Events[1] with { Limits = plan.Events[1].Limits.With(LimitOn.Lan, new Bound(350.0, 20.0)).With(LimitOn.Speed, new Bound(null, 5.0)) }).With(2, plan.Events[2] with { Hold = 1234.5, Ship = Entries.Ship });
+        MissionPlan? back = System.Text.Json.JsonSerializer.Deserialize<MissionPlan>(System.Text.Json.JsonSerializer.Serialize(limited));
+        check(back?.Key() == limited.Key(), "a plan is the same after a save");
+    }
+
+    // Each quantity set or limited away from where the free plan has it.
+    private static void Each(PlanSystem system, Action<bool, string> check)
+    {
+        PlanEvent E(string body, GoalChoice goal) => PlanEdit.Make(system[body], goal);
+        MissionPlan venus = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), E("VENUS", GoalChoice.Flyby), E("MARS", GoalChoice.Capture) }, Earliest = 12053.0, Window = 800.0 }),
+            stay = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }, Earliest = 12053.0, Window = 800.0 });
+        PlanSolution free = PlanSolver.Solve(system, venus), home = PlanSolver.Solve(system, stay);
+        double Value(PlanSolution s, int k, string name) => PlanCheck.Read(system, s).First(r => r.Event == k && r.Quantity.Name == name).Value;
+        // The plan home has its burns at Mars 4 m/s above the least of any dates.
+        var cases = new (PlanSolution From, int Event, LimitOn On, string Name, Func<double, Bound> To)[]
+        {
+            (free, 1, LimitOn.Pe, "PE ALT", x => Bound.At(Math.Round(x) + 2000.0)),
+            (free, 1, LimitOn.Pe, "PE ALT", x => new Bound(x + 500.0, x + 600.0)),
+            (free, 1, LimitOn.Inc, "INC", x => new Bound(x > 90.0 ? x - 20.0 : x + 5.0, x > 90.0 ? x - 5.0 : x + 20.0)),
+            (free, 1, LimitOn.Lan, "LAN", x => new Bound((x + 5.0) % 360.0, (x + 20.0) % 360.0)),
+            (free, 1, LimitOn.Speed, "V INF", x => new Bound(null, x - 0.3)),
+            (free, 2, LimitOn.Speed, "V INF", x => new Bound(null, x - 0.1)),
+            (home, 1, LimitOn.Burn, "DV", x => new Bound(null, x - 3.0)),
+            (free, 2, LimitOn.Lan, "LAN", x => Bound.At((x + 40.0) % 360.0)),
+            (free, 0, LimitOn.Time, "DEPART", x => new Bound(x + 5.0, null)),
+            (free, 1, LimitOn.Time, "ARRIVE", x => new Bound(null, x - 5.0)),
+            (home, 1, LimitOn.Stay, "STAY", x => new Bound(null, x - 60.0)),
+            (home, 1, LimitOn.Stay, "STAY", x => Bound.At(Math.Round(x) + 40.0)),
         };
+        Parallel.ForEach(cases, new ParallelOptions { MaxDegreeOfParallelism = 6 }, c =>
+        {
+            double was = Value(c.From, c.Event, c.Name);
+            Bound bound = c.To(was);
+            PlanEvent e = c.From.Plan.Events[c.Event];
+            PlanSolution s = PlanSolver.Solve(system, c.From.Plan.With(c.Event, e with { Limits = e.Limits.With(c.On, bound) }), near: PlanNear.Of(c.From));
+            lock (cases)
+                check(s.Holds && s.Dv > c.From.Dv - 1.0 && s.Dv < c.From.Dv + 6000.0, $"{c.Name} {was:G5} moved into {bound}: {s.Failure}{string.Join(", ", s.Broken.Select(Text))} {s.Dv:F0} against {c.From.Dv:F0} m/s");
+        });
     }
 
     private static void Random(PlanSystem system, Action<bool, string> check, bool verbose)
@@ -104,34 +156,58 @@ internal static class Limits
                     e = e with { TourPe = e.Pe + 1e5 * random.NextDouble() };
                 if (Chance(0.2))
                     e = e with { NoLaterThan = p.Earliest + (system[e.Body].Orbit.SemiMajor > 3e8 || system[e.Body].IsMoon && e.Body != "MOON" && e.Body != "DEIMOS" ? 3500.0 : 700.0) + 500.0 * random.NextDouble() };
+                // The rest of the table on every other plan.
+                if (i % 2 == 1)
+                {
+                    foreach (LimitRow row in PlanLimits.Rows(system, p.With(k, e), k))
+                    {
+                        if (!Chance(0.15))
+                            continue;
+                        Bound? bound = row.On switch
+                        {
+                            LimitOn.Pe => PlanLimits.SafeAlt(system[e.Body]) * (1.0 + 3.0 * random.NextDouble()) is var pe && Chance(0.5) ? Bound.At(pe) : new Bound(pe, 1.5 * pe),
+                            LimitOn.Inc => 150.0 * random.NextDouble() is var inc ? new Bound(inc, inc + 30.0) : null,
+                            LimitOn.Lan => 360.0 * random.NextDouble() is var lan ? new Bound(lan, (lan + 60.0) % 360.0) : null,
+                            LimitOn.Stay => new Bound(20.0, 20.0 + 400.0 * random.NextDouble()),
+                            LimitOn.Speed => new Bound(null, 3.0 + 5.0 * random.NextDouble()),
+                            LimitOn.Burn => new Bound(null, 200.0 + 3000.0 * random.NextDouble()),
+                            _ => e.Limits[row.On],
+                        };
+                        e = e with { Limits = e.Limits.With(row.On, bound) };
+                    }
+                }
                 p = p.With(k, e);
             }
             plans[i] = PlanEdit.Fix(system, p);
         }
-        var counts = new ConcurrentDictionary<string, int>();
-        var bad = new ConcurrentBag<string>();
-        int solved = 0, readings = 0;
-        Parallel.ForEach(plans, new ParallelOptions { MaxDegreeOfParallelism = 4 }, p =>
+        var lines = new ConcurrentBag<string>();
+        int solved = 0, held = 0, readings = 0;
+        Parallel.ForEach(plans, new ParallelOptions { MaxDegreeOfParallelism = 6 }, p =>
         {
+            string name = string.Join(" ", p.Events.Select(e => e.Body + ":" + Program.KindOf(e)));
             PlanSolution s = PlanSolver.Solve(system, p);
-            if (!s.Ok)
-                return;
-            Interlocked.Increment(ref solved);
-            IReadOnlyList<PlanReading> all = PlanCheck.Read(system, s);
-            Interlocked.Add(ref readings, all.Count);
-            foreach (PlanReading r in all.Where(r => !r.Holds))
+            if (s.Ok)
+                Interlocked.Increment(ref solved);
+            Interlocked.Add(ref readings, PlanCheck.Read(system, s).Count);
+            if (s.Holds)
             {
-                if (Known(system, s, r) is { } why)
-                    counts.AddOrUpdate(r.Quantity.Name + ": " + why, 1, (_, n) => n + 1);
-                else
-                    bad.Add($"{string.Join(" ", p.Events.Select(e => e.Body + ":" + Program.KindOf(e)))}: {Text(r)}, {PlanStatus.Of(system, s, r.Event, null).Text}");
+                Interlocked.Increment(ref held);
+                return;
+            }
+            string found = name + ": " + (s.Ok ? string.Join(", ", s.Broken.Select(Text)) : s.Failure);
+            PlanClash clash = PlanClash.Find(system, p);
+            lines.Add(found + " | " + (clash.Found != null ? "found one, " : "") + (clash.Clash.Count == 0 ? "none to blame" : string.Join(", ", clash.Clash.Select(t => $"without E{t.Limit.Event + 1} {t.Limit.Quantity}: {t.Value?.Value:G6}"))));
+            lock (lines)
+            {
+                foreach (LimitTrial t in clash.Clash)
+                    check(t.Solution.Holds, $"a plan without a limit that clashes holds the rest: {found}, E{t.Limit.Event + 1} {t.Limit.Quantity}");
+                // Then the craft or the body is in the way whatever is asked.
+                if (clash.Clash.Count == 0 && clash.Found == null)
+                    check(clash.Nearest is not { Holds: true }, "a clash without a limit to name: " + found);
             }
         });
         if (verbose)
-            Console.WriteLine($"  limits: {solved} of {Plans} random plans solved, {readings} readings\n    " + string.Join("\n    ", counts.OrderBy(c => c.Key).Select(c => $"{c.Value} {c.Key}")));
-        check(solved > Plans * 2 / 3, $"{solved} of {Plans} random plans have a solution");
-        foreach (string x in bad.OrderBy(x => x, StringComparer.Ordinal))
-            check(false, "a limit is broken without a known reason: " + x);
-        check(bad.IsEmpty, $"{bad.Count} unexplained limits");
+            Console.WriteLine($"  limits: {solved} of {Plans} random plans solved, {held} hold, {readings} readings\n    " + string.Join("\n    ", lines.OrderBy(x => x, StringComparer.Ordinal)));
+        check(held > Plans * 2 / 3, $"{held} of {Plans} random plans hold their limits");
     }
 }

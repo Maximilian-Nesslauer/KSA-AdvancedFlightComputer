@@ -52,11 +52,22 @@ public static class PlanCheck
 {
     private const double Minute = 1.0 / 1440.0;
 
-    private static readonly Func<PlanVisit, (double?, double?)> Open = _ => (null, null);
-
     private static double Length(PlanVisit v) => Math.Max(1.0, 1e-3 * v.Body.Radius);
 
     private static Func<PlanVisit, double> Always(double value) => _ => value;
+
+    private static Bound? Of(PlanVisit v, LimitOn on) => v.Event.Limits[on];
+
+    private static (double?, double?) Asked(PlanVisit v, LimitOn on) => Of(v, on) is { } bound ? (bound.Least, bound.Most) : (null, null);
+
+    // The turn of an angle that lies nearest to the middle of its range.
+    private static double NearRange(double value, Bound? range)
+    {
+        if (range is not { } r)
+            return value;
+        double from = r.Least ?? r.Most ?? value, middle = from + 0.5 * Turn((r.Most ?? from) - from, 360.0);
+        return middle + Wrap(value - middle, 360.0);
+    }
 
     private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Lowers: false } && !v.Stop.Direct && !v.Body.Craft;
 
@@ -84,22 +95,26 @@ public static class PlanCheck
 
     public static IReadOnlyList<PlanQuantity> Quantities { get; } = new PlanQuantity[]
     {
-        new("DEPART", "date", v => v.Index == 0 ? v.Time : null, v => v.Event.Hold is { } at ? (at, at) : (v.Solution.Plan.Earliest, v.Solution.Plan.Earliest + v.Solution.Plan.Window), Always(Minute)),
-        new("ARRIVE", "date", v => v.Index > 0 ? v.Time : null, v => (v.Event.Hold, v.Event.Hold ?? v.Event.NoLaterThan), Always(Minute)),
-        new("STAY", "d", v => v.Index > 0 && v.Event.Stops && !v.Stop.Direct && v.Away is { } away ? away.Depart - v.Time : null, v => (v.Event.Stay, null), Always(Minute)),
+        new("DEPART", "date", v => v.Index == 0 ? v.Time : null, v => Of(v, LimitOn.Time) is { } at ? (at.Least, at.Most) : (v.Solution.Plan.Earliest, v.Solution.Plan.Earliest + v.Solution.Plan.Window), Always(Minute)),
+        new("ARRIVE", "date", v => v.Index > 0 ? v.Time : null, v => Asked(v, LimitOn.Time), Always(Minute)),
+        new("STAY", "d", v => v.Index > 0 && v.Event.Stops && !v.Stop.Direct && v.Away is { } away ? away.Depart - v.Time : null, v => Of(v, LimitOn.Stay) is { } stay ? (stay.Least + (v.Stop.BrakeDays ?? 0.0), stay.Most + (v.Stop.BrakeDays ?? 0.0)) : (null, null), Always(Minute)),
         new("TIME AFTER BRAKING", "d", v => v.Away is { } away && v.Stop.BrakeDays is { } days ? away.Depart - v.Time - days : null, _ => (0.0, null), Always(Minute)),
         // The search has bodies as points, so a share of the sphere of influence is near enough.
         new("MISS", "km", v => v.Meets && v.End is { } end ? (end.R - v.Body.Orbit.At(v.Time).R).Length : null, _ => (null, 0.0),
             v => Math.Max(v.Body.Sphere > 0.0 ? 0.01 * v.Body.Sphere : 10.0, 1e-5 * v.Into!.To.Length)),
         // The price of a flyby has its periapsis from the turn between the legs.
         new("PE ALT", "km", v => v.Event.Then == Outcome.PassOn && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft ? v.At.Pe - v.Body.Radius : null, v =>
-            v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Then == Outcome.PassOn ? (v.Event.MinAlt, null) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
+            v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Then == Outcome.PassOn ? Asked(v, LimitOn.Pe) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
                 : Air(v) is { } air ? (Math.Min(air.PeLow, air.PeHigh), Math.Max(air.PeLow, air.PeHigh)) : (null, null), Length),
         new("AP ALT", "km", v => Orbits(v) && v.At.Ap > 0.0 ? v.At.Ap - v.Body.Radius : null, v => PicksAp(v) ? (null, null) : (Math.Max(v.Event.Pe, v.Event.Ap), Math.Max(v.Event.Pe, v.Event.Ap)), Length),
         new("INC", "deg", v => v.Index > 0 && v.At.Normal != V3.Zero && !v.Stop.Direct ? Plane(v) : null,
-            v => v.Event.Then == Outcome.Orbit ? (v.Event.Inc, v.Event.Inc) : (null, null), Always(0.05)),
+            v => v.Event.Then is Outcome.Orbit or Outcome.PassOn ? Asked(v, LimitOn.Inc) : (null, null), Always(0.05)),
+        // Counted on from the least, because the range may pass 0.
+        new("LAN", "deg", v => v.Index > 0 && v.At.Normal != V3.Zero && !v.Stop.Direct ? NearRange(PlanLimits.Lan(v.Body.ToBody(v.At.Normal)), Of(v, LimitOn.Lan)) : null,
+            v => v.Event.Then is Outcome.Orbit or Outcome.PassOn && Of(v, LimitOn.Lan) is { } lan ? (lan.Least, lan.Least is { } from && lan.Most is { } to ? from + Turn(to - from, 360.0) : lan.Most) : (null, null), Always(0.05)),
         new("TOUR PE ALT", "km", v => v.Stop.Revs is > 0 ? v.Stop.PhasePe : null, v => (v.Event.TourPe, v.Event.TourPe), Length),
-        new("V INF", "km/s", v => v.Far, Open, Always(1e-3)),
+        new("V INF", "km/s", v => v.Far, v => Asked(v, LimitOn.Speed), Always(1e-3)),
+        new("DV", "m/s", v => v.Stop.Dv, v => Asked(v, LimitOn.Burn), Always(1.0)),
         new("ENTRY WINDOW", "km", v => Air(v)?.WindowKm, _ => (0.1, null), Always(0.0)),
         new("ENTRY SPEED", "km/s", v => v.Stop.Land is { Mode: not LandingMode.Orbit } land ? v.AtAir ?? land.EntrySpeed : null, v => (null, v.Event.EntryVMax), Always(1e-3)),
         new("ENTRY ANGLE", "deg", v => Angles(v) != null ? v.Stop.Land!.Site?.Fpa : null, v => Angles(v) is { } a ? (a.Shallow, a.Steep) : (null, null), Always(0.05)),

@@ -56,7 +56,7 @@ public static partial class PlanSolver
                 return 1e8;
             if (Evaluate(System, Chain, t, burns) is not { } s)
                 return 1e8;
-            return s.Dv + s.Penalty + DayDv * (t[^1] - t[0]) + (Held[0] ? 0.0 : Math.Max(0.0, t[0] - Start - Plan.Window) * 300.0);
+            return s.Dv + s.Penalty + DayDv * (s.Stops[^1].T - s.Stops[0].T) + (Held[0] ? 0.0 : Math.Max(0.0, s.Stops[0].T - Start - Plan.Window) * 300.0);
         }
     }
 

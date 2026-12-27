@@ -27,15 +27,18 @@ public static class PlanEdit
         double lowest = Math.Max(low ? body.LowAlt : 300.0, body.LowAlt);
         if (body.Craft)
             lowest = 0.0;
+        // The sphere of a very small moon ends lower than the usual orbits.
+        double room = !body.Craft && body.Sphere > body.Radius ? body.Sphere : double.PositiveInfinity;
+        lowest = Math.Min(lowest, 0.5 * (body.Radius + room) - body.Radius);
         double park = then == Outcome.Start ? (body.Craft ? 0.0 : Math.Max(body.IsMoon || body.Small ? body.LowAlt : 200.0, Math.Ceiling(1.25 * body.EntryAlt / 10.0) * 10.0)) : double.NaN;
         return new PlanEvent
         {
             Body = body.Name,
             Means = means,
             Then = then,
-            MinAlt = body.Craft ? 0.0 : body.Giant ? 20000.0 : low ? Math.Max(body.LowAlt, 1.2 * body.EntryAlt) : lowest,
+            MinAlt = body.Craft ? 0.0 : body.Giant ? 20000.0 : low ? Math.Min(Math.Max(body.LowAlt, 1.2 * body.EntryAlt), 0.5 * (body.Radius + room) - body.Radius) : lowest,
             Pe = then == Outcome.Start ? park : body.Craft ? 0.0 : body.Giant ? 5000.0 : lowest,
-            Ap = then == Outcome.Start ? park : body.Craft ? 0.0 : body.Giant ? 5e6 : low ? lowest : 33000.0,
+            Ap = then == Outcome.Start ? park : body.Craft ? 0.0 : Math.Min(body.Giant ? 5e6 : low ? lowest : 33000.0, 0.95 * room - body.Radius),
             Stay = then == Outcome.Craft ? 5.0 : body.Giant ? 0.0 : body.IsMoon ? 3.0 : 30.0,
             Dip = Math.Round(body.EntryAlt * 0.85),
             FinalAp = body.Giant ? 1e6 : body.IsMoon ? 1500.0 : Math.Max(400.0, Math.Ceiling(1.5 * body.EntryAlt / 10.0) * 10.0),

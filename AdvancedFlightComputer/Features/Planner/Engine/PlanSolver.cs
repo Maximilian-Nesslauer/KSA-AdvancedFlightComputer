@@ -21,16 +21,45 @@ public static partial class PlanSolver
     /// <param name="near">A solution of a plan like this one. Its dates and burns are moved to fit this plan, and stand when the search finds nothing cheaper.</param>
     public static PlanSolution Solve(PlanSystem system, MissionPlan plan, CancellationToken stop = default, PlanRefine? refine = null, PlanNear? near = null)
     {
+        PlanSolution s = SolveWays(system, plan, stop, refine, near);
+        // The search does not know when an orbit passes over a site, so an arrival without a pass moves a little.
+        int last = plan.Last;
+        if (s.Ok && !s.Holds && s.Legs[^1].Centre == null && s.Stops[last].Land is { Mode: LandingMode.Orbit } && plan.Events[last].Hold == null)
+        {
+            double t = s.Stops[last].T;
+            foreach (double days in new[] { -1.0, 1.0, -3.0, 3.0, -7.0, 7.0, -15.0, 15.0, -30.0, 30.0 })
+            {
+                if (plan.Events[last].Limits[LimitOn.Time] is { } dates && dates.Off(t + days) > 0.0)
+                    continue;
+                PlanSolution other = SolveWays(system, plan.With(last, plan.Events[last] with { Hold = t + days }), stop, null, PlanNear.Of(s));
+                if (other.Holds)
+                    return other.For(plan);
+            }
+        }
+        return s;
+    }
+
+    private static PlanSolution SolveWays(PlanSystem system, MissionPlan plan, CancellationToken stop, PlanRefine? refine, PlanNear? near)
+    {
         int at = plan.Last - 1;
         if (at < 1 || plan.Events[at].Moon != MoonPath.Best || !PlanEdit.DirectToMoon(system, plan, at))
-            return SolveOne(system, plan, stop, refine, near);
+            return Checked(system, SolveOne(system, plan, stop, refine, near));
         // Both ways to the moon at first, then the search for burns on the cheaper one.
-        PlanSolution One(MoonPath path, PlanRefine? how, PlanNear? from) => SolveOne(system, plan.With(at, plan.Events[at] with { Moon = path }), stop, how, from);
-        PlanSolution Cheaper(PlanSolution a, PlanSolution b) => b.Ok && (!a.Ok || Cost(b) < Cost(a)) ? b : a;
+        PlanSolution One(MoonPath path, PlanRefine? how, PlanNear? from) => Checked(system, SolveOne(system, plan.With(at, plan.Events[at] with { Moon = path }), stop, how, from));
         PlanSolution best = Cheaper(One(MoonPath.Orbit, null, near), One(MoonPath.Direct, null, near));
         if (best.Ok && refine != null)
             best = Cheaper(best, One(best.Plan.Events[at].Moon, refine, PlanNear.Of(best)));
         return best.For(plan);
+    }
+
+    /// <summary>The better of two solutions of a plan: one that holds its limits, and then the cheaper one.</summary>
+    public static PlanSolution Cheaper(PlanSolution a, PlanSolution b)
+        => a.Ok != b.Ok ? a.Ok ? a : b : a.Holds != b.Holds ? a.Holds ? a : b : b.Ok && Cost(b) < Cost(a) ? b : a;
+
+    private static PlanSolution Checked(PlanSystem system, PlanSolution s)
+    {
+        s.Broken = PlanCheck.Breaches(system, s);
+        return s;
     }
 
     private static PlanSolution SolveOne(PlanSystem system, MissionPlan plan, CancellationToken stop, PlanRefine? refine, PlanNear? near)
@@ -132,7 +161,10 @@ public static partial class PlanSolver
                     chain[k] = chain[k] with { Leaves = OrbitAfter(system, events[blocks[k][^1]]) };
             }
             StarResult star = default!;
+            double waited = 0.0;
             var tours = new TourResult?[blocks.Count];
+            for (int k = 1; k < blocks.Count; k++)
+                chain[k] = chain[k] with { Event = InsideMoons(system, events, blocks[k], chain[k]), Tours = blocks[k].Count > 1 };
             // The stays settle first, because each refinement takes long.
             PlanRefine? now = null;
             for (int it = 0; ; it++)
@@ -141,6 +173,10 @@ public static partial class PlanSolver
                 if (star.Failure.Length > 0)
                     return PlanSolution.Fail(plan, star.Failure);
                 bool again = false;
+                // A tour before the planets starts as early as it can. With a longest stay it has to start later.
+                if (first.Count > 1 && events[first[^1]].Limits[LimitOn.Stay]?.Most is { } longest && star.Stops[0].T - (start - events[first[^1]].Stay) - longest is var over && over > 0.01
+                    && events[first[0]].Limits[LimitOn.Time] == null && plan.Window > over + 1.0)
+                    waited = over;
                 for (int k = 1; k < blocks.Count; k++)
                 {
                     List<int> block = blocks[k];
@@ -160,6 +196,13 @@ public static partial class PlanSolver
                         return PlanSolution.Fail(plan, tour.Failure);
                     tours[k] = tour;
                     double ready = tour.End.T + events[block[^1]].Stay;
+                    // A moon reached too late needs an earlier arrival at its planet.
+                    double late = tour.Hops.Select((hop, h) => hop.Leg.Arrive - (events[block[h + 1]].Limits[LimitOn.Time]?.Most ?? double.PositiveInfinity)).Max();
+                    if (late > 1e-6 && it < 5 && chain[k].Event.Hold == null && at.T - late - 0.5 is var sooner && sooner > start)
+                    {
+                        again = true;
+                        chain[k] = chain[k] with { Event = chain[k].Event with { Limits = chain[k].Event.Limits.With(LimitOn.Time, new Bound(chain[k].Event.Limits[LimitOn.Time]?.Least is { } l ? Math.Min(l, sooner) : null, sooner)) } };
+                    }
                     if (k < blocks.Count - 1 && ready > star.Legs[k].Depart + 0.01)
                     {
                         again = true;
@@ -174,9 +217,11 @@ public static partial class PlanSolver
                     it = -1;
                     continue;
                 }
-                if (it == 3)
+                if (it == 7)
                     return PlanSolution.Fail(plan, "TOUR EXCEEDS STAY");
             }
+            if (waited > 0.0 && SolveOne(system, plan with { Earliest = plan.Earliest + waited, Window = plan.Window - waited }, stop, refine, near) is { Ok: true } later)
+                return later.For(plan);
             for (int k = 0; k < blocks.Count; k++)
             {
                 List<int> block = blocks[k];
@@ -236,6 +281,11 @@ public static partial class PlanSolver
                 chart = star.Chart;
         }
 
+        for (int i = 1; i < stops.Length; i++)
+        {
+            if (events[i].Then == Outcome.Orbit && !stops[i].Direct && legs[i - 1].Centre == null && stops[i].Orbit == null && PlanLimits.HasPlane(events[i]))
+                stops[i].Penalty = Math.Max(stops[i].Penalty, Outside(BodyOf(i), events[i], legs[i - 1].Arriving!.Value));
+        }
         Finish(system, events, stops, legs);
         double dv = 0.0, penalty = 0.0;
         for (int i = 0; i < stops.Length; i++)
@@ -254,6 +304,30 @@ public static partial class PlanSolver
 
     /// <summary>What the solver holds two solutions of a plan against each other by, m/s.</summary>
     public static double Cost(PlanSolution s) => s.Dv + s.Penalty + (s.Plan.Aim == PlanAim.LeastTime ? DayDv * (s.Stops[^1].T - s.Stops[0].T) : 0.0);
+
+    // The dates at the moons as dates at their planet: a moon asked for early needs an early planet. How long the way between them takes shows later.
+    private static PlanEvent InsideMoons(PlanSystem system, IReadOnlyList<PlanEvent> events, List<int> block, StarEvent root)
+    {
+        PlanEvent e = root.Event;
+        if (e.Hold != null || block.Count < 2)
+            return e;
+        bool direct = root.Moon is { Direct: true };
+        Bound own = e.Limits[LimitOn.Time] ?? default;
+        (double? least, double? most) = (own.Least, own.Most);
+        double slack = direct ? system[events[block[1]].Body].Period : 0.0;
+        for (int k = 1; k < block.Count; k++)
+        {
+            if (events[block[k]].Limits[LimitOn.Time] is not { } at)
+                continue;
+            if (at.Most is { } late && !(most < late + slack))
+                most = late + slack;
+            if (k == 1 && at.Least is { } early && early - (direct ? slack : e.Stay + 3.0 * system[events[block[1]].Body].Period + 40.0) is var soon && !(least > soon))
+                least = soon;
+        }
+        if (least > most)
+            least = most;
+        return least == own.Least && most == own.Most ? e : e with { Limits = e.Limits.With(LimitOn.Time, new Bound(least, most)) };
+    }
 
     private static PlanEvent Make(PlanEvent from, double pe, double ap)
         => new() { Body = from.Body, Means = Means.Engine, Then = Outcome.Start, Pe = pe, Ap = ap };
@@ -387,8 +461,21 @@ public static partial class PlanSolver
         /// <summary>The way on to a moon, which the cost of the arrival takes in, as an estimate or as flown.</summary>
         public MoonCost? Moon { get; init; }
         public bool Exact { get; init; }
+        /// <summary>The craft goes on to moons, so the departure belongs to a later event.</summary>
+        public bool Tours { get; init; }
+
+        /// <summary>Days of drag passes after the arrival, before the stay counts.</summary>
+        public double Brakes { get; } = Event.Lowers ? Braking(Body, Event).Days : 0.0;
 
         public ArrivalCost Arrive(PlanSystem system, double t, V3 arrive, V3 fromStar)
+        {
+            ArrivalCost cost = ArriveFree(system, t, arrive, fromStar);
+            if (Moon != null)
+                cost.Penalty += Outside(Body, Event, arrive);
+            return cost;
+        }
+
+        private ArrivalCost ArriveFree(PlanSystem system, double t, V3 arrive, V3 fromStar)
             => Moon == null ? PlanCosts.Arrive(system, Event, t, arrive, fromStar) : !Exact ? new ArrivalCost { Dv = Moon.Of(arrive) }
                 : Moon.Meet(t, arrive) is { } z ? new ArrivalCost { Dv = z.Cost.Dv, Penalty = z.Cost.Penalty } : new ArrivalCost { Penalty = NoWay };
 
@@ -416,10 +503,11 @@ public static partial class PlanSolver
         return (0.3 * h, (Math.Max(x, y) > 4.0 * Au ? 1.25 : 1.7) * h);
     }
 
-    private static double[] Dates(double from, double to, double? hold, int most)
+    private static double[] Dates(double from, double to, Bound? asked, int most)
     {
-        if (hold is { } at)
-            return new[] { at };
+        if (asked is { IsSet: true } at)
+            return new[] { at.Least!.Value };
+        (from, to) = (Math.Max(from, asked?.Least ?? from), Math.Min(to, asked?.Most ?? to));
         if (to <= from)
             return new[] { from };
         int k = (int)Math.Max(2.0, Math.Min(most, Math.Ceiling((to - from) / 3.0) + 1.0));
@@ -435,17 +523,17 @@ public static partial class PlanSolver
         double dayDv = plan.Aim == PlanAim.LeastTime ? DayDv : 0.0;
         int most = n < 2 ? 170 : n < 3 ? 130 : 100;
         var grids = new List<Grid>();
-        double[] departs = Dates(start, start + plan.Window, chain[0].Event.Hold, most);
+        double[] departs = Dates(start, start + plan.Window, chain[0].Event.Limits[LimitOn.Time], most);
         for (int k = 0; k < n; k++)
         {
             (double least, double longest) = FlightDays(system, chain[k].Body, chain[k + 1].Body);
             PlanEvent e = chain[k + 1].Event;
-            double[] arrives = Dates(departs[0] + least, Math.Min(departs[^1] + longest, e.NoLaterThan ?? 1e9), e.Hold, most);
+            double[] arrives = Dates(departs[0] + least, departs[^1] + longest, e.Limits[LimitOn.Time], most);
             // Dates asked for at both ends are the flight, however long it is.
             bool flown = departs.Length == 1 && arrives.Length == 1;
             grids.Add(new Grid { Depart = departs, Arrive = arrives, Least = flown ? 5.0 : least * 0.6, Most = flown ? double.PositiveInfinity : longest * 1.25 });
             if (k < n - 1)
-                departs = e.Stops ? Dates(arrives[0] + e.Stay, arrives[^1] + e.Stay + 700.0, null, most) : arrives;
+                departs = e.Stops ? Dates(arrives[0] + chain[k + 1].Brakes + e.Stay, arrives[^1] + chain[k + 1].Brakes + (e.Limits[LimitOn.Stay]?.Most ?? e.Stay + 700.0), null, most) : arrives;
         }
 
         for (int k = 0; k < n; k++)
@@ -524,10 +612,10 @@ public static partial class PlanSolver
                 else if (leave != null)
                 {
                     ArrivalCost at = there.Arrive(system, g.Arrive[j], arriving, g.To[j]);
-                    double a = at.Dv + at.Penalty;
+                    double a = at.Dv + at.Penalty, stay = there.Brakes + e.Stay, longest = there.Brakes + (e.Limits[LimitOn.Stay]?.Most ?? 1e9) + (next.Depart.Length > 1 ? next.Depart[1] - next.Depart[0] : 0.0);
                     for (int d = 0; d < next.Depart.Length; d++)
                     {
-                        if (next.Depart[d] >= g.Arrive[j] + e.Stay - 0.01 && leave[d].Cost + a < x)
+                        if (next.Depart[d] >= g.Arrive[j] + stay - 0.01 && next.Depart[d] <= g.Arrive[j] + longest && leave[d].Cost + a < x)
                         {
                             x = leave[d].Cost + a;
                             pick = d * next.Arrive.Length + leave[d].Column;
@@ -537,7 +625,8 @@ public static partial class PlanSolver
                 else
                 {
                     int m = next.Arrive.Length;
-                    double a2 = V3.Dot(arriving, arriving), a = Math.Sqrt(a2), least = b.Radius + e.MinAlt;
+                    bool limited = PlanLimits.HasPlane(e) || e.Limits[LimitOn.Pe]?.Most != null;
+                    double slow = PlanLimits.Fast(e, arriving.Length), a2 = V3.Dot(arriving, arriving), a = Math.Sqrt(a2), least = b.Radius + e.MinAlt;
                     for (int l = 0; l < m; l++)
                     {
                         int d = j * m + l;
@@ -550,6 +639,13 @@ public static partial class PlanSolver
                                 (x, pick) = (z, d);
                             continue;
                         }
+                        if (limited)
+                        {
+                            FlybyCost pass = Flyby(b, arriving, leaving, e);
+                            if (next.Cost[d] + pass.Dv + pass.Penalty is var w && w < x)
+                                (x, pick) = (w, d);
+                            continue;
+                        }
                         double c2 = V3.Dot(leaving, leaving), cc = Math.Sqrt(c2), s = Math.Sqrt(Math.Max(1e-12, (1.0 - V3.Dot(arriving, leaving) / a / cc) / 2.0)), v = (a2 + c2) / 2.0;
                         double rp = b.Mu / v * (1.0 / s - 1.0), miss = 0.0;
                         if (rp < least)
@@ -557,7 +653,7 @@ public static partial class PlanSolver
                             miss = 2000.0 * Math.Sqrt(v) * Math.Max(0.0, s - 1.0 / (1.0 + least * v / b.Mu));
                             rp = least;
                         }
-                        double q = 2.0 * b.Mu / rp, y = next.Cost[d] + miss + 1000.0 * Math.Abs(Math.Sqrt(a2 + q) - Math.Sqrt(c2 + q));
+                        double q = 2.0 * b.Mu / rp, y = next.Cost[d] + slow + miss + 1000.0 * Math.Abs(Math.Sqrt(a2 + q) - Math.Sqrt(c2 + q));
                         if (y < x)
                         {
                             x = y;
@@ -671,9 +767,32 @@ public static partial class PlanSolver
 
     private static double DepartCost(StarEvent e, V3 leaving) => BurnFromOrbit(e.Body, leaving.Length, e.Event.Pe, e.Event.Ap);
 
+    // Each date moved inside what the events ask, so that a search over the dates can't leave it.
+    private static double[] Inside(List<StarEvent> chain, double[] times)
+    {
+        var t = (double[])times.Clone();
+        int q = 0;
+        if (chain[0].Event.Limits[LimitOn.Time] is { } first)
+            t[0] = first.Clamp(t[0]);
+        for (int k = 0; k < chain.Count - 1; k++)
+        {
+            if (k > 0 && chain[k].Event.Stops)
+            {
+                double ready = t[q] + chain[k].Brakes;
+                t[q + 1] = new Bound(ready + chain[k].Event.Stay, chain[k].Event.Limits[LimitOn.Stay]?.Most is { } most ? ready + most : null).Clamp(t[q + 1]);
+                q++;
+            }
+            q++;
+            if (chain[k + 1].Event.Limits[LimitOn.Time] is { } dates)
+                t[q] = dates.Clamp(t[q]);
+        }
+        return t;
+    }
+
     private static (List<PlanLeg> Legs, List<PlanStop> Stops, double Dv, double Penalty)? Evaluate(PlanSystem system, List<StarEvent> chain, double[] times, PlanSeed?[]? burns = null)
     {
         int n = chain.Count - 1, q = 0;
+        times = Inside(chain, times);
         var legs = new List<PlanLeg>(n);
         double depart = times[q++];
         for (int k = 0; k < n; k++)
@@ -706,7 +825,10 @@ public static partial class PlanSolver
             if (into == null)
                 at.Dv = DepartCost(chain[k], away!.Leaving!.Value);
             else if (away != null && e.Then == Outcome.PassOn)
-                at.Take(Flyby(b, into.Arriving!.Value, away.Leaving!.Value, e.MinAlt));
+            {
+                at.Take(Flyby(b, into.Arriving!.Value, away.Leaving!.Value, e));
+                penalty += at.Penalty;
+            }
             else
             {
                 at.Take(chain[k].Arrive(system, into.Arrive, into.Arriving!.Value, into.To));
@@ -716,14 +838,13 @@ public static partial class PlanSolver
                     at.DepartAt = away.Depart;
                     at.DepartDv = BurnFromOrbit(b, away.Leaving!.Value.Length, chain[k].Leaves.Pe, chain[k].Leaves.Ap);
                     at.Dv += at.DepartDv.Value;
-                    if (away.Depart < into.Arrive + e.Stay)
-                        penalty += 300.0 * (into.Arrive + e.Stay - away.Depart);
                 }
                 penalty += at.Penalty;
                 at.Dv += at.Land?.ShiftDv ?? 0.0;
             }
-            if (into != null && e.NoLaterThan is { } limit && into.Arrive > limit)
-                penalty += 300.0 * (into.Arrive - limit);
+            // The price of an arrival that goes on to a moon goes as far as the moon.
+            if (chain[k].Moon == null)
+                penalty += PlanLimits.Burnt(e, chain[k].Tours ? at.ArriveDv ?? at.Dv : at.Dv);
             dv += at.Dv;
             stops.Add(at);
         }

@@ -39,6 +39,10 @@ internal static class PlannerView
     private static int _addAfter = -1;
     private static string _centre = "";
     private static bool _porkchop;
+    /// <summary>The limits seldom used are open.</summary>
+    private static bool _more;
+    private static PlanSolution? _readOf;
+    private static IReadOnlyList<PlanReading> _read = Array.Empty<PlanReading>();
 
     // The route in the plan, and the plan it made. An edit makes another plan, and the route no longer touches that one.
     private static Route? _route;
@@ -132,7 +136,10 @@ internal static class PlannerView
         else if (s is { Ok: false })
         {
             if (Plan.Last > 0)
+            {
                 ConsoleUi.WarningWrapped(s.Failure);
+                DrawClash(s);
+            }
         }
         else if (s != null && e >= 0)
             DrawEventResults(s, e);
@@ -186,7 +193,7 @@ internal static class PlannerView
             PlanEvent e = Plan.Events[k / 2];
             (PlanVerdict tone, string word) = s != null ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch, PlannerSession.Breaches) : (PlanVerdict.None, "--");
             double dv = s?.Stops[k / 2].Dv ?? 0.0;
-            stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), GoalOf(e) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : "",
+            stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), GoalOf(e) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : e.Limits.All.Any(x => PlanLimits.Rows(System, Plan, k / 2).Any(r => r.On == x.Key && r.StateOf(x.Value) != LimitState.Free)) ? "LIMIT" : "",
                 Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
         }
         stages[pages] = new Stage(PlannerText.AddEvent);
@@ -258,23 +265,6 @@ internal static class PlannerView
         }
         if (value is { } now && Number(label, fieldId, ref now, step, least, most, unit, tip))
             PlannerSession.SetEvent(index, set(Plan.Events[index], now), label);
-    }
-
-    // A date as time from now, which the solver picks, or which has no limit, while its switch is off.
-    private static void Date(int index, string label, string id, double? value, double start, Func<PlanEvent, double?, PlanEvent> set, string tip)
-    {
-        bool on = value != null;
-        if (ConsoleUi.CheckboxRow(label.AsSpan(), (id + "On").AsSpan(), ref on, tip.AsSpan()))
-        {
-            PlannerSession.SetEvent(index, set(Plan.Events[index], on ? start : null));
-            ConsoleUi.ShapeChanged = true;
-            return;
-        }
-        if (value is not { } at)
-            return;
-        double seconds = FromNow(at);
-        if (ConsoleUi.TimeRow("FROM NOW", id, ref seconds, tip))
-            PlannerSession.SetEvent(index, set(Plan.Events[index], PlannerFrame.Now + seconds / DayS));
     }
 
     #endregion
@@ -370,6 +360,7 @@ internal static class PlannerView
         }
         if (s is { Ok: false })
             ConsoleUi.WarningWrapped(s.Failure);
+        DrawClash(s);
         bool solved = s is { Ok: true };
         // The events and legs of the menu at the top, without the plan before them and the button after them.
         ConsoleUi.SectionHead("SEQUENCE");
@@ -554,15 +545,9 @@ internal static class PlannerView
             Edit(PlanEdit.SetGoal(System, Plan, i, goals[goal]));
             return;
         }
-        Date(i, "HOLD ARRIVAL", "AfcPlannerHold", e.Hold, solved, (x, t) => x with { Hold = t }, PlannerText.HoldTip);
-        Date(i, "LIMIT ARRIVAL", "AfcPlannerLimit", e.NoLaterThan, solved, (x, t) => x with { NoLaterThan = t }, PlannerText.LimitTip);
-
         bool last = i == Plan.Last;
         switch (e.Then)
         {
-            case Outcome.PassOn when !b.Craft:
-                Field(i, "MIN PE ALT", "##AfcPlannerMinAlt"u8, e.MinAlt, (x, v) => x with { MinAlt = v }, 50.0, 0.0, 1e7, "km");
-                break;
             case Outcome.Orbit when !e.Lowers && !b.Craft:
                 bool ways = PlanEdit.PicksMoonPath(System, Plan, i);
                 if (ways)
@@ -609,12 +594,7 @@ internal static class PlannerView
                 DrawLandingInputs(i, e, b);
                 break;
         }
-        if (e.Then is Outcome.Orbit && !b.Craft)
-            Optional(i, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 90.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", PlanEdit.PicksMoonPath(System, Plan, i) && e.Moon != MoonPath.Set ? "Off: the solver picks it." : "Off: the lowest inclination the arrival allows.");
-        if (!last && e.Stops)
-            Field(i, "MIN STAY", "##AfcPlannerStay"u8, e.Stay, (x, v) => x with { Stay = v }, 1.0, 0.0, 20000.0, "days");
-        if (PlanEdit.IsRoot(System, Plan, i))
-            Optional(i, "TOUR PE ALT", "AfcPlannerTourOn", "##AfcPlannerTour"u8, e.TourPe, Math.Round(e.Pe), (x, v) => x with { TourPe = v }, 1000.0, 0.0, 1e9, "km", "The periapsis raised to before the transfer to a moon. Off: the solver picks it.");
+        DrawLimits(i, solved);
 
         ConsoleUi.Gap();
         using (new ImGuiDisabledScope(i < 2))
@@ -634,6 +614,145 @@ internal static class PlannerView
         }
     }
 
+    /// <summary>A row for each quantity the event can limit: free, set, or bound. Those seldom used stay behind MORE while they are free.</summary>
+    private static void DrawLimits(int i, double solved)
+    {
+        IReadOnlyList<LimitRow> rows = PlanLimits.Rows(System, Plan, i);
+        if (rows.Count == 0)
+            return;
+        ConsoleUi.SectionHead("LIMITS");
+        bool hidden = false;
+        foreach (LimitRow row in rows)
+        {
+            LimitSet limits = Plan.Events[i].Limits;
+            LimitState state = row.StateOf(limits[row.On]);
+            if (state == LimitState.Free && row.On is LimitOn.Lan or LimitOn.TourPe or LimitOn.Speed or LimitOn.Burn)
+            {
+                hidden = true;
+                if (!_more)
+                    continue;
+            }
+            int picked = ConsoleUi.ChoiceRow(row.Name, "AfcPlannerLimit" + row.On, row.States.Select(PlannerText.Limit).ToArray(), row.States.ToList().IndexOf(state), labelTip: PlannerText.LimitTip(row.On.ToString()));
+            if (picked >= 0 && row.States[picked] != state)
+            {
+                Bound? start = row.Start(row.States[picked], limits[row.On], Found(i, row, solved));
+                SetLimit(i, row, start, "");
+                ConsoleUi.ShapeChanged = true;
+                return;
+            }
+            if (state == LimitState.Free || limits[row.On] is not { } bound)
+                continue;
+            if (state is LimitState.Set or LimitState.Min or LimitState.Range && bound.Least is { } least && LimitField(row, state == LimitState.Set ? "SET" : row.On == LimitOn.Lan ? "FROM" : "MIN", "Least", ref least))
+                SetLimit(i, row, state == LimitState.Set ? Bound.At(least) : row.Typed(bound, least, null), "Least");
+            else if (state is LimitState.Max or LimitState.Range && bound.Most is { } most && LimitField(row, row.On == LimitOn.Lan ? "TO" : "MAX", "Most", ref most))
+                SetLimit(i, row, row.Typed(bound, null, most), "Most");
+        }
+        if (hidden && ConsoleUi.ButtonRow("MORE LIMITS", _more ? "HIDE" : "SHOW", "AfcPlannerMore", PlannerText.MoreTip))
+        {
+            _more = !_more;
+            ConsoleUi.ShapeChanged = true;
+        }
+    }
+
+    private static void SetLimit(int i, LimitRow row, Bound? bound, string field)
+        => PlannerSession.SetEvent(i, Plan.Events[i] with { Limits = Plan.Events[i].Limits.With(row.On, bound) }, field.Length > 0 ? row.Name + field : "");
+
+    private static bool LimitField(LimitRow row, string end, string id, ref double value)
+    {
+        id = "AfcPlannerLimit" + row.On + id;
+        if (row.Unit != "date")
+            return Number("  " + end, "##" + id, ref value, row.Step, Math.Max(row.Lowest, row.Free?.Least ?? row.Lowest), row.Highest, row.Unit);
+        double seconds = FromNow(value);
+        if (!ConsoleUi.TimeRow("  " + end + " FROM NOW", id, ref seconds, ""))
+            return false;
+        value = PlannerFrame.Now + seconds / DayS;
+        return true;
+    }
+
+    // What the solution has for a quantity, or a plain start without one.
+    private static double Found(int i, LimitRow row, double solved)
+    {
+        if (row.Unit == "date")
+            return solved;
+        if (Readings().FirstOrDefault(r => r.Event == i && r.Quantity.Name == row.Name) is { } found && double.IsFinite(found.Value))
+            return found.Value;
+        PlanEvent e = Plan.Events[i];
+        return row.On switch
+        {
+            LimitOn.Pe => e.MinAlt,
+            LimitOn.TourPe => Math.Round(e.Pe),
+            LimitOn.Inc => i == 0 ? 30.0 : 90.0,
+            LimitOn.Stay => Math.Max(1.0, e.Stay),
+            LimitOn.Speed => 5.0,
+            LimitOn.Burn => 1000.0,
+            _ => 0.0,
+        };
+    }
+
+    // Every quantity of the solution shown. It flies each leg again, so it waits for another solution.
+    private static IReadOnlyList<PlanReading> Readings()
+    {
+        PlanSolution? s = Shown is { Ok: true } ok ? ok : null;
+        if (!ReferenceEquals(_readOf, s))
+            (_readOf, _read) = (s, s != null ? PlanCheck.Read(System, s) : Array.Empty<PlanReading>());
+        return _read;
+    }
+
+    private static string Value(double value, string unit) => unit switch
+    {
+        "date" => When(value),
+        "km" => PlannerText.Far(value),
+        "km/s" => PlannerText.SpeedKm(value),
+        "m/s" => Fmt.DvWhole(value),
+        "deg" => Fmt.Deg(value),
+        "d" => Fmt.Time(value * DayS),
+        _ => value.ToString("0.##", Fmt.Inv) + " " + unit,
+    };
+
+    /// <summary>The value of each quantity that can have a limit, why it has it, and what the limit costs.</summary>
+    private static void DrawReasons(PlanSolution s, int i)
+    {
+        var rows = new List<string[]>();
+        foreach (LimitRow row in PlanLimits.Rows(System, Plan, i))
+        {
+            if (Readings().FirstOrDefault(r => r.Event == i && r.Quantity.Name == row.Name) is not { } reading || !double.IsFinite(reading.Value))
+                continue;
+            LimitTrial? price = PlannerSession.Prices.FirstOrDefault(t => t.Limit.Event == i && t.Limit.Quantity == row.Name && t.Solution.Holds);
+            rows.Add(new[] { row.Name, Value(row.On == LimitOn.Lan ? (reading.Value % 360.0 + 360.0) % 360.0 : reading.Value, row.Unit), row.Why(s.Plan.Events[i].Limits[row.On], reading), price == null ? "" : PlannerText.Price(s.Dv - price.Solution.Dv) });
+        }
+        if (rows.Count == 0)
+            return;
+        ConsoleUi.SectionHead("QUANTITIES");
+        ConsoleUi.ChoiceTable("AfcPlannerReasons", PlannerText.ReasonHeads, rows.ToArray(), -1, headTip: PlannerText.ReasonTip);
+    }
+
+    /// <summary>The limits that no plan holds together. A click frees one.</summary>
+    private static void DrawClash(PlanSolution? s)
+    {
+        if (s is not { Holds: false } || PlannerSession.Running)
+            return;
+        if (PlannerSession.Clash is not { } clash)
+        {
+            if (PlannerSession.Clashing)
+                ConsoleUi.MutedWrapped(PlannerText.Clashing);
+            return;
+        }
+        if (s.Ok)
+            ConsoleUi.WarningWrapped(PlannerText.Nearest);
+        if (clash.Clash.Count == 0)
+            return;
+        ConsoleUi.SectionHead("LIMITS CLASH", "CLICK: FREE");
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerClash", PlannerText.ClashHeads, clash.Clash.Select(t => new[]
+        {
+            "E" + (t.Limit.Event + 1) + " " + t.Limit.Quantity, t.Value is { } v && double.IsFinite(v.Value) ? Value(v.Value, v.Quantity.Unit) : "--", Fmt.DvWhole(t.Solution.Dv),
+        }).ToArray(), -1, headTip: PlannerText.ClashTip);
+        if (picked < 0)
+            return;
+        ActiveLimit free = clash.Clash[picked].Limit;
+        PlannerSession.Set(PlanEdit.Fix(System, free.Drop(Plan)), "E" + (free.Event + 1) + " " + free.Quantity + " FREED");
+        ConsoleUi.ShapeChanged = true;
+    }
+
     private static void Edit(MissionPlan plan)
     {
         PlannerSession.Set(plan);
@@ -648,8 +767,7 @@ internal static class PlannerView
 
     private static void DrawDeparture(PlanEvent e, PlanBody b, double solved)
     {
-        if (!e.FromSite || e.LiftOff == LiftOff.Best)
-            Date(0, "HOLD DEPARTURE", "AfcPlannerHold", e.Hold, solved, (x, t) => x with { Hold = t }, PlannerText.HoldTip);
+        DrawLimits(0, solved);
         if (b.Craft)
             return;
         Field(0, "PARK ALT", "##AfcPlannerPark"u8, e.Pe, (x, v) => x with { Pe = v, Ap = v }, 10.0, 0.0, 1e8, "km", "The round orbit the plan leaves from.");
@@ -804,6 +922,8 @@ internal static class PlannerView
         bool ownInc = at.Orbit == null && PlanStatus.LeastInclination(System, s, i) != null;
         foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("TIME AFTER BRAKING" or "ENTRY WINDOW") && !(ownInc && r.Quantity.Name == "INC") && double.IsFinite(r.Value)))
             ConsoleUi.WarningWrapped(r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
+        if (PlannerSession.Breaches.Any(r => r.Event == i))
+            DrawClash(s);
         Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
         if (PlannerSession.Before is { } before && before.Stops.Count == s.Stops.Count)
         {
@@ -855,6 +975,7 @@ internal static class PlannerView
             if (at.BrakeDays > leaves - at.T)
                 ConsoleUi.WarningWrapped(PlannerText.StayShort("BRAKING", at.BrakeDays.Value));
         }
+        DrawReasons(s, i);
         if (_porkchop || i != 0)
             return;
         ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
@@ -1048,7 +1169,7 @@ internal static class PlannerView
         if (trades.Count == 0)
             return;
         ConsoleUi.SectionHead("OTHER WAYS", "WHOLE PLAN");
-        static bool Works(PlannerTrade t) => t.Solution is { Ok: true } s && s.Stops[^1].Land is { Ok: true, TooFast: false } l && (l.Lit || t.Light != LightLimit.Require);
+        static bool Works(PlannerTrade t) => t.Solution is { Holds: true } s && s.Stops[^1].Land is { Ok: true, TooFast: false } l && (l.Lit || t.Light != LightLimit.Require);
         string[][] rows = trades.Select(t => new[] { t.Name, t.Solution == null ? "..." : Works(t) ? Fmt.DvWhole(t.Solution.Dv) : "NO GO", Works(t) ? PlannerText.Hour(t.Solution!.Stops[^1].Land!.Site!.Lst) : "" }).ToArray();
         int now = trades.ToList().FindIndex(t => t.FromOrbit == e.FromOrbit && t.Light == e.Light);
         int trade = ConsoleUi.ChoiceTable("AfcPlannerTrades", PlannerText.TradeHeads, rows, now, dim: trades.Select(t => !Works(t)).ToArray(), radio: true);
@@ -1197,7 +1318,7 @@ internal static class PlannerView
             return CommitSpec.StatusOnly("SOLVING");
         if (s is not { Ok: true })
             return CommitSpec.StatusOnly(Plan.Last == 0 ? "NO DESTINATION" : s?.Failure ?? "") with { Secondary = again };
-        if (e == 0 && source != null && PlannerSession.StartsAtCraft && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
+        if (e == 0 && s.Holds && source != null && PlannerSession.StartsAtCraft && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
         {
             PlanLeg leg = s.Legs[0];
             V3 to = launch.Asymptote ?? System[Plan.Events[0].Body].ToBody(leg.To);
@@ -1212,6 +1333,9 @@ internal static class PlannerView
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
             });
         }
+        // The nearest plan is there to look at.
+        if (!s.Holds)
+            return CommitSpec.StatusOnly(PlannerText.NoBurns) with { Secondary = again };
         if (source != null && BurnCommit(source, again) is { } first)
             return first;
         return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };

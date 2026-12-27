@@ -21,6 +21,8 @@ internal static class PlannerBurns
 {
     private const double DayS = PlannerFrame.DayS;
     internal const string FileName = "afc-mission-plan.json";
+    /// <summary>The plan on the page, which no craft has to fly.</summary>
+    internal const string PageFileName = "afc-mission-page.json";
 
     // The time to turn to the burn and to look at it, s, and how old an answer gets before it is worked out again, ms.
     private const double PrepareS = 600.0;
@@ -51,13 +53,13 @@ internal static class PlannerBurns
 
     private static bool Same(PlanFlight a, PlanFlight b) => a.Legs.Count == b.Legs.Count && a.Legs.Count > 0 && a.Legs[0] == b.Legs[0] && a.Stops[^1] == b.Stops[^1];
 
-    /// <summary>The plan on the page as a flight, when it is solved and starts at the craft in its orbit.</summary>
+    /// <summary>The plan on the page as a flight, when it is solved inside its limits and starts at the craft in its orbit.</summary>
     private static PlanFlight? Candidate(Vehicle craft)
     {
         if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite)
             return null;
         if (!ReferenceEquals(_candidate.Of, s) || _candidate.Craft != craft.Id)
-            _candidate = (s, craft.Id, PlanFlight.Of(PlannerSession.System!, s, craft.Id));
+            _candidate = (s, craft.Id, s.Holds ? PlanFlight.Of(PlannerSession.System!, s, craft.Id) : null);
         return _candidate.Flight;
     }
 
@@ -223,20 +225,26 @@ internal static class PlannerBurns
     {
         if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
             return;
-        string path = Path.Combine(folder.FullName, FileName), temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        WriteOrDelete(Path.Combine(folder.FullName, FileName), _held.Count > 0 ? _held : null, newSaveId);
+        WriteOrDelete(Path.Combine(folder.FullName, PageFileName), PlannerSession.ToKeep, newSaveId);
+    }
+
+    private static void WriteOrDelete<T>(string path, T? what, string saveId) where T : class
+    {
+        string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            if (_held.Count == 0)
+            if (what == null)
             {
                 File.Delete(path);
                 return;
             }
-            File.WriteAllText(temp, JsonSerializer.Serialize(_held));
+            File.WriteAllText(temp, JsonSerializer.Serialize(what));
             File.Move(temp, path, overwrite: true);
         }
         catch (Exception ex)
         {
-            LogHelper.WarnOnce("planner:write:" + ex.GetType().Name, $"[AFC] The mission plans the craft fly could not be written into save '{newSaveId}': {ex}");
+            LogHelper.WarnOnce("planner:write:" + ex.GetType().Name, $"[AFC] {Path.GetFileName(path)} could not be written into save '{saveId}': {ex}");
         }
         finally
         {
@@ -253,7 +261,19 @@ internal static class PlannerBurns
     {
         _held.Clear();
         Clear();
-        if (SaveLoadObserver.CurrentSaveDirectory is not { } folder || Path.Combine(folder.FullName, FileName) is var path && !File.Exists(path))
+        if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
+            return;
+        string path = Path.Combine(folder.FullName, FileName), page = Path.Combine(folder.FullName, PageFileName);
+        try
+        {
+            if (File.Exists(page) && JsonSerializer.Deserialize<MissionPlan>(File.ReadAllText(page)) is { Events.Count: > 1 } shown)
+                PlannerSession.Restore(shown);
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("planner:readpage:" + ex.GetType().Name, $"[AFC] The mission plan on the page of save '{SaveLoadObserver.CurrentSaveId}' could not be read: {ex}");
+        }
+        if (!File.Exists(path))
             return;
         try
         {

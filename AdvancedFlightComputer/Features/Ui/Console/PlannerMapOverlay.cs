@@ -298,9 +298,15 @@ internal static class PlannerMapOverlay
 
     #region Frame
 
+    /// <summary>The text of the frame against that of a row on a page. It lies on space or on a body, so it is larger and whiter than a legend.</summary>
+    private const float FrameScale = 0.95f;
+    private static Rgb FrameKey => new(196, 204, 212);
+    private static Rgb FrameValue => new(255, 255, 255);
+
     // Text at the corners of a frame that is not drawn, about the body and inside the free part of the screen.
     private static void FrameCorners(ImDrawListPtr dl, in Lens lens, in ScreenRect free, FrameText text)
     {
+        ConsoleStyle.PushLabelFont(FrameScale);
         float scale = ImGuiHelper.InterfaceScale;
         float2 centre = lens.See(V3.Zero, out float2 seen) ? seen : new float2(free.X + free.W * 0.5f, free.Y + free.H * 0.5f);
         float halfW = Math.Min(free.W * 0.5f, 0.62f * free.H), halfH = free.H * 0.5f;
@@ -310,6 +316,7 @@ internal static class PlannerMapOverlay
         Corner(dl, text.TopRight, right, top, line, rightSide: true);
         Corner(dl, text.BottomLeft, left, bottom - text.BottomLeft.Count * line, line, rightSide: false);
         Corner(dl, text.BottomRight, right, bottom - text.BottomRight.Count * line, line, rightSide: true);
+        ConsoleStyle.PopFont();
     }
 
     private static void Corner(ImDrawListPtr dl, List<(string Key, string Value)> rows, float x, float y, float line, bool rightSide)
@@ -325,8 +332,8 @@ internal static class PlannerMapOverlay
         float start = rightSide ? x - keys - gap - values : x;
         for (int i = 0; i < rows.Count; i++)
         {
-            Write(dl, new float2(start, y + i * line), Palette.Dim, rows[i].Key);
-            Write(dl, new float2(start + keys + gap, y + i * line), Palette.Text, rows[i].Value);
+            Write(dl, new float2(start, y + i * line), FrameKey, rows[i].Key);
+            Write(dl, new float2(start + keys + gap, y + i * line), FrameValue, rows[i].Value);
         }
         _labels.Add(new ScreenRect(start, y, keys + gap + values, rows.Count * line));
     }

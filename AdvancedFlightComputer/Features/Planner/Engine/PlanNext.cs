@@ -875,9 +875,32 @@ public static class PlanNext
         double mu = Mu(system, now.Centre), at = Math.Max(leg.BurnAt!.Value, now.T + limits.LeadDays);
         FlownLeg rest = leg with { BurnAt = null };
         (V3 R, V3 V) s = Coast(now.R, now.V, at - now.T, mu);
+        if (ToBurnPlace(leg, target, now, s.R, mu, limits) is { } early)
+            return early;
         if (Sight(system, rest, to, target, dv => new CraftState(now.Centre, s.R, s.V + dv, at), leg.BurnChange, mu) is not { } change)
             return NextBurn.No("NO WAY ON FROM THE BURN PLACE", target.Name);
         return Sent(system, rest, to, target, new CraftState(now.Centre, s.R, s.V + change, at), change, now.Centre, at, limits, NextKind.DeepSpace);
+    }
+
+    /// <summary>
+    /// A correction towards the place of the burn on the way, when the craft will be so far from it that the burn and the arrival after it cost more. A burn shortly before a body is like that: a small offset
+    /// there is another arrival speed. Null when it is not worth it.
+    /// </summary>
+    private static NextBurn? ToBurnPlace(FlownLeg leg, PlanBody target, CraftState now, V3 there, double mu, CraftLimits limits)
+    {
+        double burn = leg.BurnAt!.Value, from = now.T + limits.LeadDays;
+        if (!(burn > from + 10.0 * limits.LeadDays) || leg.BurnPlace.Length == 0.0)
+            return null;
+        V3 aim = target.Orbit.At(leg.Arrive).R;
+        if (Lambert(leg.BurnPlace, aim, leg.Arrive - burn, mu) is not { } planned || Lambert(there, aim, leg.Arrive - burn, mu) is not { } then)
+            return null;
+        (V3 r, V3 v) = Coast(now.R, now.V, from - now.T, mu);
+        if (Reach(dv => Coast(r, v + dv, burn - from, mu).R, leg.BurnPlace, V3.Zero) is not { } way || way.Left > 1000.0)
+            return null;
+        double harm = 0.5 * (then.V2 - planned.V2).Length, cost = way.Change.Length;
+        return cost > 2.0 * limits.CutoffMs / 1000.0 && cost < 0.5 * harm
+            ? new NextBurn { Kind = NextKind.Correction, Centre = now.Centre, Target = target.Name, T = from, Change = way.Change, MissBefore = (there - leg.BurnPlace).Length, MissAfter = (limits.CutoffMs / 1000.0 + limits.ShareError * cost) * (burn - from) * DayS }
+            : null;
     }
 
     /// <summary>The burn that leaves a body for a place far away, from the orbit about it or at a flyby.</summary>

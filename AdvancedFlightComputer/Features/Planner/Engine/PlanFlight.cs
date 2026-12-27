@@ -104,7 +104,7 @@ public sealed record PlanFlight
         // A return from a moon arrives on an orbit about the centre itself.
         V3 v = into.Arriving ?? V3.Zero;
         V3 back = into.Normal != V3.Zero ? into.Normal : into.To.Length > 0.0 && into.Velocity.Length > 0.0 ? V3.Cross(into.From, into.Velocity).Unit() : V3.Zero;
-        V3 Plane(double? inc) => v.Length > 0.0 ? b.FromBody(PlanCosts.PlaneThrough(b.ToBody(v), inc)) : back;
+        V3 Plane() => v.Length > 0.0 ? b.FromBody(PlanLimits.Plane(b.ToBody(v), e).Normal) : back;
         if (b.Craft)
             return stop;
         if (s.Direct && away != null)
@@ -117,7 +117,7 @@ public sealed record PlanFlight
         {
             case Outcome.PassOn:
                 V3 turn = away?.Leaving is { } on ? V3.Cross(v, on) : V3.Zero;
-                return stop with { Pe = Math.Max(s.PeRadius, b.Radius + e.MinAlt), Normal = turn.Length > 1e-9 * v.Length * v.Length ? turn.Unit() : Plane(null), FlybyDv = s.Dv };
+                return stop with { Pe = Math.Max(s.PeRadius, b.Radius + e.MinAlt), Normal = s.PassNormal != V3.Zero ? b.FromBody(s.PassNormal) : turn.Length > 1e-9 * v.Length * v.Length ? turn.Unit() : Plane(), FlybyDv = s.Dv };
             case Outcome.Craft when s.Meet is { } m:
                 return stop with { Pe = m.Radius, Ap = Math.Max(m.ApRadius, m.Radius), Normal = m.FromMoon ? m.Normal : b.FromBody(m.Normal) };
             case Outcome.Ground when s.Land is { Orbit: { } o }:
@@ -129,12 +129,12 @@ public sealed record PlanFlight
                 EntryConic c = PlanCosts.Entry(b, v.Length, site.Fpa);
                 return stop with { Pe = c.P / (1.0 + c.E), Normal = b.FromBody(V3.Cross(-vb.Unit(), site.P).Unit()), Entry = b.EntryAlt > 0.0 };
             case Outcome.Orbit when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
-                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
+                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
             case Outcome.Orbit when e.Lowers:
-                return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
+                return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
             default:
                 double pe = s.Orbit?.Pe ?? e.Pe, ap = s.Orbit?.Ap ?? e.Ap;
-                return stop with { Pe = b.Radius + pe, Ap = b.Radius + Math.Max(pe, ap), Normal = s.Orbit is { HasPlane: true } held ? held.Normal : Plane(e.Inc), FreeAp = s.Orbit is { Round: false } && away?.Centre == b && into.Centre != b };
+                return stop with { Pe = b.Radius + pe, Ap = b.Radius + Math.Max(pe, ap), Normal = s.Orbit is { HasPlane: true } held ? held.Normal : Plane(), FreeAp = s.Orbit is { Round: false } && away?.Centre == b && into.Centre != b };
         }
     }
 

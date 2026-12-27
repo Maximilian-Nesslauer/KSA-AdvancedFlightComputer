@@ -112,6 +112,7 @@ internal static class Flights
         {
             ("EARTH MARS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture) }),
             ("EARTH VENUS MARS", new[] { From("EARTH"), E("VENUS", GoalChoice.Flyby), E("MARS", GoalChoice.Capture) }),
+            ("EARTH VENUS MARS PE AND LAN", new[] { From("EARTH"), E("VENUS", GoalChoice.Flyby, e => e with { Limits = e.Limits.With(LimitOn.Pe, Bound.At(3000.0)).With(LimitOn.Lan, new Bound(100.0, 160.0)) }), E("MARS", GoalChoice.Capture) }),
             ("EARTH MOON", new[] { From("EARTH"), E("MOON", GoalChoice.Capture) }),
             ("EARTH CALLISTO", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("CALLISTO", GoalChoice.Capture) }),
             ("EARTH TITAN DIRECT", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", GoalChoice.Capture) }),
@@ -231,7 +232,7 @@ internal static class Flights
         PlanBody home = system[events[0].Body];
         double rp = home.Radius + events[0].Pe, t0 = Math.Max(start, s.Stops[0].T - 2.0);
         PlanLeg first = s.Legs[0];
-        V3 normal = first.Leaving is { } far ? home.FromBody(PlanCosts.PlaneThrough(home.ToBody(far), null)) : V3.Cross(first.From, first.Velocity).Unit();
+        V3 normal = first.Leaving is { } far ? home.FromBody(PlanLimits.Lowest(home.ToBody(far))) : V3.Cross(first.From, first.Velocity).Unit();
         V3 u = Basis(normal).U;
         var sim = new Sim(system, new CraftState(home.Name, u * rp, V3.Cross(normal, u) * Math.Sqrt(home.Mu / rp), t0));
         PlanFlight flight = PlanFlight.Of(system, s, "TEST");

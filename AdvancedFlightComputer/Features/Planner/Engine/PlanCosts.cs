@@ -131,7 +131,10 @@ public struct ArrivalCost
     public HeldOrbit? Orbit;
 }
 
-public readonly record struct FlybyCost(double Dv, double PeRadius, double TurnDeg, double ShortDv);
+/// <param name="ShortDv">The part of the burns that the pass can't take off, for a turn or a plane out of its reach.</param>
+/// <param name="Normal">The plane of the pass, body frame, when the event limits it. Else it is the one through both velocities, and this is zero.</param>
+/// <param name="Penalty">What the search counts for a limit that the pass can't hold.</param>
+public readonly record struct FlybyCost(double Dv, double PeRadius, double TurnDeg, double ShortDv, V3 Normal = default, double Penalty = 0.0);
 
 /// <summary>The entry angles to plan with, deg below the horizon, and the glide after them, deg of arc.</summary>
 /// <param name="FromCraft">The angles are the window of the craft, and not the ones typed.</param>
@@ -246,6 +249,31 @@ public static class PlanCosts
         }
         double q = EscapeSq(b, rp);
         return new FlybyCost(Math.Abs(Math.Sqrt(a * a + q) - Math.Sqrt(c * c + q)) * 1000.0 + shortDv, rp, 2.0 * Math.Asin(Math.Min(1.0, s)) / Deg, shortDv);
+    }
+
+    /// <summary>A pass inside the limits of its event. What it leaves of the turn is a burn after it.</summary>
+    public static FlybyCost Flyby(PlanBody b, V3 arrive, V3 leave, PlanEvent e)
+    {
+        Bound pe = e.Limits[LimitOn.Pe] ?? default;
+        bool plane = PlanLimits.HasPlane(e);
+        double fast = PlanLimits.Fast(e, arrive.Length);
+        if (!(b.Mu > 0.0) || (!plane && pe.Most == null))
+            return Flyby(b, arrive, leave, e.MinAlt) with { Penalty = fast };
+        V3 x = b.ToBody(arrive), z = b.ToBody(leave), n = V3.Cross(x, z);
+        double a = x.Length, c = z.Length, v = (a * a + c * c) / 2.0, off = 0.0;
+        if (plane)
+            (n, off) = PlanLimits.Plane(x, e, n.Length > 1e-9 * a * c ? n : null);
+        else
+            n = n.Length > 1e-9 * a * c ? n.Unit() : PlanLimits.Plane(x, e).Normal;
+        (x, z) = (x * (1.0 / a), z * (1.0 / c));
+        V3 y = V3.Cross(n, x);
+        double Reach(double r) => 2.0 * Math.Asin(1.0 / (1.0 + r * v / b.Mu));
+        double turn = Math.Max(1e-6, Math.Atan2(V3.Dot(z, y), V3.Dot(z, x))), far = b.Sphere > 0.0 ? 0.5 * b.Sphere : 1e6 * b.Radius;
+        double rp = Math.Clamp(b.Mu / v * (1.0 / Math.Sin(turn / 2.0) - 1.0), b.Radius + (pe.Least ?? 0.0), Math.Max(b.Radius + (pe.Most ?? far), b.Radius + (pe.Least ?? 0.0)));
+        turn = Reach(rp);
+        double q = EscapeSq(b, rp), rest = 2000.0 * Math.Sqrt(v) * Math.Sin(Acos(V3.Dot(x * Math.Cos(turn) + y * Math.Sin(turn), z)) / 2.0);
+        rest = rest < 0.01 ? 0.0 : rest;
+        return new FlybyCost(Math.Abs(Math.Sqrt(a * a + q) - Math.Sqrt(c * c + q)) * 1000.0 + rest, rp, turn / Deg, rest, plane ? n : V3.Zero, fast + PlanLimits.Tilted(off));
     }
 
     public static EntryConic Entry(PlanBody b, double v, double fpaDeg)
@@ -686,6 +714,17 @@ public static class PlanCosts
 
     public static ArrivalCost Arrive(PlanSystem system, PlanEvent e, double t, V3 arrive, V3 fromStar)
     {
+        ArrivalCost cost = ArriveFree(system, e, t, arrive, fromStar);
+        cost.Penalty += Outside(system[e.Body], e, arrive);
+        return cost;
+    }
+
+    /// <summary>What the search counts for limits that an arrival velocity can't hold, m/s.</summary>
+    public static double Outside(PlanBody b, PlanEvent e, V3 arrive)
+        => PlanLimits.Fast(e, arrive.Length) + (e.Then == Outcome.Orbit && !b.Craft && PlanLimits.HasPlane(e) ? PlanLimits.Tilted(PlanLimits.Plane(b.ToBody(arrive), e).OffDeg) : 0.0);
+
+    private static ArrivalCost ArriveFree(PlanSystem system, PlanEvent e, double t, V3 arrive, V3 fromStar)
+    {
         PlanBody b = system[e.Body];
         switch (e.Then)
         {
@@ -712,22 +751,12 @@ public static class PlanCosts
     public static double ArrivalPe(PlanBody b, PlanEvent e, double vinf)
         => !e.Lowers ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
 
-    /// <summary>The normal of the plane through a velocity with the inclination asked for, or the lowest one. Body frame.</summary>
-    public static V3 PlaneThrough(V3 v, double? incDeg)
-    {
-        V3 axis = v.Unit();
-        double least = Math.Abs(Asin(axis.Z)) / Deg, inc = incDeg is { } want ? Math.Max(least, Math.Min(180.0 - least, want)) : least;
-        (V3 u, V3 w) = Basis(axis);
-        double c = Math.Clamp(Math.Cos(inc * Deg) / Math.Cos(least * Deg), -1.0, 1.0);
-        return u * c + w * Math.Sqrt(Math.Max(0.0, 1.0 - c * c));
-    }
-
     /// <summary>The orbit about the parent of a tour after an arrival from outside.</summary>
     public static HeldOrbit OrbitOfArrival(PlanSystem system, PlanEvent e, V3 arrive, double t)
     {
         PlanBody b = system[e.Body];
         (double after, double ap) = OrbitAfter(system, e);
-        return OrbitOfArrival(b, arrive, t, PlaneThrough(b.ToBody(arrive), e.Inc), ArrivalPe(b, e, arrive.Length), after, ap);
+        return OrbitOfArrival(b, arrive, t, PlanLimits.Plane(b.ToBody(arrive), e).Normal, ArrivalPe(b, e, arrive.Length), after, ap);
     }
 
     /// <param name="n">The normal of the orbit, in the body frame.</param>

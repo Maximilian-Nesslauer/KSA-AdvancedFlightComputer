@@ -140,6 +140,8 @@ public sealed class PlanStop
 
     // Flyby
     public double PeRadius, TurnDeg, ShortDv;
+    /// <summary>The plane of a pass whose event limits it, body frame, or zero.</summary>
+    public V3 PassNormal;
 
     // Departure from a parent orbit to a moon: phasing first
     public int? Revs;
@@ -170,6 +172,8 @@ public sealed class PlanStop
         PeRadius = f.PeRadius;
         TurnDeg = f.TurnDeg;
         ShortDv = f.ShortDv;
+        PassNormal = f.Normal;
+        Penalty = f.Penalty;
     }
 
     internal PlanStop Copy() => (PlanStop)MemberwiseClone();
@@ -194,8 +198,13 @@ public sealed class PlanSolution
     public double Penalty { get; init; }
     public PlanChart? Chart { get; init; }
 
+    /// <summary>What <see cref="PlanCheck"/> found outside the limits. The answer is the nearest plan then, and not one to fly.</summary>
+    public IReadOnlyList<PlanReading> Broken { get; internal set; } = Array.Empty<PlanReading>();
+    /// <summary>Solved, inside every limit.</summary>
+    public bool Holds => Ok && Broken.Count == 0;
+
     /// <summary>The same solution as the answer to another plan.</summary>
-    internal PlanSolution For(MissionPlan plan) => new() { Failure = Failure, Plan = plan, Legs = Legs, Stops = Stops, Dv = Dv, Penalty = Penalty, Chart = Chart };
+    internal PlanSolution For(MissionPlan plan) => new() { Failure = Failure, Plan = plan, Legs = Legs, Stops = Stops, Dv = Dv, Penalty = Penalty, Chart = Chart, Broken = Broken };
 
     public static PlanSolution Fail(MissionPlan plan, string why) => new() { Plan = plan, Failure = why };
 }
