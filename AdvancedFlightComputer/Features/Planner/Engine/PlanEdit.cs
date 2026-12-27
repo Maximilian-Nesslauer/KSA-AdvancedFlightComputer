@@ -43,6 +43,10 @@ public static class PlanEdit
         };
     }
 
+    /// <summary>A capture into the ellipse of the route search: from the lowest altitude to half of the sphere of influence, or into the lowest round orbit where that leaves no room.</summary>
+    public static PlanEvent Loose(PlanBody body, PlanEvent e)
+        => e with { Pe = body.LowAlt, Ap = Math.Max(body.LowAlt, body.Sphere / 2.0 - body.Radius) };
+
     /// <summary>The same place and times with another goal.</summary>
     private static PlanEvent Again(PlanSystem system, PlanEvent e, PlanGoal goal)
         => Make(system[e.Body], goal) with { Hold = e.Hold, NoLaterThan = e.NoLaterThan };

@@ -7,7 +7,7 @@
 - **MISSION: deep-space burns.** After each solve the planner refines the plan in the background with up to one burn on each leg about the star, and keeps it when it saves delta-v. The burns show on the map, in the event list and on the page of their leg. Each leg has its own colour.
 - **MISSION: any start, with or without a craft.** **DEPART FROM** starts a plan at any planet, moon or small body. It is the body the craft orbits at first. The map planner opens without a craft, and a plan stays when the craft changes.
 - **MISSION: re-solves keep the refined plan.** An edit or **RE-SOLVE** starts from the dates and burns of the plan before it, inside the new limits, in place of the date grid alone.
-- **MISSION: MODE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. Each route is then refined with deep-space burns, the cheapest first. Destinations are planets, moons, small bodies and craft. A click on a route shows it on the map and in the plan, with its dates held.
+- **MISSION: MODE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. Each route is then refined with deep-space burns, the cheapest first. Destinations are planets, moons, small bodies and craft. A click on a route shows it on the map and in the plan, with its dates held and the arrival orbit that the search priced.
 
 ## [0.22.0] - 2026-12-24
 

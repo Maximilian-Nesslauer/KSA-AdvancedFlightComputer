@@ -536,6 +536,8 @@ internal static class Program
         PlanLeg star = free.Legs.Single(l => l.Centre == null);
         MissionPlan held = PlanEdit.Insert(system, plan.With(2, plan.Events[2] with { Hold = star.Arrive }), 3, "EUROPA", GoalChoice.Capture, out _)!;
         held = held.With(1, held.Events[1] with { Stay = 1.0 }) with { Earliest = star.Depart - 60.0, Window = 120.0 };
+        PlanEvent loose = PlanEdit.Loose(system["EUROPA"], held.Events[3]);
+        Check(loose.Pe == system["EUROPA"].LowAlt && loose.Ap > loose.Pe && loose.Ap + system["EUROPA"].Radius <= system["EUROPA"].Sphere / 2.0 + 1e-6, $"loose capture {loose.Pe} x {loose.Ap}");
         PlanSolution s = PlanSolver.Solve(system, held, near: new PlanNear(new[] { new PlanNear.Leg("EARTH", "JUPITER", star.Depart, star.Arrive, null) }));
         Check(s.Ok && Shape(held) == "MOON:Depart EARTH:Capture JUPITER:Capture EUROPA:Capture", "Moon to Europa: " + s.Failure + " " + Shape(held));
         if (s.Ok)

@@ -70,7 +70,7 @@ The planner treats spheres of influence as points, so expect corrections. The de
 - **OFF ORBIT PLANE** on **E1** is the angle between your orbit and the departure direction. Over 1 degree the departure costs more than the plan says.
 - **SET LAUNCH PLANE** on **E1** hands the departure plane to the **LAUNCH** page, in place of a **TARGET** or a **THEN** moon. **CLEAR** on **LAUNCH** drops it, and a save does not keep it.
 - After the search, AFC refines every route with up to one deep-space burn on each leg, the cheapest first, and sorts the list again after each. Three dots mark the route being refined and an asterisk a refined one. **CANCEL** stops it, and **REFINE** goes on with the rest.
-- The plan takes over a cheaper form of the route when the refinement finds one, unless you have edited it since. The planner starts from the burns of the route and may shift them, and it may also burn at a flyby, so its delta-v differs a little.
+- The plan takes over a cheaper form of the route when the refinement finds one, unless you have edited it since. The planner starts from the burns of the route and may shift them, and it may also burn at a flyby, so its delta-v differs a little. The plan ends in the same orbit that the search priced. For a moon, that is a long ellipse about its planet, and **ARRIVAL** sets the orbit at the moon.
 - The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
 
 The delta-v assumes that your orbit already points the right way, and it treats spheres of influence as points. Use a route as the plan, and aim each burn with the porkchop, a maneuver node and corrections.

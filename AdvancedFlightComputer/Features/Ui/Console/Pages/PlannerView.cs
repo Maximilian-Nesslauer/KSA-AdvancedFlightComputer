@@ -1055,7 +1055,7 @@ internal static class PlannerView
             stops.Add((RouteSession.SolvedDestination, null));
         for (int i = 0; i < stops.Count; i++)
         {
-            GoalChoice goal = i >= route.Legs.Count - 1 && (RouteSession.Captures || i < stops.Count - 1) ? GoalChoice.Capture : GoalChoice.Flyby;
+            GoalChoice goal = i >= route.Legs.Count - 1 && (RouteSession.SolvedArrival != RouteArrival.Flyby || i < stops.Count - 1) ? GoalChoice.Capture : GoalChoice.Flyby;
             if (!System.Has(stops[i].Body) || PlanEdit.Insert(System, plan, plan.Events.Count, stops[i].Body, goal, out _) is not { } next)
             {
                 PlannerSession.Note = "NOT IN THE PLANNER: " + stops[i].Body;
@@ -1063,6 +1063,15 @@ internal static class PlannerView
             }
             plan = stops[i].Time is { } time ? next.With(next.Events.Count - 1, next.Events[^1] with { Hold = time }) : next;
         }
+        // The orbits that the search priced, so the plan costs what the list says.
+        int end = stops[^1].Time == null && !System[stops[^1].Body].Craft ? plan.Last - 1 : plan.Last;
+        if (RouteSession.Capture is { } orbit && plan.Events[end] is { Goal: PlanGoal.Capture } capture && System[capture.Body] is { Craft: false } planet)
+        {
+            double pe = orbit.PeriapsisRadius / 1000.0, ap = pe * (1.0 + orbit.Eccentricity) / (1.0 - orbit.Eccentricity);
+            plan = plan.With(end, capture with { Pe = Math.Round(pe - planet.Radius), Ap = Math.Round(ap - planet.Radius) });
+        }
+        if (end < plan.Last && plan.Events[^1].Goal == PlanGoal.Capture && RouteSession.SolvedArrival == RouteArrival.Ellipse)
+            plan = plan.With(plan.Last, PlanEdit.Loose(System[plan.Events[^1].Body], plan.Events[^1]));
         if (!frame.AtStart && plan.Events[1].Auto)
             plan = plan.With(1, plan.Events[1] with { Stay = 1.0 });
         bool star = frame.Centre == System.Star;

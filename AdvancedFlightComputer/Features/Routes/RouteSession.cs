@@ -39,8 +39,11 @@ internal static class RouteSession
     public static bool FixedSequence;
 
     public static int Selected { get; private set; } = -1;
-    /// <summary>The routes on screen end with a capture, and not with a flyby.</summary>
-    public static bool Captures => _problem is { Capture: true };
+    /// <summary>What the routes on screen were asked to do at the destination.</summary>
+    public static RouteArrival SolvedArrival => _solvedQuery.Arrival;
+    /// <summary>The orbit the routes on screen end in, with its radius in m, or null for a flyby.</summary>
+    public static EndOrbit? Capture => _problem is not { Capture: true } problem || Frame == null ? null
+        : problem.CaptureOrbit.PeriapsisRadius > 0.0 ? problem.CaptureOrbit : new EndOrbit(Frame.Target.SafeRadius, 0.0);
     /// <summary>The destination the routes on screen were searched for.</summary>
     public static string SolvedDestination => _solvedQuery.Destination;
     public static string Failure { get; private set; } = "";
@@ -120,19 +123,21 @@ internal static class RouteSession
         try
         {
             frame = RouteFrame.Read(in ends, _parkAltKm, LatestS + MaxLegS);
+            // A moon or a craft there needs an orbit about its planet first, and a loose one is the cheapest to go on from.
+            bool goesOn = ends.To.Id != Destination;
             _problem = new RouteProblem
             {
                 From = frame.From,
                 To = frame.To,
                 MaxFlybys = Math.Clamp(MaxFlybys, 0, MostFlybys),
-                Capture = Arrival != RouteArrival.Flyby,
+                Capture = goesOn || Arrival != RouteArrival.Flyby,
                 LaunchStart = EarliestS,
                 LaunchEnd = LatestS,
                 MaxLegTime = MaxLegS,
                 Step = RouteDefaults.StepFor(ends.Centre.Mu, ends.From.Orbit.Period, ends.To.Orbit.Period, LatestS - EarliestS, MaxLegS),
                 TimeCost = Math.Max(0.0, TimeCostPerDay) / DayS,
                 ParkingOrbit = frame.Parking,
-                CaptureOrbit = Arrival == RouteArrival.Ellipse && frame.Target.Mu > 0.0
+                CaptureOrbit = (goesOn || Arrival == RouteArrival.Ellipse) && frame.Target.Mu > 0.0
                     ? RouteDefaults.LooseCapture(frame.Target.SafeRadius, frame.Target.SphereOfInfluence) : default,
                 MaxMemory = SearchMemory,
             };
