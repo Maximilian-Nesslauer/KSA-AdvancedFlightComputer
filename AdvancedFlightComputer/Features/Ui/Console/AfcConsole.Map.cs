@@ -20,6 +20,8 @@ internal static partial class AfcConsole
 
     private static void DrawMap(IGameViewport viewport)
     {
+        // The skipped UI pass of the game would keep this up to date when its window moves.
+        viewport.SetPosition(ImGui.GetMainViewport().Pos);
         float scale = ImGuiHelper.InterfaceScale, margin = MapMargin * scale, w = viewport.Width, h = viewport.Height;
         float2 origin = viewport.Position;
         float side = Math.Min(Math.Max(MapSideShare * w, MapSideLeast * scale), 0.5f * w);

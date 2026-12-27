@@ -69,7 +69,7 @@ internal static class PlannerMap
         Active = false;
         _moving = false;
         ConsoleUi.ShapeChanged = true;
-        if (Program.MainViewport is not { } viewport)
+        if (MainViewport() is not { } viewport)
             return;
         MapController map = viewport.MapController;
         if (!keepCamera && viewport.Mode == CameraMode.Map && _modeBefore != CameraMode.Map)
@@ -167,6 +167,19 @@ internal static class PlannerMap
         _moving = t < 1.0;
     }
 
+    // The game has no main viewport left when it unloads the mods, and its property throws then.
+    private static IGameViewport? MainViewport()
+    {
+        try
+        {
+            return Program.MainViewport;
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    }
+
     private static Pose Read(MapController map) => new(map.OrbitView.Azimuth, map.OrbitView.Elevation, Math.Max(map.Scope, 1.0));
 
     private static void Write(MapController map, Pose pose)
@@ -179,6 +192,7 @@ internal static class PlannerMap
     #region Stock UI
 
     // Program.DrawUI off would also end the hook that AFC draws from, so the stock parts are skipped one by one: the main UI pass, the orbit lines and the map grid. The game skips the same three with its UI off.
+    // With its UI off it also collects no orbit lines. Here it still does, so the skipped pass has to empty their buffers as the real one does: they grow without limit otherwise, until the device memory is gone.
     public static void ApplyPatches(Harmony harmony)
     {
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
@@ -186,12 +200,21 @@ internal static class PlannerMap
         MethodInfo lines = typeof(OrbitLinePass).GetMethod("Run", Any) ?? throw new MissingMethodException("OrbitLinePass.Run");
         MethodInfo grid = typeof(Program).GetMethod("ShowMapGridFlag", Any) ?? throw new MissingMethodException("Program.ShowMapGridFlag");
         harmony.Patch(ui, prefix: new HarmonyMethod(typeof(PlannerMap), nameof(SkipPrefix)));
-        harmony.Patch(lines, prefix: new HarmonyMethod(typeof(PlannerMap), nameof(SkipPrefix)));
+        harmony.Patch(lines, prefix: new HarmonyMethod(typeof(PlannerMap), nameof(LinesPrefix)));
         harmony.Patch(grid, postfix: new HarmonyMethod(typeof(PlannerMap), nameof(NoGridPostfix)));
         HidesStock = true;
     }
 
     private static bool SkipPrefix() => !Active;
+
+    private static bool LinesPrefix(IViewport viewport, int frameIndex)
+    {
+        if (!Active)
+            return true;
+        OrbitLinePass.PositionDataVector[viewport.ShaderSlot][frameIndex].Clear();
+        OrbitLinePass.ColorDataVector[viewport.ShaderSlot][frameIndex].Clear();
+        return false;
+    }
 
     private static void NoGridPostfix(ref bool __result) => __result &= !Active;
 
