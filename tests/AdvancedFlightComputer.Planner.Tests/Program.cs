@@ -173,6 +173,24 @@ internal static class Program
         Near((path[^1] - leg.To).Length / leg.To.Length, 0.0, 1e-3, $"{name} leg {i + 1} drawn to its end");
     }
 
+    private static void FlyRest(PlanPass pass, SceneLine[] rest, string name)
+    {
+        V3 r0 = pass.ToPeriapsis * pass.PeRadius, v0 = V3.Cross(pass.Normal, pass.ToPeriapsis) * Math.Sqrt(V3.Dot(pass.Speed, pass.Speed) + 2.0 * pass.Mu / pass.PeRadius);
+        foreach (int side in new[] { -1, 1 })
+        {
+            // Well out, but short of the end of the line.
+            double days = 0.6 * rest.Max(l => l.Points.Max(p => p.Length)) / v0.Length / DayS;
+            (V3 r, _) = Fly(pass.Mu, r0, v0 * side, days, 40000);
+            double off = rest.SelectMany(l => l.Points.Zip(l.Points.Skip(1))).Select(p =>
+            {
+                V3 along = p.Second - p.First;
+                double at = Math.Clamp(V3.Dot(r - p.First, along) / Math.Max(V3.Dot(along, along), 1e-9), 0.0, 1.0);
+                return (p.First + along * at - r).Length;
+            }).DefaultIfEmpty(1e9).Min();
+            Near(off / r.Length, 0.0, 2e-3, $"{name}: the {(side < 0 ? "way in" : "way on")} on the line");
+        }
+    }
+
     private static void FlyMeeting(PlanSystem system, PlanEvent e, PlanStop at, Meeting m, string name)
     {
         PlanBody b = system[e.Body], craft = system[e.Craft];
@@ -245,6 +263,14 @@ internal static class Program
                 Check(scene.Lines.Any(l => l.Leg == m.Leg && l.Points.Any(p => (p - m.At).Length < 1e-6 * m.At.Length)), $"{name} {id}: {m.Label} on its leg");
             foreach (PlanPass pass in scene.Passes)
                 FlyPlane(pass, name + " " + id);
+            // A capture shows the rest of the pass: the way in from far out, and where the craft goes without the burn.
+            if (scene.Marks.Find(m => m.Label.StartsWith("CAPTURE")) is { } burn)
+            {
+                SceneLine[] rest = scene.Lines.Where(l => l is { Dashed: true, Ink: SceneInk.Path } && l.Leg == int.Parse(id[1..]) - 2).ToArray();
+                Check(rest.Any(l => (l.Points[0] - burn.At).Length < 1e-6 * burn.At.Length), $"{name} {id}: a line on past the capture");
+                if (scene.Passes.Find(p => p.Inbound) is { } pass && rest.Length > 0)
+                    FlyRest(pass, scene.Lines.Where(l => l.Leg == rest[0].Leg).ToArray(), name + " " + id);
+            }
             foreach (SceneMark m in scene.Marks.Where(m => scene.Radius > 0.0 && m.Ink == SceneInk.Burn))
                 Check(scene.Lines.Min(l => l.Points.Min(p => (p - m.At).Length)) < 0.05 * m.At.Length, $"{name} {id}: {m.Label} on a line");
             if (Environment.GetEnvironmentVariable("PLANNER_SVG") is { Length: > 0 } folder)

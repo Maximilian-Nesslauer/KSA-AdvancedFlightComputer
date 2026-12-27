@@ -54,6 +54,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - **EARLIEST DEPARTURE** and **WINDOW** limit the departure, and **MINIMISE** picks delta-v or time. **HOLD ARRIVAL** and **LIMIT ARRIVAL** on an event fix or limit its date. On **E1** the **PORKCHOP** picture shows the delta-v by departure and arrival, and a click holds both dates. **RELEASE DATES** on **PLAN** frees them.
 - The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
 - A landing takes a site from the list or a latitude and longitude, or a click on the globe. **LIGHT AT THE SITE** limits the solar time and the sun elevation. **CAPTURE TO LAND** also takes the hours after capture in which the orbit has to pass over the site. **OTHER WAYS** compares the plan with direct and orbital landings, with and without light.
+- A capture also shows the rest of the pass as a faint dashed line: the way in from the sphere of influence, and where the craft goes without the capture burn.
 - In a picture, a drag turns the view, the wheel zooms, and a middle click resets it.
 
 The planner treats spheres of influence as points, so expect corrections. The delta-v does not include the launch, or the final descent of a landing with an atmosphere.

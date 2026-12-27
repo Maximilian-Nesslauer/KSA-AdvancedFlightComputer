@@ -124,7 +124,7 @@ public sealed class PlanScene
         if (at.Land is { } land)
             scene.Landing(b, e, land);
         else if (at.Meet is { } meet)
-            scene.Meeting(system, b, e, at, meet);
+            scene.Meeting(system, b, e, at, meet, into);
         else if (e.Goal == PlanGoal.Flyby)
             scene.Flyby(b, e, at, arriving, leaving);
         else
@@ -141,20 +141,20 @@ public sealed class PlanScene
             else if (arriving is { } to && at.Orbit is { } picked)
             {
                 V3 n = b.ToBody(picked.Normal);
-                scene.Captured(b, e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + picked.Pe, inbound: true, SceneInk.PathNow), n, picked.Pe);
+                scene.Captured(b, e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + picked.Pe, inbound: true, SceneInk.PathNow, whole: true), n, picked.Pe);
             }
             else if (arriving is { } v)
             {
                 double pe = e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe;
                 V3 n = PlanCosts.PlaneThrough(v, e.Inc);
-                V3 toPe = scene.Hyperbola(b, v, n, b.Radius + pe, inbound: true, SceneInk.PathNow);
+                V3 toPe = scene.Hyperbola(b, v, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true);
                 scene.Captured(b, e, toPe, n, pe);
             }
             else if (at.Orbit is { } held)
             {
                 scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe);
                 if (into != null)
-                    scene.Near(b, into, index - 1);
+                    scene.FromMoon(b, into);
             }
             if (index > 0 && leaving is { } next)
                 scene.Hyperbola(b, next, PlanCosts.PlaneThrough(next, e.Inc), b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
@@ -224,9 +224,12 @@ public sealed class PlanScene
             V3 n = o.Pass.Normal;
             Ellipse(b, o.ToPeriapsis, n, o.Pe, o.Ap, SceneInk.Orbit);
             if (!land.FromMoon)
-                Hyperbola(b, v, n, b.Radius + o.Pe, inbound: true, SceneInk.PathNow);
+                Hyperbola(b, v, n, b.Radius + o.Pe, inbound: true, SceneInk.PathNow, whole: true);
             else if (land.Arc is { } from)
-                Arc(from, b.Radius);
+            {
+                V3 toPe = Arc(from, b.Radius);
+                Rest(toPe, from.W, from.E, from.P, from.P / (1.0 + from.E), from.Far, 1);
+            }
             Marks.Add(new SceneMark(o.ToPeriapsis * (b.Radius + o.Pe), "CAPTURE BURN", SceneInk.Burn));
             Extent = Math.Clamp(b.Radius + 0.6 * o.Ap, 1.4 * b.Radius, 2.6 * b.Radius) * 1.2;
             Lines.Add(new SceneLine(GroundTrack(b, o), SceneInk.Track, Dashed: true));
@@ -259,14 +262,16 @@ public sealed class PlanScene
         Marks.Add(new SceneMark(site * b.Radius, e.Site.Length > 0 ? e.Site : "SITE", SceneInk.Site));
     }
 
-    private void Meeting(PlanSystem system, PlanBody b, PlanEvent e, PlanStop at, Meeting m)
+    private void Meeting(PlanSystem system, PlanBody b, PlanEvent e, PlanStop at, Meeting m, PlanLeg? into)
     {
         PlanBody craft = system[e.Craft];
         V3 target = craft.NormalInParent, p = m.ToPeriapsis;
         Circle(target, m.Radius, SceneInk.Target);
         Extent = Math.Max(2.4 * b.Radius, 1.1 * Math.Max(m.ApRadius, m.Radius));
         if (!m.FromMoon && m.Arrival.Length > 0.0)
-            Hyperbola(b, m.Arrival, m.Normal, m.Radius, inbound: true, SceneInk.PathNow);
+            Hyperbola(b, m.Arrival, m.Normal, m.Radius, inbound: true, SceneInk.PathNow, whole: true);
+        else if (m.FromMoon && into != null)
+            FromMoon(b, into);
         if (!m.AtNode && m.ApRadius > 0.0)
         {
             double ec = (m.ApRadius - m.Radius) / (m.ApRadius + m.Radius), q = m.Radius * (1.0 + ec);
@@ -306,7 +311,8 @@ public sealed class PlanScene
     }
 
     /// <summary>The coast to or from periapsis with this velocity far away. Returns the direction to periapsis.</summary>
-    private V3 Hyperbola(PlanBody b, V3 v, V3 normal, double rp, bool inbound, SceneInk ink, bool dashed = false)
+    /// <param name="whole">Also shows the rest of the pass, out to the sphere of influence and past periapsis, where the craft goes without a burn.</param>
+    private V3 Hyperbola(PlanBody b, V3 v, V3 normal, double rp, bool inbound, SceneInk ink, bool dashed = false, bool whole = false)
     {
         double e = 1.0 + rp * V3.Dot(v, v) / b.Mu, p = rp * (1.0 + e), ni = Math.Acos(-1.0 / e);
         V3 far = inbound ? -v.Unit() : v.Unit(), side = V3.Cross(normal, far);
@@ -314,7 +320,30 @@ public sealed class PlanScene
         double end = Math.Min(ni * 0.999, Acos((p / (12.0 * Math.Max(rp, b.Radius)) - 1.0) / e));
         Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), e, p, inbound ? -end : 0.0, inbound ? 0.0 : end), ink, dashed, inbound ? _into : _away));
         Passes.Add(new PlanPass(b.Mu, v, normal, toPe, rp, inbound));
+        if (whole)
+        {
+            double near = 12.0 * Math.Max(rp, b.Radius), sphere = b.Sphere > 0.0 ? b.Sphere : b.Hill is > 0.0 and < 1e11 ? b.Hill : 5.0 * near;
+            Rest(toPe, normal, e, p, near, sphere, -1);
+            Rest(toPe, normal, e, p, rp, Math.Max(near, sphere), 1);
+        }
         return toPe;
+    }
+
+    /// <summary>A part of the way in that the main line leaves out, faint, between two distances.</summary>
+    /// <param name="side">-1 before periapsis, 1 past it.</param>
+    private void Rest(V3 toPe, V3 normal, double e, double p, double from, double to, int side)
+    {
+        if (!(to > from) || !(e > 1e-6))
+            return;
+        // Even steps in the angle near the body and in the distance farther out, so the dashes stay short at every scale.
+        double first = Acos((p / from - 1.0) / e), near = Math.Min(to, Math.Max(from, 4.0 * p / (1.0 + e))), turn = Acos((p / near - 1.0) / e);
+        V3 along = V3.Cross(normal, toPe);
+        var points = new List<V3>();
+        for (int i = 0; i < Steps; i++)
+            points.Add(Conic(toPe, along, e, p, side * (first + (turn - first) * i / Steps)));
+        for (int i = 0; i <= Steps * 2; i++)
+            points.Add(Conic(toPe, along, e, p, side * Acos((p / (near * Math.Pow(to / near, i / (Steps * 2.0))) - 1.0) / e)));
+        Lines.Add(new SceneLine(points.ToArray(), SceneInk.Path, Dashed: true, Leg: _into));
     }
 
     /// <summary>The part of a coast from or to a moon that lies near the body.</summary>
@@ -325,12 +354,21 @@ public sealed class PlanScene
             Lines.Add(new SceneLine(near, SceneInk.PathNow, Leg: index));
     }
 
-    private void Arc(BodyArc arc, double radius)
+    /// <summary>The way in from a moon, and on past periapsis: without the capture burn the craft climbs back out as far as the moon.</summary>
+    private void FromMoon(PlanBody b, PlanLeg into)
+    {
+        Near(b, into, _into);
+        double rp = into.To.Length, e = rp * into.PeSpeed * into.PeSpeed / b.Mu - 1.0;
+        Rest(b.ToBody(into.ToPeriapsis), b.ToBody(into.Meet?.Normal ?? into.Normal), e, rp * (1.0 + e), rp, into.From.Length, 1);
+    }
+
+    private V3 Arc(BodyArc arc, double radius)
     {
         // From the far end inward: the far anomaly counts back from periapsis.
         V3 along = V3.Cross(arc.W, arc.U), toPe = arc.U * Math.Cos(arc.FarAnomaly) + along * Math.Sin(arc.FarAnomaly);
         double start = arc.Far > 12.0 * radius && arc.E > 0.0 ? Math.Min(arc.FarAnomaly, Acos((arc.P / (12.0 * radius) - 1.0) / arc.E)) : arc.FarAnomaly;
         Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(arc.W, toPe), arc.E, arc.P, -start, -arc.NearAnomaly), SceneInk.PathNow, Leg: _into));
+        return toPe;
     }
 
     private static V3[] GroundTrack(PlanBody b, SiteOrbit o)
