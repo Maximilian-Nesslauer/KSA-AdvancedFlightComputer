@@ -42,31 +42,3 @@ public static class DepartureAim
 
     private static double Dot(Vector a, Vector b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 }
-
-public enum RouteEventKind { Launch, Depart, Burn, Flyby, Arrive }
-
-/// <param name="Leg">The leg the event starts, or is on for a burn, or ends for the arrival.</param>
-public readonly record struct RouteEvent(RouteEventKind Kind, int Leg, double Time, int Body);
-
-public static class RouteEvents
-{
-    /// <summary>A burn under this is no burn, m/s.</summary>
-    public const double LeastBurn = 0.5;
-
-    /// <summary>What happens on a route, in order of time. A launch has the time of the departure it serves.</summary>
-    public static List<RouteEvent> Of(Route route, bool fromGround)
-    {
-        var list = new List<RouteEvent>();
-        if (fromGround)
-            list.Add(new RouteEvent(RouteEventKind.Launch, 0, route.Depart, route.Legs[0].From));
-        for (int i = 0; i < route.Legs.Count; i++)
-        {
-            RouteLeg leg = route.Legs[i];
-            list.Add(new RouteEvent(i == 0 ? RouteEventKind.Depart : RouteEventKind.Flyby, i, leg.Depart, leg.From));
-            if (leg.Burn.Length >= LeastBurn)
-                list.Add(new RouteEvent(RouteEventKind.Burn, i, leg.BurnTime, leg.From));
-        }
-        list.Add(new RouteEvent(RouteEventKind.Arrive, route.Legs.Count - 1, route.Arrive, route.Legs[^1].To));
-        return list;
-    }
-}

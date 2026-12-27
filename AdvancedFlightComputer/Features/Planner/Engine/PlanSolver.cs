@@ -17,8 +17,9 @@ public static partial class PlanSolver
     /// <summary>What a day costs with the aim at the least time, m/s.</summary>
     private const double DayDv = 4.0;
 
-    /// <param name="refine">Also looks for burns on the legs about the star, which takes seconds. Without it every burn is at an event.</param>
-    public static PlanSolution Solve(PlanSystem system, MissionPlan plan, CancellationToken stop = default, PlanRefine? refine = null)
+    /// <param name="refine">Also looks for burns on the legs about the star, which takes seconds. Without it new burns are only at events.</param>
+    /// <param name="near">A solution of a plan like this one. Its dates and burns are moved to fit this plan, and stand when the search finds nothing cheaper.</param>
+    public static PlanSolution Solve(PlanSystem system, MissionPlan plan, CancellationToken stop = default, PlanRefine? refine = null, PlanNear? near = null)
     {
         IReadOnlyList<PlanEvent> events = plan.Events;
         if (events.Count < 2)
@@ -110,10 +111,10 @@ public static partial class PlanSolver
             StarResult star = default!;
             var tours = new TourResult?[blocks.Count];
             // The stays settle first, because each refinement takes long.
-            PlanRefine? now = null, wanted = refine == null ? null : refine with { Seeds = blocks.Skip(1).Select(b => refine.Seeds.ElementAtOrDefault(b[0] - 1)).ToArray() };
+            PlanRefine? now = null;
             for (int it = 0; ; it++)
             {
-                star = SolveStar(system, chain, plan, start, now, stop);
+                star = SolveStar(system, chain, plan, start, now, near, stop);
                 if (star.Failure.Length > 0)
                     return PlanSolution.Fail(plan, star.Failure);
                 bool again = false;
@@ -137,9 +138,9 @@ public static partial class PlanSolver
                 }
                 if (!again)
                 {
-                    if (ReferenceEquals(now, wanted))
+                    if (ReferenceEquals(now, refine))
                         break;
-                    now = wanted;
+                    now = refine;
                     it = -1;
                     continue;
                 }
@@ -369,7 +370,7 @@ public static partial class PlanSolver
         return dates;
     }
 
-    private static StarResult SolveStar(PlanSystem system, List<StarEvent> chain, MissionPlan plan, double start, PlanRefine? refine, CancellationToken stop)
+    private static StarResult SolveStar(PlanSystem system, List<StarEvent> chain, MissionPlan plan, double start, PlanRefine? refine, PlanNear? near, CancellationToken stop)
     {
         int n = chain.Count - 1;
         double dayDv = plan.Aim == PlanAim.LeastTime ? DayDv : 0.0;
@@ -558,9 +559,10 @@ public static partial class PlanSolver
             found.Add(Polish(system, chain, plan, start, times.ToArray(), held, dayDv));
         }
         found = found.OrderBy(f => f.Cost).ToList();
-        (double[] Times, PlanSeed?[] Burns) answer = (found[0].Times, new PlanSeed?[n]);
-        if (refine != null)
-            answer = Refine(new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), grids.Select(g => g.Most).ToArray()), found, refine, stop);
+        var all = new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), grids.Select(g => g.Most).ToArray());
+        (double[] Times, PlanSeed?[] Burns, double Cost)? known = Approach(all, near, stop);
+        (double[] Times, PlanSeed?[] Burns) answer = refine != null ? Refine(all, found, known, refine, stop)
+            : known is { } k0 && k0.Cost < found[0].Cost ? (k0.Times, k0.Burns) : (found[0].Times, new PlanSeed?[n]);
         if (Evaluate(system, chain, answer.Times, answer.Burns) is not { } result)
             return new StarResult("NO CONVERGENCE", new(), new(), null);
         var chart = new PlanChart(head.Depart[0], head.Depart[^1], head.Arrive[0], head.Arrive[^1], head.Depart.Length, width, head.Cost.Select(x => (float)x).ToArray());

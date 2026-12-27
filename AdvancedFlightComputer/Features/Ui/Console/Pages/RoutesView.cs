@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AdvancedFlightComputer.Core;
-using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.Routes;
 using AdvancedFlightComputer.Features.Ui.Canvas;
 using AdvancedFlightComputer.Features.Ui.Logic;
@@ -11,61 +10,48 @@ using AdvancedFlightComputer.Routes.Engine;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using KSA;
-// The game may have types of the same names.
+// The game may have a type of the same name.
 using Route = AdvancedFlightComputer.Routes.Engine.Route;
-using Vector = AdvancedFlightComputer.Routes.Engine.Vector;
 
 namespace AdvancedFlightComputer.Features.Ui.Console.Pages;
 
-/// <summary>The route search of the mission planner (<see cref="PlannerView"/>): a background search for routes past other bodies, listed with their dates and costs, and a page for each event of the one picked. It adds no burn, because a route that a burn starts has to be aimed through the spheres of influence first.</summary>
+/// <summary>
+/// The route search of the mission planner (<see cref="PlannerView"/>): a background search for routes past other bodies, listed with their dates and costs. A click on one puts it in the plan, which shows it on the
+/// map and in the stages. It adds no burn, because a route that a burn starts has to be aimed through the spheres of influence first.
+/// </summary>
 internal static class RoutesView
 {
-    private static readonly List<TransferObject> _destinations = new();
     private static readonly List<string> _bodies = new();
 
-    public static CommitSpec Draw(in PageContext ctx, Vehicle source)
+    /// <param name="places">The names and labels of what the route can go to.</param>
+    public static CommitSpec Draw(in PageContext ctx, Vehicle? craft, PlanEvent start, (List<string> Names, List<string> Labels) places)
     {
-        RouteSession.SetSource(source);
-        RouteSession.Poll();
-
+        RouteSession.SetStart(craft, start.Body, start.Pe);
         ctx.ToInputs();
         using (new ImGuiDisabledScope(RouteSession.Searching))
         {
-            DrawDestination(source);
+            DrawDestination(craft, start.Body, places.Names, places.Labels);
             DrawInputs();
         }
         ctx.ToPicture();
-        DrawResults(source);
-        return BuildCommit(source);
+        DrawResults();
+        return BuildCommit();
     }
 
-    private static void DrawDestination(Vehicle source)
+    private static void DrawDestination(Vehicle? craft, string start, List<string> names, List<string> labels)
     {
-        RouteFrame.Destinations(source, _destinations);
-        if (_destinations.Count == 0)
-        {
-            ConsoleUi.Readout("DESTINATION".AsSpan(), "NONE AVAILABLE".AsSpan());
-            return;
-        }
-        TransferObject selected = default!;
-        bool found = false;
-        foreach (TransferObject option in _destinations)
-        {
-            if (!ReferenceEquals(option.Body, RouteSession.Destination))
-                continue;
-            selected = option;
-            found = true;
-        }
-        if (!found)
-        {
-            selected = TransferPage.DefaultDestination(source, _destinations);
-            if (selected.Body is IOrbiter first)
-                RouteSession.SetDestination(first);
-        }
-        string before = selected.GetKey();
-        if (ConsoleUi.ComboRow("DESTINATION".AsSpan(), "AfcRouteDestination".AsSpan(), ref selected, _destinations)
-            && selected.GetKey() != before && selected.Body is IOrbiter picked)
-            RouteSession.SetDestination(picked);
+        if (!names.Contains(RouteSession.Destination) || RouteSession.Destination == start)
+            RouteSession.SetDestination(Default(craft, start, names));
+        int picked = ConsoleUi.ComboRow("DESTINATION".AsSpan(), "AfcRouteDestination".AsSpan(), names.IndexOf(RouteSession.Destination), labels);
+        if (picked >= 0 && names[picked] != start)
+            RouteSession.SetDestination(names[picked]);
+    }
+
+    // The mission of the craft, then its target, then the first body with a route to it.
+    private static string Default(Vehicle? craft, string start, List<string> names)
+    {
+        string[] wanted = craft == null ? Array.Empty<string>() : new[] { VehicleMissionTransfer.FindDestinationId(craft) ?? "", (craft.Target as Astronomical)?.Id ?? "" };
+        return wanted.Concat(names).FirstOrDefault(name => name != start && names.Contains(name) && RouteFrame.Find(craft, start, name) != null) ?? "";
     }
 
     private static void DrawInputs()
@@ -107,9 +93,9 @@ internal static class RoutesView
     // One row per flyby picked, and one more to add the next. NONE ends the list there.
     private static void DrawSequence()
     {
-        if (RouteSession.Destination is not { } destination || Transfer.TransferSession.Source is not { } source)
+        if (RouteSession.Ends is not { } ends)
             return;
-        RouteFrame.FlybyBodies(source, destination, _bodies);
+        RouteFrame.FlybyBodies(in ends, _bodies);
         List<string> sequence = RouteSession.Sequence;
         var options = new List<string>(_bodies.Count + 1) { RouteText.NoMore };
         options.AddRange(_bodies);
@@ -130,7 +116,7 @@ internal static class RoutesView
         }
     }
 
-    private static void DrawResults(Vehicle source)
+    private static void DrawResults()
     {
         if (RouteSession.Searching)
             DrawProgress();
@@ -155,172 +141,18 @@ internal static class RoutesView
                 ReferenceEquals(routes[i], RouteSession.Refined) ? RouteState.Refining : RouteSession.IsRefined(routes[i]) ? RouteState.Refined : RouteState.Found);
         int picked = ConsoleUi.ChoiceTable("AfcRoutes", RouteText.Heads, rows, RouteSession.Selected, headTip: RouteText.DvTip, radio: true);
         if (picked >= 0)
+        {
             RouteSession.Select(picked);
+            PlannerView.ShowRoute();
+        }
         if (RouteSession.Refining)
         {
             RouteProgress progress = RouteSession.Progress;
             ConsoleUi.MutedWrapped(RouteText.RefiningNow(RouteSession.RefinedCount + 1, routes.Count, progress.Share, progress.BestScore));
         }
-        if (RouteSession.SelectedRoute is { } route)
-        {
-            if (ConsoleUi.ButtonRow("ROUTE IN PLAN", PlannerText.UseVerb, "AfcRouteUse", PlannerText.UseTip))
-                PlannerView.UseRoute(frame.EpochS + route.Depart, route.Legs.Select(leg => (frame.Name(leg.To), frame.EpochS + leg.Arrive)).ToArray(), RouteSession.Capture != null, route.Legs.Select(leg => BurnOf(frame, leg)).ToArray());
-            DrawRoute(frame, route, source);
-        }
-        ConsoleUi.MutedWrapped(RouteText.PlanOnly);
-    }
-
-    private static (double, V3)? BurnOf(RouteFrame frame, RouteLeg leg)
-    {
-        if (leg.Burn.Length < RouteEvents.LeastBurn)
-            return null;
-        Vector v = frame.Common(leg.DepartVelocity) * 1e-3;
-        return (frame.EpochS + leg.BurnTime, new V3(v.X, v.Y, v.Z));
     }
 
     private static string[] FlybyNames(RouteFrame frame, Route route) => route.Legs.Skip(1).Select(leg => frame.Name(leg.From)).ToArray();
-
-    // The strip of events, and the page of the one picked.
-    private static void DrawRoute(RouteFrame frame, Route route, Vehicle source)
-    {
-        IReadOnlyList<RouteEvent> events = RouteSession.Events;
-        if (events.Count == 0)
-            return;
-        ConsoleUi.Gap();
-        var steps = new Stage[events.Count];
-        for (int i = 0; i < steps.Length; i++)
-        {
-            double wait = RouteSession.FromNow(events[i].Time);
-            steps[i] = new Stage(RouteText.Step((RouteStep)events[i].Kind, frame.Name(events[i].Body)), Status: RouteText.When(wait), Warn: wait < 0.0);
-        }
-        int picked = StageMenu.Draw("AfcRouteEvents", steps, RouteSession.SelectedEvent);
-        if (picked >= 0 && picked != RouteSession.SelectedEvent)
-        {
-            RouteSession.SelectEvent(picked);
-            ConsoleUi.ShapeChanged = true;
-        }
-        if (RouteSession.CurrentEvent is not { } now)
-            return;
-        RouteLeg leg = route.Legs[now.Leg];
-        ConsoleUi.SectionHead(RouteText.Head((RouteStep)now.Kind, frame.Name(now.Body)), RouteText.When(RouteSession.FromNow(now.Time)));
-        switch (now.Kind)
-        {
-            case RouteEventKind.Launch:
-                DrawLaunch(frame, route, source);
-                break;
-            case RouteEventKind.Depart:
-                DrawDepart(frame, route, leg, source);
-                break;
-            case RouteEventKind.Burn:
-                Row("DV", Fmt.Dv(leg.Burn.Length));
-                DrawParts(leg.Burn, leg.BurnPosition, leg.VelocityBefore);
-                Row("NEXT", frame.Name(leg.To) + " " + RouteText.After(leg.Arrive - leg.BurnTime));
-                break;
-            case RouteEventKind.Flyby:
-                DrawFlyby(frame, route, now.Leg);
-                break;
-            case RouteEventKind.Arrive:
-                DrawArrive(frame, route);
-                break;
-        }
-        ConsoleUi.SectionHead("ROUTE");
-        Row("FLIGHT TIME", Fmt.Time(route.FlightTime));
-        Row("TOTAL DV", Fmt.DvWhole(route.TotalDv));
-    }
-
-    private static void DrawLaunch(RouteFrame frame, Route route, Vehicle source)
-    {
-        RouteLaunchAim aim = LaunchAim(frame, route);
-        Row("DECLINATION", Fmt.Deg(DepartureAim.DeclinationDeg(frame.Asymptote(route))));
-        if (GuidanceWindow.RouteLaunchPlane(source, aim) is not { } found)
-        {
-            ConsoleUi.WarningWrapped(RouteText.NoLaunchPlane);
-            return;
-        }
-        Row("INC", Fmt.Deg(found.Plane.IncDeg));
-        Row("LAN", Fmt.Deg(found.Plane.LanDeg));
-        Row("LAUNCH WINDOW", RouteText.When(found.WaitSec));
-        if (found.WaitSec > RouteSession.FromNow(route.Depart))
-            ConsoleUi.WarningWrapped(RouteText.WindowTooLate);
-        ConsoleUi.MutedWrapped(RouteText.LaunchNotCounted);
-    }
-
-    private static void DrawDepart(RouteFrame frame, Route route, RouteLeg leg, Vehicle source)
-    {
-        Row("DV", Fmt.Dv(route.DepartureDv));
-        if (frame.FromCraft)
-        {
-            DrawParts(leg.VinfOut, leg.FromPosition, leg.FromVelocity);
-        }
-        else
-        {
-            Vector asymptote = frame.Asymptote(route);
-            Row("V INF", Fmt.Dv(route.VinfLaunch));
-            Row("DECLINATION", Fmt.Deg(DepartureAim.DeclinationDeg(asymptote)));
-            // The delta-v takes a burn in the plane of the orbit, so an orbit out of that plane costs more.
-            if (!frame.FromGround && source.Orbit is { } orbit && orbit.Parent?.Id == frame.Name(frame.From))
-            {
-                var r = orbit.StateVectors.PositionCci;
-                var v = orbit.StateVectors.VelocityCci;
-                double off = DepartureAim.OffPlaneDeg(Vector.Cross(new Vector(r.X, r.Y, r.Z), new Vector(v.X, v.Y, v.Z)), asymptote);
-                bool wide = off > RouteText.PlaneOffLimitDeg;
-                ConsoleUi.Readout("OFF ORBIT PLANE".AsSpan(), Fmt.Deg(off).AsSpan(), wide ? ConsoleUi.WarnInk : ConsoleStyle.TextPrimary);
-                if (wide)
-                    ConsoleUi.AdviceWrapped(RouteText.PlaneOff);
-            }
-        }
-        Row("NEXT", frame.Name(leg.To) + " " + RouteText.After(leg.Arrive - leg.Depart));
-    }
-
-    private static void DrawFlyby(RouteFrame frame, Route route, int index)
-    {
-        RouteLeg leg = route.Legs[index];
-        RouteBody body = frame.System.Bodies[leg.From];
-        double arriving = route.Legs[index - 1].VinfIn.Length;
-        Row("PE ALT", Fmt.Distance(leg.Flyby.Radius - body.Radius));
-        Row("V INF", Fmt.Dv(arriving));
-        Row("SPEED AT PE", Fmt.Dv(Math.Sqrt(arriving * arriving + 2.0 * body.Mu / leg.Flyby.Radius)));
-        Row("TURN", Fmt.Deg(leg.Flyby.Turn * 180.0 / Math.PI));
-        Row("DV", leg.Flyby.Dv >= RouteEvents.LeastBurn ? Fmt.Dv(leg.Flyby.Dv) : "NONE");
-        Row("NEXT", frame.Name(leg.To) + " " + RouteText.After(leg.Arrive - leg.Depart));
-    }
-
-    private static void DrawArrive(RouteFrame frame, Route route)
-    {
-        RouteBody body = frame.Target;
-        Row("V INF", Fmt.Dv(route.VinfArrive));
-        if (RouteSession.Capture is not { } capture)
-        {
-            Row("DV", "NONE");
-            return;
-        }
-        Row("DV", Fmt.Dv(route.ArrivalDv));
-        // A body without gravity is met, not orbited.
-        if (!(body.Mu > 0.0))
-        {
-            DrawParts(route.Legs[^1].VinfIn * -1.0, route.Legs[^1].ToPosition, route.Legs[^1].ArriveVelocity);
-            return;
-        }
-        double pe = capture.PeriapsisRadius > 0.0 ? capture.PeriapsisRadius : body.SafeRadius;
-        double ap = pe * (1.0 + capture.Eccentricity) / (1.0 - capture.Eccentricity);
-        Row("ORBIT", Fmt.Orbit((pe - body.Radius) / 1000.0, (ap - body.Radius) / 1000.0));
-    }
-
-    private static void DrawParts(Vector burn, Vector position, Vector velocity)
-    {
-        (double prograde, double normal, double radial) = DepartureAim.Parts(burn, position, velocity);
-        Row("PROGRADE", RouteText.Signed(prograde));
-        Row("NORMAL", RouteText.Signed(normal));
-        Row("RADIAL OUT", RouteText.Signed(radial));
-    }
-
-    private static void Row(string key, string value) => ConsoleUi.Readout(key.AsSpan(), value.AsSpan());
-
-    private static RouteLaunchAim LaunchAim(RouteFrame frame, Route route)
-    {
-        Vector asymptote = frame.Asymptote(route);
-        return new RouteLaunchAim(new double3(asymptote.X, asymptote.Y, asymptote.Z), frame.Name(frame.From), frame.EpochS + route.Depart, "route to " + frame.Name(frame.To));
-    }
 
     private static void DrawProgress()
     {
@@ -338,33 +170,18 @@ internal static class RoutesView
         }
     }
 
-    private static CommitSpec BuildCommit(Vehicle source)
+    private static CommitSpec BuildCommit()
     {
         if (RouteSession.Searching)
             return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Tooltip: RouteText.CancelTip, Act: RouteSession.Cancel, Quiet: true, Plans: true);
 
         string refusal = RouteSession.SolveRefusal();
-        if (RouteSession.SelectedRoute is not { } route || RouteSession.Stale)
+        if (!RouteSession.Solved || RouteSession.Stale || RouteSession.Routes.Count == 0)
             return new CommitSpec(PlanVerbs.Calculate, FlownBy.Nobody, refusal, RouteSession.Stale ? RouteText.Changed : "", Tooltip: RouteText.SolveTip, Act: RouteSession.Solve, Plans: true);
 
-        // The secondary solves again from now, so it only reads and needs no control of the craft.
+        // The secondary searches again from now, so it only reads and needs no control of the craft.
         var again = new CommitAction("RE-SOLVE", refusal, RouteText.SolveTip, RouteSession.Solve, Danger: false, Ungated: true);
-        bool refined = RouteSession.IsRefined(route);
-        if ((refined || !RouteSession.Refining) && RouteSession.CurrentEvent is { Kind: RouteEventKind.Launch } && RouteSession.Frame is { } frame)
-        {
-            RouteLaunchAim aim = LaunchAim(frame, route);
-            string no = GuidanceWindow.RouteLaunchRefusal(source);
-            if (no.Length == 0)
-                no = GuidanceWindow.RouteLaunchPlane(source, aim) is not { } found ? RouteText.NoLaunchPlane
-                    : found.WaitSec > RouteSession.FromNow(route.Depart) ? RouteText.WindowTooLate : "";
-            return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
-            {
-                GuidanceWindow.SetRouteLaunch(source, aim);
-                PlannerMap.Close();
-                AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
-            });
-        }
-        string answer = RouteText.Answer(route.TotalDv, RouteSession.FromNow(route.Depart));
+        string answer = RouteSession.SelectedRoute is { } route ? RouteText.Answer(route.TotalDv, RouteSession.FromNow(route.Depart)) : RouteText.Pick;
         if (RouteSession.Refining)
             return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Status: answer, Tooltip: RouteText.StopTip, Act: RouteSession.Cancel, Secondary: again, Quiet: true, Plans: true);
         return RouteSession.RefinedCount == RouteSession.Routes.Count
@@ -374,7 +191,6 @@ internal static class RoutesView
 
     public static void Reset()
     {
-        _destinations.Clear();
         _bodies.Clear();
     }
 }

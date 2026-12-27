@@ -23,15 +23,17 @@ internal static class PlannerFrame
 
     public static double Now => Universe.GetElapsedSeconds() / DayS;
 
-    /// <summary>The body the plan starts at: what the craft orbits, or the craft itself on an orbit about the star.</summary>
-    public static string StartOf(Vehicle source) => source.Parent is IOrbiter ? source.Parent.Id : source.Id;
+    /// <summary>Where the craft is, as the start of a plan: the body it orbits, or the craft itself on an orbit about the star. Empty without a craft.</summary>
+    public static string PlaceOf(Vehicle? source) => source is not { IsDisposed: false, Parent: not null } ? "" : source.Parent is IOrbiter ? source.Parent.Id : source.Id;
 
+    /// <param name="source">The craft to plan for, or null to plan without one.</param>
     /// <exception cref="InvalidOperationException">The system can't be used, with the reason.</exception>
-    public static PlanSystem Read(Vehicle source, double checkSpanDays)
+    public static PlanSystem Read(Vehicle? source, double checkSpanDays)
     {
-        if (Universe.CurrentSystem is not { } game || source.IsDisposed || source.Parent == null)
-            throw new InvalidOperationException("NO CRAFT");
-        IParentBody star = source.Parent;
+        if (Universe.CurrentSystem is not { } game)
+            throw new InvalidOperationException("NO BODIES");
+        IParentBody? place = source is { IsDisposed: false } ? source.Parent : null;
+        IParentBody star = place ?? game.HomeBody ?? game.GetWorldSun() ?? throw new InvalidOperationException("NO BODIES");
         while (star is IOrbiter orbiter)
             star = orbiter.Parent;
         UniverseTime now = Universe.GetElapsedTime();
@@ -77,8 +79,8 @@ internal static class PlannerFrame
                 all.Add(new PlanBody { Name = craft.Id, Craft = true, Parent = around, Orbit = ellipse });
         }
         var system = new PlanSystem(star is Astronomical named ? named.Id : "STAR", star.Mu / 1e9, all);
-        if (!system.Has(StartOf(source)))
-            throw new InvalidOperationException("NO PLAN FROM THIS ORBIT");
+        if (system.All.All(b => b.Craft))
+            throw new InvalidOperationException("NO BODIES");
         return system;
     }
 
@@ -138,16 +140,17 @@ internal static class PlannerFrame
         return ellipse;
     }
 
-    /// <summary>The first event: from the orbit of the craft, or from the ground under it.</summary>
-    public static PlanEvent Start(PlanSystem system, Vehicle source)
+    /// <summary>The first event: from the orbit of the craft, or from the ground under it. Without a craft that the plan can start at, from a low orbit about the home body.</summary>
+    public static PlanEvent Start(PlanSystem system, Vehicle? source)
     {
-        PlanEvent e = PlanEdit.Make(system[StartOf(source)], PlanGoal.Depart);
-        if (source.Parent is not IOrbiter)
+        PlanBody? place = system.Find(PlaceOf(source));
+        PlanEvent e = PlanEdit.Make(place ?? system.Find(Universe.CurrentSystem?.HomeBody?.Id ?? "") ?? system.All.First(b => !b.Craft), PlanGoal.Depart);
+        if (place == null || source?.Parent is not IOrbiter)
             return e;
         if (source.Situation.HasAnyContact() || !(source.Orbit.Periapsis > source.Parent.GetNearSurfaceRadius()))
         {
-            double3 place = source.Parent.GetLlaFromCcf(source.Orbit.StateVectors.PositionCci.Transform(source.Parent.GetCci2Ccf()));
-            return e with { FromSite = true, Lat = Math.Round(place.X, 3), Lon = Math.Round(place.Y, 3) };
+            double3 lla = source.Parent.GetLlaFromCcf(source.Orbit.StateVectors.PositionCci.Transform(source.Parent.GetCci2Ccf()));
+            return e with { FromSite = true, Lat = Math.Round(lla.X, 3), Lon = Math.Round(lla.Y, 3) };
         }
         double alt = Math.Round((source.Orbit.Periapsis - source.Parent.MeanRadius) / 1000.0, 1);
         return e with { Pe = alt, Ap = alt, Inc = Math.Round(PlanMath.Acos(OrbitNormal(source).Z) / PlanMath.Deg, 2) };

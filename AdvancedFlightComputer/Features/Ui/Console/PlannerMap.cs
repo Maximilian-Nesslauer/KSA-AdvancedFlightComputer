@@ -46,7 +46,7 @@ internal static class PlannerMap
 
     public static void Open()
     {
-        if (Active || Program.IsEditorOpen || Program.ControlledVehicle == null || Program.MainViewport is not { } viewport)
+        if (Active || Program.IsEditorOpen || Universe.CurrentSystem == null || Program.MainViewport is not { } viewport)
             return;
         MapController map = viewport.MapController;
         _modeBefore = viewport.Mode;
@@ -93,7 +93,7 @@ internal static class PlannerMap
         _followedBefore = null;
     }
 
-    /// <summary>Whether it still holds this frame. The map key, the menu of the game, the editor and a lost craft end it.</summary>
+    /// <summary>Whether it still holds this frame. The map key, the menu of the game, and the editor end it. A lost craft does not, because a plan needs none.</summary>
     public static bool Check()
     {
         if (!Active)
@@ -106,7 +106,7 @@ internal static class PlannerMap
             EscMenu.Open = false;
             Close();
         }
-        else if (Program.IsEditorOpen || Program.ControlledVehicle == null || !PlannerView.Active)
+        else if (Program.IsEditorOpen || Universe.CurrentSystem == null || !PlannerView.Active)
             Close();
         return Active;
     }

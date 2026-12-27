@@ -11,10 +11,10 @@ using Route = AdvancedFlightComputer.Routes.Engine.Route;
 namespace AdvancedFlightComputer.Features.Routes;
 
 /// <summary>The inputs of a route search. Two equal ones give the same routes, but for the time that passed.</summary>
-internal readonly record struct RouteQuery(string Craft, string Destination, int MaxFlybys, RouteArrival Arrival, double EarliestS, double LatestS, double MaxLegS, double TimeCostPerDay, string Sequence);
+internal readonly record struct RouteQuery(string Start, double ParkAltKm, string Destination, int MaxFlybys, RouteArrival Arrival, double EarliestS, double LatestS, double MaxLegS, double TimeCostPerDay, string Sequence);
 
 /// <summary>
-/// The flyby route search of the TRANSFER page. It only reads the game and shows routes: it adds no burn. The search runs on its own threads, and the page polls it while it draws. The routes it finds are
+/// The flyby route search of the mission planner. It only reads the game and shows routes: it adds no burn. The search runs on its own threads, and the page polls it while it draws. The routes it finds are
 /// refined with deep-space burns one after another, the best first, and the list sorts itself again after each.
 /// </summary>
 internal static class RouteSession
@@ -24,7 +24,9 @@ internal static class RouteSession
     private const double DayS = 86400.0;
     private const long SearchMemory = 768L << 20;
 
-    public static IOrbiter? Destination { get; private set; }
+    public static string Destination { get; private set; } = "";
+    /// <summary>The ends of the search, or null when no route joins the start of the plan and the destination.</summary>
+    public static RouteEnds? Ends => RouteFrame.Find(_craft, _start, Destination);
     public static int MaxFlybys = 2;
     public static RouteArrival Arrival = RouteArrival.Ellipse;
     /// <summary>Departure window from now, s.</summary>
@@ -37,11 +39,10 @@ internal static class RouteSession
     public static bool FixedSequence;
 
     public static int Selected { get; private set; } = -1;
-    /// <summary>The event of the selected route whose page shows, as an index into <see cref="Events"/>.</summary>
-    public static int SelectedEvent { get; private set; }
-    public static IReadOnlyList<RouteEvent> Events => _events;
-    /// <summary>The orbit the arrival burn enters, or null for a flyby.</summary>
-    public static EndOrbit? Capture => _problem is { Capture: true } problem ? problem.CaptureOrbit : null;
+    /// <summary>The routes on screen end with a capture, and not with a flyby.</summary>
+    public static bool Captures => _problem is { Capture: true };
+    /// <summary>The destination the routes on screen were searched for.</summary>
+    public static string SolvedDestination => _solvedQuery.Destination;
     public static string Failure { get; private set; } = "";
     /// <summary>The route being refined, or null.</summary>
     public static Route? Refined { get; private set; }
@@ -54,30 +55,31 @@ internal static class RouteSession
     public static bool Solved { get; private set; }
     public static RouteFrame? Frame { get; private set; }
 
-    private static Vehicle? _source;
+    private static Vehicle? _craft;
+    private static string _start = "";
+    private static double _parkAltKm;
     private static RouteJob? _job;
     private static RouteProblem? _problem;
     private static readonly List<Route> _routes = new();
-    private static List<RouteEvent> _events = new();
     private static readonly HashSet<Route> _refined = new(ReferenceEqualityComparer.Instance);
     private static RouteQuery _solvedQuery;
-    /// <summary>The player picked the route, so the selection stays on it while the list sorts itself.</summary>
-    private static bool _picked;
-
-    public static void SetSource(Vehicle source)
+    /// <summary>Where the routes start: the first event of the plan, and the craft when there is one.</summary>
+    public static void SetStart(Vehicle? craft, string start, double parkAltKm)
     {
-        if (ReferenceEquals(source, _source))
+        _parkAltKm = parkAltKm;
+        _craft = craft;
+        if (start == _start)
             return;
         Drop();
-        _source = source;
-        Destination = null;
+        _start = start;
+        Sequence.Clear();
+        ResetRanges();
     }
 
-    public static void SetDestination(IOrbiter destination)
+    public static void SetDestination(string destination)
     {
-        if (ReferenceEquals(destination, Destination))
-            return;
-        Drop();
+        if (destination == Destination)
+            return;        Drop();
         Destination = destination;
         Sequence.Clear();
         ResetRanges();
@@ -87,14 +89,14 @@ internal static class RouteSession
     public static void ResetRanges()
     {
         EarliestS = LatestS = MaxLegS = 0.0;
-        if (_source == null || Destination == null || RouteFrame.Periods(_source, Destination) is not var (mu, from, to))
+        if (Ends is not { } ends)
             return;
-        RouteDefaults ranges = RouteDefaults.For(mu, from, to);
+        RouteDefaults ranges = RouteDefaults.For(ends.Centre.Mu, ends.From.Orbit.Period, ends.To.Orbit.Period);
         LatestS = ranges.LaunchWindow;
         MaxLegS = ranges.MaxLegTime;
     }
 
-    public static RouteQuery Query => new(_source?.Id ?? "", Destination?.Id ?? "", FixedSequence ? 0 : MaxFlybys, Arrival, EarliestS, LatestS, MaxLegS, TimeCostPerDay,
+    public static RouteQuery Query => new(_start, _parkAltKm, Destination, FixedSequence ? 0 : MaxFlybys, Arrival, EarliestS, LatestS, MaxLegS, TimeCostPerDay,
         FixedSequence ? string.Join('\n', Sequence) + "\n" : "");
 
     /// <summary>The routes on screen belong to other inputs than the form shows.</summary>
@@ -102,25 +104,22 @@ internal static class RouteSession
 
     public static string SolveRefusal()
     {
-        if (_source == null || _source.IsDisposed)
-            return "NO CRAFT";
-        if (Destination == null)
+        if (Destination.Length == 0)
             return "NO DESTINATION";
-        if (RouteFrame.Periods(_source, Destination) == null)
-            return "NO ROUTE FROM THIS ORBIT";
+        if (Ends == null)
+            return RouteText.NoRoute;
         return LatestS > EarliestS && EarliestS >= 0.0 && MaxLegS > 0.0 ? "" : "DEPARTURE WINDOW EMPTY";
     }
 
     public static void Solve()
     {
-        if (Searching || SolveRefusal().Length > 0)
+        if (Searching || SolveRefusal().Length > 0 || Ends is not { } ends)
             return;
         Drop();
         RouteFrame? frame = null;
         try
         {
-            (double mu, double from, double to) = RouteFrame.Periods(_source!, Destination!)!.Value;
-            frame = RouteFrame.Read(_source!, Destination!, LatestS + MaxLegS);
+            frame = RouteFrame.Read(in ends, _parkAltKm, LatestS + MaxLegS);
             _problem = new RouteProblem
             {
                 From = frame.From,
@@ -130,7 +129,7 @@ internal static class RouteSession
                 LaunchStart = EarliestS,
                 LaunchEnd = LatestS,
                 MaxLegTime = MaxLegS,
-                Step = RouteDefaults.StepFor(mu, from, to, LatestS - EarliestS, MaxLegS),
+                Step = RouteDefaults.StepFor(ends.Centre.Mu, ends.From.Orbit.Period, ends.To.Orbit.Period, LatestS - EarliestS, MaxLegS),
                 TimeCost = Math.Max(0.0, TimeCostPerDay) / DayS,
                 ParkingOrbit = frame.Parking,
                 CaptureOrbit = Arrival == RouteArrival.Ellipse && frame.Target.Mu > 0.0
@@ -204,8 +203,6 @@ internal static class RouteSession
         }
         _routes.AddRange(job.Routes.Take(ShownRoutes));
         Solved = true;
-        Selected = _routes.Count > 0 ? 0 : -1;
-        ShowEvents();
         Refine();
     }
 
@@ -222,25 +219,8 @@ internal static class RouteSession
         _routes.Clear();
         _routes.AddRange(sorted);
         Route? keep = ReferenceEquals(shown, old) ? now : shown;
-        Selected = _picked && keep != null ? _routes.FindIndex(route => ReferenceEquals(route, keep)) : 0;
-        if (!ReferenceEquals(SelectedRoute, shown))
-            ShowEvents();
+        Selected = keep == null ? -1 : _routes.FindIndex(route => ReferenceEquals(route, keep));
     }
-
-    // A refinement adds and moves burns, so the page goes back to the departure with a new list.
-    private static void ShowEvents()
-    {
-        _events = SelectedRoute is { } route && Frame is { } frame ? RouteEvents.Of(route, frame.FromGround) : new();
-        SelectedEvent = Math.Max(0, _events.FindIndex(e => e.Kind == RouteEventKind.Depart));
-    }
-
-    public static void SelectEvent(int index)
-    {
-        if (index >= 0 && index < _events.Count)
-            SelectedEvent = index;
-    }
-
-    public static RouteEvent? CurrentEvent => SelectedEvent < _events.Count ? _events[SelectedEvent] : null;
 
     public static Route? SelectedRoute => Selected >= 0 && Selected < _routes.Count ? _routes[Selected] : null;
 
@@ -248,13 +228,8 @@ internal static class RouteSession
 
     public static void Select(int index)
     {
-        if (index < 0 || index >= _routes.Count)
-            return;
-        _picked = true;
-        if (index == Selected)
-            return;
-        Selected = index;
-        ShowEvents();
+        if (index >= 0 && index < _routes.Count)
+            Selected = index;
     }
 
     /// <summary>Seconds from now to a time of a route.</summary>
@@ -277,11 +252,8 @@ internal static class RouteSession
         Cancel();
         _routes.Clear();
         _refined.Clear();
-        _picked = false;
         _problem = null;
         Selected = -1;
-        _events = new();
-        SelectedEvent = 0;
         Solved = false;
         Failure = "";
         // A call that still runs on it ends first, inside the library.
@@ -291,20 +263,22 @@ internal static class RouteSession
 
     public static void OnVehicleDisposed(Vehicle vehicle)
     {
-        if (ReferenceEquals(vehicle, _source) || ReferenceEquals(vehicle, Destination))
-        {
-            Drop();
-            Destination = null;
-            if (ReferenceEquals(vehicle, _source))
-                _source = null;
-        }
+        if (ReferenceEquals(vehicle, _craft))
+            _craft = null;
+        if (vehicle.Id != Destination && vehicle.Id != _start)
+            return;
+        Drop();
+        if (vehicle.Id == Destination)
+            Destination = "";
+        else
+            _start = "";
     }
 
     public static void Reset()
     {
         Drop();
-        _source = null;
-        Destination = null;
+        _craft = null;
+        _start = Destination = "";
         MaxFlybys = 2;
         Arrival = RouteArrival.Ellipse;
         EarliestS = LatestS = MaxLegS = TimeCostPerDay = 0.0;

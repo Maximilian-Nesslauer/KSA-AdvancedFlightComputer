@@ -43,9 +43,12 @@ internal static class PlannerSession
     private static Job? _job;
     private static string _solvedKey = "";
     private static bool _reread;
-    private static (MissionPlan Plan, IReadOnlyList<PlanSeed?> Seeds)? _seeds;
+    private static (MissionPlan Plan, PlanNear Near)? _near;
 
+    /// <summary>The craft to plan for, or null.</summary>
     public static Vehicle? Source { get; private set; }
+    /// <summary>The plan starts where the craft is.</summary>
+    public static bool StartsAtCraft => Plan != null && Plan.Events[0].Body == PlannerFrame.PlaceOf(Source);
     public static PlanSystem? System { get; private set; }
     public static MissionPlan? Plan { get; private set; }
     /// <summary>The last solution. It may belong to an earlier state of the plan while <see cref="Running"/>.</summary>
@@ -83,19 +86,22 @@ internal static class PlannerSession
     public static bool CanUndo => _undo.Count > 0;
     public static bool Solved => !Running && Solution is { Ok: true };
 
-    public static void SetSource(Vehicle source)
+    /// <summary>Another craft starts a new plan only while there is none to lose.</summary>
+    public static void SetSource(Vehicle? source)
     {
         if (ReferenceEquals(source, Source) && (Plan != null || Failure.Length > 0))
             return;
-        Drop();
         Source = source;
+        if (Plan is { Last: > 0 })
+            return;
+        Drop();
         New();
     }
 
     /// <summary>A plan with only the departure.</summary>
     public static void New()
     {
-        if (Source == null || !Read())
+        if (!Read())
             return;
         if (Plan != null)
             Remember();
@@ -109,7 +115,7 @@ internal static class PlannerSession
     {
         try
         {
-            System = PlannerFrame.Read(Source!, 4000.0);
+            System = PlannerFrame.Read(Source, 4000.0);
             Failure = "";
             return true;
         }
@@ -125,13 +131,14 @@ internal static class PlannerSession
 
     /// <summary>Puts an edited plan in place. The solver starts at a poll soon after.</summary>
     /// <param name="field">The number field that made the edit, or empty.</param>
-    public static void Set(MissionPlan? plan, string note = "", string field = "")
+    /// <param name="replace">UNDO skips the plan it takes the place of.</param>
+    public static void Set(MissionPlan? plan, string note = "", string field = "", bool replace = false)
     {
         Note = note;
         if (plan == null || Plan == null || plan.Key() == Key)
             return;
         long now = Environment.TickCount64;
-        if (field.Length == 0 || field != _lastField || now - _lastEditMs > SameEditMs)
+        if (!replace && (field.Length == 0 || field != _lastField || now - _lastEditMs > SameEditMs))
             Remember();
         _lastField = field;
         _lastEditMs = now;
@@ -170,30 +177,30 @@ internal static class PlannerSession
     }
 
     /// <summary>Puts a plan with held dates in place, with a window around its departure for when they are released.</summary>
-    /// <param name="seeds">The burn known for each leg, or null, for the refinement to start from.</param>
-    public static void SetHeld(MissionPlan plan, double departDays, string note, IReadOnlyList<PlanSeed?> seeds)
+    /// <param name="near">The dates and burns to start from.</param>
+    public static void SetHeld(MissionPlan plan, double departDays, string note, PlanNear near, bool replace)
     {
         const double HalfDays = 60.0;
         double now = PlannerFrame.Now, from = Math.Max(now, departDays - HalfDays);
         EarliestS = (from - now) * PlannerFrame.DayS;
         plan = plan with { Earliest = from, Window = departDays + HalfDays - from };
-        _seeds = (plan, seeds);
-        Set(plan, note);
+        _near = (plan, near);
+        Set(plan, note, replace: replace);
     }
 
     /// <summary>Reads the bodies and the craft again, moves the window on to now, and solves.</summary>
     public static void Again()
     {
-        if (Source == null || !Read())
+        if (!Read())
             return;
-        PlanEvent start = PlannerFrame.Start(System!, Source);
-        if (Plan == null || Plan.Events[0].Body != start.Body)
+        if (Plan == null || !System!.Has(Plan.Events[0].Body))
         {
             New();
             return;
         }
+        PlanEvent start = PlannerFrame.Start(System!, Source);
         // The craft has left the ground since.
-        if (Plan.Events[0].FromSite && !start.FromSite)
+        if (StartsAtCraft && Plan.Events[0].FromSite && !start.FromSite)
             Plan = Plan.With(0, start);
         Plan = PlanEdit.Fix(System!, Plan with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS });
         _reread = true;
@@ -205,6 +212,10 @@ internal static class PlannerSession
         Page = Plan == null ? 0 : Math.Clamp(page, 0, 2 * Plan.Last + 1);
         Version++;
     }
+
+    /// <summary>Starts the plan at another body: from the orbit of the craft where it is, else from a low orbit.</summary>
+    public static void SetStart(string body)
+        => Set(PlanEdit.SetStart(System!, Plan!, body == PlannerFrame.PlaceOf(Source) ? PlannerFrame.Start(System!, Source) : PlanEdit.Make(System![body], PlanGoal.Depart)));
 
     public static int EventOfPage => Page > 0 && Page % 2 == 1 ? Page / 2 : -1;
     public static int LegOfPage => Page > 0 && Page % 2 == 0 ? Page / 2 - 1 : -1;
@@ -263,10 +274,11 @@ internal static class PlannerSession
         CancellationToken token = stop.Token;
         PlannerTrade[] trades = Variants(system, plan);
         Trades = trades;
-        var refine = new PlanRefine { Islands = Math.Clamp(Environment.ProcessorCount / 2, 1, 4), Seeds = SeedsOf(plan) };
+        var refine = new PlanRefine { Islands = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) };
+        PlanNear? near = _near is { } known && ReferenceEquals(known.Plan, plan) ? known.Near : Solution is { Ok: true } last ? PlanNear.Of(last) : null;
         Answer Solve(PlanRefine? how)
         {
-            PlanSolution s = PlanSolver.Solve(system, plan, token, how);
+            PlanSolution s = PlanSolver.Solve(system, plan, token, how, near);
             LaunchPlan? launch = s.Ok && plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
             return new Answer(s, launch);
         }
@@ -287,18 +299,10 @@ internal static class PlannerSession
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         Task<PlannerTrade[]> others = refined.ContinueWith(_ => trades.Select(t =>
         {
-            PlanEvent last = plan.Events[plan.Last] with { FromOrbit = t.FromOrbit, Light = t.Light };
-            return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, last), token, refine) };
+            PlanEvent landing = plan.Events[plan.Last] with { FromOrbit = t.FromOrbit, Light = t.Light };
+            return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near) };
         }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Trades = others };
-    }
-
-    // Burns known from a route, or those of the last solution with the same bodies: an edit moves them only a little.
-    private static IReadOnlyList<PlanSeed?> SeedsOf(MissionPlan plan)
-    {
-        if (_seeds is { } known && ReferenceEquals(known.Plan, plan))
-            return known.Seeds;
-        return Solution is { Ok: true } last && Shape(last.Plan) == Shape(plan) ? last.Legs.Select(leg => leg.Burn is { } burn ? new PlanSeed(burn.Share, burn.Kick) : null).ToArray() : Array.Empty<PlanSeed?>();
     }
 
     private static string Shape(MissionPlan plan) => string.Join('|', plan.Events.Select(e => e.Body));
@@ -364,7 +368,7 @@ internal static class PlannerSession
         _undo.Clear();
         _solvedKey = _lastField = "";
         _reread = false;
-        _seeds = null;
+        _near = null;
         System = null;
         Plan = null;
         Solution = Before = null;
@@ -378,10 +382,9 @@ internal static class PlannerSession
 
     public static void OnVehicleDisposed(Vehicle vehicle)
     {
-        if (!ReferenceEquals(vehicle, Source))
-            return;
-        Drop();
-        Source = null;
+        // The plan needs no craft, so it stays.
+        if (ReferenceEquals(vehicle, Source))
+            Source = null;
     }
 
     public static void Reset()

@@ -21,13 +21,22 @@ public sealed record PlanSeed(double Share, V3 Kick)
     }
 }
 
+/// <summary>The legs about the star of a plan already flown on paper, for the solver to start from. The bodies are planets, small bodies and craft on orbits about the star.</summary>
+public sealed record PlanNear(IReadOnlyList<PlanNear.Leg> Legs)
+{
+    public sealed record Leg(string From, string To, double Depart, double Arrive, PlanSeed? Burn);
+
+    public static PlanNear Of(PlanSolution s)
+        => new(s.Legs.Select((leg, i) => (Leg: leg, From: s.Plan.Events[i].Body, To: s.Plan.Events[i + 1].Body)).Where(x => x.Leg.Centre == null)
+            .Select(x => new Leg(x.From, x.To, x.Leg.Depart, x.Leg.Arrive, x.Leg.Burn is { } burn ? new PlanSeed(burn.Share, burn.Kick) : null)).ToArray());
+}
+
 /// <summary>How hard to look for burns on the legs.</summary>
 public sealed record PlanRefine
 {
     /// <summary>Searches that run side by side, each on its own thread of low priority.</summary>
     public int Islands { get; init; } = 4;
-    /// <summary>A known burn per leg of the plan, or null, to start from.</summary>
-    public IReadOnlyList<PlanSeed?> Seeds { get; init; } = Array.Empty<PlanSeed?>();
+
 }
 
 public static partial class PlanSolver
@@ -66,18 +75,45 @@ public static partial class PlanSolver
         return leg.Sweep().Lowest >= lowest * (1.0 - 1e-9);
     }
 
+    /// <summary>Moves the dates and burns of a known plan downhill to what this plan asks for. Null when it has other legs, or when they can't be flown any more.</summary>
+    private static (double[] Times, PlanSeed?[] Burns, double Cost)? Approach(StarPlan star, PlanNear? near, CancellationToken stop)
+    {
+        int n = star.Chain.Count - 1;
+        if (near == null || near.Legs.Count != n || near.Legs.Where((leg, k) => leg.From != star.Chain[k].Body.Name || leg.To != star.Chain[k + 1].Body.Name).Any())
+            return null;
+        var times = new List<double>();
+        for (int k = 0; k < n; k++)
+        {
+            PlanEvent from = star.Chain[k].Event, to = star.Chain[k + 1].Event;
+            if (k == 0)
+                times.Add(from.Hold ?? Math.Max(star.Start, near.Legs[0].Depart));
+            else if (from.Stops)
+                times.Add(Math.Max(times[^1] + from.Stay, near.Legs[k].Depart));
+            times.Add(to.Hold ?? near.Legs[k].Arrive);
+        }
+        var island = new Island(star, times.ToArray(), n, near.Legs.Select(leg => leg.Burn).ToArray(), 0);
+        (double[] x, double cost) = island.Settle(stop);
+        if (!(cost < 1e7))
+            return null;
+        (double[] at, PlanSeed?[] burns) = island.Read(x);
+        return (at, burns, cost);
+    }
+
     /// <summary>
     /// Looks for a cheaper plan with up to one burn on each leg. Every leg is a kick away from its arc without a burn, so a plan of zeros is the one the grid found, and the result never costs more. Differential
-    /// evolution runs on several islands that start at the best departures of the grid, and burns that save little go out at the end.
+    /// evolution runs on several islands that start at the plan known before and at the best departures of the grid, and burns that save little go out at the end.
     /// </summary>
-    private static (double[] Times, PlanSeed?[] Burns) Refine(StarPlan star, List<(double[] Times, double Cost)> found, PlanRefine how, CancellationToken stop)
+    private static (double[] Times, PlanSeed?[] Burns) Refine(StarPlan star, List<(double[] Times, double Cost)> found, (double[] Times, PlanSeed?[] Burns, double Cost)? near, PlanRefine how, CancellationToken stop)
     {
+        PlanSeed?[] seeds = near?.Burns ?? new PlanSeed?[star.Chain.Count - 1];
+        (double[] Times, PlanSeed?[] Burns, double Cost) known = near is { } same && same.Cost < found[0].Cost ? same : (found[0].Times, new PlanSeed?[star.Chain.Count - 1], found[0].Cost);
+        double[][] pool = (near is { } first ? new[] { first.Times } : Array.Empty<double[]>()).Concat(found.Select(f => f.Times)).ToArray();
         int count = Math.Max(1, how.Islands), n = star.Chain.Count - 1;
         var ends = new (double[] X, double F)[count];
         var errors = new Exception?[count];
         var threads = new Thread[count];
-        // The best departure gets every other island.
-        var starts = Enumerable.Range(0, count).Select(k => found[k % 2 == 0 ? 0 : Math.Min((k + 1) / 2, found.Count - 1)].Times).ToArray();
+        // The known plan, or else the best departure, gets every other island.
+        var starts = Enumerable.Range(0, count).Select(k => pool[k % 2 == 0 ? 0 : Math.Min((k + 1) / 2, pool.Length - 1)]).ToArray();
         for (int k = 0; k < count; k++)
         {
             int island = k;
@@ -85,7 +121,7 @@ public static partial class PlanSolver
             {
                 try
                 {
-                    ends[island] = new Island(star, starts[island], n, how.Seeds, 7 + island * 7919).Run(stop);
+                    ends[island] = new Island(star, starts[island], n, seeds, 7 + island * 7919).Run(stop);
                 }
                 catch (Exception e)
                 {
@@ -105,9 +141,9 @@ public static partial class PlanSolver
             if (ends[k].F < ends[best].F)
                 best = k;
         }
-        if (!(ends[best].F < found[0].Cost))
-            return (found[0].Times, new PlanSeed?[n]);
-        return new Island(star, starts[best], n, how.Seeds, 0).Read(ends[best].X);
+        if (!(ends[best].F < known.Cost))
+            return (known.Times, known.Burns);
+        return new Island(star, starts[best], n, seeds, 0).Read(ends[best].X);
     }
 
     // One population. A member holds the free dates as days from the start, then the share and the kick of each leg.
@@ -196,7 +232,7 @@ public static partial class PlanSolver
                 int at = At(k);
                 if (seeded)
                 {
-                    if (_seeds.ElementAtOrDefault(k) is not { } seed)
+                    if (_seeds[k] is not { } seed)
                         continue;
                     double nudge = index == 1 ? 0.0 : 0.01;
                     x[at] = seed.Share + nudge * Normal();
@@ -210,6 +246,18 @@ public static partial class PlanSolver
                     x[at + i] = size * Normal();
             }
             return x;
+        }
+
+        /// <summary>The start with its known burns, moved downhill.</summary>
+        public (double[] X, double F) Settle(CancellationToken stop)
+        {
+            var x = new double[_size];
+            for (int k = 0; k < _n; k++)
+            {
+                PlanSeed? seed = _seeds[k];
+                (x[At(k)], x[At(k) + 1], x[At(k) + 2], x[At(k) + 3]) = seed == null ? (0.5, 0.0, 0.0, 0.0) : (seed.Share, seed.Kick.X, seed.Kick.Y, seed.Kick.Z);
+            }
+            return Tidy(x, stop);
         }
 
         public (double[] X, double F) Run(CancellationToken stop)

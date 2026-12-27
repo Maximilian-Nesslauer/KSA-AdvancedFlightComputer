@@ -147,19 +147,20 @@ internal static class TransferPage
         ], HohmannFlybyUI.ChangedInFold + HohmannMultiPassUI.ChangedInFold, ctx.FoldsOpen);
     }
 
-    /// <summary>The mission planner without the rest of TRANSFER, for its window over the map.</summary>
+    /// <summary>The mission planner without the rest of TRANSFER, for its window over the map. It works without a craft.</summary>
     public static CommitSpec DrawMission(in PageContext ctx)
     {
         ConsoleUi.ClearPageWarning();
         if (TransferSession.Source == null || TransferSession.Source.IsDisposed)
-            TransferSession.SetSource(ctx.Subject);
-        DrawSourceRow(TransferSession.Source!, ctx.Subject);
-        return PlannerView.Draw(in ctx, TransferSession.Source!);
+            TransferSession.SetSource(ctx.Frame.Subject);
+        if (TransferSession.Source is { } source)
+            DrawSourceRow(source, ctx.Frame.Subject);
+        return PlannerView.Draw(in ctx, TransferSession.Source);
     }
 
     #region Header and destination
 
-    private static void DrawSourceRow(Vehicle source, Vehicle subject)
+    private static void DrawSourceRow(Vehicle source, Vehicle? subject)
         => PageKit.CraftRow(source, subject, _sources, "AfcTransferPlanFor", "AfcTransferSource", TransferSession.SetSource);
 
     private static void DrawDestinationRow(Vehicle source)
@@ -197,7 +198,7 @@ internal static class TransferPage
         }
     }
 
-    internal static TransferObject DefaultDestination(Vehicle source, IReadOnlyList<TransferObject> destinations)
+    private static TransferObject DefaultDestination(Vehicle source, IReadOnlyList<TransferObject> destinations)
     {
         string? mission = VehicleMissionTransfer.FindDestinationId(source);
         string? target = (source.Target as Astronomical)?.Id;

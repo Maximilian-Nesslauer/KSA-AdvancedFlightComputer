@@ -348,9 +348,15 @@ internal static partial class AfcConsole
             return;
         }
 
+        if (Frame.Subject == null && PlannerMap.Check())
+        {
+            SetPageFlags(pagesShown: false);
+            DrawMapGuarded(viewport);
+            return;
+        }
+
         if (Program.ControlledVehicle == null)
         {
-            PlannerMap.Close();
             SetPageFlags(pagesShown: false);
             return;
         }
@@ -362,14 +368,13 @@ internal static partial class AfcConsole
                 Open();
         }
 
-        if (PlannerMap.Check() && Frame.Subject != null)
+        if (PlannerMap.Check())
         {
             SetPageFlags(pagesShown: false);
             DrawMapGuarded(viewport);
             DrawFailureBandGuarded();
             return;
         }
-        PlannerMap.Close();
 
         bool consoleShown = IsOpen && !StockHoldsDock;
         SetPageFlags(consoleShown);

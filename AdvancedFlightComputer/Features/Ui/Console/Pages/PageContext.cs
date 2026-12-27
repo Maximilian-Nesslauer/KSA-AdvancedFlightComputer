@@ -43,7 +43,7 @@ internal static class PageKit
     public static string FoldId(string id) => "How" + id;
 
     /// <summary>The CRAFT row that picks another craft to plan for, rebuilt from Program.VehiclesInFrame every frame, because lookup indices can move after a deregistration.</summary>
-    public static void CraftRow(Vehicle source, Vehicle subject, List<TransferObject> buffer, string shapeId, string comboId, Action<Vehicle> pick)
+    public static void CraftRow(Vehicle source, Vehicle? subject, List<TransferObject> buffer, string shapeId, string comboId, Action<Vehicle> pick)
     {
         buffer.Clear();
         foreach (Vehicle vehicle in Program.VehiclesInFrame)

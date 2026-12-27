@@ -21,7 +21,6 @@ internal static class Program
             ("fixed sequence", FixedSequence),
             ("porkchop", PorkchopGrid),
             ("departure planes", DeparturePlanes),
-            ("events", Events),
             ("bad input", BadInput),
             ("default ranges", Defaults),
             ("jobs", Jobs),
@@ -244,26 +243,6 @@ internal static class Program
         // On a circle in the XY plane at +X, moving to +Y.
         (double prograde, double up, double outward) = DepartureAim.Parts(new Vector(3, 1, 2), new Vector(7, 0, 0), new Vector(0, 5, 0));
         True(Math.Abs(prograde - 1) < 1e-12 && Math.Abs(up - 2) < 1e-12 && Math.Abs(outward - 3) < 1e-12, $"burn parts {prograde}, {up}, {outward}");
-    }
-
-    private static void Events()
-    {
-        TestSystem test = TestSystem.Jupiter;
-        using RouteSystem system = test.Create(2);
-        RouteProblem problem = Problem(test, 2, 3);
-        Route route = system.Search(problem).First(r => r.Flybys > 0);
-        using var refiner = new RouteRefiner(system, problem, route.Bodies(), route.Dates(), 3);
-        refiner.Evolve(300);
-        foreach (Route each in new[] { route, refiner.Best() })
-        {
-            List<RouteEvent> events = RouteEvents.Of(each, fromGround: false);
-            True(events[0].Kind == RouteEventKind.Depart && events[^1].Kind == RouteEventKind.Arrive, "events begin or end wrongly");
-            True(events.Count(e => e.Kind == RouteEventKind.Flyby) == each.Flybys, "a flyby has no event");
-            True(events.Count(e => e.Kind == RouteEventKind.Burn) == each.Legs.Count(l => l.Burn.Length >= RouteEvents.LeastBurn), "a burn has no event");
-            True(events.Zip(events.Skip(1)).All(p => p.First.Time <= p.Second.Time), "events are out of order");
-            List<RouteEvent> launched = RouteEvents.Of(each, fromGround: true);
-            True(launched[0].Kind == RouteEventKind.Launch && launched.Skip(1).SequenceEqual(events), "a launch changes the other events");
-        }
     }
 
     private static void BadInput()

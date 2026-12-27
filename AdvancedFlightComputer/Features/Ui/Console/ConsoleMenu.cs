@@ -79,7 +79,7 @@ internal static class ConsoleMenu
         }
 
         bool map = PlannerMap.Active;
-        if (ImGui.MenuItem("MISSION MAP", "", ref map, AfcConsole.Enabled && !Program.IsEditorOpen && Program.ControlledVehicle != null))
+        if (ImGui.MenuItem("MISSION MAP", "", ref map, AfcConsole.Enabled && !Program.IsEditorOpen && Universe.CurrentSystem != null))
             PlannerMap.Open();
 
         ImGui.Separator();

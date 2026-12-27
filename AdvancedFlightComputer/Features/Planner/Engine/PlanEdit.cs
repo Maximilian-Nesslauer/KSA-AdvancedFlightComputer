@@ -196,10 +196,16 @@ public static class PlanEdit
     {
         PlanBody body = system[name];
         PlanEvent old = plan.Events[index];
+        if (index == 0)
+            return SetStart(system, plan, Make(body, PlanGoal.Depart));
         PlanEvent now = body.Craft ? ForCraft(system, body, index > 0 ? plan.Events[index - 1] : null, ChoiceOf(old))
             : Make(body, old.Goal == PlanGoal.Rendezvous ? PlanGoal.Capture : old.Goal, old.FromOrbit);
         return Fix(system, plan.With(index, now));
     }
+
+    /// <summary>Puts another departure in, without the orbit that only the old one needed.</summary>
+    public static MissionPlan SetStart(PlanSystem system, MissionPlan plan, PlanEvent start)
+        => Fix(system, plan.With(plan.Events.Skip(1).Where((e, i) => i > 0 || !e.Auto).Prepend(start)));
 
     public static MissionPlan SetGoal(PlanSystem system, MissionPlan plan, int index, GoalChoice goal)
     {

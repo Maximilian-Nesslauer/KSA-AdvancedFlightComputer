@@ -5,8 +5,8 @@ internal static class PlannerText
 {
     public static readonly string[] Views = { "DIRECT", "MISSION" };
     public static readonly string[] ViewCards = { "One transfer burn, from the porkchop.", "A sequence of events: flybys, captures, landings, rendezvous. AFC adds no burn for it." };
-    public static readonly string[] Sequences = { "MANUAL", "SEARCH" };
-    public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. USE puts a route in the plan." };
+    public static readonly string[] Sequences = { "SEQUENCE", "SEARCH" };
+    public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. A click on a route puts it in the plan." };
 
     /// <summary>In the order of GoalChoice of the planner engine, which this layer does not see.</summary>
     public static readonly string[] Goals = { "FLYBY", "CAPTURE", "AEROBRAKE", "LAND", "CAPTURE TO LAND", "RENDEZVOUS" };
@@ -17,7 +17,6 @@ internal static class PlannerText
     public static readonly string[] LiftOffCards = { "Lift-off at the start of the search window.", "Lift-off at the time below.", "The lift-off with the lowest loss in the day before the departure." };
     public static readonly string[] Lights = { "OFF", "PREFER", "REQUIRE" };
     public static readonly string[] LightCards = { "No limit.", "Pays up to the DV below for light at the site.", "Only landings inside the limits." };
-    public static readonly string[] Heads = { "#", "EVENT", "DATE", "DV", "STATUS" };
     public static readonly string[] SensitivityHeads = { "TIME TO GO", "1000 KM AIM", "1 H ARRIVAL" };
     public static readonly string[] LiftOffHeads = { "LIFT-OFF", "AZ", "INC", "LOSS" };
     public static readonly string[] PassHeads = { "AFTER", "INC", "LST", "SUN EL", "DV" };
@@ -30,16 +29,13 @@ internal static class PlannerText
     public const string OpenMapTip = "Plans over the map of the game. Closing the planner puts the camera and the game UI back.";
     public const string AddEvent = "+ EVENT";
     public const string SolveVerb = "RE-SOLVE";
-    public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves.";
+    public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves from the dates and burns of the plan.";
     public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";
     public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
     public const string LegBurns = "BURNS ON LEGS";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
-    public const string DvTip = "Spheres of influence are points here, so expect corrections.";
-    public const string UseVerb = "USE";
-    public const string UseTip = "Replaces the events of the plan with this route. Its dates are held: RELEASE DATES frees them.";
-    public const string UseNote = "ROUTE IN PLAN. DATES HELD.";
+    public const string RouteNote = "ROUTE IN PLAN. DATES HELD.";
     public const string HoldTip = "Fixes the time. Off: the solver picks it.";
     public const string LimitTip = "The latest arrival.";
     public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";

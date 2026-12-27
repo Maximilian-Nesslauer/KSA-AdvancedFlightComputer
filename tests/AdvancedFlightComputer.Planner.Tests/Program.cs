@@ -34,6 +34,9 @@ internal static class Program
         Stopping(system);
         Coasts();
         Refined(system, file.RootElement, args.Contains("-v"));
+        Resolves(system, args.Contains("-v"));
+        Starts(system);
+        MoonToMoon(system);
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
         return _failures == 0 ? 0 : 1;
     }
@@ -472,9 +475,71 @@ internal static class Program
         PlanLeg leg = broken.Legs[0];
         PlanSeed seed = PlanSeed.Of(system, "EARTH", "MARS", leg.Depart, leg.Arrive, leg.Burn!.T, leg.Velocity)!;
         Near((seed.Kick - leg.Burn.Kick).Length, 0.0, 1e-9, "the seed of a burn");
-        PlanSolution again = PlanSolver.Solve(system, held, refine: new PlanRefine { Islands = 1, Seeds = new[] { seed } });
+        var near = new PlanNear(new[] { new PlanNear.Leg("EARTH", "MARS", leg.Depart, leg.Arrive, seed) });
+        Check(PlanNear.Of(broken).Legs.Single() is { From: "EARTH", To: "MARS", Burn: not null }, "a solution as a place to start from");
+        PlanSolution again = PlanSolver.Solve(system, held, refine: new PlanRefine { Islands = 1 }, near: near);
         Check(again.Dv <= broken.Dv + 0.5, "a seeded search does not lose its seed");
         Check(PlanSeed.Of(system, "EARTH", "MARS", leg.Depart, leg.Arrive, leg.Burn.T, free.Legs[0].Velocity) != null && PlanSeed.Of(system, "EARTH", "NOWHERE", leg.Depart, leg.Arrive, leg.Burn.T, leg.Velocity) == null, "a seed needs both bodies");
+    }
+
+    // An edit starts from the plan before it, also without the search for new burns.
+    private static void Resolves(PlanSystem system, bool verbose)
+    {
+        MissionPlan plan = new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 900.0 };
+        foreach ((string body, GoalChoice goal) in new[] { ("VENUS", GoalChoice.Flyby), ("EARTH", GoalChoice.Flyby), ("JUPITER", GoalChoice.Capture) })
+            plan = PlanEdit.Insert(system, plan, plan.Events.Count, body, goal, out _)!;
+        PlanSolution full = PlanSolver.Solve(system, plan, refine: new PlanRefine());
+        Check(full.Ok && full.Legs.Any(l => l.Burn != null), "a tour with a burn on the way");
+        PlanNear near = PlanNear.Of(full);
+        void Edited(string what, MissionPlan now, Func<PlanSolution, bool> fits)
+        {
+            PlanSolution grid = PlanSolver.Solve(system, now), s = PlanSolver.Solve(system, now, near: near);
+            if (verbose)
+                Console.WriteLine($"re-solve {what}: grid {PlanSolver.Cost(grid):F0}, from the plan before {PlanSolver.Cost(s):F0}, before the edit {PlanSolver.Cost(full):F0}");
+            Check(s.Ok && fits(s), what + ": limits of the edit");
+            Check(PlanSolver.Cost(s) <= PlanSolver.Cost(grid) + 0.5, what + ": no worse than the grid");
+            Check(PlanSolver.Cost(s) < PlanSolver.Cost(grid) - 100.0, what + ": keeps what the refinement found");
+            FlyBurns(s, "re-solve " + what);
+        }
+        Edited("unchanged", plan, s => PlanSolver.Cost(s) <= PlanSolver.Cost(full) + 0.5);
+        Edited("lower orbit", plan.With(3, plan.Events[3] with { Ap = plan.Events[3].Ap / 2.0 }), _ => true);
+        Edited("inclination", plan.With(3, plan.Events[3] with { Inc = 70.0 }), _ => true);
+        double arrive = full.Stops[3].T;
+        Edited("held arrival", plan.With(3, plan.Events[3] with { Hold = arrive - 15.0 }), s => Math.Abs(s.Stops[3].T - (arrive - 15.0)) < 1e-9);
+        Edited("limited arrival", plan.With(3, plan.Events[3] with { NoLaterThan = arrive - 10.0 }), s => s.Stops[3].T <= arrive - 9.9);
+        Edited("later start", plan with { Earliest = full.Stops[0].T + 2.0 }, s => s.Stops[0].T >= full.Stops[0].T + 2.0 - 1e-6);
+        // Another chain has nothing to start from.
+        MissionPlan other = PlanEdit.Remove(system, plan, 2);
+        Check(PlanSolver.Solve(system, other, near: near).Dv == PlanSolver.Solve(system, other).Dv, "the legs of another plan are not used");
+    }
+
+    // A plan may start at any body, planned by nobody in particular.
+    private static void Starts(PlanSystem system)
+    {
+        foreach (PlanBody body in system.All.Where(b => !b.Craft || b.Parent == null))
+        {
+            MissionPlan mars = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 800.0 }, 1, "MARS", GoalChoice.Capture, out _)!;
+            MissionPlan plan = PlanEdit.SetBody(system, mars, 0, body.Name);
+            Check(plan.Events[0].Body == body.Name && plan.Events[0].Goal == PlanGoal.Depart, body.Name + " as the start: " + Shape(plan));
+            PlanSolution s = PlanSolver.Solve(system, plan);
+            Check(s.Ok || body.Parent?.Parent != null, $"from {body.Name}: {Shape(plan)}: {s.Failure}");
+            Check(Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")) == "EARTH:Depart MARS:Capture", body.Name + " and back: " + Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")));
+        }
+    }
+
+    // A route between planets for a plan that starts at a moon and ends at one: the dates between the planets are held, and the moons fit around them.
+    private static void MoonToMoon(PlanSystem system)
+    {
+        MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Make(system["MOON"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 500.0 }, 1, "JUPITER", GoalChoice.Capture, out _)!;
+        PlanSolution free = PlanSolver.Solve(system, plan);
+        Check(free.Ok && plan.Events[1] is { Auto: true, Body: "EARTH" }, "Moon to Jupiter: " + free.Failure);
+        PlanLeg star = free.Legs.Single(l => l.Centre == null);
+        MissionPlan held = PlanEdit.Insert(system, plan.With(2, plan.Events[2] with { Hold = star.Arrive }), 3, "EUROPA", GoalChoice.Capture, out _)!;
+        held = held.With(1, held.Events[1] with { Stay = 1.0 }) with { Earliest = star.Depart - 60.0, Window = 120.0 };
+        PlanSolution s = PlanSolver.Solve(system, held, near: new PlanNear(new[] { new PlanNear.Leg("EARTH", "JUPITER", star.Depart, star.Arrive, null) }));
+        Check(s.Ok && Shape(held) == "MOON:Depart EARTH:Capture JUPITER:Capture EUROPA:Capture", "Moon to Europa: " + s.Failure + " " + Shape(held));
+        if (s.Ok)
+            Near(s.Stops[2].T, star.Arrive, 1e-9, "the arrival of the route holds");
     }
 
     private static void Stopping(PlanSystem system)

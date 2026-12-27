@@ -9,10 +9,14 @@ using Vector = AdvancedFlightComputer.Routes.Engine.Vector;
 
 namespace AdvancedFlightComputer.Features.Routes;
 
+/// <summary>The two ends of a route search and the body it flies about.</summary>
+/// <param name="AtStart">The route leaves from the start of the plan itself, and not from the planet of the moon the plan starts at.</param>
+internal readonly record struct RouteEnds(IOrbiter From, IOrbiter To, IParentBody Centre, bool AtStart);
+
 /// <summary>
-/// Reads the bodies of the game into a <see cref="RouteSystem"/>. A route starts either at the body the craft orbits, for destinations around the same centre
-/// as that body (Earth to Jupiter), or at the craft itself, for destinations around the body it orbits. States are in the centre's CCI frame, and times count from the moment of the read.
-/// Main thread only. The result holds no game object that a worker reads.
+/// Reads the bodies of the game into a <see cref="RouteSystem"/>. A route runs between two bodies about the same centre, such as two planets or two moons of one planet. An end at another planet's moon, or at a
+/// craft there, stands for its planet, and the plan adds the rest. A route to a moon of the body the craft orbits starts at the craft itself. States are in the centre's CCI frame, and times count from the moment
+/// of the read. Main thread only. The result holds no game object that a worker reads.
 /// </summary>
 internal sealed class RouteFrame : IDisposable
 {
@@ -29,21 +33,11 @@ internal sealed class RouteFrame : IDisposable
     public required int From { get; init; }
     public required int To { get; init; }
     public required EndOrbit Parking { get; init; }
-    /// <summary>The route starts at the craft itself, not at the body it orbits.</summary>
-    public required bool FromCraft { get; init; }
-    /// <summary>The craft stood on the body the route leaves, so it launches first.</summary>
-    public required bool FromGround { get; init; }
-    /// <summary>From the CCI frame of the centre to that of the body the route leaves. Both keep their orientation in space.</summary>
-    public required doubleQuat ToStart { get; init; }
+    /// <summary>As in <see cref="RouteEnds"/>.</summary>
+    public required bool AtStart { get; init; }
+    public required string Centre { get; init; }
     /// <summary>From the CCI frame of the centre to its CCE frame, the one of the mission planner.</summary>
     public required doubleQuat ToCommon { get; init; }
-
-    /// <summary>The direction a route leaves the start body in, in the CCI frame of that body.</summary>
-    public Vector Asymptote(Route route)
-    {
-        Vector v = route.Legs[0].VinfOut;
-        return ToVector(new double3(v.X, v.Y, v.Z).Transform(ToStart));
-    }
 
     /// <summary>A vector of a route in the CCE frame of the centre.</summary>
     public Vector Common(Vector v) => ToVector(new double3(v.X, v.Y, v.Z).Transform(ToCommon));
@@ -54,54 +48,58 @@ internal sealed class RouteFrame : IDisposable
 
     public void Dispose() => System.Dispose();
 
-    /// <summary>What a route of <paramref name="source"/> can end at: what orbits the same body, and what orbits the centre of that body.</summary>
-    public static void Destinations(Vehicle source, List<TransferObject> list)
+    /// <summary>The ends of a route between two places of the plan, or null when no route joins them.</summary>
+    /// <param name="craft">The craft, for a route to a moon of the body it orbits. Null for none.</param>
+    public static RouteEnds? Find(Vehicle? craft, string from, string to)
     {
-        list.Clear();
-        if (Universe.CurrentSystem == null || source.Parent is not { } parent)
-            return;
-        IParentBody? centre = (parent as IOrbiter)?.Parent;
-        foreach (Astronomical body in Universe.CurrentSystem.All.AsSpan())
+        if (Universe.CurrentSystem is not { } system || from.Length == 0 || to.Length == 0 || from == to || system.Get(from) is not IOrbiter start || system.Get(to) is not IOrbiter end)
+            return null;
+        RouteEnds ends;
+        if (start is IParentBody body && end.Parent == body)
         {
-            if (body is not IOrbiter orbiter || body.Id == source.Id || body.Id == parent.Id || !Usable(body, orbiter))
-                continue;
-            if (centre != null && orbiter.Parent == centre)
-                list.Add(new TransferObject(body));
+            if (craft is not { IsDisposed: false } || craft.Parent != body || craft.Id == to)
+                return null;
+            ends = new RouteEnds(craft, end, body, AtStart: true);
         }
-        foreach (Astronomical body in Universe.CurrentSystem.All.AsSpan())
+        else if (start.Parent == end.Parent)
+            ends = new RouteEnds(start, end, start.Parent, AtStart: true);
+        else
         {
-            if (body is IOrbiter orbiter && body.Id != source.Id && orbiter.Parent == parent && Usable(body, orbiter))
-                list.Add(new TransferObject(body));
+            IOrbiter first = Planet(start), last = Planet(end);
+            if (first == last)
+                return null;
+            ends = new RouteEnds(first, last, first.Parent, first == start);
         }
+        return Usable((Astronomical)ends.From, ends.From) && Usable((Astronomical)ends.To, ends.To) ? ends : null;
     }
 
-    /// <summary>The periods the search ranges come from, s, or null when no route can be searched.</summary>
-    public static (double Mu, double From, double To)? Periods(Vehicle source, IOrbiter destination)
+    private static IOrbiter Planet(IOrbiter orbiter)
     {
-        if (Start(source, destination) is not { } start)
-            return null;
-        double from = start.From.Orbit.Period, to = destination.Orbit.Period;
-        return from > 0.0 && to > 0.0 && double.IsFinite(from) && double.IsFinite(to) ? (start.Centre.Mu, from, to) : null;
+        while (orbiter.Parent is IOrbiter above)
+            orbiter = above;
+        return orbiter;
     }
 
     /// <summary>The bodies a fixed sequence can name: those with gravity around the centre of the route.</summary>
-    public static void FlybyBodies(Vehicle source, IOrbiter destination, List<string> ids)
+    public static void FlybyBodies(in RouteEnds ends, List<string> ids)
     {
         ids.Clear();
-        if (Universe.CurrentSystem == null || Start(source, destination) is not { } start)
+        if (Universe.CurrentSystem == null)
             return;
         foreach (Astronomical body in Universe.CurrentSystem.All.AsSpan())
         {
-            if (body is IOrbiter orbiter && body is IParentBody && orbiter.Parent == start.Centre && Usable(body, orbiter))
+            if (body is IOrbiter orbiter && body is IParentBody && orbiter.Parent == ends.Centre && Usable(body, orbiter))
                 ids.Add(body.Id);
         }
     }
 
+    /// <param name="parkAltKm">The altitude of the round orbit a route leaves a body from.</param>
     /// <exception cref="RouteException">The bodies can't be used, with the reason.</exception>
-    public static RouteFrame Read(Vehicle source, IOrbiter destination, double checkSpanS)
+    public static RouteFrame Read(in RouteEnds ends, double parkAltKm, double checkSpanS)
     {
-        if (Universe.CurrentSystem == null || Start(source, destination) is not { } start)
-            throw new RouteException(RouteStatus.BadArgument, "NO ROUTE FROM THIS ORBIT");
+        if (Universe.CurrentSystem == null)
+            throw new RouteException(RouteStatus.BadArgument, "NO BODIES");
+        (IOrbiter from, IOrbiter to, IParentBody centre, bool atStart) = ends;
         UniverseTime now = Universe.GetElapsedTime();
         double epoch = now.Seconds();
 
@@ -111,17 +109,17 @@ internal sealed class RouteFrame : IDisposable
         {
             RouteBody body = Body(id, orbiter, now);
             // One without usable gravity can still be an end of the route.
-            bodies.Add(body.Mu < start.Centre.Mu && body.SafeRadius >= body.Radius && body.Radius > 0.0 ? body : body with { Mu = 0.0, Radius = 0.0, SafeRadius = 0.0, SphereOfInfluence = 0.0 });
+            bodies.Add(body.Mu < centre.Mu && body.SafeRadius >= body.Radius && body.Radius > 0.0 ? body : body with { Mu = 0.0, Radius = 0.0, SafeRadius = 0.0, SphereOfInfluence = 0.0 });
             orbits.Add(orbiter.Orbit);
         }
-        Add(start.From.Id, start.From);
-        Add(destination.Id, destination);
+        Add(from.Id, from);
+        Add(to.Id, to);
 
         var others = new List<(double Mu, string Id, IOrbiter Orbiter)>();
         foreach (Astronomical body in Universe.CurrentSystem.All.AsSpan())
         {
-            if (body is Vehicle || body is not IOrbiter orbiter || body is not IParentBody parent || orbiter.Parent != start.Centre
-                || body.Id == start.From.Id || body.Id == destination.Id || !(parent.Mu > 0.0) || !Usable(body, orbiter))
+            if (body is Vehicle || body is not IOrbiter orbiter || body is not IParentBody parent || orbiter.Parent != centre
+                || body.Id == from.Id || body.Id == to.Id || !(parent.Mu > 0.0) || !Usable(body, orbiter))
                 continue;
             others.Add((parent.Mu, body.Id, orbiter));
         }
@@ -130,7 +128,7 @@ internal sealed class RouteFrame : IDisposable
             Add(others[i].Id, others[i].Orbiter);
 
         Vector pole = Vector.Cross(bodies[0].Position, bodies[0].Velocity);
-        RouteSystem system = RouteSystem.Create(start.Centre.Mu, pole, bodies);
+        RouteSystem system = RouteSystem.Create(centre.Mu, pole, bodies);
         try
         {
             for (int k = 0; k < bodies.Count; k++)
@@ -154,21 +152,11 @@ internal sealed class RouteFrame : IDisposable
             EpochS = epoch,
             From = 0,
             To = 1,
-            Parking = start.FromCraft ? default : ParkingOf(source),
-            FromCraft = start.FromCraft,
-            FromGround = !start.FromCraft && source.Situation.HasAnyContact(),
-            ToStart = start.FromCraft ? doubleQuat.Identity : doubleQuat.Concatenate(start.Centre.GetCci2Cce(), source.Parent.GetCce2Cci()),
-            ToCommon = start.Centre.GetCci2Cce(),
+            Parking = atStart && bodies[0].Mu > 0.0 ? new EndOrbit(Math.Max(bodies[0].Radius + parkAltKm * 1000.0, bodies[0].SafeRadius), 0.0) : default,
+            AtStart = atStart,
+            Centre = centre.Id,
+            ToCommon = centre.GetCci2Cce(),
         };
-    }
-
-    private static (IOrbiter From, IParentBody Centre, bool FromCraft)? Start(Vehicle source, IOrbiter destination)
-    {
-        if (source.IsDisposed || source.Parent is not { } parent || destination.Orbit == null)
-            return null;
-        if (destination.Parent == parent)
-            return ClearOrbit(source.Orbit, parent) ? (source, parent, true) : null;
-        return parent is IOrbiter body && body.Parent is { } centre && destination.Parent == centre && body.Orbit?.IsBound() == true ? (body, centre, false) : null;
     }
 
     private static bool Usable(Astronomical body, IOrbiter orbiter)
@@ -194,10 +182,6 @@ internal sealed class RouteFrame : IDisposable
         }
         return new RouteBody(id, ToVector(state.PositionCci), ToVector(state.VelocityCci), orbiter.Orbit.Period, mu, radius, safe, sphere);
     }
-
-    /// <summary>The orbit of the craft, which the departure burn leaves at its periapsis, or the lowest orbit while it stands on the ground or falls.</summary>
-    private static EndOrbit ParkingOf(Vehicle source)
-        => ClearOrbit(source.Orbit, source.Parent) ? new EndOrbit(source.Orbit.Periapsis, source.Orbit.Eccentricity) : default;
 
     private static Vector ToVector(double3 v) => new(v.X, v.Y, v.Z);
 }

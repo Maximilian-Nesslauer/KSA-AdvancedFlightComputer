@@ -7,9 +7,6 @@ namespace AdvancedFlightComputer.Features.Ui.Logic;
 /// <summary>How a route ends: past the target, in a long ellipse, or in the lowest orbit.</summary>
 internal enum RouteArrival { Flyby, Ellipse, Low }
 
-/// <summary>What happens at an event of a route. The same order as RouteEventKind of the route library, which this layer does not see.</summary>
-internal enum RouteStep { Launch, Depart, Burn, Flyby, Arrive }
-
 /// <summary>How far a listed route is: as the search found it, being refined, or done.</summary>
 internal enum RouteState { Found, Refining, Refined }
 
@@ -35,7 +32,7 @@ internal static class RouteText
     public const string TimeCostTip = "The DV that one day less of flight is worth. 0 looks for the lowest DV.";
     public const string WindowTip = "Counts from now.";
     public const string LegTip = "The longest flight between two bodies.";
-    public const string DvTip = "DV: departure from the current orbit at its periapsis, burns on the way, and arrival. Spheres of influence are points here, so expect corrections.";
+    public const string DvTip = "DV: departure from PARK ALT of E1, burns on the way, and arrival. A start or destination at another planet's moon counts from its planet: the plan adds the rest. Spheres of influence are points here, so expect corrections.";
     public const string Empty = "SOLVE lists routes here.";
     public const string None = "NO ROUTE IN THESE LIMITS";
     public const string Changed = "INPUTS CHANGED";
@@ -43,7 +40,8 @@ internal static class RouteText
     public const string Departed = "PASSED";
     public const string LaunchVerb = "SET LAUNCH PLANE";
     public const string LaunchTip = "Sets INC and LAN on LAUNCH to a plane that holds the departure direction, and its launch window. Replaces TARGET and THEN. PE and AP stay as they are on LAUNCH.";
-    public const string LaunchNotCounted = "DV OF THE LAUNCH NOT INCLUDED";
+    public const string NoRoute = "SAME PLANET. USE SEQUENCE.";
+    public const string Pick = "CLICK A ROUTE TO SHOW IT";
     public const string NoLaunchPlane = "NO LAUNCH PLANE FROM THIS SITE";
     public const string WindowTooLate = "DEPARTURE IS BEFORE THE LAUNCH WINDOW";
     /// <summary>An orbit this far off the departure direction costs more than the route says.</summary>
@@ -64,25 +62,6 @@ internal static class RouteText
 
     public static string[] Row(IReadOnlyList<string> flybys, double departIn, double flight, double dvMs, RouteState state)
         => new[] { Via(flybys) + (state switch { RouteState.Refined => " *", RouteState.Refining => " ...", _ => "" }), When(departIn), Fmt.Time(flight), Fmt.DvWhole(dvMs) };
-
-    /// <summary>The name of an event in the strip: what happens, or the body flown past.</summary>
-    public static string Step(RouteStep kind, string body) => kind switch
-    {
-        RouteStep.Launch => "LAUNCH",
-        RouteStep.Depart => "DEPART",
-        RouteStep.Burn => "BURN",
-        RouteStep.Flyby => body.ToUpperInvariant(),
-        _ => "ARRIVE",
-    };
-
-    public static string Head(RouteStep kind, string body) => kind switch
-    {
-        RouteStep.Launch => "LAUNCH FROM " + body.ToUpperInvariant(),
-        RouteStep.Depart => "DEPART " + body.ToUpperInvariant(),
-        RouteStep.Burn => "DEEP SPACE BURN",
-        RouteStep.Flyby => "FLYBY " + body.ToUpperInvariant(),
-        _ => "ARRIVE " + body.ToUpperInvariant(),
-    };
 
     public static string After(double seconds) => "AFTER " + Fmt.Time(seconds);
 
