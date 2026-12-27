@@ -189,6 +189,12 @@ int main(void) {
     FIELD(YbProblem, yb_problem, CaptureRadius, capture_radius);
     FIELD(YbProblem, yb_problem, CaptureE, capture_e);
     FIELD(YbProblem, yb_problem, MaxMemory, max_memory);
+    FIELD(YbProblem, yb_problem, ArrivalDv, arrival_dv);
+    FIELD(YbProblem, yb_problem, ArrivalSpeeds, arrival_speeds);
+    FIELD(YbProblem, yb_problem, ArrivalTilts, arrival_tilts);
+    FIELD(YbProblem, yb_problem, ArrivalTopSpeed, arrival_top_speed);
+    FIELD(YbProblem, yb_problem, ArrivalPole, arrival_pole);
+    FIELD(YbProblem, yb_problem, ArrivalVariety, arrival_variety);
     SIZE(YbGrid, yb_grid);
     FIELD(YbGrid, yb_grid, From, from);
     FIELD(YbGrid, yb_grid, To, to);

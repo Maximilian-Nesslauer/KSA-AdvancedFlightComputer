@@ -14,10 +14,14 @@
 use std::collections::HashMap;
 
 use crate::bodies::Planet;
-use crate::lambert::{norm, sub, V3};
+use crate::lambert::{dot, norm, sub, V3};
 use crate::system::System;
 use crate::{AU_KM, DAY_S};
 
+/// Most routes of one sequence kept for their other directions of arrival.
+pub const OTHER_ARRIVALS: usize = 2;
+/// These cost at most this fraction more than the best of the sequence.
+pub const OTHER_ARRIVALS_MARGIN: f64 = 0.05;
 /// Parking orbit altitude for the departure burn, km.
 pub const PARKING_ALT_KM: f64 = 200.0;
 /// Eccentricity of the capture orbit (periapsis at the planet's lowest flyby altitude).
@@ -175,7 +179,7 @@ impl Problem {
             vinf_arrive,
             departure: sys.parking.burn(&ps[bodies[0]], vinf_launch),
             flybys: legs.iter().filter_map(|l| l.flyby.as_ref().map(|f| f.dv)).collect(),
-            arrival: if self.capture { sys.capture.burn(&ps[bodies[n]], vinf_arrive) } else { 0.0 },
+            arrival: if self.capture { sys.capture_dv(&ps[bodies[n]], legs[n - 1].vinf_in()) } else { 0.0 },
             time: self.time_cost * (dates[n] - dates[0]),
         };
         Some((cost, legs))
@@ -637,7 +641,8 @@ impl<'a> Search<'a> {
     }
 
     /// Records the best routes ending with the top layer, which arrives at the target: the best
-    /// one, or with `windows` > 1 the best in each distinct launch window.
+    /// one, or with `windows` > 1 the best in each distinct launch window. With `Arrival::variety` also
+    /// a few that cost about the same and arrive from elsewhere.
     fn arrive(&mut self) -> Result<(), Stopped> {
         let distinct = self.sys.distinct_launch_days(self.prob.from, self.prob.to);
         let top = self.stack.last().unwrap();
@@ -652,7 +657,7 @@ impl<'a> Search<'a> {
                     continue;
                 }
                 let arc = t.rows[g].as_ref().unwrap()[i];
-                let arrival = if self.prob.capture { self.sys.capture.burn(target, norm(to_f64(arc.va))) } else { 0.0 };
+                let arrival = if self.prob.capture { self.sys.capture_dv(target, to_f64(arc.va)) } else { 0.0 };
                 let total = v as f64 + arrival;
                 if total < bound {
                     finals.push((total, g, i));
@@ -663,19 +668,34 @@ impl<'a> Search<'a> {
         finals.sort_by(|a, b| a.0.total_cmp(&b.0));
 
         let bodies: Vec<usize> = std::iter::once(self.prob.from).chain(self.stack.iter().map(|l| l.b)).collect();
+        let variety = self.sys.arrival.as_ref().map_or(0.0, |a| a.variety);
+        let similar = finals.first().map_or(0.0, |f| f.0 * (1.0 + OTHER_ARRIVALS_MARGIN));
         let mut launches: Vec<f64> = Vec::new();
+        let mut arrivals: Vec<V3> = Vec::new();
+        let mut others = 0;
         for (n, (total, g, i)) in finals.into_iter().enumerate() {
-            if launches.len() == self.windows {
+            let elsewhere = variety > 0.0 && others < OTHER_ARRIVALS && total <= similar;
+            if launches.len() == self.windows && !elsewhere {
                 break;
             }
             if n % 4096 == 0 {
                 self.go_on()?;
             }
-            let dates = self.backtrack(g, i);
-            if launches.iter().any(|&l| (l - dates[0]).abs() < distinct) {
+            let va = to_f64(self.table((self.stack[self.stack.len() - 1].a, bodies[bodies.len() - 1])).rows[g].as_ref().unwrap()[i].va);
+            let apart = |b: &V3| (dot(va, *b) / (norm(va) * norm(*b))).clamp(-1.0, 1.0).acos() >= variety;
+            let elsewhere = elsewhere && arrivals.iter().all(apart);
+            if launches.len() == self.windows && !elsewhere {
                 continue;
             }
-            launches.push(dates[0]);
+            let dates = self.backtrack(g, i);
+            if launches.len() < self.windows && launches.iter().all(|&l| (l - dates[0]).abs() >= distinct) {
+                launches.push(dates[0]);
+            } else if elsewhere {
+                others += 1;
+            } else {
+                continue;
+            }
+            arrivals.push(va);
             if let Some(cost) = self.prob.route_cost(self.sys, &bodies, &dates) {
                 self.routes.push(Route { bodies: bodies.clone(), dates, cost, grid_score: total });
                 self.best = self.best.min(total);

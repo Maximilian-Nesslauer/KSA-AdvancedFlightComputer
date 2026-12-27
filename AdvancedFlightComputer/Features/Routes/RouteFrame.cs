@@ -42,6 +42,9 @@ internal sealed class RouteFrame : IDisposable
     /// <summary>A vector of a route in the CCE frame of the centre.</summary>
     public Vector Common(Vector v) => ToVector(new double3(v.X, v.Y, v.Z).Transform(ToCommon));
 
+    /// <summary>A vector of the CCE frame of the centre in the frame of the routes.</summary>
+    public Vector Own(Vector v) => ToVector(new double3(v.X, v.Y, v.Z).Transform(ToCommon.Inverse()));
+
     public string Name(int body) => System.Bodies[body].Name;
 
     public RouteBody Target => System.Bodies[To];

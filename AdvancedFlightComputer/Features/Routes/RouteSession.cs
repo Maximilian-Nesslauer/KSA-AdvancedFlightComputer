@@ -39,11 +39,6 @@ internal static class RouteSession
     public static readonly List<string> Sequence = new();
     public static bool FixedSequence;
 
-    /// <summary>What a route costs beyond the way to the planet of a moon, m/s. It takes the place of the arrival burn at the planet. Null when the route ends at its destination.</summary>
-    private static Func<Route, double>? _onward;
-    /// <summary>The routes on screen count as far as a moon.</summary>
-    public static bool Onward => _onward != null;
-
     public static int Selected { get; private set; } = -1;
     /// <summary>What the routes on screen were asked to do at the destination.</summary>
     public static RouteArrival SolvedArrival => _solvedQuery.Arrival;
@@ -77,6 +72,8 @@ internal static class RouteSession
     private static double _parkAltKm;
     private static RouteJob? _job;
     private static RouteProblem? _problem;
+    /// <summary>With the price of the way on to a moon. The search makes it first.</summary>
+    private static Lazy<RouteProblem>? _priced;
     private static readonly List<Route> _routes = new();
     private static readonly HashSet<Route> _refined = new(ReferenceEqualityComparer.Instance);
     private static RouteQuery _solvedQuery;
@@ -128,8 +125,8 @@ internal static class RouteSession
         return LatestS > EarliestS && EarliestS >= 0.0 && MaxLegS > 0.0 ? "" : "DEPARTURE WINDOW EMPTY";
     }
 
-    /// <param name="onward">Makes the cost of the way on from the planet of the destination, from the bodies as read.</param>
-    public static void Solve(Func<RouteFrame, Func<Route, double>?> onward)
+    /// <param name="onward">What the arrival costs with the way on to the moon of the destination, from the bodies as read, or null when the route ends there. The function it gives runs on a worker.</param>
+    public static void Solve(Func<RouteFrame, Func<ArrivalPrice>?> onward)
     {
         if (Searching || SolveRefusal().Length > 0 || Ends is not { } ends)
             return;
@@ -157,8 +154,11 @@ internal static class RouteSession
                 MaxMemory = SearchMemory,
             };
             Frame = frame;
-            _onward = onward(frame);
-            _job = RouteJob.Search(frame.System, _problem, FixedSequence ? SequenceOf(frame) : null);
+            RouteProblem problem = _problem;
+            Func<ArrivalPrice>? price = onward(frame);
+            var priced = new Lazy<RouteProblem>(() => price == null ? problem : problem with { Arrival = price(), Margin = RouteProblem.ArrivalMargin });
+            _priced = priced;
+            _job = RouteJob.Search(frame.System, () => priced.Value, FixedSequence ? SequenceOf(frame) : null);
             _solvedQuery = Query;
         }
         catch (Exception ex)
@@ -188,9 +188,9 @@ internal static class RouteSession
     /// <summary>Searches around each route that is not refined yet for a cheaper one with deep-space burns, the first in the list first, and puts it in its place.</summary>
     public static void Refine()
     {
-        if (_job != null || Frame == null || _problem == null || _routes.Find(route => !IsRefined(route)) is not { } next)
+        if (_job != null || Frame == null || _priced == null || _routes.Find(route => !IsRefined(route)) is not { } next)
             return;
-        _job = RouteJob.Refine(Frame.System, _problem, next);
+        _job = RouteJob.Refine(Frame.System, _priced.Value, next);
         Refined = next;
         Failure = "";
     }
@@ -223,7 +223,7 @@ internal static class RouteSession
             Refine();
             return;
         }
-        _routes.AddRange(job.Routes.OrderBy(Score).Take(ShownRoutes));
+        _routes.AddRange(Route.Pick(job.Routes, ShownRoutes));
         Solved = true;
         Refine();
     }
@@ -234,25 +234,15 @@ internal static class RouteSession
         int at = _routes.FindIndex(route => ReferenceEquals(route, old));
         if (at < 0)
             return;
-        // The refinement counts as far as the planet of a moon, so the way on can cost more than it saves.
-        if (Score(now) > Score(old))
-            now = old;
         _routes[at] = now;
         _refined.Add(now);
         // Stable, so equal routes keep their order.
-        Route[] sorted = _routes.OrderBy(Score).ToArray();
+        Route[] sorted = _routes.OrderBy(route => route.Score).ToArray();
         _routes.Clear();
         _routes.AddRange(sorted);
         Route? keep = ReferenceEquals(shown, old) ? now : shown;
         Selected = keep == null ? -1 : _routes.FindIndex(route => ReferenceEquals(route, keep));
     }
-
-    /// <summary>The delta-v of a route as far as its destination, m/s.</summary>
-    public static double Dv(Route route) => route.TotalDv + Beyond(route);
-
-    private static double Score(Route route) => route.Score + Beyond(route);
-
-    private static double Beyond(Route route) => _onward is { } onward ? onward(route) - route.ArrivalDv : 0.0;
 
     public static Route? SelectedRoute => Selected >= 0 && Selected < _routes.Count ? _routes[Selected] : null;
 
@@ -285,7 +275,7 @@ internal static class RouteSession
         _routes.Clear();
         _refined.Clear();
         _problem = null;
-        _onward = null;
+        _priced = null;
         Selected = -1;
         Solved = false;
         Failure = "";

@@ -78,6 +78,7 @@ public sealed unsafe class RouteSystem : IDisposable
         ulong id;
         fixed (uint* first = order)
             Check(yb_search(Handle, in native, first, (nuint)order.Length, RouteMonitor.HandleOf(monitor), out id));
+        GC.KeepAlive(problem);
         using var list = new YarnballHandle(id);
         Check(yb_routes_count(list, out uint count));
         var routes = new Route[count];
@@ -100,6 +101,7 @@ public sealed unsafe class RouteSystem : IDisposable
         fixed (double* t = times)
         {
             Check(yb_route_compute(Handle, in native, b, t, (nuint)order.Length, out YbRoute route, legs, MaxRoute));
+            GC.KeepAlive(problem);
             return Read(in route, legs);
         }
     }

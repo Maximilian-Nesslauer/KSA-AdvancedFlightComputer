@@ -1,12 +1,14 @@
 //! The engine in systems other than the built-in one, and the built-in one against the results it
 //! gave before it could do any other.
 
+use std::sync::Arc;
+
 use engine::bodies::{elements_from_state, planets, OrbitElements, Physical, Planet};
 use engine::kepler::propagate;
 use engine::lambert::V3;
 use engine::mga::{search, search_in, search_sequence, Leg, Monitor, Problem, Progress, Route, Stopped};
 use engine::mga1dsm::Refiner;
-use engine::system::{Orbit, Periapsis, System};
+use engine::system::{Arrival, Orbit, Periapsis, System};
 use engine::{DAY_S, MU_SUN_KM};
 
 struct Quiet;
@@ -280,4 +282,65 @@ fn a_search_can_be_stopped_and_stops_itself() {
     let prob = problem(3, 1, 0.0, 14.0, 3, true, 30.0, 0.05, 0.3);
     assert_eq!(search_in(&sys, &prob, None, usize::MAX, &mut After(50)).unwrap_err(), Stopped::ByMonitor);
     assert_eq!(search_in(&sys, &prob, None, 1 << 20, &mut Quiet).unwrap_err(), Stopped::OutOfMemory);
+}
+
+/// Prices that rise with the speed and with the angle to a plane, as a moon's do.
+fn arrival(capture: Orbit, target: &Planet, tilt_cost: f64, variety: f64) -> Arrival {
+    let (speeds, tilts, top_kms) = (400, 60, 40.0);
+    let mut price = Vec::new();
+    for i in 0..=speeds {
+        for j in 0..=tilts {
+            let (x, y) = (i as f64 / speeds as f64, j as f64 / tilts as f64);
+            price.push(capture.burn(target, top_kms * x * x) + tilt_cost * y * y);
+        }
+    }
+    Arrival { pole: [0.0, 0.0, 1.0], top_kms, speeds, tilts, price, variety }
+}
+
+#[test]
+fn a_table_of_the_capture_burn_changes_nothing() {
+    let sys = System::solar();
+    let prob = problem(2, 4, 10957.5, 11687.5, 2, true, 2500.0, 10.0, 0.15);
+    let mut priced = sys.clone();
+    priced.arrival = Some(Arc::new(arrival(sys.capture, &sys.bodies[4], 0.0, 0.0)));
+    let find = |s: &System| search_in(s, &prob, None, usize::MAX, &mut Quiet).unwrap();
+    let (a, b) = (find(&sys), find(&priced));
+    assert_eq!(a.len(), b.len());
+    for (a, b) in a.iter().zip(&b) {
+        assert_eq!(a.bodies, b.bodies);
+        assert!((a.cost.score() - b.cost.score()).abs() < 2e-3, "{} and {}", a.cost.score(), b.cost.score());
+    }
+}
+
+#[test]
+fn a_priced_arrival_finds_the_cheapest_route() {
+    let sys = System::solar();
+    let prob = problem(2, 5, 9800.0, 11000.0, 2, true, 4000.0, 12.0, 0.15);
+    let mut priced = sys.clone();
+    let table = arrival(sys.capture, &sys.bodies[5], 40.0, 0.0);
+    priced.arrival = Some(Arc::new(table.clone()));
+    let find = |s: &System| search_in(s, &prob, None, usize::MAX, &mut Quiet).unwrap();
+    // What the plain search finds, at its real price, is never cheaper.
+    let real = |r: &Route| prob.route_cost(&priced, &r.bodies, &r.dates).unwrap().score();
+    let before = find(&sys).iter().map(real).fold(f64::INFINITY, f64::min);
+    let after = find(&priced);
+    assert!(after[0].cost.score() < before - 0.01, "{} from {before}", after[0].cost.score());
+    assert!(after.windows(2).all(|w| w[0].cost.score() <= w[1].cost.score() + 1e-6));
+
+    // The same with other directions beside them.
+    priced.arrival = Some(Arc::new(Arrival { variety: 0.2, ..table }));
+    let more = find(&priced);
+    assert!((more[0].cost.score() - after[0].cost.score()).abs() < 1e-9);
+    assert!(more.len() > after.len(), "no other arrivals");
+    let into = |r: &Route| prob.route(&priced, &r.bodies, &r.dates).unwrap().1.last().unwrap().vinf_in();
+    for r in &more {
+        let same: Vec<_> = more.iter().filter(|o| o.bodies == r.bodies).collect();
+        assert!(same.len() <= 3);
+        for o in same.iter().filter(|o| o.dates != r.dates) {
+            let (a, b) = (into(r), into(o));
+            let dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            let len = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            assert!((dot / (len(a) * len(b))).acos() >= 0.2 - 1e-6);
+        }
+    }
 }

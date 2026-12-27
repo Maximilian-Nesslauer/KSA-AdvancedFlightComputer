@@ -28,6 +28,37 @@ public sealed record RouteBody(string Name, Vector Position, Vector Velocity, do
 /// <summary>The orbit left or entered at a body. Radius 0 stands for the lowest flyby radius.</summary>
 public readonly record struct EndOrbit(double PeriapsisRadius, double Eccentricity);
 
+/// <summary>
+/// What an arrival at the target costs by its excess speed and its angle to a plane, m/s, in place of the burn into the capture orbit. For a target that is only a stop on the way, such as the planet of a moon.
+/// Row i is at the speed <paramref name="topSpeed"/> * (i / speeds)^2, and column j at the angle 90 deg * (j / tilts)^2, on either side of the plane. Index i * (tilts + 1) + j.
+/// </summary>
+/// <param name="pole">The normal of the plane, in the frame of the system.</param>
+/// <param name="variety">Routes of one sequence that cost about the same and arrive from directions this far apart, rad, are kept beside its best one.</param>
+public sealed unsafe class ArrivalPrice(Vector pole, double topSpeed, int speeds, int tilts, ReadOnlySpan<double> prices, double variety = 0.0)
+{
+    // The library reads it through a pointer, and copies it.
+    private readonly double[] _prices = Pinned(speeds, tilts, prices);
+
+    private static double[] Pinned(int speeds, int tilts, ReadOnlySpan<double> prices)
+    {
+        if (speeds < 1 || tilts < 1 || prices.Length != (speeds + 1) * (tilts + 1))
+            throw new RouteException(RouteStatus.BadArgument, $"{prices.Length} arrival prices for {speeds} by {tilts} steps");
+        double[] copy = GC.AllocateUninitializedArray<double>(prices.Length, pinned: true);
+        prices.CopyTo(copy);
+        return copy;
+    }
+
+    internal void Write(ref YarnballNative.YbProblem problem)
+    {
+        problem.ArrivalDv = (double*)System.Runtime.InteropServices.Marshal.UnsafeAddrOfPinnedArrayElement(_prices, 0);
+        problem.ArrivalSpeeds = (uint)speeds;
+        problem.ArrivalTilts = (uint)tilts;
+        problem.ArrivalTopSpeed = topSpeed;
+        problem.ArrivalPole = new YarnballNative.YbVec3 { X = pole.X, Y = pole.Y, Z = pole.Z };
+        problem.ArrivalVariety = variety;
+    }
+}
+
 /// <summary>What to search for. Times in seconds from the epoch of the system.</summary>
 public sealed record RouteProblem
 {
@@ -50,16 +81,30 @@ public sealed record RouteProblem
     /// <summary>What a second of flight costs, in m/s of delta-v.</summary>
     public double TimeCost { get; init; }
 
+    /// <summary>A margin for a search with <see cref="Arrival"/>. The prices of a moon lie further apart, and a refinement brings them closer.</summary>
+    public const double ArrivalMargin = 0.35;
+
     /// <summary>Keep routes within this fraction of the best.</summary>
     public double Margin { get; init; } = 0.15;
 
     public EndOrbit ParkingOrbit { get; init; }
     public EndOrbit CaptureOrbit { get; init; }
 
+    /// <summary>Prices the arrival in place of <see cref="CaptureOrbit"/>.</summary>
+    public ArrivalPrice? Arrival { get; init; }
+
     /// <summary>Most bytes of tables one search may hold.</summary>
     public long MaxMemory { get; init; } = 1L << 30;
 
-    internal YarnballNative.YbProblem ToNative() => new()
+    /// <summary>Points into <see cref="Arrival"/>, so keep the problem alive until the call ends.</summary>
+    internal YarnballNative.YbProblem ToNative()
+    {
+        YarnballNative.YbProblem native = Fields();
+        Arrival?.Write(ref native);
+        return native;
+    }
+
+    private YarnballNative.YbProblem Fields() => new()
     {
         From = Index(From),
         To = Index(To),
@@ -129,6 +174,12 @@ public sealed record Route
     public double Arrive => Legs[^1].Arrive;
     public double FlightTime => Arrive - Depart;
     public int Flybys => Legs.Count - 1;
+
+    /// <summary>The cheapest <paramref name="count"/> of a list, cheapest first, but one of each sequence before a second one of any. A refinement often turns the order of the sequences round.</summary>
+    public static Route[] Pick(IEnumerable<Route> routes, int count)
+        => [.. routes.OrderBy(route => route.Score).GroupBy(route => string.Join(' ', route.Bodies()))
+            .SelectMany(same => same.Select((route, k) => (Route: route, Again: k > 0)))
+            .OrderBy(r => r.Again).ThenBy(r => r.Route.Score).Take(count).Select(r => r.Route).OrderBy(route => route.Score)];
 
     public int[] Bodies() => [.. Legs.Select(leg => leg.From), Legs[^1].To];
 

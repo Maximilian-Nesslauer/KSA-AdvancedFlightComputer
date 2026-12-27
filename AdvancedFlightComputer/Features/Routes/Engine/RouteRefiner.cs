@@ -20,6 +20,7 @@ public sealed unsafe class RouteRefiner : IDisposable
         fixed (uint* b = order)
         fixed (double* t = times)
             RouteSystem.Check(yb_refiner_create(system.Handle, in native, b, t, (nuint)order.Length, seed, out id));
+        GC.KeepAlive(problem);
         _handle = new YarnballHandle(id);
     }
 

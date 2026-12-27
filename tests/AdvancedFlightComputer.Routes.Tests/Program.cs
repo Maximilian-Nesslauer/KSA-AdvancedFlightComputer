@@ -23,6 +23,7 @@ internal static class Program
             ("departure planes", DeparturePlanes),
             ("bad input", BadInput),
             ("default ranges", Defaults),
+            ("moons of the planets", Moons.Run),
             ("jobs", Jobs),
             ("cancel", Cancel),
             ("create and free", CreateAndFree),
@@ -423,7 +424,7 @@ internal static class Program
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static void Drop(TestSystem test) => _ = test.Create();
 
-    private static void True(bool ok, string message)
+    internal static void True(bool ok, string message)
     {
         _checks++;
         if (!ok)

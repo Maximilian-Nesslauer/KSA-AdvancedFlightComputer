@@ -13,7 +13,7 @@ internal static unsafe class YarnballNative
 {
     private const string Lib = "yarnball";
 
-    internal const uint AbiVersion = 1;
+    internal const uint AbiVersion = 2;
     internal const int MaxRoute = 14;
     internal const int MaxBodies = 256;
     internal const int MaxCells = 4_000_000;
@@ -68,6 +68,12 @@ internal static unsafe class YarnballNative
         public double CaptureRadius;
         public double CaptureE;
         public ulong MaxMemory;
+        public double* ArrivalDv;
+        public uint ArrivalSpeeds;
+        public uint ArrivalTilts;
+        public double ArrivalTopSpeed;
+        public YbVec3 ArrivalPole;
+        public double ArrivalVariety;
     }
 
     [StructLayout(LayoutKind.Sequential)]

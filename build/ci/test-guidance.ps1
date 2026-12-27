@@ -151,7 +151,7 @@ $expectedClarabelChecks = 63
 $expectedClarabelExports = 9
 $expectedScsChecks = 73
 $expectedScsExports = 6
-$expectedYarnballChecks = 92
+$expectedYarnballChecks = 98
 $expectedYarnballExports = 19
 Invoke-Checked -FilePath "dotnet" -ArgumentList ($nativeCheckBase + @("clarabel", $conicAssembly,"--rid", $RuntimeIdentifier, "--zig", $ZigExe, "--expect-checks", $expectedClarabelChecks, "--expect-exports", $expectedClarabelExports)) -FailureMessage "The Clarabel ABI check failed."
 Invoke-Checked -FilePath "dotnet" -ArgumentList ($nativeCheckBase + @("scs", $conicAssembly,"--rid", $RuntimeIdentifier, "--zig", $ZigExe, "--expect-checks", $expectedScsChecks, "--expect-exports", $expectedScsExports)) -FailureMessage "The SCS ABI check failed."

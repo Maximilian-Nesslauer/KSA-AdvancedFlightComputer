@@ -17,10 +17,12 @@ use engine::bodies::{elements_from_state, OrbitElements, Physical, Planet};
 use engine::mga::{check_sequence, search_in, Leg, Monitor, Problem, Progress, Stopped, DEFAULT_MEMORY, MAX_FLYBYS};
 use engine::mga1dsm::Refiner;
 use engine::porkchop::{fill, Grid};
-use engine::system::{Orbit, Periapsis, System};
+use engine::system::{Arrival, Orbit, Periapsis, System};
 use engine::DAY_S;
 
-pub const ABI_VERSION: u32 = 1;
+pub const ABI_VERSION: u32 = 2;
+/// Most steps of either axis of the arrival prices.
+pub const MAX_ARRIVAL_STEPS: usize = 1024;
 pub const MAX_ROUTE: usize = MAX_FLYBYS + 2;
 pub const MAX_BODIES: usize = 256;
 pub const MAX_CELLS: usize = 4_000_000;
@@ -86,6 +88,12 @@ pub struct ProblemDesc {
     pub capture_radius: f64,
     pub capture_e: f64,
     pub max_memory: u64,
+    pub arrival_dv: *const f64,
+    pub arrival_speeds: u32,
+    pub arrival_tilts: u32,
+    pub arrival_top_speed: f64,
+    pub arrival_pole: Vec3,
+    pub arrival_variety: f64,
 }
 
 #[repr(C)]
@@ -421,8 +429,36 @@ fn end_orbit(sys: &System, body: usize, radius: f64, e: f64, default: Orbit, nam
     Ok(Orbit { periapsis: Periapsis::Radius(radius / 1000.0), e })
 }
 
+/// The caller's table of arrival prices, copied. None without one.
+unsafe fn arrival(p: &ProblemDesc) -> Res<Option<Arc<Arrival>>> {
+    if p.arrival_dv.is_null() {
+        return Ok(None);
+    }
+    need(p.capture != 0, || "arrival prices without a capture".into())?;
+    let (speeds, tilts) = (p.arrival_speeds as usize, p.arrival_tilts as usize);
+    let sizes = 1..=MAX_ARRIVAL_STEPS;
+    need(sizes.contains(&speeds) && sizes.contains(&tilts), || {
+        format!("{speeds} by {tilts} steps of arrival prices, 1 to {MAX_ARRIVAL_STEPS} are allowed")
+    })?;
+    let values = std::slice::from_raw_parts(p.arrival_dv, (speeds + 1) * (tilts + 1));
+    need(values.iter().all(|v| v.is_finite() && *v >= 0.0), || "an arrival price is negative or not a finite number".into())?;
+    let n = &p.arrival_pole;
+    let length = (n.x * n.x + n.y * n.y + n.z * n.z).sqrt();
+    need(length.is_finite() && length > 0.0, || "the arrival pole has no direction".into())?;
+    need(p.arrival_top_speed.is_finite() && p.arrival_top_speed > 0.0, || "the arrival prices need a top speed".into())?;
+    need((0.0..=std::f64::consts::PI).contains(&p.arrival_variety), || "the arrival variety is not an angle up to pi".into())?;
+    Ok(Some(Arc::new(Arrival {
+        pole: [n.x / length, n.y / length, n.z / length],
+        top_kms: p.arrival_top_speed / 1000.0,
+        speeds,
+        tilts,
+        price: values.iter().map(|v| v / 1000.0).collect(),
+        variety: p.arrival_variety,
+    })))
+}
+
 /// The engine's problem, and the system with the problem's orbits at both ends.
-fn problem(sys: &System, p: &ProblemDesc, sequence: Option<&[usize]>) -> Res<(System, Problem)> {
+unsafe fn problem(sys: &System, p: &ProblemDesc, sequence: Option<&[usize]>) -> Res<(System, Problem)> {
     let prob = Problem {
         from: p.from as usize,
         to: p.to as usize,
@@ -439,11 +475,12 @@ fn problem(sys: &System, p: &ProblemDesc, sequence: Option<&[usize]>) -> Res<(Sy
     let mut sys = sys.clone();
     sys.parking = end_orbit(&sys, prob.from, p.parking_radius, p.parking_e, sys.parking, "parking")?;
     sys.capture = end_orbit(&sys, prob.to, p.capture_radius, p.capture_e, sys.capture, "capture")?;
+    sys.arrival = arrival(p)?;
     Ok((sys, prob))
 }
 
 /// A route given by the caller: its bodies after the departure must be the problem's.
-fn given_route(sys: &System, p: &ProblemDesc, bodies: &[u32], dates: &[f64]) -> Res<(System, Problem, Vec<usize>, Vec<f64>)> {
+unsafe fn given_route(sys: &System, p: &ProblemDesc, bodies: &[u32], dates: &[f64]) -> Res<(System, Problem, Vec<usize>, Vec<f64>)> {
     need(bodies.len() >= 2, || "a route needs two bodies or more".into())?;
     let bodies = indexes(bodies);
     finite(dates, || "the dates".into())?;
@@ -908,7 +945,7 @@ mod tests {
         assert_eq!(size_of::<Vec3>(), 24);
         assert_eq!(size_of::<Elements>(), 72);
         assert_eq!(size_of::<Body>(), 104);
-        assert_eq!(size_of::<ProblemDesc>(), 4 * 4 + 11 * 8);
+        assert_eq!(size_of::<ProblemDesc>(), 4 * 4 + 11 * 8 + 2 * 8 + 5 * 8);
         assert_eq!(size_of::<GridDesc>(), 48);
         assert_eq!(size_of::<RouteDesc>(), 88);
         assert_eq!(size_of::<LegDesc>(), 8 + 6 * 8 + 9 * 24);

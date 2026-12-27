@@ -13,8 +13,9 @@ namespace AdvancedFlightComputer.Planner.Engine;
 /// </summary>
 internal sealed class MoonCost
 {
-    private const int Speeds = 72, Tilts = 30, Rolls = 36;
-    private const double MostSpeed = 80.0;
+    public const int Speeds = 72, Tilts = 30;
+    private const int Rolls = 36;
+    public const double MostSpeed = 80.0;
     /// <summary>What a day about the planet is worth, m/s, as in <see cref="PlanTour"/>.</summary>
     private const double DayDv = 0.3, DayDvFast = 20.0;
 
@@ -62,6 +63,17 @@ internal sealed class MoonCost
             Parallel.For(0, Rolls, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => _table[k] = Layer((360.0 * k / Rolls - 180.0) * Deg));
             _table[Rolls] = _table[0];
         }
+    }
+
+    /// <summary>
+    /// The cheapest of several ways to the same moon for a search of its own: prices in m/s over the arrival speed and the angle to the plane of the moon. Row i of <see cref="Speeds"/> is at
+    /// <see cref="MostSpeed"/> * (i / Speeds)^2 km/s and column j of <see cref="Tilts"/> at 90 deg * (j / Tilts)^2. Not for an event that limits the capture plane, which has a price for each roll.
+    /// </summary>
+    public static double[] Grid(IReadOnlyList<MoonCost> ways)
+    {
+        if (ways.Any(way => way._table.Length > 1))
+            throw new ArgumentException("a limit on the plane");
+        return Enumerable.Range(0, (Speeds + 1) * (Tilts + 1)).Select(k => ways.Min(way => way._table[0][k])).ToArray();
     }
 
     /// <summary>The estimate for an arrival velocity against the planet, m/s.</summary>

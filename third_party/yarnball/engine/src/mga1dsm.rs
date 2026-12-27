@@ -193,7 +193,7 @@ impl Mga1Dsm {
         let target = &self.sys.bodies[self.bodies[n]];
         let b = Breakdown {
             departure: self.sys.parking.burn(&self.sys.bodies[self.bodies[0]], vinf),
-            arrival: if self.capture { self.sys.capture.burn(target, vinf_arrive) } else { 0.0 },
+            arrival: if self.capture { self.sys.capture_dv(target, sub(v_end, states[n].1)) } else { 0.0 },
             time: self.time_cost * (dates[n] - dates[0]),
             vinf_launch: vinf,
             vinf_arrive,

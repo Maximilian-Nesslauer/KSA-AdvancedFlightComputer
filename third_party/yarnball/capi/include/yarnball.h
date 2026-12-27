@@ -21,13 +21,15 @@ extern "C" {
 #endif
 
 /* Changes whenever a struct or a function here changes meaning or layout. */
-#define YB_ABI_VERSION 1
+#define YB_ABI_VERSION 2
 /* Most bodies on a route, both ends included. */
 #define YB_MAX_ROUTE 14
 /* Most bodies in a system. */
 #define YB_MAX_BODIES 256
 /* Most cells in a porkchop grid. */
 #define YB_MAX_CELLS 4000000
+/* Most steps of either axis of a table of arrival prices. */
+#define YB_MAX_ARRIVAL_STEPS 1024
 
 typedef int32_t yb_status;
 #define YB_OK 0
@@ -84,6 +86,19 @@ typedef struct {
     double parking_radius, parking_e;
     double capture_radius, capture_e;
     uint64_t max_memory; /* bytes of tables a search may hold; 0 for 1 GiB */
+    /* Prices of an arrival at the target in m/s, in place of the burn into the capture orbit, for a
+     * target that is only a stop on the way: null for none. Row i is at the excess speed
+     * arrival_top_speed * (i / arrival_speeds)^2, and column j at the angle
+     * pi/2 * (j / arrival_tilts)^2 from the plane with the normal arrival_pole, on either side.
+     * (arrival_speeds + 1) * (arrival_tilts + 1) values, index i * (arrival_tilts + 1) + j. The call
+     * copies them. arrival_dv of a route is then this price. */
+    const double *arrival_dv;
+    uint32_t arrival_speeds, arrival_tilts;
+    double arrival_top_speed;
+    yb_vec3 arrival_pole;
+    /* Beside its best route a sequence also keeps up to two of about the same price whose arrivals
+     * differ by this angle or more; 0 for none. */
+    double arrival_variety;
 } yb_problem;
 
 typedef struct {

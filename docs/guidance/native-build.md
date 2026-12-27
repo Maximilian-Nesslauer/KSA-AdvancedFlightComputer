@@ -103,7 +103,7 @@ Review binding changes before updating these values in `test-guidance.ps1`.
 | --- | --- | --- |
 | Clarabel | 62 | 5 |
 | SCS | 73 | 6 |
-| Yarnball | 92 | 19 |
+| Yarnball | 98 | 19 |
 
 ## Packaging
 

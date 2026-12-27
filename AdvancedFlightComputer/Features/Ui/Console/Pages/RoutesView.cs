@@ -139,7 +139,7 @@ internal static class RoutesView
         IReadOnlyList<Route> routes = RouteSession.Routes;
         var rows = new string[routes.Count][];
         for (int i = 0; i < rows.Length; i++)
-            rows[i] = RouteText.Row(FlybyNames(frame, routes[i]), RouteSession.FromNow(routes[i].Depart), routes[i].FlightTime, RouteSession.Dv(routes[i]),
+            rows[i] = RouteText.Row(FlybyNames(frame, routes[i]), RouteSession.FromNow(routes[i].Depart), routes[i].FlightTime, routes[i].TotalDv,
                 ReferenceEquals(routes[i], RouteSession.Refined) ? RouteState.Refining : RouteSession.IsRefined(routes[i]) ? RouteState.Refined : RouteState.Found);
         int picked = ConsoleUi.ChoiceTable("AfcRoutes", RouteText.Heads, rows, RouteSession.Selected, headTip: RouteText.DvTip, radio: true);
         if (picked >= 0)
@@ -150,30 +150,26 @@ internal static class RoutesView
         if (RouteSession.Refining)
         {
             RouteProgress progress = RouteSession.Progress;
-            ConsoleUi.MutedWrapped(RouteText.RefiningNow(RouteSession.RefinedCount + 1, routes.Count, progress.Share, Best(progress)));
+            ConsoleUi.MutedWrapped(RouteText.RefiningNow(RouteSession.RefinedCount + 1, routes.Count, progress.Share, progress.BestScore));
         }
     }
 
-    // The search counts as far as the planet, so its best is not one of the list when that goes on to a moon.
-    private static double Best(in RouteProgress progress) => RouteSession.Onward ? double.PositiveInfinity : progress.BestScore;
-
     private static void Solve() => RouteSession.Solve(Onward);
 
+    // Arrivals this far apart find a moon elsewhere on its orbit.
+    private const double OtherArrivalsRad = 0.35;
+
     // The way on to a moon of another planet, by the estimate the planner searches dates with.
-    private static Func<Route, double>? Onward(RouteFrame frame)
+    private static Func<ArrivalPrice>? Onward(RouteFrame frame)
     {
         if (PlannerSession.System is not { } system || system.Find(RouteSession.Destination) is not { Craft: false, Parent: { } planet } moon || planet.Name != frame.Target.Name)
             return null;
         PlanEvent at = RouteSession.CaptureAt(planet) is var (pe, _) ? PlanEdit.Make(planet, GoalChoice.Capture) with { Pe = pe } : PlanEdit.Make(planet, GoalChoice.Capture);
         PlanEvent next = MoonEvent(moon, RouteSession.Arrival);
-        // The tables take a moment, and the search takes longer, so a worker makes them meanwhile.
+        V3 n = moon.Orbit.Normal;
+        Vector pole = frame.Own(new Vector(n.X, n.Y, n.Z));
         bool[] kinds = next is { Then: Outcome.Orbit, Lowers: false } ? new[] { false, true } : new[] { false };
-        Task<MoonCost[]> ways = Task.Run(() => kinds.Select(direct => new MoonCost(system, at, next, direct)).ToArray());
-        return route =>
-        {
-            AdvancedFlightComputer.Routes.Engine.Vector v = frame.Common(route.Legs[^1].VinfIn) * 1e-3;
-            return ways.Result.Min(way => way.Of(new V3(v.X, v.Y, v.Z)));
-        };
+        return () => new ArrivalPrice(pole, MoonCost.MostSpeed * 1000.0, MoonCost.Speeds, MoonCost.Tilts, MoonCost.Grid(kinds.Select(direct => new MoonCost(system, at, next, direct)).ToArray()), OtherArrivalsRad);
     }
 
     /// <summary>The event at the moon a route goes on to.</summary>
@@ -197,7 +193,7 @@ internal static class RoutesView
             float mid = f.Center.Y + 10f * s;
             f.Dl.AddRectFilled(new float2(f.Min.X + 10f * s, mid - 6f * s), new float2(f.Max.X - 10f * s, mid + 6f * s), Palette.Grid.A(0.5f), 3f * s);
             f.Dl.AddRectFilled(new float2(f.Min.X + 10f * s, mid - 6f * s), new float2(f.Min.X + 10f * s + (f.Width - 20f * s) * share, mid + 6f * s), Palette.Dim.A(0.85f), 3f * s);
-            f.Dl.AddText(new float2(f.Min.X + 10f * s, mid - 28f * s), Palette.Text.Solid, RouteText.Searching(share, now, Best(progress)));
+            f.Dl.AddText(new float2(f.Min.X + 10f * s, mid - 28f * s), Palette.Text.Solid, RouteText.Searching(share, now, progress.BestScore));
         }
     }
 
@@ -212,7 +208,7 @@ internal static class RoutesView
 
         // The secondary searches again from now, so it only reads and needs no control of the craft.
         var again = new CommitAction("RE-SOLVE", refusal, RouteText.SolveTip, Solve, Danger: false, Ungated: true);
-        string answer = RouteSession.SelectedRoute is { } route ? RouteText.Answer(RouteSession.Dv(route), RouteSession.FromNow(route.Depart)) : RouteText.Pick;
+        string answer = RouteSession.SelectedRoute is { } route ? RouteText.Answer(route.TotalDv, RouteSession.FromNow(route.Depart)) : RouteText.Pick;
         if (RouteSession.Refining)
             return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Status: answer, Tooltip: RouteText.StopTip, Act: RouteSession.Cancel, Secondary: again, Quiet: true, Plans: true);
         return RouteSession.RefinedCount == RouteSession.Routes.Count

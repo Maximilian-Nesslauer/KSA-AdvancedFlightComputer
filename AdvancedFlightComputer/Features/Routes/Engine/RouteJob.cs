@@ -25,13 +25,16 @@ public sealed class RouteJob
         => _work = Run(() => work(this));
 
     /// <summary>Searches flyby sequences, or the dates of the one <paramref name="sequence"/>. The job disposes <paramref name="system"/> if <paramref name="ownsSystem"/>.</summary>
-    public static RouteJob Search(RouteSystem system, RouteProblem problem, IReadOnlyList<int>? sequence = null, bool ownsSystem = false) => new(job =>
+    public static RouteJob Search(RouteSystem system, RouteProblem problem, IReadOnlyList<int>? sequence = null, bool ownsSystem = false) => Search(system, () => problem, sequence, ownsSystem);
+
+    /// <param name="problem">Runs on the thread of the job, for a table that takes a moment.</param>
+    public static RouteJob Search(RouteSystem system, Func<RouteProblem> problem, IReadOnlyList<int>? sequence = null, bool ownsSystem = false) => new(job =>
     {
         try
         {
             using var monitor = new RouteMonitor(job._cancel.Token);
             job._monitor = monitor;
-            return system.Search(problem, sequence, monitor);
+            return system.Search(problem(), sequence, monitor);
         }
         finally
         {

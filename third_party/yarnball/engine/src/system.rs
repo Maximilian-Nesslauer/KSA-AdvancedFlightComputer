@@ -4,10 +4,11 @@
 //! system (a planet's moons, a game's own bodies) is built with `System::new`, where every
 //! assumption is scaled from the orbits themselves.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_PI_2, TAU};
+use std::sync::Arc;
 
 use crate::bodies::{planets, Planet};
-use crate::lambert::{lambert_about, transfer_angle_about, V3};
+use crate::lambert::{dot, lambert_about, norm, transfer_angle_about, V3};
 use crate::mga::{CAPTURE_E, DISTINCT_LAUNCH_DAYS, FAST_TRANSFER_KMS, PARKING_ALT_KM};
 use crate::mga1dsm::VINF_BOUNDS_KMS;
 use crate::{AU_KM, DAY_S, MU_SUN_KM};
@@ -60,6 +61,44 @@ impl Orbit {
     }
 }
 
+/// Price of an arrival at the target by its speed and its angle to a plane, in place of a capture burn.
+/// For a target that is only a stop on the way, such as the planet of a moon: what comes after it
+/// depends on the direction of the arrival, and the search has to know.
+#[derive(Clone, Debug)]
+pub struct Arrival {
+    /// Normal of the plane, of length 1.
+    pub pole: V3,
+    /// Speed of the last row, km/s. Row `i` of `speeds` is at `top_kms * (i / speeds)^2`.
+    pub top_kms: f64,
+    pub speeds: usize,
+    /// Column `j` of `tilts` is at 90 deg times `(j / tilts)^2` from the plane, on either side.
+    pub tilts: usize,
+    /// km/s, `(speeds + 1) * (tilts + 1)` values, index `i * (tilts + 1) + j`.
+    pub price: Vec<f64>,
+    /// Routes of one sequence whose arrivals differ by this angle (radians) are kept beside its best
+    /// one when they cost about the same. 0 keeps the best one only.
+    pub variety: f64,
+}
+
+impl Arrival {
+    /// Price of arriving with the excess velocity `v`, km/s. Faster than the table counts as its last row.
+    pub fn of(&self, v: V3) -> f64 {
+        let speed = norm(v);
+        let tilt = if speed > 0.0 { (dot(v, self.pole) / speed).clamp(-1.0, 1.0).asin().abs() } else { 0.0 };
+        let cell = |share: f64, n: usize| {
+            let x = share.sqrt() * n as f64;
+            let i = (x as usize).min(n - 1);
+            (i, (x - i as f64).min(1.0))
+        };
+        let ((i, x), (j, y)) = (cell(speed / self.top_kms, self.speeds), cell(tilt / FRAC_PI_2, self.tilts));
+        let row = |i: usize| {
+            let c = i * (self.tilts + 1) + j;
+            self.price[c] * (1.0 - y) + self.price[c + 1] * y
+        };
+        row(i) * (1.0 - x) + row(i + 1) * x
+    }
+}
+
 /// Assumptions that shape the searches. `None` scales the value from the orbits involved.
 #[derive(Clone, Copy, Debug)]
 pub struct Tuning {
@@ -84,6 +123,8 @@ pub struct System {
     pub pole: V3,
     pub parking: Orbit,
     pub capture: Orbit,
+    /// Prices captures at the target instead of `capture`.
+    pub arrival: Option<Arc<Arrival>>,
     pub tuning: Tuning,
 }
 
@@ -102,6 +143,7 @@ impl System {
             pole: [0.0, 0.0, 1.0],
             parking: Orbit { periapsis: Periapsis::Altitude(PARKING_ALT_KM), e: 0.0 },
             capture: Orbit { periapsis: Periapsis::Lowest, e: CAPTURE_E },
+            arrival: None,
             tuning: Tuning {
                 fast_transfer_kms: Some(FAST_TRANSFER_KMS),
                 distinct_launch_days: Some(DISTINCT_LAUNCH_DAYS),
@@ -121,7 +163,16 @@ impl System {
             pole: [0.0, 0.0, 1.0],
             parking: Orbit { periapsis: Periapsis::Lowest, e: 0.0 },
             capture: Orbit { periapsis: Periapsis::Lowest, e: 0.0 },
+            arrival: None,
             tuning: Tuning { fast_transfer_kms: None, distinct_launch_days: None, vinf_bounds_kms: None, nudge_days: None },
+        }
+    }
+
+    /// Cost of capturing at `target` from the excess velocity `v`, km/s.
+    pub(crate) fn capture_dv(&self, target: &Planet, v: V3) -> f64 {
+        match &self.arrival {
+            Some(a) => a.of(v),
+            None => self.capture.burn(target, norm(v)),
         }
     }
 

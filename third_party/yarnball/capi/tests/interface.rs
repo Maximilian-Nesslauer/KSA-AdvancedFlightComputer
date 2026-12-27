@@ -317,3 +317,53 @@ fn random_systems_never_break_it() {
     assert!(searched > 100 && found > 50 && refined == found, "{searched} searched, {found} routes, {refined} refined");
     assert_eq!(yb_live_handles(), before);
 }
+
+#[test]
+fn arrival_prices() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let sys = solar();
+    let (bodies, dates) = ([2u32, 4], [11000.0 * DAY_S, 12000.0 * DAY_S]);
+    let price = [1000.0f64; 6];
+    let good = ProblemDesc {
+        arrival_dv: price.as_ptr(),
+        arrival_speeds: 2,
+        arrival_tilts: 1,
+        arrival_top_speed: 30000.0,
+        arrival_pole: Vec3 { x: 0.0, y: 0.0, z: 2.0 },
+        ..earth_jupiter()
+    };
+    let compute = |desc: &ProblemDesc| {
+        let mut route = RouteDesc::default();
+        let status = unsafe { yb_route_compute(sys, desc, bodies.as_ptr(), dates.as_ptr(), 2, &mut route, null_mut(), 0) };
+        (status, route)
+    };
+    let (status, route) = compute(&good);
+    assert_eq!(status, OK, "{}", error());
+    assert!((route.arrival_dv - 1000.0).abs() < 1e-6);
+    // The refiner pays it too, and has its own copy.
+    let mut refiner = 0;
+    {
+        let gone = vec![500.0f64; 6];
+        let desc = ProblemDesc { arrival_dv: gone.as_ptr(), ..good };
+        assert_eq!(unsafe { yb_refiner_create(sys, &desc, bodies.as_ptr(), dates.as_ptr(), 2, 1, &mut refiner) }, OK, "{}", error());
+    }
+    let mut best = RouteDesc::default();
+    assert_eq!(unsafe { yb_refiner_evolve(refiner, 20, 0, null_mut()) }, OK);
+    assert_eq!(unsafe { yb_refiner_best(refiner, &mut best, null_mut(), 0) }, OK);
+    assert!((best.arrival_dv - 500.0).abs() < 1e-6);
+    assert_eq!(yb_free(refiner), OK);
+
+    let odd = [1000.0, f64::NAN, 0.0, 0.0, 0.0, 0.0];
+    for bad in [
+        ProblemDesc { capture: 0, ..good },
+        ProblemDesc { arrival_speeds: 0, ..good },
+        ProblemDesc { arrival_tilts: u32::MAX, ..good },
+        ProblemDesc { arrival_top_speed: 0.0, ..good },
+        ProblemDesc { arrival_pole: Vec3::default(), ..good },
+        ProblemDesc { arrival_variety: -1.0, ..good },
+        ProblemDesc { arrival_dv: odd.as_ptr(), ..good },
+    ] {
+        assert_eq!(compute(&bad).0, BAD_ARGUMENT);
+    }
+    assert_eq!(yb_free(sys), OK);
+}

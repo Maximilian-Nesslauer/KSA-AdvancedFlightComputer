@@ -8,6 +8,10 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../AdvancedFlightComputer/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj" />
+    <!-- The price of the way on to a moon comes from the mission planner. -->
+    <Compile Include="../../AdvancedFlightComputer/Features/Planner/Engine/*.cs" LinkBase="Planner" />
+    <Compile Include="../AdvancedFlightComputer.Planner.Tests/MockupSystem.cs" LinkBase="Planner" />
+    <None Include="../AdvancedFlightComputer.Planner.Tests/mockup.json" Link="mockup.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../third_party/yarnball/engine/tests/data/original_results.json" Link="original_results.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
