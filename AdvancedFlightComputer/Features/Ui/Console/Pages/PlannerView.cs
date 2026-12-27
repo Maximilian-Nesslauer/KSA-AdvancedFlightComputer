@@ -12,7 +12,9 @@ using AdvancedFlightComputer.Planner.Engine;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
 using KSA;
+using DepartureAim = AdvancedFlightComputer.Routes.Engine.DepartureAim;
 using LandingMode = AdvancedFlightComputer.Planner.Engine.LandingMode;
+using Vector = AdvancedFlightComputer.Routes.Engine.Vector;
 
 namespace AdvancedFlightComputer.Features.Ui.Console.Pages;
 
@@ -132,12 +134,13 @@ internal static class PlannerView
         {
             if (k == 0)
             {
-                stages[k] = new Stage("PLAN", Plan.Events.Count + (Plan.Events.Count == 1 ? " EVENT" : " EVENTS"), s != null ? Fmt.DvWhole(s.Dv) : Plan.Last > 0 && PlannerSession.Running ? "SOLVING" : "");
+                stages[k] = new Stage("PLAN", Plan.Events.Count + (Plan.Events.Count == 1 ? " EVENT" : " EVENTS"), s != null ? Fmt.DvWhole(s.Dv) : Plan.Last > 0 && PlannerSession.Running ? "SOLVING" : "", PlannerSession.Refining ? PlannerText.Refining : "");
                 continue;
             }
             if (k % 2 == 0)
             {
-                stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Fmt.Time(s.Legs[k / 2 - 1].Days * DayS) : "--", Minor: true);
+                stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Fmt.Time(s.Legs[k / 2 - 1].Days * DayS) : "--",
+                    s?.Legs[k / 2 - 1].Burn is { } burn ? "BURN " + Fmt.DvWhole(burn.Dv) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
                 continue;
             }
             PlanEvent e = Plan.Events[k / 2];
@@ -327,22 +330,31 @@ internal static class PlannerView
         if (s is { Ok: false })
             ConsoleUi.WarningWrapped(s.Failure);
         bool solved = s is { Ok: true };
-        var rows = new string[Plan.Events.Count][];
-        for (int i = 0; i < rows.Length; i++)
+        // The events, with the burns on the legs between them. Each row opens a page.
+        var rows = new List<string[]>();
+        var pages = new List<int>();
+        for (int i = 0; i < Plan.Events.Count; i++)
         {
             PlanEvent e = Plan.Events[i];
-            rows[i] = new[]
+            pages.Add(2 * i + 1);
+            rows.Add(new[]
             {
                 (i + 1).ToString(Fmt.Inv), NameOf(e).ToUpperInvariant() + " " + GoalOf(e), solved ? When(s!.Stops[i].T) : "", solved ? Fmt.DvWhole(s!.Stops[i].Dv) : "",
                 solved ? PlanStatus.Of(System, s!, i, PlannerSession.Launch).Text : "",
-            };
+            });
+            if (!solved || i == Plan.Last || s!.Legs[i].Burn is not { } burn)
+                continue;
+            pages.Add(2 * i + 2);
+            rows.Add(new[] { "", "LEG " + (i + 1) + " BURN", When(burn.T), Fmt.DvWhole(burn.Dv), "" });
         }
-        int picked = ConsoleUi.ChoiceTable("AfcPlannerEvents", PlannerText.Heads, rows, -1, headTip: PlannerText.DvTip);
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerEvents", PlannerText.Heads, rows.ToArray(), -1, headTip: PlannerText.DvTip);
         if (picked >= 0)
-            Open(2 * picked + 1);
+            Open(pages[picked]);
         if (solved)
         {
             Row("TOTAL DV", Fmt.DvWhole(s!.Dv));
+            if (LegBurns(s) is { Length: > 0 } burns)
+                Row(PlannerText.LegBurns, burns);
             double onBoard = BurnBudget.OnBoard(BurnBars.StagesOf(source));
             if (onBoard > 0.0)
             {
@@ -351,8 +363,12 @@ internal static class PlannerView
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
         }
+        if (PlannerSession.Refining)
+            ConsoleUi.MutedWrapped(PlannerText.RefineNote);
         ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
     }
+
+    public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Count(leg => leg.Burn != null), s.Legs.Sum(leg => leg.Burn?.Dv ?? 0.0));
 
     #endregion
 
@@ -386,6 +402,8 @@ internal static class PlannerView
         Row("PERIAPSIS", Height(lowest));
         if (leg.Centre != null)
             Row("APOAPSIS", leg.Apoapsis() is var ap && ap < 1e9 ? Height(ap) : "ESCAPE");
+        if (leg.Burn is { } burn)
+            DrawLegBurn(leg, burn, NameOf(Plan.Events[index + 1]));
         if (leg.Arriving is not { } v)
             return;
         // What a correction costs when it is made this long before the arrival, along a straight line.
@@ -396,6 +414,20 @@ internal static class PlannerView
     }
 
     #endregion
+
+    private static void DrawLegBurn(PlanLeg leg, PlanBurn burn, string next)
+    {
+        static Vector Pack(V3 v) => new(v.X, v.Y, v.Z);
+        (double prograde, double normal, double radial) = DepartureAim.Parts(Pack(burn.Change * 1000.0), Pack(burn.Position), Pack(burn.Before));
+        ConsoleUi.SectionHead("BURN", When(burn.T));
+        Row("DV", Fmt.DvWhole(burn.Dv));
+        Row("PROGRADE", RouteText.Signed(prograde));
+        Row("NORMAL", RouteText.Signed(normal));
+        Row("RADIAL OUT", RouteText.Signed(radial));
+        Row("AFTER DEPARTURE", Fmt.Time((burn.T - leg.Depart) * DayS));
+        Row("DISTANCE FROM " + System.Star.ToUpperInvariant(), PlannerText.Far(burn.Position.Length));
+        Row("NEXT", next + " " + RouteText.After((leg.Arrive - burn.T) * DayS));
+    }
 
     #region Event inputs
 
@@ -870,6 +902,8 @@ internal static class PlannerView
         PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint);
         if (click.Event >= 0)
             Open(2 * click.Event + 1);
+        else if (click.Leg >= 0)
+            Open(2 * click.Leg + 2);
         else if (click.Body.Length > 0)
             AddBody(click.Body);
         else if (landing && click.Ground is { } ground)
@@ -937,7 +971,7 @@ internal static class PlannerView
 
     private static string Head(PlanSolution? s, int e, int leg, PlanBody? centre)
     {
-        string state = PlannerSession.Running && Plan.Last > 0 ? "SOLVING  " : "";
+        string state = PlannerSession.Running && Plan.Last > 0 ? "SOLVING  " : PlannerSession.Refining ? PlannerText.Refining + "  " : "";
         if (s == null)
             return state + (centre?.Name ?? System.Star).ToUpperInvariant();
         if (leg >= 0)
@@ -959,7 +993,7 @@ internal static class PlannerView
             PlanLeg leg = s.Legs[0];
             V3 to = launch.Asymptote ?? System[Plan.Events[0].Body].ToBody(leg.To);
             var aim = new RouteLaunchAim(new double3(to.X, to.Y, to.Z), Plan.Events[0].Body, leg.Depart * DayS, "plan to " + NameOf(Plan.Events[1]));
-            string no = launch.ToCraftPlane ? PlannerText.CraftPlane : GuidanceWindow.RouteLaunchRefusal(source);
+            string no = PlannerSession.Refining ? PlannerText.Refining : launch.ToCraftPlane ? PlannerText.CraftPlane : GuidanceWindow.RouteLaunchRefusal(source);
             if (no.Length == 0)
                 no = GuidanceWindow.RouteLaunchPlane(source, aim) is not { } found ? RouteText.NoLaunchPlane : found.WaitSec > FromNow(leg.Depart) ? RouteText.WindowTooLate : "";
             return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
@@ -974,7 +1008,8 @@ internal static class PlannerView
 
     /// <summary>Takes a route of the search as the events of the plan, with its dates held.</summary>
     /// <param name="stops">The bodies after the departure with their dates, s of game time.</param>
-    public static void UseRoute(double departS, IReadOnlyList<(string Body, double TimeS)> stops, bool capture)
+    /// <param name="burns">The burn on the way to each stop, or null: its time, s of game time, and the velocity the leg starts with about the star in the common frame, km/s.</param>
+    public static void UseRoute(double departS, IReadOnlyList<(string Body, double TimeS)> stops, bool capture, IReadOnlyList<(double TimeS, V3 Start)?> burns)
     {
         if (PlannerSession.Plan == null || stops.Count == 0)
             return;
@@ -989,7 +1024,14 @@ internal static class PlannerView
             }
             plan = next.With(next.Events.Count - 1, next.Events[^1] with { Hold = stops[i].TimeS / DayS });
         }
-        PlannerSession.SetHeld(plan, departS / DayS, PlannerText.UseNote);
+        var seeds = new PlanSeed?[plan.Last];
+        // The plan has the events of the route only when it needed no other to reach them.
+        for (int i = 0; plan.Last == stops.Count && i < seeds.Length; i++)
+        {
+            if (burns[i] is { } burn)
+                seeds[i] = PlanSeed.Of(System, plan.Events[i].Body, plan.Events[i + 1].Body, i == 0 ? departS / DayS : stops[i - 1].TimeS / DayS, stops[i].TimeS / DayS, burn.TimeS / DayS, burn.Start);
+        }
+        PlannerSession.SetHeld(plan, departS / DayS, PlannerText.UseNote, seeds);
         _search = false;
         _addAfter = -1;
         Open(0);

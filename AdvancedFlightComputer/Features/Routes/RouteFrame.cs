@@ -35,6 +35,8 @@ internal sealed class RouteFrame : IDisposable
     public required bool FromGround { get; init; }
     /// <summary>From the CCI frame of the centre to that of the body the route leaves. Both keep their orientation in space.</summary>
     public required doubleQuat ToStart { get; init; }
+    /// <summary>From the CCI frame of the centre to its CCE frame, the one of the mission planner.</summary>
+    public required doubleQuat ToCommon { get; init; }
 
     /// <summary>The direction a route leaves the start body in, in the CCI frame of that body.</summary>
     public Vector Asymptote(Route route)
@@ -42,6 +44,9 @@ internal sealed class RouteFrame : IDisposable
         Vector v = route.Legs[0].VinfOut;
         return ToVector(new double3(v.X, v.Y, v.Z).Transform(ToStart));
     }
+
+    /// <summary>A vector of a route in the CCE frame of the centre.</summary>
+    public Vector Common(Vector v) => ToVector(new double3(v.X, v.Y, v.Z).Transform(ToCommon));
 
     public string Name(int body) => System.Bodies[body].Name;
 
@@ -153,6 +158,7 @@ internal sealed class RouteFrame : IDisposable
             FromCraft = start.FromCraft,
             FromGround = !start.FromCraft && source.Situation.HasAnyContact(),
             ToStart = start.FromCraft ? doubleQuat.Identity : doubleQuat.Concatenate(start.Centre.GetCci2Cce(), source.Parent.GetCce2Cci()),
+            ToCommon = start.Centre.GetCci2Cce(),
         };
     }
 

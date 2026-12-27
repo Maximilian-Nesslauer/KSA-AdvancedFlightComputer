@@ -15,6 +15,7 @@ internal static partial class Program
         Check("a capture of a craft is a rendezvous", PlannerText.Goal("CAPTURE", craft: true) == "RENDEZVOUS" && PlannerText.Goal("CAPTURE", craft: false) == "CAPTURE");
         Check("a change shows its sign", PlannerText.Signed(3.0, "F0", " m/s") == "+3 m/s" && PlannerText.Signed(-3.0, "F0", " m/s") == "-3 m/s");
         Check("far distances are in AU", PlannerText.Far(149597870.7) == "1.000 AU" && PlannerText.Far(1000.0) == "1000 km", PlannerText.Far(149597870.7));
+        Check("burns on legs give their count and cost", PlannerText.Burns(2, 312.4) == "2, 312 m/s" && PlannerText.Burns(0, 0.0) == "", PlannerText.Burns(2, 312.4));
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);

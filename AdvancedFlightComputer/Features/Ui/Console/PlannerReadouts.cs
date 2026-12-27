@@ -37,10 +37,14 @@ internal static class PlannerReadouts
 
     private static void Plan(FrameText text, PlanSolution s)
     {
+        if (PlannerSession.Refining)
+            text.TopLeft.Add(("PLAN", PlannerText.Refining));
         text.TopLeft.Add(("DEPARTURE", PlannerView.When(s.Stops[0].T)));
         text.TopLeft.Add(("END", PlannerView.When(s.Stops[^1].T)));
         text.TopRight.Add(("TOTAL DV", Fmt.DvWhole(s.Dv)));
         text.TopRight.Add(("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * PlannerFrame.DayS)));
+        if (PlannerView.LegBurns(s) is { Length: > 0 } burns)
+            text.TopRight.Add((PlannerText.LegBurns, burns));
     }
 
     private static void Leg(FrameText text, PlanSolution s, int index)
@@ -55,10 +59,17 @@ internal static class PlannerReadouts
         if (leg.Arriving is { } arriving)
             text.TopRight.Add(("V INF IN", Speed(arriving.Length)));
         text.BottomLeft.Add(("TRANSFER ANGLE", Fmt.Deg(angle)));
+        if (leg.Burn is { } burn)
+        {
+            text.BottomLeft.Add(("BURN", PlannerView.When(burn.T)));
+            text.BottomLeft.Add(("BURN DV", Fmt.DvWhole(burn.Dv)));
+        }
         double down = leg.Centre?.Radius ?? 0.0;
         text.BottomRight.Add(("PERIAPSIS", Km(lowest - down)));
         if (leg.Apoapsis() is var ap && ap < 1e10)
             text.BottomRight.Add(("APOAPSIS", Km(ap - down)));
+        if (leg.ApoapsisAfter() is { } after && after < 1e10)
+            text.BottomRight.Add(("AP AFTER BURN", Km(after - down)));
     }
 
     private static void Event(FrameText text, PlanSystem system, PlanSolution s, int index, PlanScene scene)
@@ -161,6 +172,10 @@ internal static class PlannerReadouts
         lines.Add(Place(lat, lon));
         return lines.ToArray();
     }
+
+    /// <summary>The lines under a burn on a leg.</summary>
+    public static string[] Burn(PlanBurn burn)
+        => new[] { "DV " + Fmt.DvWhole(burn.Dv), PlannerView.When(burn.T), Km(burn.Position.Length) + " FROM " + (PlannerSession.System?.Star ?? "STAR").ToUpperInvariant() };
 
     /// <summary>The lines under an event on the map of the whole plan.</summary>
     public static string[] Stop(PlanSolution s, int index)

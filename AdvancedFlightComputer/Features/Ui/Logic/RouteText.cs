@@ -10,6 +10,9 @@ internal enum RouteArrival { Flyby, Ellipse, Low }
 /// <summary>What happens at an event of a route. The same order as RouteEventKind of the route library, which this layer does not see.</summary>
 internal enum RouteStep { Launch, Depart, Burn, Flyby, Arrive }
 
+/// <summary>How far a listed route is: as the search found it, being refined, or done.</summary>
+internal enum RouteState { Found, Refining, Refined }
+
 /// <summary>The words of the route search of the mission planner, as pure rules so they can be tested.</summary>
 internal static class RouteText
 {
@@ -25,9 +28,10 @@ internal static class RouteText
     public static readonly string[] Heads = { "VIA", "DEPART", "FLIGHT", "DV" };
 
     public const string RefineVerb = "REFINE";
-    public const string SolveTip = "Searches departure and flyby dates. Runs in the background.";
-    public const string RefineTip = "Improves the selected route: free dates, and one burn on each leg in place of burns at the flybys. Runs in the background.";
+    public const string SolveTip = "Searches departure and flyby dates, then refines each route with deep-space burns. Runs in the background.";
+    public const string RefineTip = "Improves every route not refined yet, the best first: free dates, and one burn on each leg in place of burns at the flybys. Runs in the background.";
     public const string CancelTip = "Stops the search.";
+    public const string StopTip = "Stops the refinement. Routes refined so far stay.";
     public const string TimeCostTip = "The DV that one day less of flight is worth. 0 looks for the lowest DV.";
     public const string WindowTip = "Counts from now.";
     public const string LegTip = "The longest flight between two bodies.";
@@ -58,8 +62,8 @@ internal static class RouteText
 
     public static string When(double secondsFromNow) => !double.IsFinite(secondsFromNow) ? "" : secondsFromNow < 0.0 ? Departed : "IN " + Fmt.Time(secondsFromNow);
 
-    public static string[] Row(IReadOnlyList<string> flybys, double departIn, double flight, double dvMs, bool refined)
-        => new[] { Via(flybys) + (refined ? " *" : ""), When(departIn), Fmt.Time(flight), Fmt.DvWhole(dvMs) };
+    public static string[] Row(IReadOnlyList<string> flybys, double departIn, double flight, double dvMs, RouteState state)
+        => new[] { Via(flybys) + (state switch { RouteState.Refined => " *", RouteState.Refining => " ...", _ => "" }), When(departIn), Fmt.Time(flight), Fmt.DvWhole(dvMs) };
 
     /// <summary>The name of an event in the strip: what happens, or the body flown past.</summary>
     public static string Step(RouteStep kind, string body) => kind switch
@@ -84,9 +88,12 @@ internal static class RouteText
 
     public static string Signed(double ms) => (ms >= 0.05 ? "+" : "") + Fmt.Dv(Math.Abs(ms) < 0.05 ? 0.0 : ms);
 
-    public static string Running(bool refining, double share, IReadOnlyList<string> now, double bestMs)
+    public static string RefiningNow(int place, int count, double share, double bestMs)
+        => string.Create(Fmt.Inv, $"REFINING {place} OF {count}  {Math.Clamp(share * 100.0, 0.0, 100.0):F0} %") + (double.IsFinite(bestMs) ? "  BEST " + Fmt.DvWhole(bestMs) : "");
+
+    public static string Searching(double share, IReadOnlyList<string> now, double bestMs)
     {
-        string text = (refining ? "REFINING " : "SEARCHING ") + Math.Clamp(share * 100.0, 0.0, 100.0).ToString("F0", Fmt.Inv) + " %";
+        string text = "SEARCHING " + Math.Clamp(share * 100.0, 0.0, 100.0).ToString("F0", Fmt.Inv) + " %";
         if (double.IsFinite(bestMs))
             text += "  BEST " + Fmt.DvWhole(bestMs);
         return now.Count > 2 ? text + "  " + Via(now.Skip(1).Take(now.Count - 2).ToArray()) : text;

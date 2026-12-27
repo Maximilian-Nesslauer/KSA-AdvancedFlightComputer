@@ -10,7 +10,7 @@ using KSA;
 namespace AdvancedFlightComputer.Features.Ui.Pictures;
 
 /// <summary>What the player clicked in a picture of the mission planner.</summary>
-internal readonly record struct PlannerClick(int Event, string Body, V3? Ground)
+internal readonly record struct PlannerClick(int Event, string Body, V3? Ground, int Leg = -1)
 {
     public static readonly PlannerClick None = new(-1, "", null);
 }
@@ -53,7 +53,7 @@ internal static class PlannerPicture
             f.Dl.AddCircleFilled(centre, 4f * f.Scale, SunColor);
         foreach (SceneLine line in scene.Lines)
         {
-            (ImColor8 color, float thick) = Stroke(line.Ink);
+            (ImColor8 color, float thick) = Stroke(line);
             V3 before = camera.See(line.Points[0]);
             for (int i = 1; i < line.Points.Length; i++)
             {
@@ -70,8 +70,8 @@ internal static class PlannerPicture
         {
             V3 seen = camera.See(mark.At);
             float2 at = Screen(seen);
-            Mark(in f, at, mark.Ink, Hidden(seen));
-            if (!hovered || (mark.Event < 0 && mark.Body.Length == 0))
+            Mark(in f, at, mark, Hidden(seen));
+            if (!hovered || (mark.Event < 0 && mark.Leg < 0 && mark.Body.Length == 0))
                 continue;
             float away = Math.Max(Math.Abs(mouse.X - at.X), Math.Abs(mouse.Y - at.Y));
             // An event lies on its body, and it wins there.
@@ -98,7 +98,7 @@ internal static class PlannerPicture
         if (!click)
             return PlannerClick.None;
         if (under != null)
-            return new PlannerClick(under.Event, under.Event < 0 ? under.Body : "", null);
+            return new PlannerClick(under.Event, under.Event < 0 ? under.Body : "", null, under.Leg);
         double globe = scene.Radius * scale;
         return new PlannerClick(-1, "", globe > 0.0 ? camera.Touch((mouse.X - centre.X) / globe, (centre.Y - mouse.Y) / globe) : null);
     }
@@ -160,23 +160,24 @@ internal static class PlannerPicture
         return click;
     }
 
-    private static (ImColor8 Color, float Thick) Stroke(SceneInk ink) => ink switch
+    private static (ImColor8 Color, float Thick) Stroke(SceneLine line) => line.Ink switch
     {
-        SceneInk.PathNow => (Palette.Plan.Solid, 2f),
-        SceneInk.Path => (Palette.Plan.A(0.55f), 1.25f),
+        SceneInk.PathNow => ((line.Leg < 0 ? Palette.Plan : Palette.Leg(line.Leg)).Solid, 2f),
+        SceneInk.Path => ((line.Leg < 0 ? Palette.Plan : Palette.Leg(line.Leg)).A(0.55f), 1.25f),
         SceneInk.Orbit => (Palette.Text.Solid, 1.25f),
         SceneInk.Target => (Palette.Target.A(0.85f), 1.25f),
         SceneInk.Track => (Palette.Dim.Solid, 1f),
         _ => (Palette.Grid.Solid, 1f),
     };
 
-    private static void Mark(in PictureFrame f, float2 at, SceneInk ink, bool hidden)
+    private static void Mark(in PictureFrame f, float2 at, SceneMark mark, bool hidden)
     {
+        SceneInk ink = mark.Ink;
         float s = f.Scale, alpha = hidden ? 0.35f : 1f;
         switch (ink)
         {
             case SceneInk.Burn:
-                Glyphs.Diamond(f.Dl, at, 5f * s, Palette.Plan.A(alpha));
+                Glyphs.Diamond(f.Dl, at, 5f * s, (mark.Leg < 0 ? Palette.Plan : Palette.Leg(mark.Leg)).A(alpha));
                 break;
             case SceneInk.Site:
                 Glyphs.Site(f.Dl, at, 6f * s, Palette.Target.A(alpha), 1.5f * s);

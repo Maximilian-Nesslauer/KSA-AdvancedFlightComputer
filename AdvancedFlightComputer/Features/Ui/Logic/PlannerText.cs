@@ -33,6 +33,9 @@ internal static class PlannerText
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves.";
     public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";
     public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
+    public const string LegBurns = "BURNS ON LEGS";
+    public const string Refining = "REFINING";
+    public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
     public const string DvTip = "Spheres of influence are points here, so expect corrections.";
     public const string UseVerb = "USE";
     public const string UseTip = "Replaces the events of the plan with this route. Its dates are held: RELEASE DATES frees them.";
@@ -51,6 +54,9 @@ internal static class PlannerText
 
     /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
     public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);
+
+    /// <summary>How many legs hold a burn, and what those burns cost, or empty.</summary>
+    public static string Burns(int count, double dvMs) => count == 0 ? "" : count.ToString(Fmt.Inv) + ", " + Fmt.DvWhole(dvMs);
 
     public static string Hour(double hours)
     {

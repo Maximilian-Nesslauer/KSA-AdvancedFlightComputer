@@ -10,9 +10,11 @@ public enum SceneInk { Body, Path, PathNow, Orbit, Burn, Site, Target, Track, Su
 
 /// <param name="Event">The event a click opens, or -1.</param>
 /// <param name="Body">The body a click adds, or empty.</param>
-public sealed record SceneMark(V3 At, string Label, SceneInk Ink, int Event = -1, string Body = "");
+/// <param name="Leg">The leg a click opens, or -1.</param>
+public sealed record SceneMark(V3 At, string Label, SceneInk Ink, int Event = -1, string Body = "", int Leg = -1);
 
-public sealed record SceneLine(V3[] Points, SceneInk Ink, bool Dashed = false);
+/// <param name="Leg">The leg the line is a part of, or -1. It sets the colour.</param>
+public sealed record SceneLine(V3[] Points, SceneInk Ink, bool Dashed = false, int Leg = -1);
 
 /// <summary>Lines and marks in km, about a body at the origin. It is a map of coasts while <see cref="Radius"/> is 0, and else a globe.</summary>
 public sealed class PlanScene
@@ -31,10 +33,13 @@ public sealed class PlanScene
     public V3 Eye { get; set; } = PlanCosts.Direction(-90.0, 58.0);
 
     private const int Steps = 96;
+    /// <summary>The legs that end and begin at the event.</summary>
+    private int _into = -1, _away = -1;
 
     #region Map
 
     /// <summary>The coasts about the star, or about one planet when <paramref name="centre"/> names it.</summary>
+    /// <param name="leg">The leg to stand out, or -1 for all alike.</param>
     public static PlanScene Map(PlanSystem system, MissionPlan plan, PlanSolution? solution, PlanBody? centre, int leg)
     {
         var scene = new PlanScene();
@@ -65,7 +70,9 @@ public sealed class PlanScene
                 if (solution.Legs[i].Centre != centre)
                     continue;
                 V3[] path = solution.Legs[i].Path(Steps * 4);
-                scene.Lines.Add(new SceneLine(path, i == leg ? SceneInk.PathNow : SceneInk.Path));
+                scene.Lines.Add(new SceneLine(path, leg < 0 || i == leg ? SceneInk.PathNow : SceneInk.Path, Leg: i));
+                if (solution.Legs[i].Burn is { } burn)
+                    scene.Marks.Add(new SceneMark(burn.Position, "BURN LEG " + (i + 1), SceneInk.Burn, Leg: i));
                 far = Math.Max(far, path.Max(p => p.Length));
             }
             for (int i = 0; i < plan.Events.Count; i++)
@@ -111,7 +118,7 @@ public sealed class PlanScene
         V3 sun = at.Land?.Sun ?? b.ToBody(-b.FromStar(at.T)).Unit();
         // The arrival of a landing moves so that the site is under it, so the globe turns with the site.
         double spin = at.Land is { Site: { } p, Orbit: null } ? Longitude(p.P) - e.Lon : b.Spin(time);
-        var scene = new PlanScene { Radius = b.Radius, Sun = sun, Spin = spin };
+        var scene = new PlanScene { Radius = b.Radius, Sun = sun, Spin = spin, _into = index - 1, _away = index < plan.Last ? index : -1 };
         V3? arriving = into?.Arriving is { } vi && vi.Length > 0.0 ? b.ToBody(vi) : null, leaving = away?.Leaving is { } vo && vo.Length > 0.0 ? b.ToBody(vo) : null;
 
         if (at.Land is { } land)
@@ -135,7 +142,7 @@ public sealed class PlanScene
             {
                 scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe);
                 if (into != null)
-                    scene.Near(b, into);
+                    scene.Near(b, into, index - 1);
             }
             if (index > 0 && leaving is { } next)
                 scene.Hyperbola(b, next, PlanCosts.PlaneThrough(next, e.Inc), b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
@@ -159,7 +166,7 @@ public sealed class PlanScene
         {
             V3 from = b.ToBody(away.From);
             normal = lift?.Normal ?? b.ToBody(V3.Cross(away.From, away.Velocity)).Unit();
-            Near(b, away);
+            Near(b, away, _away);
             Marks.Add(new SceneMark(from, "DEPARTURE BURN", SceneInk.Burn));
         }
         Circle(normal, rp, SceneInk.Orbit);
@@ -233,7 +240,7 @@ public sealed class PlanScene
                 V3 toPe = back * Math.Cos(ni) + V3.Cross(normal, back) * Math.Sin(ni);
                 Passes.Add(new PlanPass(b.Mu, v, normal, toPe, c.P / (1.0 + c.E), Inbound: true));
                 double start = -Math.Min(ni * 0.999, Acos((c.P / (6.0 * b.Radius) - 1.0) / c.E));
-                Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), c.E, c.P, start, -Acos((c.P / (b.Radius + b.EntryAlt) - 1.0) / c.E)), SceneInk.PathNow));
+                Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), c.E, c.P, start, -Acos((c.P / (b.Radius + b.EntryAlt) - 1.0) / c.E)), SceneInk.PathNow, Leg: _into));
             }
             Eye = (site - v.Unit() * 0.55 + V3.UnitZ * 0.25).Unit();
         }
@@ -293,17 +300,17 @@ public sealed class PlanScene
         V3 far = inbound ? -v.Unit() : v.Unit(), side = V3.Cross(normal, far);
         V3 toPe = far * Math.Cos(ni) + side * (inbound ? Math.Sin(ni) : -Math.Sin(ni));
         double end = Math.Min(ni * 0.999, Acos((p / (12.0 * Math.Max(rp, b.Radius)) - 1.0) / e));
-        Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), e, p, inbound ? -end : 0.0, inbound ? 0.0 : end), ink, dashed));
+        Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(normal, toPe), e, p, inbound ? -end : 0.0, inbound ? 0.0 : end), ink, dashed, inbound ? _into : _away));
         Passes.Add(new PlanPass(b.Mu, v, normal, toPe, rp, inbound));
         return toPe;
     }
 
     /// <summary>The part of a coast from or to a moon that lies near the body.</summary>
-    private void Near(PlanBody b, PlanLeg leg)
+    private void Near(PlanBody b, PlanLeg leg, int index)
     {
         V3[] near = leg.Path(Steps * 8).Where(p => p.Length < 14.0 * b.Radius).Select(b.ToBody).ToArray();
         if (near.Length > 1)
-            Lines.Add(new SceneLine(near, SceneInk.PathNow));
+            Lines.Add(new SceneLine(near, SceneInk.PathNow, Leg: index));
     }
 
     private void Arc(BodyArc arc, double radius)
@@ -311,7 +318,7 @@ public sealed class PlanScene
         // From the far end inward: the far anomaly counts back from periapsis.
         V3 along = V3.Cross(arc.W, arc.U), toPe = arc.U * Math.Cos(arc.FarAnomaly) + along * Math.Sin(arc.FarAnomaly);
         double start = arc.Far > 12.0 * radius && arc.E > 0.0 ? Math.Min(arc.FarAnomaly, Acos((arc.P / (12.0 * radius) - 1.0) / arc.E)) : arc.FarAnomaly;
-        Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(arc.W, toPe), arc.E, arc.P, -start, -arc.NearAnomaly), SceneInk.PathNow));
+        Lines.Add(new SceneLine(Sweep(toPe, V3.Cross(arc.W, toPe), arc.E, arc.P, -start, -arc.NearAnomaly), SceneInk.PathNow, Leg: _into));
     }
 
     private static V3[] GroundTrack(PlanBody b, SiteOrbit o)

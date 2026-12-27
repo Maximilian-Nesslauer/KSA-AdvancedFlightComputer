@@ -32,6 +32,8 @@ internal static class Program
         FromAMoon(system);
         Holds(system);
         Stopping(system);
+        Coasts();
+        Refined(system, file.RootElement, args.Contains("-v"));
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
         return _failures == 0 ? 0 : 1;
     }
@@ -234,6 +236,8 @@ internal static class Program
             Check(scene.Lines.Count > 0 && scene.Extent > scene.Radius && Math.Abs(scene.Eye.Length - 1.0) < 1e-9, $"{name} {id}: a scene to draw");
             Check(scene.Lines.All(l => l.Points.All(p => double.IsFinite(p.X + p.Y + p.Z))) && scene.Marks.All(m => double.IsFinite(m.At.X + m.At.Y + m.At.Z)), $"{name} {id}: finite lines");
             // An arc joins the next at the burn, so a mark of a burn lies on a line.
+            foreach (SceneMark m in scene.Marks.Where(m => m.Leg >= 0))
+                Check(scene.Lines.Any(l => l.Leg == m.Leg && l.Points.Any(p => (p - m.At).Length < 1e-6 * m.At.Length)), $"{name} {id}: {m.Label} on its leg");
             foreach (PlanPass pass in scene.Passes)
                 FlyPlane(pass, name + " " + id);
             foreach (SceneMark m in scene.Marks.Where(m => scene.Radius > 0.0 && m.Ink == SceneInk.Burn))
@@ -380,6 +384,99 @@ internal static class Program
         Check(PlanStatus.Of(system, first, 1, null).Tone == PlanVerdict.Good, "Moon capture is go");
     }
 
+    private static void Coasts()
+    {
+        var random = new Random(17);
+        for (int i = 0; i < 200; i++)
+        {
+            V3 r = new V3(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, random.NextDouble() - 0.5).Unit() * Au, v = new V3(random.NextDouble() * 2 - 1, random.NextDouble() * 2 - 1, random.NextDouble() - 0.5).Unit();
+            if (V3.Cross(r.Unit(), v).Length < 0.3)
+                continue;
+            // From far under the circular speed to an escape.
+            double mu = 1.32712440018e11, days = 5.0 + 900.0 * random.NextDouble();
+            v *= Math.Sqrt(mu / Au) * (0.6 + 1.2 * random.NextDouble());
+            (V3 r1, V3 v1) = Coast(r, v, days, mu);
+            (V3 r2, V3 v2) = Fly(mu, r, v, days, 40000);
+            Near((r1 - r2).Length / r2.Length, 0.0, 1e-6, "a coast ends where the flight does");
+            Near((v1 - v2).Length / v2.Length, 0.0, 1e-6, "a coast ends as fast as the flight does");
+        }
+    }
+
+    private static double Days(PlanSolution s) => s.Plan.Aim == PlanAim.LeastTime ? 4.0 * (s.Stops[^1].T - s.Stops[0].T) : 0.0;
+
+    // Each leg flown on both sides of its burn, by the separate integrator.
+    private static void FlyBurns(PlanSolution s, string name)
+    {
+        for (int i = 0; i < s.Legs.Count; i++)
+        {
+            PlanLeg leg = s.Legs[i];
+            if (leg.Burn is not { } burn)
+            {
+                FlyLeg(s, i, name);
+                continue;
+            }
+            (V3 r, V3 v) = Fly(leg.Mu, leg.From, leg.Velocity, burn.T - leg.Depart, 40000);
+            Near((r - burn.Position).Length / r.Length, 0.0, 2e-5, $"{name} leg {i + 1} reaches its burn");
+            Near((v - burn.Before).Length * 1000.0, 0.0, 1.0, $"{name} leg {i + 1} speed before its burn");
+            (r, _) = Fly(leg.Mu, r, v + burn.Change, leg.Arrive - burn.T, 40000);
+            Near((r - leg.To).Length / leg.To.Length, 0.0, 2e-4, $"{name} leg {i + 1} reaches its end after its burn");
+            V3[] path = leg.Path(400);
+            Near((path[^1] - leg.To).Length / leg.To.Length, 0.0, 1e-3, $"{name} leg {i + 1} drawn to its end");
+            Check(path.Any(p => (p - burn.Position).Length < 1e-6 * burn.Position.Length), $"{name} leg {i + 1} drawn through its burn");
+            Check(path.Zip(path.Skip(1)).All(p => (p.First - p.Second).Length < 0.2 * p.First.Length), $"{name} leg {i + 1} drawn without a gap");
+        }
+        Near(s.Stops.Sum(x => x.Dv) + s.Legs.Sum(l => l.Burn?.Dv ?? 0.0), s.Dv, 1e-6, name + " total");
+    }
+
+    private static void Refined(PlanSystem system, JsonElement root, bool verbose)
+    {
+        void One(string name, MissionPlan plan)
+        {
+            PlanSolution plain = PlanSolver.Solve(system, plan);
+            var clock = Stopwatch.StartNew();
+            PlanSolution s = PlanSolver.Solve(system, plan, refine: new PlanRefine());
+            if (verbose)
+                Console.WriteLine($"refined {name}: {plain.Dv + plain.Penalty:F0} to {s.Dv + s.Penalty:F0}, burns {string.Join(" ", s.Legs.Select(l => l.Burn?.Dv.ToString("F0") ?? "-"))}, {string.Join(" ", s.Legs.Select(l => l.Days.ToString("F0")))} d, {clock.Elapsed.TotalSeconds:F1} s");
+            Check(s.Ok, name + ": refined " + s.Failure);
+            if (!s.Ok)
+                return;
+            // Moons come after the search about the star, so only a plan without them has to get cheaper as a whole.
+            if (plan.Events.All(e => !system[e.Body].IsMoon))
+                Check(s.Dv + s.Penalty + Days(s) <= plain.Dv + plain.Penalty + Days(plain) + 0.5, $"{name}: refined {s.Dv + s.Penalty:F1} m/s against {plain.Dv + plain.Penalty:F1}");
+            for (int i = 0; i < plan.Events.Count; i++)
+            {
+                if (plan.Events[i].Hold is { } hold)
+                    Near(s.Stops[i].T, hold, 1e-9, name + " held while refined");
+                Check(plan.Events[i].NoLaterThan is not { } limit || s.Stops[i].T <= limit + 0.1, name + " refined past its latest arrival");
+            }
+            Check(s.Legs.All(l => l.Burn == null || (l.Centre == null && l.Burn.T > l.Depart && l.Burn.T < l.Arrive)), name + ": burns on the legs about the star");
+            FlyBurns(s, name + " refined");
+            Scenes(system, s, plan, name + " refined");
+        }
+        foreach (JsonElement one in root.GetProperty("cases").EnumerateArray())
+        {
+            MissionPlan plan = ReadPlan(one);
+            if (PlanSolver.Solve(system, plan).Legs.Any(l => l.Centre == null))
+                One(one.GetProperty("name").GetString()!, plan);
+        }
+
+        // Dates far from the best ones, where a change of plane on the way pays.
+        MissionPlan mars = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 500.0 }, 1, "MARS", GoalChoice.Capture, out _)!;
+        PlanSolution free = PlanSolver.Solve(system, mars);
+        MissionPlan held = mars.With(0, mars.Events[0] with { Hold = free.Stops[0].T + 5.0 }).With(1, mars.Events[1] with { Hold = free.Stops[0].T + 255.0 });
+        One("BROKEN PLANE", held);
+        PlanSolution broken = PlanSolver.Solve(system, held, refine: new PlanRefine());
+        Check(broken.Legs[0].Burn != null && broken.Dv < PlanSolver.Solve(system, held).Dv - 500.0, "a change of plane on the way saves");
+        Check(broken.Dv == PlanSolver.Solve(system, held, refine: new PlanRefine()).Dv, "the same plan gives the same result");
+        // A burn known from elsewhere is a place to start from.
+        PlanLeg leg = broken.Legs[0];
+        PlanSeed seed = PlanSeed.Of(system, "EARTH", "MARS", leg.Depart, leg.Arrive, leg.Burn!.T, leg.Velocity)!;
+        Near((seed.Kick - leg.Burn.Kick).Length, 0.0, 1e-9, "the seed of a burn");
+        PlanSolution again = PlanSolver.Solve(system, held, refine: new PlanRefine { Islands = 1, Seeds = new[] { seed } });
+        Check(again.Dv <= broken.Dv + 0.5, "a seeded search does not lose its seed");
+        Check(PlanSeed.Of(system, "EARTH", "MARS", leg.Depart, leg.Arrive, leg.Burn.T, free.Legs[0].Velocity) != null && PlanSeed.Of(system, "EARTH", "NOWHERE", leg.Depart, leg.Arrive, leg.Burn.T, leg.Velocity) == null, "a seed needs both bodies");
+    }
+
     private static void Stopping(PlanSystem system)
     {
         MissionPlan plan = new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 500.0 };
@@ -396,5 +493,20 @@ internal static class Program
             stopped = true;
         }
         Check(stopped, "a cancelled solve ends");
+        using var late = new CancellationTokenSource();
+        MissionPlan two = PlanEdit.Insert(system, plan, 1, "VENUS", GoalChoice.Flyby, out _)!;
+        var clock = Stopwatch.StartNew();
+        PlanSolver.Solve(system, two);
+        late.CancelAfter((int)clock.ElapsedMilliseconds + 60);
+        stopped = false;
+        try
+        {
+            PlanSolver.Solve(system, two, late.Token, new PlanRefine());
+        }
+        catch (OperationCanceledException)
+        {
+            stopped = true;
+        }
+        Check(stopped, "a cancelled refinement ends");
     }
 }

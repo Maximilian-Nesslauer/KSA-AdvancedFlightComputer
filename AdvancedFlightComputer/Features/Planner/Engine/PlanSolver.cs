@@ -17,7 +17,8 @@ public static partial class PlanSolver
     /// <summary>What a day costs with the aim at the least time, m/s.</summary>
     private const double DayDv = 4.0;
 
-    public static PlanSolution Solve(PlanSystem system, MissionPlan plan, CancellationToken stop = default)
+    /// <param name="refine">Also looks for burns on the legs about the star, which takes seconds. Without it every burn is at an event.</param>
+    public static PlanSolution Solve(PlanSystem system, MissionPlan plan, CancellationToken stop = default, PlanRefine? refine = null)
     {
         IReadOnlyList<PlanEvent> events = plan.Events;
         if (events.Count < 2)
@@ -108,9 +109,11 @@ public static partial class PlanSolver
             }
             StarResult star = default!;
             var tours = new TourResult?[blocks.Count];
+            // The stays settle first, because each refinement takes long.
+            PlanRefine? now = null, wanted = refine == null ? null : refine with { Seeds = blocks.Skip(1).Select(b => refine.Seeds.ElementAtOrDefault(b[0] - 1)).ToArray() };
             for (int it = 0; ; it++)
             {
-                star = SolveStar(system, chain, plan, start, stop);
+                star = SolveStar(system, chain, plan, start, now, stop);
                 if (star.Failure.Length > 0)
                     return PlanSolution.Fail(plan, star.Failure);
                 bool again = false;
@@ -133,7 +136,13 @@ public static partial class PlanSolver
                     }
                 }
                 if (!again)
-                    break;
+                {
+                    if (ReferenceEquals(now, wanted))
+                        break;
+                    now = wanted;
+                    it = -1;
+                    continue;
+                }
                 if (it == 3)
                     return PlanSolution.Fail(plan, "TOUR EXCEEDS STAY");
             }
@@ -184,9 +193,15 @@ public static partial class PlanSolver
             stops[i].FromStar = (BodyOf(i).Parent ?? BodyOf(i)).Orbit.At(stops[i].T).R;
         }
         foreach (PlanLeg leg in legs)
+        {
             leg.Mu = leg.Centre?.Mu ?? system.Mu;
+            dv += leg.Burn?.Dv ?? 0.0;
+        }
         return new PlanSolution { Plan = plan, Legs = legs, Stops = stops, Dv = dv, Penalty = penalty, Chart = chart };
     }
+
+    /// <summary>What the solver holds two solutions of a plan against each other by, m/s.</summary>
+    public static double Cost(PlanSolution s) => s.Dv + s.Penalty + (s.Plan.Aim == PlanAim.LeastTime ? DayDv * (s.Stops[^1].T - s.Stops[0].T) : 0.0);
 
     private static PlanEvent Make(PlanEvent from, double pe, double ap)
         => new() { Body = from.Body, Goal = PlanGoal.Depart, Pe = pe, Ap = ap };
@@ -354,7 +369,7 @@ public static partial class PlanSolver
         return dates;
     }
 
-    private static StarResult SolveStar(PlanSystem system, List<StarEvent> chain, MissionPlan plan, double start, CancellationToken stop)
+    private static StarResult SolveStar(PlanSystem system, List<StarEvent> chain, MissionPlan plan, double start, PlanRefine? refine, CancellationToken stop)
     {
         int n = chain.Count - 1;
         double dayDv = plan.Aim == PlanAim.LeastTime ? DayDv : 0.0;
@@ -367,8 +382,8 @@ public static partial class PlanSolver
             PlanEvent e = chain[k + 1].Event;
             double[] arrives = Dates(departs[0] + least, Math.Min(departs[^1] + longest, e.NoLaterThan ?? 1e9), e.Hold, most);
             // Dates asked for at both ends are the flight, however long it is.
-            bool held = departs.Length == 1 && arrives.Length == 1;
-            grids.Add(new Grid { Depart = departs, Arrive = arrives, Least = held ? 5.0 : least * 0.6, Most = held ? double.PositiveInfinity : longest * 1.25 });
+            bool flown = departs.Length == 1 && arrives.Length == 1;
+            grids.Add(new Grid { Depart = departs, Arrive = arrives, Least = flown ? 5.0 : least * 0.6, Most = flown ? double.PositiveInfinity : longest * 1.25 });
             if (k < n - 1)
                 departs = e.Stops ? Dates(arrives[0] + e.Stay, arrives[^1] + e.Stay + 700.0, null, most) : arrives;
         }
@@ -519,13 +534,14 @@ public static partial class PlanSolver
                 break;
         }
 
-        (double[] Times, double Cost) found = (Array.Empty<double>(), double.PositiveInfinity);
+        var found = new List<(double[] Times, double Cost)>();
+        var held = new List<bool>();
         foreach (var seed in seeds)
         {
             stop.ThrowIfCancellationRequested();
             int c = seed.Cell;
             var times = new List<double>();
-            var held = new List<bool>();
+            held.Clear();
             for (int k = 0; k < n; k++)
             {
                 Grid g = grids[k];
@@ -539,11 +555,13 @@ public static partial class PlanSolver
                 held.Add(chain[k + 1].Event.Hold != null);
                 c = g.Next[c];
             }
-            var polished = Polish(system, chain, plan, start, times.ToArray(), held, dayDv);
-            if (polished.Cost < found.Cost)
-                found = polished;
+            found.Add(Polish(system, chain, plan, start, times.ToArray(), held, dayDv));
         }
-        if (found.Times.Length == 0 || Evaluate(system, chain, found.Times) is not { } result)
+        found = found.OrderBy(f => f.Cost).ToList();
+        (double[] Times, PlanSeed?[] Burns) answer = (found[0].Times, new PlanSeed?[n]);
+        if (refine != null)
+            answer = Refine(new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), grids.Select(g => g.Most).ToArray()), found, refine, stop);
+        if (Evaluate(system, chain, answer.Times, answer.Burns) is not { } result)
             return new StarResult("NO CONVERGENCE", new(), new(), null);
         var chart = new PlanChart(head.Depart[0], head.Depart[^1], head.Arrive[0], head.Arrive[^1], head.Depart.Length, width, head.Cost.Select(x => (float)x).ToArray());
         return new StarResult("", result.Legs, result.Stops, chart);
@@ -551,7 +569,7 @@ public static partial class PlanSolver
 
     private static double DepartCost(StarEvent e, V3 leaving) => BurnFromOrbit(e.Body, leaving.Length, e.Event.Pe, e.Event.Ap);
 
-    private static (List<PlanLeg> Legs, List<PlanStop> Stops, double Dv, double Penalty)? Evaluate(PlanSystem system, List<StarEvent> chain, double[] times)
+    private static (List<PlanLeg> Legs, List<PlanStop> Stops, double Dv, double Penalty)? Evaluate(PlanSystem system, List<StarEvent> chain, double[] times, PlanSeed?[]? burns = null)
     {
         int n = chain.Count - 1, q = 0;
         var legs = new List<PlanLeg>(n);
@@ -567,11 +585,16 @@ public static partial class PlanSolver
             (V3 r2, V3 v2) = chain[k + 1].Body.Orbit.At(arrive);
             if (Lambert(r1, r2, arrive - depart, system.Mu) is not { } arc)
                 return null;
-            legs.Add(new PlanLeg { Depart = depart, Arrive = arrive, From = r1, To = r2, Velocity = arc.V1, Leaving = arc.V1 - v1, Arriving = arc.V2 - v2, Mu = system.Mu });
+            var leg = new PlanLeg { Depart = depart, Arrive = arrive, From = r1, To = r2, Velocity = arc.V1, Leaving = arc.V1 - v1, Arriving = arc.V2 - v2, Mu = system.Mu };
+            if (burns?[k] is { } burn && !Kick(leg, burn, v1, v2))
+                return null;
+            legs.Add(leg);
             depart = arrive;
         }
         var stops = new List<PlanStop>(n + 1);
         double dv = 0.0, penalty = 0.0;
+        foreach (PlanLeg leg in legs)
+            dv += leg.Burn?.Dv ?? 0.0;
         for (int k = 0; k <= n; k++)
         {
             PlanEvent e = chain[k].Event;
@@ -616,13 +639,8 @@ public static partial class PlanSolver
                 t[free[i]] = x[i];
             return t;
         }
-        double Cost(double[] x)
-        {
-            double[] t = All(x);
-            if (t[0] < start && !held[0])
-                return 1e8;
-            return Evaluate(system, chain, t) is { } s ? s.Dv + s.Penalty + dayDv * (t[^1] - t[0]) + (held[0] ? 0.0 : Math.Max(0.0, t[0] - start - plan.Window) * 300.0) : 1e8;
-        }
+        var cost = new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), Array.Empty<double>());
+        double Cost(double[] x) => cost.Cost(All(x), null);
         double[] at = free.Select(i => times[i]).ToArray();
         foreach (double step in new[] { 12.0, 3.0, 0.6 })
             at = Minimise(at, Enumerable.Repeat(step, at.Length).ToArray(), Cost, 90 * at.Length, 0.02);

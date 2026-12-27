@@ -14,7 +14,8 @@ namespace AdvancedFlightComputer.Features.Routes;
 internal readonly record struct RouteQuery(string Craft, string Destination, int MaxFlybys, RouteArrival Arrival, double EarliestS, double LatestS, double MaxLegS, double TimeCostPerDay, string Sequence);
 
 /// <summary>
-/// The flyby route search of the TRANSFER page. It only reads the game and shows routes: it adds no burn. The search runs on its own threads, and the page polls it while it draws.
+/// The flyby route search of the TRANSFER page. It only reads the game and shows routes: it adds no burn. The search runs on its own threads, and the page polls it while it draws. The routes it finds are
+/// refined with deep-space burns one after another, the best first, and the list sorts itself again after each.
 /// </summary>
 internal static class RouteSession
 {
@@ -42,8 +43,12 @@ internal static class RouteSession
     /// <summary>The orbit the arrival burn enters, or null for a flyby.</summary>
     public static EndOrbit? Capture => _problem is { Capture: true } problem ? problem.CaptureOrbit : null;
     public static string Failure { get; private set; } = "";
-    public static bool Refining { get; private set; }
-    public static bool Running => _job != null;
+    /// <summary>The route being refined, or null.</summary>
+    public static Route? Refined { get; private set; }
+    public static bool Refining => Refined != null;
+    /// <summary>A search runs. A refinement does not count: the routes are there to use meanwhile.</summary>
+    public static bool Searching => _job != null && !Refining;
+    public static int RefinedCount => _refined.Count;
     public static RouteProgress Progress => _job?.Progress ?? RouteProgress.Start;
     public static IReadOnlyList<Route> Routes => _routes;
     public static bool Solved { get; private set; }
@@ -56,6 +61,8 @@ internal static class RouteSession
     private static List<RouteEvent> _events = new();
     private static readonly HashSet<Route> _refined = new(ReferenceEqualityComparer.Instance);
     private static RouteQuery _solvedQuery;
+    /// <summary>The player picked the route, so the selection stays on it while the list sorts itself.</summary>
+    private static bool _picked;
 
     public static void SetSource(Vehicle source)
     {
@@ -106,7 +113,7 @@ internal static class RouteSession
 
     public static void Solve()
     {
-        if (Running || SolveRefusal().Length > 0)
+        if (Searching || SolveRefusal().Length > 0)
             return;
         Drop();
         RouteFrame? frame = null;
@@ -157,13 +164,13 @@ internal static class RouteSession
         return order.ToArray();
     }
 
-    /// <summary>Searches around the selected route for a cheaper one with deep-space burns, and puts it in its place.</summary>
+    /// <summary>Searches around each route that is not refined yet for a cheaper one with deep-space burns, the first in the list first, and puts it in its place.</summary>
     public static void Refine()
     {
-        if (Running || Frame == null || _problem == null || SelectedRoute is not { } route)
+        if (_job != null || Frame == null || _problem == null || _routes.Find(route => !IsRefined(route)) is not { } next)
             return;
-        _job = RouteJob.Refine(Frame.System, _problem, route);
-        Refining = true;
+        _job = RouteJob.Refine(Frame.System, _problem, next);
+        Refined = next;
         Failure = "";
     }
 
@@ -171,7 +178,7 @@ internal static class RouteSession
     {
         _job?.Cancel();
         _job = null;
-        Refining = false;
+        Refined = null;
     }
 
     /// <summary>Takes the result of a job that ended. Called by the page each frame it draws.</summary>
@@ -179,9 +186,9 @@ internal static class RouteSession
     {
         if (_job is not { } job || job.State == RouteJobState.Running)
             return;
-        bool refining = Refining;
+        Route? refined = Refined;
         _job = null;
-        Refining = false;
+        Refined = null;
         if (job.State == RouteJobState.Failed)
         {
             Fail(job.Error!);
@@ -189,19 +196,35 @@ internal static class RouteSession
         }
         if (job.State != RouteJobState.Done)
             return;
-        if (refining)
+        if (refined != null)
         {
-            if (Selected < 0 || Selected >= _routes.Count)
-                return;
-            _routes[Selected] = job.Routes[0];
-            _refined.Add(job.Routes[0]);
-            ShowEvents();
+            Replace(refined, job.Routes[0]);
+            Refine();
             return;
         }
         _routes.AddRange(job.Routes.Take(ShownRoutes));
         Solved = true;
         Selected = _routes.Count > 0 ? 0 : -1;
         ShowEvents();
+        Refine();
+    }
+
+    private static void Replace(Route old, Route now)
+    {
+        Route? shown = SelectedRoute;
+        int at = _routes.FindIndex(route => ReferenceEquals(route, old));
+        if (at < 0)
+            return;
+        _routes[at] = now;
+        _refined.Add(now);
+        // Stable, so equal routes keep their order.
+        Route[] sorted = _routes.OrderBy(route => route.Score).ToArray();
+        _routes.Clear();
+        _routes.AddRange(sorted);
+        Route? keep = ReferenceEquals(shown, old) ? now : shown;
+        Selected = _picked && keep != null ? _routes.FindIndex(route => ReferenceEquals(route, keep)) : 0;
+        if (!ReferenceEquals(SelectedRoute, shown))
+            ShowEvents();
     }
 
     // A refinement adds and moves burns, so the page goes back to the departure with a new list.
@@ -225,8 +248,10 @@ internal static class RouteSession
 
     public static void Select(int index)
     {
-        // A refinement replaces the selected route, so the selection holds until it ends.
-        if (Refining || index < 0 || index >= _routes.Count || index == Selected)
+        if (index < 0 || index >= _routes.Count)
+            return;
+        _picked = true;
+        if (index == Selected)
             return;
         Selected = index;
         ShowEvents();
@@ -252,6 +277,7 @@ internal static class RouteSession
         Cancel();
         _routes.Clear();
         _refined.Clear();
+        _picked = false;
         _problem = null;
         Selected = -1;
         _events = new();

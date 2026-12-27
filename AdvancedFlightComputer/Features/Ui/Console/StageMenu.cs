@@ -11,7 +11,8 @@ namespace AdvancedFlightComputer.Features.Ui.Console;
 /// <summary>One button of a <see cref="StageMenu"/>.</summary>
 /// <param name="Mark">A short word after the name, such as HOLD.</param>
 /// <param name="Minor">A step between two stages, drawn smaller and dim.</param>
-internal readonly record struct Stage(string Name, string Detail = "", string Status = "", string Mark = "", bool Good = false, bool Warn = false, bool Danger = false, bool Minor = false);
+/// <param name="Tint">The colour of its line in the pictures, drawn along its upper edge and in its name.</param>
+internal readonly record struct Stage(string Name, string Detail = "", string Status = "", string Mark = "", bool Good = false, bool Warn = false, bool Danger = false, bool Minor = false, Rgb? Tint = null);
 
 /// <summary>A menu of the stages of a plan: a row of joined buttons in order, one of them picked, wrapped onto more rows where there is no room.</summary>
 internal static class StageMenu
@@ -66,7 +67,9 @@ internal static class StageMenu
             dl.AddRect(min, max, hovered ? Palette.Dim.Solid : Palette.Grid.Solid, 0f, ImDrawFlags.None, 1f * scale);
             if (picked)
                 dl.AddRectFilled(new float2(min.X, max.Y - 3f * scale), max, Palette.Afc.Solid, 0f);
-            ImColor8 ink = stage.Minor && !picked ? Palette.Dim.Solid : Palette.Text.Solid;
+            if (stage.Tint is { } tint)
+                dl.AddRectFilled(min, new float2(max.X, min.Y + 3f * scale), tint.Solid, 0f);
+            ImColor8 ink = stage.Tint is { } own ? own.Solid : stage.Minor && !picked ? Palette.Dim.Solid : Palette.Text.Solid;
             float top = min.Y + pad * 0.6f;
             if (stage.Minor)
                 Small(dl, new float2(min.X + (w - nameW) * 0.5f, top + (nameH - smallH) * 0.5f), ink, stage.Name);
@@ -80,7 +83,8 @@ internal static class StageMenu
             top += nameH + line;
             float detailX = stage.Minor ? min.X + (w - ConsoleUi.SmallWidth(stage.Detail)) * 0.5f : min.X + pad;
             Small(dl, new float2(detailX, top), Palette.Dim.Solid, stage.Detail);
-            Small(dl, new float2(min.X + pad, top + smallH + line), (stage.Danger ? Palette.Bad : stage.Warn ? Palette.Warn : stage.Good ? Palette.Good : Palette.Dim).Solid, stage.Status);
+            float statusX = stage.Minor ? min.X + (w - ConsoleUi.SmallWidth(stage.Status)) * 0.5f : min.X + pad;
+            Small(dl, new float2(statusX, top + smallH + line), (stage.Danger ? Palette.Bad : stage.Warn ? Palette.Warn : stage.Good ? Palette.Good : Palette.Dim).Solid, stage.Status);
             dl.PopClipRect();
         }
         return clicked;

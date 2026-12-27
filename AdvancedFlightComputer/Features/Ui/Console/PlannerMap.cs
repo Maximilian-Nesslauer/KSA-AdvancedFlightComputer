@@ -191,30 +191,18 @@ internal static class PlannerMap
 
     #region Stock UI
 
-    // Program.DrawUI off would also end the hook that AFC draws from, so the stock parts are skipped one by one: the main UI pass, the orbit lines and the map grid. The game skips the same three with its UI off.
-    // With its UI off it also collects no orbit lines. Here it still does, so the skipped pass has to empty their buffers as the real one does: they grow without limit otherwise, until the device memory is gone.
+    // Program.DrawUI off would also end the hook that AFC draws from, so the stock parts are skipped one by one: the main UI pass and the map grid. The orbit lines stay on.
     public static void ApplyPatches(Harmony harmony)
     {
         const BindingFlags Any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
         MethodInfo ui = typeof(Program).GetMethod("OnDrawUiThreadSafe", Any) ?? throw new MissingMethodException("Program.OnDrawUiThreadSafe");
-        MethodInfo lines = typeof(OrbitLinePass).GetMethod("Run", Any) ?? throw new MissingMethodException("OrbitLinePass.Run");
         MethodInfo grid = typeof(Program).GetMethod("ShowMapGridFlag", Any) ?? throw new MissingMethodException("Program.ShowMapGridFlag");
         harmony.Patch(ui, prefix: new HarmonyMethod(typeof(PlannerMap), nameof(SkipPrefix)));
-        harmony.Patch(lines, prefix: new HarmonyMethod(typeof(PlannerMap), nameof(LinesPrefix)));
         harmony.Patch(grid, postfix: new HarmonyMethod(typeof(PlannerMap), nameof(NoGridPostfix)));
         HidesStock = true;
     }
 
     private static bool SkipPrefix() => !Active;
-
-    private static bool LinesPrefix(IViewport viewport, int frameIndex)
-    {
-        if (!Active)
-            return true;
-        OrbitLinePass.PositionDataVector[viewport.ShaderSlot][frameIndex].Clear();
-        OrbitLinePass.ColorDataVector[viewport.ShaderSlot][frameIndex].Clear();
-        return false;
-    }
 
     private static void NoGridPostfix(ref bool __result) => __result &= !Active;
 

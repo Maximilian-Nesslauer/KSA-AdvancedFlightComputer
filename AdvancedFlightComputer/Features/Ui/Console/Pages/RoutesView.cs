@@ -6,6 +6,7 @@ using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.Routes;
 using AdvancedFlightComputer.Features.Ui.Canvas;
 using AdvancedFlightComputer.Features.Ui.Logic;
+using AdvancedFlightComputer.Planner.Engine;
 using AdvancedFlightComputer.Routes.Engine;
 using Brutal.ImGuiApi;
 using Brutal.Numerics;
@@ -28,7 +29,7 @@ internal static class RoutesView
         RouteSession.Poll();
 
         ctx.ToInputs();
-        using (new ImGuiDisabledScope(RouteSession.Running))
+        using (new ImGuiDisabledScope(RouteSession.Searching))
         {
             DrawDestination(source);
             DrawInputs();
@@ -131,13 +132,13 @@ internal static class RoutesView
 
     private static void DrawResults(Vehicle source)
     {
-        if (RouteSession.Running)
+        if (RouteSession.Searching)
             DrawProgress();
         if (RouteSession.Failure.Length > 0)
             ConsoleUi.WarningWrapped(RouteSession.Failure);
         if (RouteSession.Frame is not { } frame || !RouteSession.Solved)
         {
-            if (!RouteSession.Running)
+            if (!RouteSession.Searching)
                 Picture.EmptyState(RouteText.Empty);
             return;
         }
@@ -150,17 +151,31 @@ internal static class RoutesView
         IReadOnlyList<Route> routes = RouteSession.Routes;
         var rows = new string[routes.Count][];
         for (int i = 0; i < rows.Length; i++)
-            rows[i] = RouteText.Row(FlybyNames(frame, routes[i]), RouteSession.FromNow(routes[i].Depart), routes[i].FlightTime, routes[i].TotalDv, RouteSession.IsRefined(routes[i]));
+            rows[i] = RouteText.Row(FlybyNames(frame, routes[i]), RouteSession.FromNow(routes[i].Depart), routes[i].FlightTime, routes[i].TotalDv,
+                ReferenceEquals(routes[i], RouteSession.Refined) ? RouteState.Refining : RouteSession.IsRefined(routes[i]) ? RouteState.Refined : RouteState.Found);
         int picked = ConsoleUi.ChoiceTable("AfcRoutes", RouteText.Heads, rows, RouteSession.Selected, headTip: RouteText.DvTip, radio: true);
         if (picked >= 0)
             RouteSession.Select(picked);
+        if (RouteSession.Refining)
+        {
+            RouteProgress progress = RouteSession.Progress;
+            ConsoleUi.MutedWrapped(RouteText.RefiningNow(RouteSession.RefinedCount + 1, routes.Count, progress.Share, progress.BestScore));
+        }
         if (RouteSession.SelectedRoute is { } route)
         {
-            if (!RouteSession.Refining && ConsoleUi.ButtonRow("ROUTE IN PLAN", PlannerText.UseVerb, "AfcRouteUse", PlannerText.UseTip))
-                PlannerView.UseRoute(frame.EpochS + route.Depart, route.Legs.Select(leg => (frame.Name(leg.To), frame.EpochS + leg.Arrive)).ToArray(), RouteSession.Capture != null);
+            if (ConsoleUi.ButtonRow("ROUTE IN PLAN", PlannerText.UseVerb, "AfcRouteUse", PlannerText.UseTip))
+                PlannerView.UseRoute(frame.EpochS + route.Depart, route.Legs.Select(leg => (frame.Name(leg.To), frame.EpochS + leg.Arrive)).ToArray(), RouteSession.Capture != null, route.Legs.Select(leg => BurnOf(frame, leg)).ToArray());
             DrawRoute(frame, route, source);
         }
         ConsoleUi.MutedWrapped(RouteText.PlanOnly);
+    }
+
+    private static (double, V3)? BurnOf(RouteFrame frame, RouteLeg leg)
+    {
+        if (leg.Burn.Length < RouteEvents.LeastBurn)
+            return null;
+        Vector v = frame.Common(leg.DepartVelocity) * 1e-3;
+        return (frame.EpochS + leg.BurnTime, new V3(v.X, v.Y, v.Z));
     }
 
     private static string[] FlybyNames(RouteFrame frame, Route route) => route.Legs.Skip(1).Select(leg => frame.Name(leg.From)).ToArray();
@@ -319,13 +334,13 @@ internal static class RoutesView
             float mid = f.Center.Y + 10f * s;
             f.Dl.AddRectFilled(new float2(f.Min.X + 10f * s, mid - 6f * s), new float2(f.Max.X - 10f * s, mid + 6f * s), Palette.Grid.A(0.5f), 3f * s);
             f.Dl.AddRectFilled(new float2(f.Min.X + 10f * s, mid - 6f * s), new float2(f.Min.X + 10f * s + (f.Width - 20f * s) * share, mid + 6f * s), Palette.Dim.A(0.85f), 3f * s);
-            f.Dl.AddText(new float2(f.Min.X + 10f * s, mid - 28f * s), Palette.Text.Solid, RouteText.Running(RouteSession.Refining, share, now, progress.BestScore));
+            f.Dl.AddText(new float2(f.Min.X + 10f * s, mid - 28f * s), Palette.Text.Solid, RouteText.Searching(share, now, progress.BestScore));
         }
     }
 
     private static CommitSpec BuildCommit(Vehicle source)
     {
-        if (RouteSession.Running)
+        if (RouteSession.Searching)
             return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Tooltip: RouteText.CancelTip, Act: RouteSession.Cancel, Quiet: true, Plans: true);
 
         string refusal = RouteSession.SolveRefusal();
@@ -334,7 +349,8 @@ internal static class RoutesView
 
         // The secondary solves again from now, so it only reads and needs no control of the craft.
         var again = new CommitAction("RE-SOLVE", refusal, RouteText.SolveTip, RouteSession.Solve, Danger: false, Ungated: true);
-        if (RouteSession.CurrentEvent is { Kind: RouteEventKind.Launch } && RouteSession.Frame is { } frame)
+        bool refined = RouteSession.IsRefined(route);
+        if ((refined || !RouteSession.Refining) && RouteSession.CurrentEvent is { Kind: RouteEventKind.Launch } && RouteSession.Frame is { } frame)
         {
             RouteLaunchAim aim = LaunchAim(frame, route);
             string no = GuidanceWindow.RouteLaunchRefusal(source);
@@ -349,7 +365,9 @@ internal static class RoutesView
             });
         }
         string answer = RouteText.Answer(route.TotalDv, RouteSession.FromNow(route.Depart));
-        return RouteSession.IsRefined(route)
+        if (RouteSession.Refining)
+            return new CommitSpec(PageText.CancelVerb, FlownBy.Nobody, Status: answer, Tooltip: RouteText.StopTip, Act: RouteSession.Cancel, Secondary: again, Quiet: true, Plans: true);
+        return RouteSession.RefinedCount == RouteSession.Routes.Count
             ? CommitSpec.StatusOnly(answer) with { Secondary = again }
             : new CommitSpec(RouteText.RefineVerb, FlownBy.Nobody, Status: answer, Tooltip: RouteText.RefineTip, Act: RouteSession.Refine, Secondary: again, Plans: true);
     }

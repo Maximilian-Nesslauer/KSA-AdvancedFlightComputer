@@ -35,10 +35,10 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 ## Mission planner
 
-**MISSION > OPEN ON MAP**, or **AFC menu > MISSION MAP**, opens the planner over the full-screen map with the game UI hidden. Esc, the close button of the **MISSION** window or the map key leaves it and brings the UI back.
+**MISSION > OPEN ON MAP**, or **AFC menu > MISSION MAP**, opens the planner over the full-screen map with the game UI hidden and its orbit lines on. Esc, the close button of the **MISSION** window or the map key leaves it and brings the UI back.
 
 - **Stages** stand at the top of the screen, and the open one has its inputs in the window at the right. Opening a stage moves the camera to its body. Drag with the right mouse button to turn the view and use the wheel to zoom.
-- **PLAN and legs** are drawn about the real star or planet: bodies where they are now, rings where the craft meets them, arrows for the v-infinity in and out. Click a ring to open its event, or on PLAN a body to add an event there.
+- **PLAN and legs** are drawn about the real star or planet: bodies where they are now, rings where the craft meets them, arrows for the v-infinity in and out. Each leg has its own colour, the same on the map, in the pictures and on its button at the top. A diamond marks a deep-space burn. Click a ring to open its event, a diamond to open its leg, or on PLAN a body to add an event there.
 - **Events** show the trajectory about the body with its burns, their delta-v, time, altitude, latitude and longitude, the v-infinity with its asymptote and the b-plane with **T**, **R** and the aim point **B**. The b-plane is of the arrival, or of the departure where there is no arrival. T lies in the equator of the body and R points south. On a landing, click the ground to move the site.
 - The trajectory turns with the ground of the body, so places on the surface are right. The game's sunlight is that of now: the dashed ring is the day-night line at the event.
 - The text at the corners about the body has the times, v-infinity, delta-v and b-plane values of the open stage.
@@ -47,7 +47,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 - The menu at the top has a button for **PLAN**, each event (**E1**, **E2**, ...) with its date, status and delta-v, and each leg between them. A click opens its page. **+ EVENT** opens the insert form.
 - **INSERT EVENT** on **PLAN** adds a body and what to do there: **FLYBY**, **CAPTURE**, **AEROBRAKE**, **LAND**, **CAPTURE TO LAND** or **RENDEZVOUS** with a craft. AFC inserts the parent orbit that a moon needs. A click on a body in the map adds it too.
-- Every edit solves again in the background. **UNDO** takes the last edit back. **RE-SOLVE** reads your craft and the bodies again and moves the window on to now.
+- Every edit solves again in the background. Then **REFINING** looks for a cheaper plan with up to one deep-space burn on each leg about the star, and puts it in place when it saves delta-v. Held dates and limits stay. The burns show in the list on **PLAN** and on the page of their leg, with their date, delta-v and direction. Legs between a planet and its moons get none. **UNDO** takes the last edit back. **RE-SOLVE** reads your craft and the bodies again and moves the window on to now.
 - **EARLIEST DEPARTURE** and **WINDOW** limit the departure, and **MINIMISE** picks delta-v or time. **HOLD ARRIVAL** and **LIMIT ARRIVAL** on an event fix or limit its date. On **E1** the **PORKCHOP** picture shows the delta-v by departure and arrival, and a click holds both dates. **RELEASE DATES** on **PLAN** frees them.
 - The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
 - A landing takes a site from the list or a latitude and longitude, or a click on the globe. **LIGHT AT THE SITE** limits the solar time and the sun elevation. **CAPTURE TO LAND** also takes the hours after capture in which the orbit has to pass over the site. **OTHER WAYS** compares the plan with direct and orbital landings, with and without light.
@@ -67,8 +67,8 @@ The planner treats spheres of influence as points, so expect corrections. The de
 - The strip under the list has one step for each event of the route: **DEPART**, each flyby by its body, each **BURN**, and **ARRIVE**. A click on a step shows its page, with its date, delta-v, burn directions, flyby altitude or arrival orbit.
 - **OFF ORBIT PLANE** on **DEPART** is the angle between your orbit and the departure direction. Over 1 degree the departure costs more than the route says.
 - From the ground the strip starts with **LAUNCH**. It shows the inclination, node and launch window of a plane that holds the departure direction. **SET LAUNCH PLANE** hands that plane to the **LAUNCH** page, in place of a **TARGET** or a **THEN** moon. **CLEAR** on **LAUNCH** drops it, and a save does not keep it. The delta-v of the route does not include the launch.
-- **USE** replaces the events of the plan with the selected route and holds its dates. The planner burns only at the bodies, so its delta-v differs from that of a refined route.
-- **REFINE** improves the selected route with one burn on each leg. An asterisk marks a refined route.
+- After the search, AFC refines every route with up to one deep-space burn on each leg, the cheapest first, and sorts the list again after each. Three dots mark the route being refined and an asterisk a refined one. **CANCEL** stops it, and **REFINE** goes on with the rest.
+- **USE** replaces the events of the plan with the selected route and holds its dates. The planner starts from the burns of the route and may shift them, and it may also burn at a flyby, so its delta-v differs a little.
 - The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
 
 The delta-v assumes that your orbit already points the right way, and it treats spheres of influence as points. Use a route as the plan, and aim each burn with the porkchop, a maneuver node and corrections.

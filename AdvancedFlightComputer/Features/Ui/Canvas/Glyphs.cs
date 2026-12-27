@@ -71,6 +71,12 @@ internal static class Palette
     /// <summary>The colour of stage of the burn order, counted from 0, shared by the staging bar, the boxes of STAGING and every stage mark (ColorRules.Stages).</summary>
     public static ImColor8 Stage(int index) => ((Rgb)ColorRules.Stage(index)).Solid;
 
+    // The leg colours of Yarnball, in its order.
+    private static readonly Rgb[] Legs = { new(176, 124, 255), new(91, 141, 239), new(43, 181, 168), new(95, 211, 154), new(198, 224, 90), new(240, 184, 90) };
+
+    /// <summary>The colour of a leg of a mission plan, counted from 0.</summary>
+    public static Rgb Leg(int index) => Legs[index % Legs.Length];
+
     public static Rgb Tone(PlanTone tone) => tone switch
     {
         PlanTone.Good => Good,

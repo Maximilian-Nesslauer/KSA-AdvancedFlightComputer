@@ -145,7 +145,7 @@ internal static class PlannerMapOverlay
         float scale = ImGuiHelper.InterfaceScale;
         float2 mouse = ImGui.GetMousePos();
         bool click = Clicked();
-        int opened = -1;
+        int page = -1;
         string added = "";
         double now = PlannerFrame.Now;
         foreach (SceneMark mark in scene.Marks)
@@ -160,14 +160,27 @@ internal static class PlannerMapOverlay
                 if (s != null)
                 {
                     if (mark.Event > 0 && s.Legs[mark.Event - 1] is { Arriving: { } into } last && last.Centre == centre)
-                        Arrow(dl, in lens, mark.At, into, scene.Extent, at, Palette.Target.A(0.9f));
+                        Arrow(dl, in lens, mark.At, into, scene.Extent, at, Palette.Leg(mark.Event - 1).Solid);
                     if (mark.Event < s.Plan.Last && s.Legs[mark.Event] is { Leaving: { } away } next && next.Centre == centre)
-                        Arrow(dl, in lens, mark.At, away, scene.Extent, at, Palette.Flown.A(0.9f));
+                        Arrow(dl, in lens, mark.At, away, scene.Extent, at, Palette.Leg(mark.Event).Solid);
                     bool full = leg < 0 || mark.Event == leg || mark.Event == leg + 1;
                     Label(dl, at, mark.Label.ToUpperInvariant(), Palette.Text, full ? PlannerReadouts.Stop(s, mark.Event) : Array.Empty<string>());
                 }
                 if (click && Near(mouse, at, 14f * scale))
-                    opened = mark.Event;
+                    page = 2 * mark.Event + 1;
+                continue;
+            }
+            if (mark.Leg >= 0)
+            {
+                if (s?.Legs[mark.Leg].Burn is not { } burn || !lens.See(mark.At, out float2 at))
+                    continue;
+                bool full = leg < 0 || mark.Leg == leg;
+                Glyphs.Diamond(dl, at, 6f * scale, full ? Palette.Leg(mark.Leg).Solid : Palette.Leg(mark.Leg).A(0.6f));
+                if (full)
+                    Arrow(dl, in lens, mark.At, burn.Change, scene.Extent, at, Palette.Plan.Solid);
+                Label(dl, at, mark.Label, full ? Palette.Leg(mark.Leg) : Palette.Dim, full ? PlannerReadouts.Burn(burn) : Array.Empty<string>());
+                if (click && Near(mouse, at, 14f * scale))
+                    page = 2 * mark.Leg + 2;
                 continue;
             }
             if (mark.Body.Length == 0 || system.Find(mark.Body) is not { } body || !lens.See(body.Orbit.At(now).R, out float2 place))
@@ -180,12 +193,12 @@ internal static class PlannerMapOverlay
         for (int i = 0; s != null && i < s.Legs.Count; i++)
         {
             PlanLeg coast = s.Legs[i];
-            if (coast.Centre != centre || !lens.See(coast.Path(2)[1], out float2 middle))
+            if (coast.Centre != centre || !lens.See(coast.Middle(), out float2 middle))
                 continue;
-            Label(dl, middle, PlannerText.Page(2 * i + 2, "") + "  " + Fmt.Time(coast.Days * PlannerFrame.DayS), i == leg || leg < 0 ? Palette.Plan : Palette.Dim, Array.Empty<string>());
+            Label(dl, middle, PlannerText.Page(2 * i + 2, "") + "  " + Fmt.Time(coast.Days * PlannerFrame.DayS), i == leg || leg < 0 ? Palette.Leg(i) : Palette.Dim, Array.Empty<string>());
         }
-        if (opened >= 0)
-            PlannerView.Open(2 * opened + 1);
+        if (page >= 0)
+            PlannerView.Open(page);
         else if (added.Length > 0 && pickBodies)
             PlannerView.AddBody(added);
     }
@@ -207,9 +220,10 @@ internal static class PlannerMapOverlay
             V3 along = pass.Prograde, at = (pass.ToPeriapsis * Math.Cos(nu) + along * Math.Sin(nu)) * r, flight = (along * (e + Math.Cos(nu)) - pass.ToPeriapsis * Math.Sin(nu)).Unit();
             if (!lens.See(at, out float2 place))
                 continue;
-            Arrow(dl, in lens, at, flight, scene.Extent, place, (pass.Inbound ? Palette.Target : Palette.Flown).Solid);
+            Rgb ink = Palette.Leg(pass.Inbound ? index - 1 : index);
+            Arrow(dl, in lens, at, flight, scene.Extent, place, ink.Solid);
             (double ra, double dec) = pass.Asymptote;
-            Label(dl, place, (pass.Inbound ? "V INF IN " : "V INF OUT ") + PlannerText.SpeedKm(pass.Speed.Length), pass.Inbound ? Palette.Target : Palette.Flown,
+            Label(dl, place, (pass.Inbound ? "V INF IN " : "V INF OUT ") + PlannerText.SpeedKm(pass.Speed.Length), ink,
                 new[] { "RA " + Fmt.Deg(ra) + "  DEC " + Fmt.Deg(dec) });
         }
         foreach (SceneMark mark in scene.Marks)
@@ -323,10 +337,10 @@ internal static class PlannerMapOverlay
 
     private static Rgb SunInk => new(255, 226, 140);
 
-    private static (ImColor8 Color, float Thick) Stroke(SceneInk ink) => ink switch
+    private static (ImColor8 Color, float Thick) Stroke(SceneLine line) => line.Ink switch
     {
-        SceneInk.PathNow => (Palette.Plan.Solid, 2.25f),
-        SceneInk.Path => (Palette.Plan.A(0.6f), 1.5f),
+        SceneInk.PathNow => ((line.Leg < 0 ? Palette.Plan : Palette.Leg(line.Leg)).Solid, 2.5f),
+        SceneInk.Path => ((line.Leg < 0 ? Palette.Plan : Palette.Leg(line.Leg)).A(0.55f), 1.5f),
         SceneInk.Orbit => (Palette.Text.Solid, 1.5f),
         SceneInk.Target => (Palette.Target.A(0.85f), 1.25f),
         SceneInk.Track => (Palette.Dim.Solid, 1f),
@@ -344,7 +358,7 @@ internal static class PlannerMapOverlay
 
     private static void Polyline(ImDrawListPtr dl, in Lens lens, SceneLine line)
     {
-        (ImColor8 color, float thick) = Stroke(line.Ink);
+        (ImColor8 color, float thick) = Stroke(line);
         bool seen = lens.See(line.Points[0], out float2 before);
         for (int i = 1; i < line.Points.Length; i++)
         {

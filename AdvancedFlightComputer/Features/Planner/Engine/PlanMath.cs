@@ -70,24 +70,7 @@ public static class PlanMath
         double lo = -60.0, hi = 4.0 * Math.PI * Math.PI - 1e-6, z = 0.0, y = 0.0;
         for (int k = 0; k < 48; k++)
         {
-            double c, s;
-            if (z > 1e-4)
-            {
-                double root = Math.Sqrt(z);
-                c = (1.0 - Math.Cos(root)) / z;
-                s = (root - Math.Sin(root)) / (root * z);
-            }
-            else if (z < -1e-4)
-            {
-                double root = Math.Sqrt(-z);
-                c = (Math.Cosh(root) - 1.0) / -z;
-                s = (Math.Sinh(root) - root) / (root * -z);
-            }
-            else
-            {
-                c = 0.5 - z / 24.0;
-                s = 1.0 / 6.0 - z / 120.0;
-            }
+            (double c, double s) = Stumpff(z);
             y = r1 + r2 + a * (z * s - 1.0) / Math.Sqrt(c);
             if (y < 0.0)
                 lo = z;
@@ -109,6 +92,64 @@ public static class PlanMath
         if (Math.Abs(g) < 1.0)
             return null;
         return ((q - p * f) * (1.0 / g), (q * gd - p) * (1.0 / g));
+    }
+
+    /// <summary>The state after a coast on any conic.</summary>
+    public static (V3 R, V3 V) Coast(V3 r, V3 v, double days, double mu)
+    {
+        double root = Math.Sqrt(mu), r0 = r.Length, rv = V3.Dot(r, v) / root, alpha = 2.0 / r0 - V3.Dot(v, v) / mu, time = days * DayS;
+        if (alpha > 0.0)
+            time %= 2.0 * Math.PI / (alpha * Math.Sqrt(alpha) * root);
+        double target = root * time;
+        // The time grows with x at the rate of the radius, so one root lies between 0 and the first x that is too late.
+        (double Time, double Radius, double C, double S) At(double x)
+        {
+            (double c, double s) = Stumpff(alpha * x * x);
+            double x2 = x * x;
+            return (rv * x2 * c + (1.0 - alpha * r0) * x2 * x * s + r0 * x, x2 * c + rv * x * (1.0 - alpha * x2 * s) + r0 * (1.0 - alpha * x2 * c), c, s);
+        }
+        double lo = 0.0, hi = target / r0;
+        for (int k = 0; k < 200 && At(hi).Time < target; k++)
+        {
+            lo = hi;
+            hi *= 2.0;
+        }
+        double at = (lo + hi) / 2.0;
+        for (int k = 0; k < 80; k++)
+        {
+            var now = At(at);
+            double miss = now.Time - target;
+            if (miss > 0.0)
+                hi = at;
+            else
+                lo = at;
+            double next = at - miss / now.Radius;
+            if (!(next > lo && next < hi))
+                next = (lo + hi) / 2.0;
+            bool done = Math.Abs(next - at) <= 1e-14 * Math.Abs(at);
+            at = next;
+            if (done)
+                break;
+        }
+        var end = At(at);
+        double z2 = at * at, f = 1.0 - z2 * end.C / r0, g = time - z2 * at * end.S / root;
+        double fd = root / (end.Radius * r0) * at * (alpha * z2 * end.S - 1.0), gd = 1.0 - z2 * end.C / end.Radius;
+        return (r * f + v * g, r * fd + v * gd);
+    }
+
+    private static (double C, double S) Stumpff(double z)
+    {
+        if (z > 1e-4)
+        {
+            double root = Math.Sqrt(z);
+            return ((1.0 - Math.Cos(root)) / z, (root - Math.Sin(root)) / (root * z));
+        }
+        if (z < -1e-4)
+        {
+            double root = Math.Sqrt(-z);
+            return ((Math.Cosh(root) - 1.0) / -z, (Math.Sinh(root) - root) / (root * -z));
+        }
+        return (0.5 - z / 24.0, 1.0 / 6.0 - z / 120.0);
     }
 
     /// <summary>The time from periapsis to the true anomaly nu, days.</summary>

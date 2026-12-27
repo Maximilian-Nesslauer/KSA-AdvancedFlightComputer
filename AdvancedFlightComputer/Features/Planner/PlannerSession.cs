@@ -19,13 +19,16 @@ internal static class PlannerSession
 {
     private const int MostUndo = 50;
 
-    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch);
+    private sealed record Answer(PlanSolution Solution, LaunchPlan? Launch, Exception? Error = null);
 
     private sealed class Job
     {
         public required string Key;
         public required CancellationTokenSource Stop;
         public required Task<Answer> Main;
+        /// <summary>The same plan with burns on the legs. It never faults, because the plain solution stands without it.</summary>
+        public required Task<Answer> Refined;
+        public bool TookRefined;
         public required Task<PlannerTrade[]> Trades;
     }
 
@@ -40,6 +43,7 @@ internal static class PlannerSession
     private static Job? _job;
     private static string _solvedKey = "";
     private static bool _reread;
+    private static (MissionPlan Plan, IReadOnlyList<PlanSeed?> Seeds)? _seeds;
 
     public static Vehicle? Source { get; private set; }
     public static PlanSystem? System { get; private set; }
@@ -72,6 +76,9 @@ internal static class PlannerSession
             return _key;
         }
     }
+
+    /// <summary>The solution is there, and a worker still looks for a cheaper one with burns on the legs.</summary>
+    public static bool Refining => !Running && Solution is { Ok: true } && _job is { TookRefined: false } job && job.Key == Key;
 
     public static bool CanUndo => _undo.Count > 0;
     public static bool Solved => !Running && Solution is { Ok: true };
@@ -163,12 +170,15 @@ internal static class PlannerSession
     }
 
     /// <summary>Puts a plan with held dates in place, with a window around its departure for when they are released.</summary>
-    public static void SetHeld(MissionPlan plan, double departDays, string note)
+    /// <param name="seeds">The burn known for each leg, or null, for the refinement to start from.</param>
+    public static void SetHeld(MissionPlan plan, double departDays, string note, IReadOnlyList<PlanSeed?> seeds)
     {
         const double HalfDays = 60.0;
         double now = PlannerFrame.Now, from = Math.Max(now, departDays - HalfDays);
         EarliestS = (from - now) * PlannerFrame.DayS;
-        Set(plan with { Earliest = from, Window = departDays + HalfDays - from }, note);
+        plan = plan with { Earliest = from, Window = departDays + HalfDays - from };
+        _seeds = (plan, seeds);
+        Set(plan, note);
     }
 
     /// <summary>Reads the bodies and the craft again, moves the window on to now, and solves.</summary>
@@ -217,6 +227,8 @@ internal static class PlannerSession
                 job.Stop.Cancel();
             else if (job.Main.IsCompletedSuccessfully && _solvedKey != key)
                 Take(job, key);
+            if (job.Key == key && !_reread && !job.TookRefined && _solvedKey == key && job.Refined.IsCompletedSuccessfully)
+                TakeRefined(job);
             // One worker at a time: the next starts when the old one has stopped.
             if (!job.Main.IsCompleted || !job.Trades.IsCompleted)
                 return;
@@ -251,19 +263,45 @@ internal static class PlannerSession
         CancellationToken token = stop.Token;
         PlannerTrade[] trades = Variants(system, plan);
         Trades = trades;
-        Task<Answer> main = Task.Run(() =>
+        var refine = new PlanRefine { Islands = Math.Clamp(Environment.ProcessorCount / 2, 1, 4), Seeds = SeedsOf(plan) };
+        Answer Solve(PlanRefine? how)
         {
-            PlanSolution s = PlanSolver.Solve(system, plan, token);
+            PlanSolution s = PlanSolver.Solve(system, plan, token, how);
             LaunchPlan? launch = s.Ok && plan.Events[0].FromSite ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
             return new Answer(s, launch);
-        }, token);
-        Task<PlannerTrade[]> others = main.ContinueWith(_ => trades.Select(t =>
+        }
+        Task<Answer> main = Task.Run(() => Solve(null), token);
+        Task<Answer> refined = main.ContinueWith(first =>
+        {
+            // Coasts about a planet to its moons have no burn on the way.
+            if (first.Result.Solution.Legs.All(leg => leg.Centre != null))
+                return first.Result;
+            try
+            {
+                return Solve(refine);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return first.Result with { Error = ex };
+            }
+        }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        Task<PlannerTrade[]> others = refined.ContinueWith(_ => trades.Select(t =>
         {
             PlanEvent last = plan.Events[plan.Last] with { FromOrbit = t.FromOrbit, Light = t.Light };
-            return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, last), token) };
+            return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, last), token, refine) };
         }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        _job = new Job { Key = key, Stop = stop, Main = main, Trades = others };
+        _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Trades = others };
     }
+
+    // Burns known from a route, or those of the last solution with the same bodies: an edit moves them only a little.
+    private static IReadOnlyList<PlanSeed?> SeedsOf(MissionPlan plan)
+    {
+        if (_seeds is { } known && ReferenceEquals(known.Plan, plan))
+            return known.Seeds;
+        return Solution is { Ok: true } last && Shape(last.Plan) == Shape(plan) ? last.Legs.Select(leg => leg.Burn is { } burn ? new PlanSeed(burn.Share, burn.Kick) : null).ToArray() : Array.Empty<PlanSeed?>();
+    }
+
+    private static string Shape(MissionPlan plan) => string.Join('|', plan.Events.Select(e => e.Body));
 
     private static PlannerTrade[] Variants(PlanSystem system, MissionPlan plan)
     {
@@ -284,12 +322,25 @@ internal static class PlannerSession
     private static void Take(Job job, string key)
     {
         Answer answer = job.Main.Result;
-        static string Shape(MissionPlan plan) => string.Join('|', plan.Events.Select(e => e.Body));
         Before = Solution is { Ok: true } old && answer.Solution.Ok && Shape(old.Plan) == Shape(answer.Solution.Plan) ? old : null;
         Solution = answer.Solution;
         Launch = answer.Launch;
         Failure = "";
         _solvedKey = key;
+        Version++;
+    }
+
+    private static void TakeRefined(Job job)
+    {
+        job.TookRefined = true;
+        Answer answer = job.Refined.Result;
+        if (answer.Error != null)
+            LogHelper.WarnOnce("planner:refine", $"[AFC] The refinement of the mission planner failed: {answer.Error}");
+        // The moons of a planet come after the search about the star, so the whole can cost more all the same.
+        if (Solution is not { Ok: true } plain || !answer.Solution.Ok || !(PlanSolver.Cost(answer.Solution) < PlanSolver.Cost(plain) - 0.5))
+            return;
+        Solution = answer.Solution;
+        Launch = answer.Launch;
         Version++;
     }
 
@@ -313,6 +364,7 @@ internal static class PlannerSession
         _undo.Clear();
         _solvedKey = _lastField = "";
         _reread = false;
+        _seeds = null;
         System = null;
         Plan = null;
         Solution = Before = null;

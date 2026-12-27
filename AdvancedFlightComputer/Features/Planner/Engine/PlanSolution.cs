@@ -3,36 +3,37 @@ using System.Collections.Generic;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
-/// <summary>A coast between two events. Vectors are in the common frame about <see cref="Centre"/>, or about the star when it is null.</summary>
-public sealed class PlanLeg
+/// <summary>A burn on the way, away from every body. Vectors as in the leg that holds it.</summary>
+/// <param name="Share">The part of the flight time before the burn.</param>
+/// <param name="Kick">What the leg leaves its first body with beyond the velocity that would reach the next body without a burn, km/s.</param>
+public sealed record PlanBurn(double T, V3 Position, V3 Before, V3 After, double Share, V3 Kick)
 {
-    public double Depart, Arrive;
-    public V3 From, Velocity, To;
-    /// <summary>Velocity against the body left and the body reached. Null at an end that is an orbit about the centre itself.</summary>
-    public V3? Leaving, Arriving;
-    public PlanBody? Centre;
-    public double Mu;
+    public V3 Change => After - Before;
+    public double Dv => Change.Length * 1000.0;
+}
 
-    // A return from a moon to an orbit about the parent
-    internal V3 ToPeriapsis, Normal;
-    internal double PeSpeed;
-    internal Meeting? Meet;
-    internal ReturnEntry? Entry;
-
-    public double Days => Arrive - Depart;
-
+/// <summary>A piece of one conic.</summary>
+/// <param name="Days">Counts the full turns on the way, or 0 for an arc known to have none.</param>
+internal readonly record struct PlanArc(V3 From, V3 Velocity, V3 To, double Mu, double Days = 0.0)
+{
     /// <summary>The angle flown about the centre, deg, and the lowest radius on the way, km.</summary>
     public (double AngleDeg, double Lowest) Sweep()
     {
         (V3 ev, double p, V3 w) = Conic();
-        double angle = Angle(w) / PlanMath.Deg, first = PlanMath.Turn(Math.Atan2(V3.Dot(w, V3.Cross(ev, From)), V3.Dot(ev, From)) / PlanMath.Deg, 360.0);
+        double angle = Angle(w, ev.Length, p) / PlanMath.Deg, first = PlanMath.Turn(Math.Atan2(V3.Dot(w, V3.Cross(ev, From)), V3.Dot(ev, From)) / PlanMath.Deg, 360.0);
         return (angle, first + angle >= 360.0 ? p / (1.0 + ev.Length) : Math.Min(From.Length, To.Length));
     }
 
     // About the normal of the coast, so a coast that flies the other way round counts forward too.
-    private double Angle(V3 normal) => PlanMath.Turn(Math.Atan2(V3.Dot(normal, V3.Cross(From, To)), V3.Dot(From, To)), 2.0 * Math.PI);
+    private double Angle(V3 normal, double e, double p)
+    {
+        double angle = PlanMath.Turn(Math.Atan2(V3.Dot(normal, V3.Cross(From, To)), V3.Dot(From, To)), 2.0 * Math.PI);
+        if (Days <= 0.0 || e >= 1.0)
+            return angle;
+        double a = p / (1.0 - e * e);
+        return angle + 2.0 * Math.PI * Math.Floor(Days / (2.0 * Math.PI * Math.Sqrt(a * a * a / Mu) / PlanMath.DayS));
+    }
 
-    /// <summary>The apoapsis radius of the coast, or infinity when it escapes.</summary>
     public double Apoapsis()
     {
         (V3 ev, double p, _) = Conic();
@@ -46,11 +47,10 @@ public sealed class PlanLeg
         return (V3.Cross(Velocity, h) * (1.0 / Mu) - From.Unit(), V3.Dot(h, h) / Mu, h.Unit());
     }
 
-    /// <summary>Points along the coast, evenly spaced in angle.</summary>
     public V3[] Path(int steps)
     {
         (V3 ev, double p, V3 w) = Conic();
-        double angle = Angle(w), e = ev.Length, first = Math.Atan2(V3.Dot(w, V3.Cross(ev, From)), V3.Dot(ev, From));
+        double e = ev.Length, angle = Angle(w, e, p), first = Math.Atan2(V3.Dot(w, V3.Cross(ev, From)), V3.Dot(ev, From));
         V3 u = From.Unit(), v = V3.Cross(w, u);
         var path = new V3[steps + 1];
         for (int i = 0; i <= steps; i++)
@@ -60,6 +60,62 @@ public sealed class PlanLeg
         }
         return path;
     }
+}
+
+/// <summary>A coast between two events, with at most one burn on the way. Vectors are in the common frame about <see cref="Centre"/>, or about the star when it is null.</summary>
+public sealed class PlanLeg
+{
+    public double Depart, Arrive;
+    public V3 From, Velocity, To;
+    /// <summary>Velocity against the body left and the body reached. Null at an end that is an orbit about the centre itself.</summary>
+    public V3? Leaving, Arriving;
+    public PlanBody? Centre;
+    public double Mu;
+    public PlanBurn? Burn;
+
+    // A return from a moon to an orbit about the parent
+    internal V3 ToPeriapsis, Normal;
+    internal double PeSpeed;
+    internal Meeting? Meet;
+    internal ReturnEntry? Entry;
+
+    public double Days => Arrive - Depart;
+
+    private PlanArc First => Burn is { } burn ? new PlanArc(From, Velocity, burn.Position, Mu, burn.T - Depart) : new PlanArc(From, Velocity, To, Mu);
+    private PlanArc? Second => Burn is { } burn ? new PlanArc(burn.Position, burn.After, To, Mu, Arrive - burn.T) : null;
+
+    /// <summary>The angle flown about the centre, deg, and the lowest radius on the way, km.</summary>
+    public (double AngleDeg, double Lowest) Sweep()
+    {
+        (double angle, double lowest) = First.Sweep();
+        if (Second is not { } second)
+            return (angle, lowest);
+        (double more, double low) = second.Sweep();
+        return (angle + more, Math.Min(lowest, low));
+    }
+
+    /// <summary>The apoapsis radius of the coast, up to its burn when it has one, or infinity when it escapes.</summary>
+    public double Apoapsis() => First.Apoapsis();
+
+    /// <summary>The apoapsis radius of the coast after the burn, or null without one.</summary>
+    public double? ApoapsisAfter() => Second?.Apoapsis();
+
+    /// <summary>Points along the coast, evenly spaced in angle on each side of a burn.</summary>
+    public V3[] Path(int steps)
+    {
+        if (Second is not { } second)
+            return First.Path(steps);
+        double before = First.Sweep().AngleDeg, share = before / Math.Max(before + second.Sweep().AngleDeg, 1e-9);
+        int first = Math.Clamp((int)Math.Round(steps * share), 1, Math.Max(1, steps - 1));
+        V3[] a = First.Path(first), b = second.Path(Math.Max(1, steps - first));
+        var path = new V3[a.Length + b.Length - 1];
+        a.CopyTo(path, 0);
+        Array.Copy(b, 1, path, a.Length, b.Length - 1);
+        return path;
+    }
+
+    /// <summary>A point about halfway, on the longer side of a burn.</summary>
+    public V3 Middle() => (Second is { } second && Burn!.Share < 0.5 ? second : First).Path(2)[1];
 }
 
 internal sealed record ReturnEntry(double T, V3 Velocity, V3 Towards, double Radius, Landing Land, double Penalty);
@@ -128,6 +184,7 @@ public sealed class PlanSolution
     public required MissionPlan Plan { get; init; }
     public IReadOnlyList<PlanLeg> Legs { get; init; } = Array.Empty<PlanLeg>();
     public IReadOnlyList<PlanStop> Stops { get; init; } = Array.Empty<PlanStop>();
+    /// <summary>All burns: those at the events and those on the legs.</summary>
     public double Dv { get; init; }
     public double Penalty { get; init; }
     public PlanChart? Chart { get; init; }
