@@ -526,7 +526,7 @@ public static partial class PlanSolver
             if (SitePasses(b, e, t, -u, sun, inbound) is not { } pass || Apse.Of(r, b.FromBody(pass.Pass.Normal), rp, days, b.Mu, -1) is not { } path)
                 continue;
             V3 leaving = path.Velocity - v;
-            FlybyCost turn = flyby ? Flyby(moon, legs[i - 2].Arriving!.Value, leaving, before.MinAlt) : default;
+            FlybyCost turn = flyby ? Flyby(moon, legs[i - 2].Arriving!.Value, leaving, before) : default;
             (double pe, double ap) = OrbitAfter(system, before);
             double leave = flyby ? turn.Dv : BurnFromOrbit(moon, leaving.Length, pe, ap), f = leave + capture + pass.Pass.Cost + 2.0 * k * 0.08;
             if (best == null || f < best.Value.F)
@@ -769,7 +769,7 @@ public static partial class PlanSolver
                 else
                 {
                     int m = next.Arrive.Length;
-                    bool limited = PlanLimits.HasPlane(e) || e.Limits[LimitOn.Pe]?.Most != null;
+                    bool limited = PlanAir.Passes(b, e) || PlanLimits.HasPlane(e) || e.Limits[LimitOn.Pe]?.Most != null;
                     double slow = PlanLimits.Fast(e, arriving.Length), a2 = V3.Dot(arriving, arriving), a = Math.Sqrt(a2), least = b.Radius + e.MinAlt;
                     for (int l = 0; l < m; l++)
                     {

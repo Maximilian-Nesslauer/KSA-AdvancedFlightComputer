@@ -435,8 +435,18 @@ internal sealed class Tour
         (V3 r, V3 v) = moon.Orbit.At(state.T);
         V3 arrive = state.Arriving!.Value, x = arrive.Unit(), y = V3.Cross(x, Math.Abs(x.Z) < 0.9 ? new V3(0.0, 0.0, 1.0) : new V3(1.0, 0.0, 0.0)).Unit(), z = V3.Cross(x, y);
         double speed = arrive.Length, mu = _b.Mu, wanted = _b.Radius + (f.Lowers ? f.Dip : f.Pe), least = moon.Radius + pass.MinAlt, most = Math.Max(least * 1.01, pass.Limits[LimitOn.Pe]?.Most is { } top ? moon.Radius + top : moon.Sphere > 0.0 ? moon.Sphere : 100.0 * moon.Radius);
+        // In the air the speed after the pass is free, and the turn comes with it.
+        EntryWindow? air = PlanAir.Passes(moon, pass) ? moon.Air!.For(pass.Ship!.Value) : null;
+        if (air != null)
+            (least, most) = (0.05 * speed, 0.98 * speed);
         V3 Out(double angle, double pe)
         {
+            if (air != null)
+            {
+                AirWay way = air.Through(speed, pe);
+                double by = 0.5 * (way.TurnLow + way.TurnHigh) * Deg;
+                return v + (x * Math.Cos(by) + (y * Math.Cos(angle) + z * Math.Sin(angle)) * Math.Sin(by)) * pe;
+            }
             double turn = 2.0 * Math.Asin(1.0 / (1.0 + pe * speed * speed / moon.Mu));
             return v + (x * Math.Cos(turn) + (y * Math.Cos(angle) + z * Math.Sin(angle)) * Math.Sin(turn)) * speed;
         }

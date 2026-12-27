@@ -134,7 +134,13 @@ public struct ArrivalCost
 /// <param name="ShortDv">The part of the burns that the pass can't take off, for a turn or a plane out of its reach.</param>
 /// <param name="Normal">The plane of the pass, body frame, when the event limits it. Else it is the one through both velocities, and this is zero.</param>
 /// <param name="Penalty">What the search counts for a limit that the pass can't hold.</param>
-public readonly record struct FlybyCost(double Dv, double PeRadius, double TurnDeg, double ShortDv, V3 Normal = default, double Penalty = 0.0);
+public readonly record struct FlybyCost(double Dv, double PeRadius, double TurnDeg, double ShortDv, V3 Normal = default, double Penalty = 0.0)
+{
+    /// <summary>The velocity far from the body that a pass through the air comes out with, km/s, or zero.</summary>
+    public V3 Air { get; init; }
+    /// <summary>The width of the window of a pass through the air, as a periapsis, km. Null for another pass.</summary>
+    public double? WindowKm { get; init; }
+}
 
 /// <summary>The entry angles to plan with, deg below the horizon, and the glide after them, deg of arc.</summary>
 /// <param name="FromCraft">The angles are the window of the craft, and not the ones typed.</param>
@@ -186,7 +192,9 @@ public readonly record struct Aerocapture(double Speed, EntryAngles Angles, doub
     private const double WideKm = 10.0, NoWindowDv = 9000.0, ThinDv = 200.0;
 
     /// <summary>What the search counts for an arrival without a window or with a thin one, m/s.</summary>
-    public double Penalty => Ok ? ThinDv * Math.Max(0.0, 1.0 - WindowKm / WideKm) : NoWindowDv;
+    public double Penalty => Thin(WindowKm);
+
+    internal static double Thin(double window) => window > 0.0 ? ThinDv * Math.Max(0.0, 1.0 - window / WideKm) : NoWindowDv;
 
     /// <summary>Null when the event does not capture by air.</summary>
     public static Aerocapture? Of(PlanBody b, PlanEvent e, double vinf)
@@ -254,6 +262,8 @@ public static class PlanCosts
     /// <summary>A pass inside the limits of its event. What it leaves of the turn is a burn after it.</summary>
     public static FlybyCost Flyby(PlanBody b, V3 arrive, V3 leave, PlanEvent e)
     {
+        if (PlanAir.Passes(b, e))
+            return PlanAir.Pass(b, arrive, leave, e);
         Bound pe = e.Limits[LimitOn.Pe] ?? default;
         bool plane = PlanLimits.HasPlane(e);
         double fast = PlanLimits.Fast(e, arrive.Length);

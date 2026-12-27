@@ -2120,6 +2120,8 @@ public sealed class VehicleAutopilotState
     /// <summary>AEROPASS: orbital entry flies through the air to an orbit with this apoapsis, km, instead of to the site.</summary>
     public bool AeroPass;
     public double AeroPassApKm = 1000.0;
+    /// <summary>The planner's pass: the velocity far from the body to come out with, m/s, in place of the apoapsis, and the normal of its plane. Parent CCI axes, zero without one. AEROPASS off drops both.</summary>
+    public double3 AeroPassOut, AeroPassNormal;
     /// <summary>Dynamic pressure limit of the entry plan, kPa. 0 is off.</summary>
     public double OrbitalEntryQMaxKPa = 16.0;
     /// <summary>Aerodynamic load limit of the entry plan, g. 0 is off.</summary>

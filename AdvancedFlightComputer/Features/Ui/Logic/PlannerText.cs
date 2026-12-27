@@ -144,7 +144,13 @@ internal static class PlannerText
         => neededFpa > 0.0 ? string.Create(Fmt.Inv, $"LATITUDE OUT OF REACH. NEEDS FPA {neededFpa:F1} DEG, MAX {maxFpa:F1}.") : "LATITUDE OUT OF REACH AT ANY FPA.";
 
     public const string AeroPassVerb = "SET AEROPASS";
-    public const string AeroPassTip = "Sets AEROPASS and its exit apoapsis on LAND, and opens LAND > ENTRY/BRAKING.";
+    public const string AeroPassTip = "Sets AEROPASS on LAND with the exit and the plane of the plan, and opens LAND > ENTRY/BRAKING.";
+    public static readonly string[] PassesBy = { "GRAVITY", "AIR" };
+    public static readonly string[] PassCards =
+    {
+        "Passes above the air. A burn at the periapsis does what the turn does not.",
+        "Passes through the air, which takes speed off. AEROPASS on LAND flies it. The periapsis comes from the lift and the load limit of the craft.",
+    };
     public static readonly string[] CapturesBy = { "ENGINE", "AIR" };
     public static readonly string[] CaptureCards =
     {
@@ -164,6 +170,8 @@ internal static class PlannerText
     public static string Window(double low, double high, string unit = "deg") => low.ToString("F1", Fmt.Inv) + " - " + high.ToString("F1", Fmt.Inv) + " " + unit;
 
     public static string NoWindow(double speed, double load) => string.Create(Fmt.Inv, $"NO ENTRY AT {speed:F1} KM/S: ENOUGH DRAG TO STAY IN THE AIR EXCEEDS {load:F1} G.");
+
+    public static string NoAirWay(double arrives, double leaves, double load) => string.Create(Fmt.Inv, $"NO AIR PASS FROM {arrives:F1} TO {leaves:F1} KM/S V INF WITHIN {load:F1} G.");
 
     public static string TooFast(double speed, double most) => string.Create(Fmt.Inv, $"ENTRY SPEED {speed:F2} KM/S, MAX {most:F1}.");
 

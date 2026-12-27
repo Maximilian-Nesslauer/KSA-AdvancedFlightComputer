@@ -75,6 +75,8 @@ public sealed class EntryWindow
     /// <param name="Hits">It comes down to the ground before it is slow.</param>
     public readonly record struct Flight(double Apoapsis, double MostG, double RangeDeg, double Speed, bool Hits = false)
     {
+        /// <summary>The climb at an exit, deg.</summary>
+        public double ClimbDeg { get; init; }
         public bool Stays => Apoapsis == 0.0 && !Hits;
     }
 
@@ -122,9 +124,9 @@ public sealed class EntryWindow
             {
                 double energy = v * v / 2.0 - _mu / r, h = r * v * Math.Cos(g);
                 if (energy >= 0.0)
-                    return new Flight(double.PositiveInfinity, most, range / Deg, v);
+                    return new Flight(double.PositiveInfinity, most, range / Deg, v) { ClimbDeg = g / Deg };
                 double semi = -_mu / (2.0 * energy);
-                return new Flight(semi * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - h * h / (_mu * semi)))), most, range / Deg, v);
+                return new Flight(semi * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - h * h / (_mu * semi)))), most, range / Deg, v) { ClimbDeg = g / Deg };
             }
             if (v < slow)
                 break;
@@ -139,6 +141,114 @@ public sealed class EntryWindow
 
     /// <summary>The angles from which the lift can leave the air with an apoapsis at this radius, km.</summary>
     public EntryAngles ForOrbit(double speed, double apoapsis) => Between(speed, apoapsis);
+
+    /// <summary>The speed at the top of the air from one far out, km/s.</summary>
+    public double TopSpeed(double far) => Math.Sqrt(far * far + 2.0 * _mu / (_radius + _top));
+
+    // Close together where most passes are, and wider above that.
+    private const double Fine = 0.25, FineTo = 8.0, Coarse = 1.0, MostFar = 40.0;
+    private static double Place(double v) => v <= FineTo ? v / Fine : FineTo / Fine + (v - FineTo) / Coarse;
+    private static double Value(int i) => i <= FineTo / Fine ? Math.Max(0.02, i * Fine) : FineTo + (i - FineTo / Fine) * Coarse;
+
+    private readonly ConcurrentDictionary<int, Edge> _edges = new();
+    private readonly ConcurrentDictionary<(int In, int Out), (double Low, double High)> _turns = new();
+
+    /// <summary>The speed at the top of the air on the way out, over the entry angle, with all the lift down and all of it up. One set of flights has the edges for every exit.</summary>
+    private sealed record Edge(double[] Down, double[] DownSpeed, double[] Up, double[] UpSpeed, double Load);
+
+    /// <summary>The pass from one speed far out to another, lower one, km/s.</summary>
+    public AirWay Through(double far, double leaves)
+    {
+        if (!(far < MostFar) || !(leaves < far))
+            return default;
+        double x = Place(far), y = Place(leaves), want = TopSpeed(leaves);
+        int i = (int)Math.Floor(x), j = (int)Math.Floor(y);
+        (x, y) = (x - i, y - j);
+        EntryAngles near = Angles(i, want), next = Angles(i + 1, want), angles = new(near.Shallow + x * (next.Shallow - near.Shallow), near.Steep + x * (next.Steep - near.Steep), 0.0);
+        if (!angles.Ok)
+            return new AirWay(angles, 0.0, 0.0);
+        var (a, b, c, d) = (Turns(i, j), Turns(i + 1, j), Turns(i, j + 1), Turns(i + 1, j + 1));
+        double Mix(double p, double q, double r, double s) => (p * (1.0 - x) + q * x) * (1.0 - y) + (r * (1.0 - x) + s * x) * y;
+        return new AirWay(angles, Mix(a.Low, b.Low, c.Low, d.Low), Mix(a.High, b.High, c.High, d.High));
+    }
+
+    // 0 when it stays in the air.
+    private static double Exit(in Flight f) => f.Apoapsis == 0.0 ? 0.0 : f.Speed;
+
+    private EntryAngles Angles(int far, double want)
+    {
+        Edge edge = _edges.GetOrAdd(far, key => FindEdge(TopSpeed(Value(key))));
+        return new EntryAngles(Reaches(edge.Down, edge.DownSpeed, want), Math.Min(edge.Load, Reaches(edge.Up, edge.UpSpeed, want)), 0.0);
+    }
+
+    // The angle at which the exit falls to a speed.
+    private static double Reaches(double[] angles, double[] speeds, double want)
+    {
+        for (int i = 1; i < angles.Length; i++)
+        {
+            if (speeds[i] > want)
+                continue;
+            return angles[i - 1] + (angles[i] - angles[i - 1]) * Math.Clamp((speeds[i - 1] - want) / Math.Max(1e-9, speeds[i - 1] - speeds[i]), 0.0, 1.0);
+        }
+        return angles[^1];
+    }
+
+    private Edge FindEdge(double speed)
+    {
+        const int Steps = 24;
+        double escape = TopSpeed(0.0);
+        (double[], double[]) Curve(double bank)
+        {
+            // From where the air is hardly felt to where the craft no longer leaves.
+            double from = Lowest(g => Exit(Fly(speed, g, bank)) < speed - 0.002), to = Lowest(g => Exit(Fly(speed, g, bank)) < escape);
+            double[] angles = new double[Steps + 1], speeds = new double[Steps + 1];
+            for (int i = 0; i <= Steps; i++)
+            {
+                // Closer together at the end, where the speed falls fastest.
+                double left = 1.0 - (double)i / Steps;
+                angles[i] = to - (to - from) * left * left;
+                speeds[i] = Math.Max(Exit(Fly(speed, angles[i], bank)), escape - 0.01);
+            }
+            return (angles, speeds);
+        }
+        (double[] down, double[] downSpeed) = Curve(180.0);
+        (double[] up, double[] upSpeed) = Curve(0.0);
+        return new Edge(down, downSpeed, up, upSpeed, Lowest(g => Fly(speed, g, 0.0).MostG > Craft.MaxG));
+    }
+
+    private (double Low, double High) Turns(int far, int leaves) => _turns.GetOrAdd((far, leaves), key =>
+    {
+        double speed = TopSpeed(Value(key.In)), want = TopSpeed(Value(key.Out));
+        EntryAngles angles = Angles(key.In, want);
+        double Turned(double angle)
+        {
+            // Between the two banks on either side, the exit speed is as good as linear after a few cuts.
+            (double low, double high) = (0.0, 180.0);
+            Flight a = Fly(speed, angle, low), b = Fly(speed, angle, high);
+            double Of(in Flight f) => Sweep(speed, angle) + f.RangeDeg + Sweep(Math.Max(f.Speed, TopSpeed(0.02)), f.ClimbDeg) - 180.0;
+            for (int i = 0; i < 12 && high - low > 0.05 && Exit(a) > want && Exit(a) - Math.Max(Exit(b), 0.0) > 0.02; i++)
+            {
+                double share = Exit(b) > 0.0 && i % 3 != 2 ? Math.Clamp((Exit(a) - want) / (Exit(a) - Exit(b)), 0.1, 0.9) : 0.5, middle = low + share * (high - low);
+                Flight m = Fly(speed, angle, middle);
+                if (Exit(m) > want)
+                    (low, a) = (middle, m);
+                else
+                    (high, b) = (middle, m);
+            }
+            if (Exit(b) <= 0.0)
+                return Exit(a) > 0.0 ? Of(a) : 0.0;
+            double w = Math.Clamp((Exit(a) - want) / Math.Max(1e-9, Exit(a) - Exit(b)), 0.0, 1.0);
+            return Of(a) * (1.0 - w) + Of(b) * w;
+        }
+        return (Turned(Math.Max(0.05, angles.Low)), Turned(Math.Max(0.05, angles.Ok ? angles.High : angles.Low)));
+    });
+
+    // The arc about the body between the top of the air and far out, deg.
+    private double Sweep(double speed, double angleDeg)
+    {
+        double r = _radius + _top, h = r * speed * Math.Cos(angleDeg * Deg), p = h * h / _mu, e = Math.Sqrt(Math.Max(1.0 + 1e-9, 1.0 + (speed * speed - 2.0 * _mu / r) * p / _mu));
+        return (Math.Acos(-1.0 / e) - Acos((p / r - 1.0) / e)) / Deg;
+    }
 
     private EntryAngles Between(double speed, double apoapsis)
     {
@@ -214,13 +324,13 @@ public sealed class EntryWindow
     }
 
     /// <summary>The error of the periapsis that an entry can bear, km: a quarter of the window of the craft, less close to an edge of it, or 3 km without one.</summary>
-    internal static double PeError(PlanBody b, EntryCraft? ship, double vinf, double pe, double apoapsis = 0.0)
+    internal static double PeError(PlanBody b, EntryCraft? ship, double vinf, double pe, double apoapsis = 0.0, double leaves = 0.0)
     {
         if (b.Air == null || ship is not { } craft)
             return 3.0;
         EntryWindow w = b.Air.For(craft);
         double speed = Math.Sqrt(vinf * vinf + PlanCosts.EscapeSq(b, b.Radius + b.EntryAlt));
-        EntryAngles a = w.Between(speed, apoapsis);
+        EntryAngles a = leaves > 0.0 ? w.Through(vinf, leaves).Angles : w.Between(speed, apoapsis);
         if (!a.Ok)
             return 1.0;
         double high = w.PeOf(speed, a.Shallow), low = w.PeOf(speed, a.Steep);

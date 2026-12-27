@@ -433,6 +433,8 @@ internal static class PlannerView
             PlannerBurns.Drop(source);
     }
 
+    private static double3 Game(V3 v) => new(v.X, v.Y, v.Z);
+
     /// <summary>The footer for the next burn, or null when the craft flies no plan and has none to start.</summary>
     private static CommitSpec? BurnCommit(Vehicle source, CommitAction again)
     {
@@ -440,10 +442,17 @@ internal static class PlannerView
             return ReferenceEquals(source, Program.ControlledVehicle) && !BurnModeInput.StockAutoOnNode(source) ? PageKit.FlyNextNode(source, "BURN CREATED") : CommitSpec.StatusOnly("BURN PLANNED");
         if (PlannerBurns.Next is not { } burn)
             return PlannerBurns.Holds(source) ? CommitSpec.StatusOnly("WORKING OUT BURN", true) with { Secondary = again } : null;
+        if (burn.AirPassOut.Length > 0.0)
+            return new CommitSpec(PlannerText.AeroPassVerb, FlownBy.Nobody, "", "V INF OUT " + PlannerText.SpeedKm(burn.AirPassOut.Length), Tooltip: PlannerText.AeroPassTip, Secondary: again, Act: () =>
+            {
+                GuidanceWindow.SetAeroPass(source, 0.0, Game(burn.AirPassNormal), Game(burn.AirPassOut) * 1000.0);
+                PlannerMap.Close();
+                AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
+            });
         if (burn.AirPassAp > 0.0 && System.Find(burn.Target) is { } body)
             return new CommitSpec(PlannerText.AeroPassVerb, FlownBy.Nobody, "", "EXIT AP " + Fmt.Km(burn.AirPassAp - body.Radius), Tooltip: PlannerText.AeroPassTip, Secondary: again, Act: () =>
             {
-                GuidanceWindow.SetAeroPass(source, burn.AirPassAp - body.Radius);
+                GuidanceWindow.SetAeroPass(source, burn.AirPassAp - body.Radius, Game(burn.AirPassNormal), default);
                 PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
             });
@@ -573,6 +582,17 @@ internal static class PlannerView
                     Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 50.0, 0.0, 1e8, "km");
                 if (!wayIn || e.Moon == MoonPath.Set)
                     Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
+                break;
+            case Outcome.PassOn when b.Air != null && !last:
+                int pass = ConsoleUi.ChoiceRow("PASS BY", "AfcPlannerPassBy", PlannerText.PassesBy, e.Means == Means.Air ? 1 : 0, default, PlannerText.PassCards);
+                if (pass >= 0 && pass == 1 != (e.Means == Means.Air))
+                {
+                    PlannerSession.SetEvent(i, e with { Means = pass == 1 ? Means.Air : Means.Gravity });
+                    ConsoleUi.ShapeChanged = true;
+                    return;
+                }
+                if (e.Means == Means.Air)
+                    DrawEntryInputs(i, e, b);
                 break;
             case Outcome.Orbit when e.Lowers:
                 bool airWay = b.Air != null && !PlanEdit.IsReturn(System, Plan, i);
@@ -955,7 +975,15 @@ internal static class PlannerView
             {
                 Row("PE ALT", Fmt.Km(at.PeRadius - b.Radius));
                 Row("TURN", Fmt.Deg(at.TurnDeg));
-                if (at.ShortDv > 1.0)
+                if (at.WindowKm is { } window)
+                {
+                    Row("PE WINDOW", Fmt.Km(window));
+                    if (!(window > 0.0))
+                        ConsoleUi.WarningWrapped(PlannerText.NoAirWay(into?.Arriving?.Length ?? 0.0, away?.Leaving?.Length ?? 0.0, e.Ship?.MaxG ?? 0.0));
+                    else if (at.ShortDv > 1.0)
+                        Row("BURN AFTER PASS", Fmt.DvWhole(at.ShortDv));
+                }
+                else if (at.ShortDv > 1.0)
                     ConsoleUi.WarningWrapped(PlannerText.TurnShort(at.ShortDv));
             }
         }

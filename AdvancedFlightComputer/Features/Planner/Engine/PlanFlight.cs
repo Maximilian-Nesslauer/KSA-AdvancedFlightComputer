@@ -49,6 +49,11 @@ public sealed record FlownStop
     public bool Entry { get; init; }
     /// <summary>The air takes the speed off, not the engine: the exit apoapsis, km, or 0.</summary>
     public double AirAp { get; init; }
+    /// <summary>The craft goes on from a pass through the air with this velocity far from the body, km/s, or zero.</summary>
+    public V3 AirOut { get; init; }
+    /// <summary>The next thing at this body is a pass through the air.</summary>
+    [JsonIgnore]
+    public bool ByAir => AirAp > 0.0 || AirOut.Length > 0.0;
     /// <summary>The craft in the air, for the error an entry can bear.</summary>
     public EntryCraft? Ship { get; init; }
     /// <summary>The orbit after drag passes, as a radius, and the lowest radius of the passes, km. 0 without passes.</summary>
@@ -119,6 +124,8 @@ public sealed record PlanFlight
         }
         switch (e.Then)
         {
+            case Outcome.PassOn when s.Air != V3.Zero:
+                return stop with { Pe = s.PeRadius, Normal = b.FromBody(s.PassNormal), AirOut = s.Air };
             case Outcome.PassOn:
                 V3 turn = away?.Leaving is { } on ? V3.Cross(v, on) : V3.Zero;
                 return stop with { Pe = Math.Max(s.PeRadius, b.Radius + e.MinAlt), Normal = s.PassNormal != V3.Zero ? b.FromBody(s.PassNormal) : turn.Length > 1e-9 * v.Length * v.Length ? turn.Unit() : Plane(), FlybyDv = s.Dv };

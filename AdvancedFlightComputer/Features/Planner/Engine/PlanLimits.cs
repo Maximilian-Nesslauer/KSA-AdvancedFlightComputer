@@ -170,7 +170,8 @@ public static class PlanLimits
             rows.Add(new(LimitOn.Time, index == 0 ? "DEPART" : "ARRIVE", "date", true, true, 1.0, 0.0, 1e9));
         if (index == 0)
             return rows;
-        if (e.Then == Outcome.PassOn && !b.Craft)
+        // In the air the window has the periapsis.
+        if (e.Then == Outcome.PassOn && e.Means != Means.Air && !b.Craft)
             rows.Add(new(LimitOn.Pe, "PE ALT", "km", true, true, 50.0, 0.0, 1e7, new Bound(SafeAlt(b), null)));
         if (e.Then is Outcome.PassOn or Outcome.Orbit && !b.Craft)
         {

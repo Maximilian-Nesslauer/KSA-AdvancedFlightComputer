@@ -43,13 +43,31 @@ public sealed class FastEntry
     /// <param name="Site">Direction of the site now, a unit vector in the axes of the state.</param>
     /// <param name="ApoapsisM">The apoapsis radius to leave the air with, m.</param>
     /// <param name="Pass">One of many passes: the lift is used only against coming out too low.</param>
-    public readonly record struct Aim(FastGoal Goal, double SiteX = 1.0, double SiteY = 0.0, double SiteZ = 0.0, double ApoapsisM = 0.0, bool Pass = false);
+    public readonly record struct Aim(FastGoal Goal, double SiteX = 1.0, double SiteY = 0.0, double SiteZ = 0.0, double ApoapsisM = 0.0, bool Pass = false)
+    {
+        /// <summary>The energy to leave the air with, m^2/s^2, in place of the apoapsis. Above 0 the craft leaves the body. NaN without one.</summary>
+        public double EnergyJ { get; init; } = double.NaN;
+        /// <summary>The normal of the plane to leave in, in the axes of the state, a unit vector. Zero takes the plane as it comes.</summary>
+        public double Nx { get; init; }
+        public double Ny { get; init; }
+        public double Nz { get; init; }
+        /// <summary>The direction to go far from the body, in the axes of the state, a unit vector in the plane above. Zero takes the turn as it comes.</summary>
+        public double Fx { get; init; }
+        public double Fy { get; init; }
+        public double Fz { get; init; }
+        public bool Turns => ToEnergy && EnergyJ > 0.0 && (Fx != 0.0 || Fy != 0.0 || Fz != 0.0);
+        public bool HoldsPlane => Nx != 0.0 || Ny != 0.0 || Nz != 0.0;
+        public bool ToEnergy => Goal == FastGoal.Orbit && double.IsFinite(EnergyJ);
+    }
 
     /// <summary>The share of the lift that a prediction may point down to hold a path. The rest is for air and lift that are not as the model has them.</summary>
     const double DownShare = 0.8;
 
     /// <summary>The drag the glide after the first dip keeps, m/s^2, so there is air to hold it.</summary>
     const double LeastDrag = 2.0;
+
+    /// <summary>What a wrong turn counts against a wrong speed far away.</summary>
+    const double TurnShare = 0.5;
 
     /// <summary>The heading error a reversal waits for, deg. Lift that points down turns the track slowly, so it is less than the planner's.</summary>
     const double BandDeg = 2.5;
@@ -76,6 +94,13 @@ public sealed class FastEntry
         public double FarM { get; init; } = double.NaN;
         /// <summary>Apoapsis radius after an exit, m, infinite when it escapes.</summary>
         public double ApoapsisM { get; init; }
+        /// <summary>Energy after an exit, m^2/s^2.</summary>
+        public double ExitJ { get; init; }
+        /// <summary>To a plane: the angle of the way out from it, deg, positive to the side of its normal, as the craft flies now, and after a roll to the other side now.</summary>
+        public double OffPlaneDeg { get; init; } = double.NaN;
+        public double OtherOffDeg { get; init; } = double.NaN;
+        /// <summary>To a plane: the side that ends nearer to it, or 0 to keep the one it has.</summary>
+        public int TurnTo { get; init; }
         /// <summary>Energy and state for <see cref="EntryPlanner"/> at the hand-over, and the place and velocity there.</summary>
         public double E { get; init; }
         public double[] X { get; init; } = [];
@@ -128,6 +153,8 @@ public sealed class FastEntry
             else if (headingError < -band)
                 Side = 1;
         }
+        if (aim.HoldsPlane && command.TurnTo != 0 && !Reversing)
+            Side = command.TurnTo;
         Reversing |= before != 0 && Side != before;
         TargetDeg = Side * size;
         BankDeg = Turned(BankDeg, TargetDeg, cfg.RollRateDegS * Math.Max(0.0, dt));
@@ -182,7 +209,8 @@ public sealed class FastEntry
 
     readonly record struct Flown(Ending End, double Seconds, double MostG, double MostHeat, double Range, double Apoapsis, double Energy, State At, double LeastDrag = 0.0);
 
-    static State Rate(EntryModel m, in State s, double bankDeg)
+    /// <param name="sideways">Counts the side force too, which the search leaves out because reversals cancel it.</param>
+    static State Rate(EntryModel m, in State s, double bankDeg, bool sideways = false)
     {
         double r = s.R, g = -m.Mu / (r * r * r), h = r - m.BodyRadius;
         double x = g * s.X, y = g * s.Y, z = g * s.Z;
@@ -195,6 +223,14 @@ public sealed class FastEntry
             x += -drag * vx + lift * ux / l;
             y += -drag * vy + lift * uy / l;
             z += -drag * vz + lift * uz / l;
+            if (sideways)
+            {
+                // To the right of the path: along it, crossed with the lift up.
+                double push = drag * m.Ld(m.Mach(h, va)) * Math.Sin(bankDeg * Math.PI / 180.0) / l;
+                x += push * (vy * uz - vz * uy);
+                y += push * (vz * ux - vx * uz);
+                z += push * (vx * uy - vy * ux);
+            }
         }
         return new State(s.Vx, s.Vy, s.Vz, x, y, z, 0.0, 0.0, 0.0);
     }
@@ -202,10 +238,10 @@ public sealed class FastEntry
     static State Add(in State s, in State d, double t)
         => s with { X = s.X + t * d.X, Y = s.Y + t * d.Y, Z = s.Z + t * d.Z, Vx = s.Vx + t * d.Vx, Vy = s.Vy + t * d.Vy, Vz = s.Vz + t * d.Vz };
 
-    /// <summary>One step of the point mass at a bank, for the prediction and for tests. The side force is left out.</summary>
-    static State Advance(EntryModel m, in State s, double bank, double dt)
+    /// <summary>One step of the point mass at a bank, for the prediction and for tests.</summary>
+    static State Advance(EntryModel m, in State s, double bank, double dt, bool sideways = false)
     {
-        State a = Rate(m, s, bank), b = Rate(m, Add(s, a, 0.5 * dt), bank), c = Rate(m, Add(s, b, 0.5 * dt), bank), d = Rate(m, Add(s, c, dt), bank);
+        State a = Rate(m, s, bank, sideways), b = Rate(m, Add(s, a, 0.5 * dt), bank, sideways), c = Rate(m, Add(s, b, 0.5 * dt), bank, sideways), d = Rate(m, Add(s, c, dt), bank, sideways);
         return Add(Add(Add(Add(s, a, dt / 6.0), b, dt / 3.0), c, dt / 3.0), d, dt / 6.0);
     }
 
@@ -219,6 +255,43 @@ public sealed class FastEntry
         return a * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - r * r * level2 / (mu * a))));
     }
 
+    /// <summary>The energy of a state, m^2/s^2, from the body far away.</summary>
+    public static double EnergyOf(double mu, in State s) => 0.5 * s.Speed * s.Speed - mu / s.R;
+
+    /// <summary>The angle of a way out from a plane, deg, positive to the side of its normal: of the direction far away when the craft leaves the body, or of the path here.</summary>
+    public static double OffPlane(double mu, in State s, in Aim aim)
+    {
+        (double dx, double dy, double dz) = Away(mu, s);
+        return Math.Asin(Math.Clamp(dx * aim.Nx + dy * aim.Ny + dz * aim.Nz, -1.0, 1.0)) * 180.0 / Math.PI;
+    }
+
+    /// <summary>How far the way out turns past the direction asked for, in the plane of the aim, deg.</summary>
+    public static double OffTurn(double mu, in State s, in Aim aim)
+    {
+        (double dx, double dy, double dz) = Away(mu, s);
+        double along = dx * aim.Fx + dy * aim.Fy + dz * aim.Fz;
+        // On from the direction, about the normal.
+        double on = dx * (aim.Ny * aim.Fz - aim.Nz * aim.Fy) + dy * (aim.Nz * aim.Fx - aim.Nx * aim.Fz) + dz * (aim.Nx * aim.Fy - aim.Ny * aim.Fx);
+        return Math.Atan2(on, along) * 180.0 / Math.PI;
+    }
+
+    // The direction far away when the craft leaves the body, or of the path here.
+    static (double X, double Y, double Z) Away(double mu, in State s)
+    {
+        double r = s.R, energy = EnergyOf(mu, s), dx = s.Vx, dy = s.Vy, dz = s.Vz;
+        if (energy > 0.0)
+        {
+            // Through the eccentricity vector to the asymptote.
+            double hx = s.Y * s.Vz - s.Z * s.Vy, hy = s.Z * s.Vx - s.X * s.Vz, hz = s.X * s.Vy - s.Y * s.Vx, h2 = hx * hx + hy * hy + hz * hz;
+            double ex = (s.Vy * hz - s.Vz * hy) / mu - s.X / r, ey = (s.Vz * hx - s.Vx * hz) / mu - s.Y / r, ez = (s.Vx * hy - s.Vy * hx) / mu - s.Z / r;
+            double e2 = ex * ex + ey * ey + ez * ez, b = Math.Sqrt(Math.Max(0.0, e2 - 1.0)) / Math.Sqrt(h2);
+            // cos of the way out is -1/e off the periapsis, on the side the craft moves to.
+            (dx, dy, dz) = (-ex + b * (hy * ez - hz * ey), -ey + b * (hz * ex - hx * ez), -ez + b * (hx * ey - hy * ex));
+        }
+        double l = Math.Max(1e-12, Math.Sqrt(dx * dx + dy * dy + dz * dz));
+        return (dx / l, dy / l, dz / l);
+    }
+
     /// <summary>Inertial speed squared at the top of the air, or here inside it, over that of a circular orbit there.</summary>
     public static double SpeedRatio(EntryModel m, in State s)
     {
@@ -226,7 +299,7 @@ public sealed class FastEntry
         return (s.Speed * s.Speed + 2.0 * m.Mu * (1.0 / at - 1.0 / r)) * at / m.Mu;
     }
 
-    static Flown Fly(EntryModel m, EntryConfig cfg, in Aim aim, State s, double bank, int side, bool pulled, double entryBank, double sink, double after, double hold)
+    static Flown Fly(EntryModel m, EntryConfig cfg, in Aim aim, State s, double bank, int side, bool pulled, double entryBank, double sink, double after, double hold, bool sideways = false)
     {
         const double Longest = 6000.0;
         double t = 0.0, g = 0.0, heat = 0.0, least = double.PositiveInfinity, top = m.BodyRadius + m.AtmosphereTop, bankNow = bank;
@@ -252,7 +325,7 @@ public sealed class FastEntry
                 least = Math.Min(least, a.Drag);
             double dt = a.H > m.AtmosphereTop ? 5.0 : a.Drag < 0.1 ? 2.0 : 1.0;
             bankNow = Turned(bankNow, side * Bank(aim, entryBank, after, pulled, a, hold, DownShare), cfg.RollRateDegS * dt);
-            s = Advance(m, s, bankNow, dt);
+            s = Advance(m, s, bankNow, dt, sideways);
             t += dt;
         }
         return new Flown(Ending.TimeOut, t, g, heat, 0.0, Apoapsis(m.Mu, s), 0.0, s);
@@ -322,6 +395,14 @@ public sealed class FastEntry
             }
             else if (f.End != Ending.Exit)
                 cost += 1e4;
+            else if (aim.ToEnergy)
+            {
+                double energy = EnergyOf(model.Mu, f.At), miss = Math.Abs(energy - aim.EnergyJ);
+                // A wrong turn is a wrong velocity far away, as a wrong speed is. The speed comes first, because all of the turn may be out of reach.
+                if (aim.Turns)
+                    miss += TurnShare * 2.0 * aim.EnergyJ * Math.Abs(OffTurn(model.Mu, f.At, aim)) * Math.PI / 180.0;
+                cost += 500.0 * miss * r0 / model.Mu;
+            }
             else if (double.IsInfinity(f.Apoapsis))
                 cost += 5e3 + Energy(f);
             else
@@ -388,7 +469,7 @@ public sealed class FastEntry
         Flown end = best.F;
         if (aim.Goal == FastGoal.Land && end.End == Ending.Landing)
             reach = Reach(model, cfg, end, reach);
-        bool holds = aim.Goal == FastGoal.Land ? end.End == Ending.Landing : end.End == Ending.Exit && double.IsFinite(end.Apoapsis);
+        bool holds = aim.Goal == FastGoal.Land ? end.End == Ending.Landing : end.End == Ending.Exit && (aim.ToEnergy || double.IsFinite(end.Apoapsis));
         bool reverse = false;
         if (pulled && holds)
         {
@@ -397,9 +478,53 @@ public sealed class FastEntry
             bool settled = aim.Goal == FastGoal.Orbit || Math.Abs(other.At.SinkRate / other.At.Speed - end.At.SinkRate / end.At.Speed) < 0.004;
             reverse = settled && other.End == end.End && other.MostG <= Math.Max(0.97 * loadLimit, 1.01 * end.MostG) && other.MostHeat <= Math.Max(heatLimit, 1.01 * end.MostHeat);
         }
+        (double off, double otherOff, int turnTo) = (double.NaN, double.NaN, 0);
+        if (aim.HoldsPlane && end.End == Ending.Exit)
+        {
+            // The side force turns the plane all the way. One roll to the other side takes the turn back out, when it is made at the right time.
+            (double exit, double hold) = Out(best.After);
+            Flown here = Fly(model, cfg, aim, now, bankDeg, side, pulled, best.Entry, best.Sink, exit, hold, sideways: true);
+            off = OffPlane(model.Mu, here.At, aim);
+            // The way out on the other side is another one, because the roll itself takes time in the air.
+            double Missed(in Flown f)
+            {
+                double energy = EnergyOf(model.Mu, f.At), far = Math.Sqrt(Math.Max(energy, 0.0) * 2.0), slow = 0.3 * Math.Sqrt(model.Mu / r0);
+                double want = aim.ToEnergy ? aim.EnergyJ : -model.Mu / (aim.ApoapsisM + r0);
+                return Math.Abs(energy - want) / Math.Max(far, slow) + Math.Abs(OffPlane(model.Mu, f.At, aim)) * Math.PI / 180.0 * Math.Max(far, slow);
+            }
+            (double Miss, double After, Flown F) other = (double.PositiveInfinity, best.After, default);
+            void Roll(double after)
+            {
+                stop.ThrowIfCancellationRequested();
+                (double exit, double hold) = Out(after);
+                Flown f = Fly(model, cfg, aim, now, bankDeg, -side, pulled, best.Entry, best.Sink, exit, hold, sideways: true);
+                if (f.End != Ending.Exit || f.MostG > Math.Max(0.97 * loadLimit, 1.01 * end.MostG) || f.MostHeat > Math.Max(heatLimit, 1.01 * end.MostHeat))
+                    return;
+                double miss = Missed(f);
+                if (miss < other.Miss)
+                    other = (miss, after, f);
+            }
+            if (Math.Abs(off) > 0.3)
+            {
+                Roll(best.After);
+                for (double step = 40.0; step > 1.0; step *= 0.5)
+                {
+                    double middle = other.After;
+                    Roll(Math.Clamp(middle - step, 0.0, 180.0));
+                    Roll(Math.Clamp(middle + step, 0.0, 180.0));
+                }
+            }
+            if (double.IsFinite(other.Miss))
+            {
+                otherOff = OffPlane(model.Mu, other.F.At, aim);
+                // Wait while the roll would overshoot: that share shrinks as the air is left behind. And only for a clear gain, so it does not roll to and fro, and never for more speed than the plane is worth.
+                if ((off * otherOff > 0.0 || Math.Abs(otherOff) < 0.25) && other.Miss < 0.7 * Missed(here) - 5.0)
+                    turnTo = -side;
+            }
+        }
         return new Command
         {
-            CanReverse = reverse,
+            CanReverse = reverse, ExitJ = end.End == Ending.Exit ? EnergyOf(model.Mu, end.At) : 0.0, OffPlaneDeg = off, OtherOffDeg = otherOff, TurnTo = turnTo,
             EntryBankDeg = best.Entry,
             SinkMs = best.Sink,
             PathDeg = aim.Goal == FastGoal.Land ? best.After : 0.0,

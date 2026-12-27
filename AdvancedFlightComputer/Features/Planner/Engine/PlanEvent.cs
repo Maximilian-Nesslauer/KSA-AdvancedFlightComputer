@@ -137,10 +137,10 @@ public sealed record PlanEvent
     public bool InOrbit => Then is not Outcome.PassOn and not Outcome.Ground;
 
     /// <summary>The craft can fly in the air of the body, where it has some.</summary>
-    public bool MeetsAir => Then == Outcome.Ground || Lowers;
+    public bool MeetsAir => Then == Outcome.Ground || Lowers || Means == Means.Air;
 
     /// <summary>The solver has a price for this kind of event.</summary>
-    public bool Modelled => (Means, Then, Lowers) is (Means.Gravity, Outcome.PassOn, false) or (Means.Engine, Outcome.Start or Outcome.Craft, false) or (Means.Engine, Outcome.Orbit, _) or (Means.Air, Outcome.Orbit, true)
+    public bool Modelled => (Means, Then, Lowers) is (Means.Gravity, Outcome.PassOn, false) or (Means.Engine, Outcome.Start or Outcome.Craft, false) or (Means.Engine, Outcome.Orbit, _) or (Means.Air, Outcome.Orbit, true) or (Means.Air, Outcome.PassOn, false)
         or (Means.Engine or Means.Air, Outcome.Ground, false);
 }
 

@@ -68,6 +68,9 @@ public sealed class OrbitalEntryState
     public double FastShiftRad;
     /// <summary>AEROPASS: the apoapsis radius to come out with, m, or 0 for a landing. And one of many passes. Set when it engages.</summary>
     public double PassApoapsisM;
+    /// <summary>The velocity far from the body and the plane of a pass that the planner set, parent CCI, or zero.</summary>
+    public double3 PassOut, PassNormal;
+    public bool Passing => PassApoapsisM > 0.0 || PassOut.Length() > 0.0;
     public bool PassMany;
 
     public string LastRefusal = "";
@@ -170,6 +173,7 @@ public sealed class OrbitalEntryState
         FastCommand = FastPending = null;
         FastBelow = FastDone = PassMany = false;
         FastShiftRad = PassApoapsisM = 0.0;
+        PassOut = PassNormal = default;
         LastRefusal = "";
         LastSolveMs = 0;
         PredictedStartS = double.NaN;

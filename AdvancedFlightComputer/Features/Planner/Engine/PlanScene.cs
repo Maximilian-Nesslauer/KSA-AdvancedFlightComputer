@@ -207,7 +207,7 @@ public sealed class PlanScene
         V3 toPe = Hyperbola(b, a, normal, rp, inbound: true, SceneInk.PathNow);
         if (leaving is { } d)
             Hyperbola(b, (d - normal * V3.Dot(d, normal)).Unit() * d.Length, normal, rp, inbound: false, SceneInk.PathNow);
-        Marks.Add(new SceneMark(toPe * rp, at.Dv > 1.0 ? "PE BURN" : "PE", at.Dv > 1.0 ? SceneInk.Burn : SceneInk.Orbit));
+        Marks.Add(new SceneMark(toPe * rp, at.Air != V3.Zero ? "AIR PASS" : at.Dv > 1.0 ? "PE BURN" : "PE", at.Dv > 1.0 || at.Air != V3.Zero ? SceneInk.Burn : SceneInk.Orbit));
         Eye = Side(normal);
     }
 

@@ -32,6 +32,9 @@ public sealed record NextBurn
     public double PeRadius { get; init; } = double.NaN;
     /// <summary>The next thing is a pass through the air: the apoapsis to come out with, as a radius, km, or 0.</summary>
     public double AirPassAp { get; init; }
+    /// <summary>The velocity far from the body to come out with, km/s, or zero, and the plane of the pass. Common frame.</summary>
+    public V3 AirPassOut { get; init; }
+    public V3 AirPassNormal { get; init; }
     /// <summary>The apoapsis a capture leaves, as a radius, km.</summary>
     public double ApRadius { get; init; } = double.NaN;
     /// <summary>Another correction is expected after this one.</summary>
@@ -102,7 +105,7 @@ public static class PlanNext
     private static (FlownLeg Leg, FlownStop To)? After(PlanFlight flight, int leg)
     {
         FlownStop at = flight.Stops[leg + 1];
-        if (at.Then != Outcome.PassOn || at.FlybyDv > 1.0 || at.Through.Length > 0 || at.Away.Length > 0.0 || leg + 1 >= flight.Legs.Count)
+        if (at.Then != Outcome.PassOn || at.FlybyDv > 1.0 || at.ByAir || at.Through.Length > 0 || at.Away.Length > 0.0 || leg + 1 >= flight.Legs.Count)
             return null;
         return Star(flight, leg + 1) ?? (flight.Legs[leg + 1], flight.Stops[leg + 2]);
     }
@@ -452,7 +455,7 @@ public static class PlanNext
         if (to.Through.Length > 0)
             return Math.Max(200.0, 0.02 * to.Pe);
         double high = to.Pe - b.Radius;
-        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe, to.AirAp) : Math.Max(10.0, (to.Then == Outcome.PassOn ? 0.01 : 0.05) * high);
+        double pe = to.Entry || to.ByAir ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe, to.AirAp, to.AirOut.Length) : Math.Max(10.0, (to.Then == Outcome.PassOn ? 0.01 : 0.05) * high);
         if (b.Sphere > b.Radius)
             pe = Math.Min(pe, 0.2 * (b.Sphere - b.Radius));
         // The offset changes faster than the periapsis, because the body pulls the path in.
@@ -489,6 +492,8 @@ public static class PlanNext
         double from = now.T + limits.LeadDays;
         if (!(end > from) && !inside && target.Name != leg.Centre && Ahead(to, target, now, miss, Bearable(target, to, RelativeSpeed(target, now, miss.Time, mu)), mu, limits) is { } late)
             return late;
+        if (!(end > from) && inside && Bearable(target, to, Math.Sqrt(Math.Max(0.0, V3.Dot(now.V, now.V) - 2.0 * mu / now.R.Length))) is var bears && miss.Size <= bears)
+            return NextBurn.No("ON COURSE", target.Name) with { MissBefore = miss.Size, Bearable = bears, PeRadius = miss.Pe };
         if (!(end > from))
             return NextBurn.No(inside ? "TOO LATE TO CORRECT" : "NEXT TRIM INSIDE THE SPHERE OF INFLUENCE", target.Name) with { MissBefore = miss.Size, PeRadius = miss.Pe };
 
@@ -1175,7 +1180,9 @@ public static class PlanNext
         (double pe, double e, _) = Shape(now.R, now.V, b.Mu);
         bool open = !(e < 1.0) || pe / (1.0 - e) * (1.0 + e) > b.Sphere, inbound = V3.Dot(now.R, now.V) < 0.0;
         // Back from a moon the craft arrives on a closed orbit. It is there once the apoapsis is down.
-        bool back = !open && leg.To == leg.Centre && leg.From != leg.Centre && (to.Entry || pe / (1.0 - e) * (1.0 + e) > 1.1 * to.Ap + 100.0);
+        bool back = !open && leg.To == leg.Centre && leg.From != leg.Centre && (to.Entry || pe / (1.0 - e) * (1.0 + e) > 1.1 * to.Ap + 100.0
+            // The pass of the moon can have done the capture and still have missed the periapsis.
+            || (to.Then == Outcome.Orbit && now.T < to.T && Math.Abs(pe - to.Pe) > Math.Max(15.0, 0.1 * (to.Pe - b.Radius))));
         if (Star(flight, flight.Leg) is { } far && system.Find(far.Leg.To) is { } goal)
         {
             // What the moon left of the error is cheapest to take out at once.
@@ -1200,12 +1207,12 @@ public static class PlanNext
             NextBurn trim = Correct(system, leg, to, b, now, limits, stop, inside: true);
             if (trim.Ready)
                 return trim;
-            if ((to.Entry || to.AirAp > 0.0) && !trim.Why.StartsWith("ON COURSE", StringComparison.Ordinal))
+            if ((to.Entry || to.ByAir) && !trim.Why.StartsWith("ON COURSE", StringComparison.Ordinal))
                 return trim;
             if (to.Entry)
                 return NextBurn.No("ON COURSE FOR THE ENTRY. ENTRY GUIDANCE IS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe };
-            if (to.AirAp > 0.0)
-                return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp };
+            if (to.ByAir)
+                return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp, AirPassOut = to.AirOut, AirPassNormal = to.Normal };
             if (to.Then == Outcome.PassOn)
             {
                 if (next == null || !(to.FlybyDv > 1.0) || next.Centre == b.Name || !(at > now.T + limits.LeadDays))

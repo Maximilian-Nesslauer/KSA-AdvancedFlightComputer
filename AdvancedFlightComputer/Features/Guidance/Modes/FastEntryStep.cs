@@ -19,11 +19,37 @@ public static partial class GuidanceWindow
     internal static bool FastEntryFlying => OrbitalEntryLive && _s.OrbitalEntry.Fast != null;
 
     /// <summary>Sets AEROPASS for the pass that the planner has next.</summary>
-    internal static void SetAeroPass(Vehicle vehicle, double apoapsisKm)
+    /// <param name="normal">The plane to come out in, common frame.</param>
+    /// <param name="away">The velocity far from the body to come out with, m/s, common frame, or zero for the apoapsis.</param>
+    internal static void SetAeroPass(Vehicle vehicle, double apoapsisKm, double3 normal, double3 away)
     {
         VehicleAutopilotState s = VehicleAutopilotState.For(vehicle);
         s.AeroPass = true;
-        s.AeroPassApKm = Math.Round(apoapsisKm);
+        doubleQuat toParent = vehicle.Orbit.Parent.GetCci2Cce().Inverse();
+        s.AeroPassNormal = normal.Transform(toParent);
+        s.AeroPassOut = away.Transform(toParent);
+        if (apoapsisKm > 0.0)
+            s.AeroPassApKm = Math.Round(apoapsisKm);
+    }
+
+    /// <summary>AEROPASS off, with the exit and the plane that the planner gave it.</summary>
+    private static void DropAeroPass()
+    {
+        _s.AeroPass = false;
+        _s.AeroPassOut = _s.AeroPassNormal = default;
+    }
+
+    /// <summary>What the pass or the entry flies for.</summary>
+    private static FastEntry.Aim FastAim(OrbitalEntryState st, double3 site)
+    {
+        if (!st.Passing)
+            return new FastEntry.Aim(FastGoal.Land, site.X, site.Y, site.Z);
+        double out2 = st.PassOut.Length();
+        double3 way = out2 > 0.0 ? st.PassOut / out2 : default, n = st.PassMany ? default : st.PassNormal;
+        return new FastEntry.Aim(FastGoal.Orbit, site.X, site.Y, site.Z, st.PassApoapsisM, st.PassMany)
+        {
+            EnergyJ = out2 > 0.0 ? 0.5 * out2 * out2 : double.NaN, Nx = n.X, Ny = n.Y, Nz = n.Z, Fx = way.X, Fy = way.Y, Fz = way.Z,
+        };
     }
 
     private static FastEntry.State FastState(IParentBody parent, double3 r, double3 v)
@@ -45,7 +71,7 @@ public static partial class GuidanceWindow
         var state = FastState(parent, r, vCci);
         EntryModel model = nominal.WithScales(st.DensityScale, st.LiftToDragScale);
         double ratio = FastEntry.SpeedRatio(model, state);
-        bool pass = st.PassApoapsisM > 0.0;
+        bool pass = st.Passing, goesOn = st.PassOut.Length() > 0.0;
         if (st.Fast == null)
         {
             if (st.FastDone || (!pass && ratio < FastEntry.TakeRatio))
@@ -58,11 +84,14 @@ public static partial class GuidanceWindow
         if (pass && fast.Left)
         {
             double ap = FastEntry.Apoapsis(model.Mu, state) - model.BodyRadius;
-            StopOrbitalEntry(vehicle, double.IsFinite(ap)
+            double far = Math.Sqrt(Math.Max(0.0, 2.0 * FastEntry.EnergyOf(model.Mu, state)));
+            StopOrbitalEntry(vehicle, goesOn
+                ? far > 0.0 ? FormattableString.Invariant($"AEROPASS DONE. V INF {far / 1000:F2} KM/S, {st.PassOut.Length() / 1000:F2} ASKED, PLANE OFF {Math.Abs(FastEntry.OffPlane(model.Mu, state, FastAim(st, default))):F1} DEG.") : "AEROPASS DONE. TOO SLOW TO LEAVE."
+                : double.IsFinite(ap)
                 ? FormattableString.Invariant($"AEROPASS DONE. AP {ap / 1000:F0} KM, {(st.PassApoapsisM - model.BodyRadius) / 1000:F0} ASKED. RAISE THE PERIAPSIS AT APOAPSIS.")
                 : "AEROPASS DONE. NOT CAPTURED.");
             // The next entry lands again, unless it is asked for another pass.
-            _s.AeroPass = false;
+            DropAeroPass();
             wantsPlan = false;
             return true;
         }
@@ -91,13 +120,13 @@ public static partial class GuidanceWindow
         {
             if (st.FastCommand == null || st.FastCommand.Ok != found.Ok || st.FastCommand.End != found.End)
                 GuidanceLog.Info(vehicle, FormattableString.Invariant(
-                    $"Fast entry: {found.End}, bank {found.EntryBankDeg:F0} deg then {(pass ? FormattableString.Invariant($"{found.ExitBankDeg:F0} deg") : FormattableString.Invariant($"path {found.PathDeg:F2} deg"))}, {found.MostG:F2} g, {found.MostHeat / 1000:F0} kW/m2, {(pass ? FormattableString.Invariant($"AP {(found.ApoapsisM - model.BodyRadius) / 1000:F0} km") : FormattableString.Invariant($"{found.RangeM / 1000:F0} km to go after it (in reach {found.NearM / 1000:F0}-{found.FarM / 1000:F0})"))}, {found.SolveMs:F0} ms."));
+                    $"Fast entry: {found.End}, bank {found.EntryBankDeg:F0} deg then {(pass ? FormattableString.Invariant($"{found.ExitBankDeg:F0} deg") : FormattableString.Invariant($"path {found.PathDeg:F2} deg"))}, {found.MostG:F2} g, {found.MostHeat / 1000:F0} kW/m2, {(goesOn ? FormattableString.Invariant($"V INF {Math.Sqrt(Math.Max(0.0, 2.0 * found.ExitJ)) / 1000:F2} km/s, plane off {found.OffPlaneDeg:F1} deg") : pass ? FormattableString.Invariant($"AP {(found.ApoapsisM - model.BodyRadius) / 1000:F0} km") : FormattableString.Invariant($"{found.RangeM / 1000:F0} km to go after it (in reach {found.NearM / 1000:F0}-{found.FarM / 1000:F0})"))}, {found.SolveMs:F0} ms."));
             st.FastCommand = found;
         }
         if (now >= st.NextSolveAt && st.Worker is { Busy: false })
         {
             double3 site = double3.Normalize(SiteDirCciAt(parent, 0));
-            var aim = new FastEntry.Aim(pass ? FastGoal.Orbit : FastGoal.Land, site.X, site.Y, site.Z, st.PassApoapsisM, st.PassMany);
+            FastEntry.Aim aim = FastAim(st, site);
             (double bank, int side, bool pulled, FastEntry.Command last) = (fast.BankDeg, fast.Side, fast.PulledOut, st.FastCommand);
             st.NextSolveAt = now + (state.R - model.BodyRadius < model.AtmosphereTop ? 1.0 : 10.0);
             st.Worker.TryRun(st, ct => st.FastPending = FastEntry.Solve(model, cfg, aim, state, bank, side, pulled, last, ct));
@@ -111,9 +140,9 @@ public static partial class GuidanceWindow
         EntryModel model = nominal.WithScales(st.DensityScale, st.LiftToDragScale);
         FastEntry fast = st.Fast;
         FastEntry.Command c = st.FastCommand;
-        bool pass = st.PassApoapsisM > 0.0;
+        bool pass = st.Passing, goesOn = st.PassOut.Length() > 0.0;
         int side = fast.Side;
-        double bank = fast.Step(model, cfg, new FastEntry.Aim(pass ? FastGoal.Orbit : FastGoal.Land), FastState(parent, r, vCci), c, pass ? double.NaN : headingErr, dt);
+        double bank = fast.Step(model, cfg, pass ? FastAim(st, default) : new FastEntry.Aim(FastGoal.Land), FastState(parent, r, vCci), c, pass ? double.NaN : headingErr, dt);
         if (side != 0 && fast.Side != side)
             st.Reversals++;
         string name = pass ? "AEROPASS" : "FAST ENTRY", status;
@@ -130,7 +159,9 @@ public static partial class GuidanceWindow
         {
             status = fast.PulledOut ? pass ? name + ": HOLDING THE EXIT" : name + ": HOLDING THE CRAFT IN THE AIR" : name + ": TO THE FIRST DIP";
             status += FormattableString.Invariant($", MOST {c.MostG:F1} g");
-            if (pass)
+            if (goesOn)
+                status += FormattableString.Invariant($", V INF OUT {Math.Sqrt(Math.Max(0.0, 2.0 * c.ExitJ)) / 1000:F2} KM/S.");
+            else if (pass)
                 status += FormattableString.Invariant($", AP {(c.ApoapsisM - model.BodyRadius) / 1000:F0} KM.");
             else
             {

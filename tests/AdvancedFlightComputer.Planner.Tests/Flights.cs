@@ -135,6 +135,10 @@ internal static class Flights
             ("EARTH CALLISTO PASS SATURN", new[] { From("EARTH"), E("CALLISTO", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
             ("EARTH JUPITER PASS SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
             ("GANYMEDE EARTH", new[] { From("GANYMEDE"), E("EARTH", GoalChoice.Capture) }),
+            // The air of a body on the way.
+            ("EARTH TITAN AIR SATURN", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("SATURN", GoalChoice.Capture) }),
+            ("EARTH TITAN AIR HIGH SATURN", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("SATURN", GoalChoice.Capture, e => e with { Pe = 100000.0 }) }),
+            ("EARTH MARS AIR EARTH", new[] { From("EARTH"), AirPasses.Air(system, "MARS"), E("EARTH", GoalChoice.Capture) }),
             // The craft leaves again, from the ellipse it was caught in.
             ("EARTH MARS EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }),
             ("EARTH MARS POLAR VENUS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Inc, Bound.At(90.0)) }), E("VENUS", GoalChoice.Capture) }),
@@ -225,10 +229,40 @@ internal static class Flights
         }
         static string Read(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Dictionary<string, PlanFlight>>(text));
         // Kinds of events without a price do not solve.
-        PlanEvent pass = PlanEdit.Make(system["VENUS"], GoalChoice.Flyby) with { Means = Means.Air };
+        PlanEvent pass = PlanEdit.Make(system["VENUS"], GoalChoice.Flyby) with { Means = Means.Engine };
         PlanSolution none = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), pass, PlanEdit.Make(system["MARS"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 800.0 });
         check(!none.Ok && none.Failure == "NOT MODELLED: E2 WITH THIS MEANS AND END", none.Failure);
         check(land is { Means: Means.Air, FromOrbit: false } && PlanEdit.Make(system["MOON"], GoalChoice.LandDirect).FromOrbit, "a direct landing takes air");
+    }
+
+    /// <summary>A pass through the air as AEROPASS flies it: its speed, its plane and its turn are off by what --fast-entry --through finds. Null when the craft is outside the window.</summary>
+    private static CraftState? Through(PlanBody b, FlownStop at, NextBurn pass, CraftState s, Func<double> bell)
+    {
+        (double pe, double e, V3 normal) = PlanNext.Shape(s.R, s.V, b.Mu);
+        double far = Math.Sqrt(Math.Max(0.0, V3.Dot(s.V, s.V) - 2.0 * b.Mu / s.R.Length)), leaves = pass.AirPassOut.Length;
+        EntryWindow w = b.Air!.For(at.Ship!.Value);
+        AirWay way = w.Through(far, leaves);
+        double speed = w.TopSpeed(far), low = w.PeOf(speed, way.Angles.Steep), high = w.PeOf(speed, way.Angles.Shallow);
+        if (!way.Ok || pe < low || pe > high)
+            return null;
+        // The direction the craft comes from, at the start of the hyperbola it is on.
+        V3 h = V3.Cross(s.R, s.V), toPe = (V3.Cross(s.V, h) * (1.0 / b.Mu) - s.R.Unit()).Unit(), across = V3.Cross(normal, toPe);
+        double open = Math.Acos(-1.0 / e);
+        V3 comes = -(toPe * Math.Cos(-open) + across * Math.Sin(-open)), side = V3.Cross(normal, comes);
+        // The turn that comes with this periapsis, of which the guidance takes half of the error out.
+        double share = Math.Clamp((pe - w.PeOf(speed, way.Angles.Low)) / (w.PeOf(speed, way.Angles.High) - w.PeOf(speed, way.Angles.Low)), 0.0, 1.0), own = way.TurnLow + share * (way.TurnHigh - way.TurnLow);
+        double wanted = Math.Atan2(V3.Dot(pass.AirPassOut, side), V3.Dot(pass.AirPassOut, comes)) / Deg, turn = own + 0.5 * Turn(wanted - own + 180.0, 360.0) - 90.0 + 1.0 * bell();
+        double top = w.TopSpeed(leaves) + 0.02 * bell(), away = Math.Sqrt(Math.Max(1e-4, top * top - Math.Pow(w.TopSpeed(0.0), 2.0)));
+        V3 goes = comes * Math.Cos(turn * Deg) + side * Math.Sin(turn * Deg);
+        goes = (goes + normal * Math.Tan(Math.Clamp(bell(), -2.5, 2.5) * Deg)).Unit();
+        // The way out from the top of the air, in the plane it has now.
+        V3 up = V3.Cross(comes, goes).Unit();
+        double e2 = 1.0 + pe * away * away / b.Mu, nu = Math.Acos(-1.0 / e2);
+        V3 p = goes * Math.Cos(nu) - V3.Cross(up, goes) * Math.Sin(nu), q = V3.Cross(up, p);
+        (V3 r, V3 v) = (p * pe, q * Math.Sqrt(away * away + 2.0 * b.Mu / pe));
+        double t = s.T + Math.Abs(TimeFromPeriapsis(e, pe, b.Mu, Math.Acos(Math.Clamp((pe * (1.0 + e) / s.R.Length - 1.0) / e, -1.0, 1.0))));
+        (r, v) = Coast(r, v, 0.05, b.Mu);
+        return new CraftState(s.Centre, r, v, t + 0.05);
     }
 
     private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check)
@@ -252,7 +286,7 @@ internal static class Flights
         double Bell() => Math.Sqrt(-2.0 * Math.Log(1.0 - random.NextDouble())) * Math.Cos(2.0 * Math.PI * random.NextDouble());
         double spent = 0.0, trims = 0.0, lastDv = 0.0;
         int burns = 0;
-        bool captured = false;
+        bool captured = false, aired = false;
         FlownStop last = flight.Stops[^1];
         for (int step = 0; step < 60 && !captured; step++)
         {
@@ -264,6 +298,18 @@ internal static class Flights
             {
                 if (sim.S.Centre == last.Body && flight.Leg == flight.Legs.Count - 1)
                     break;
+                if (b.AirPassOut.Length > 0.0 && b.Why.StartsWith("ON COURSE"))
+                {
+                    if (Through(system[sim.S.Centre], flight.Stops[flight.Leg + 1], b, sim.S, Bell) is not { } after)
+                    {
+                        check(false, $"{name}: the air pass is outside its window");
+                        break;
+                    }
+                    sim.S = after;
+                    log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d: OUT OF THE AIR\n");
+                    aired = true;
+                    continue;
+                }
                 bool waits = b.Why.StartsWith("ON COURSE") || b.Why.StartsWith("NEXT TRIM") || b.Why.StartsWith("LEAVING") || b.Why.StartsWith("NO BURN AT");
                 if (!waits || clock.ElapsedMilliseconds > 20000)
                     break;
@@ -308,12 +354,14 @@ internal static class Flights
             check(pe > target.Radius + a.PeLow && pe < target.Radius + a.PeHigh, $"{name}: flown periapsis {pe - target.Radius:F1} km, window {a.PeLow:F1} to {a.PeHigh:F1} km");
         }
         check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");
-        check(captured || last.Entry || last.AirAp > 0.0, name + ": captured");
+        // The air can take off all of the speed before the last body, and there is nothing left to burn then.
+        double ap = ec < 1.0 ? pe / (1.0 - ec) * (1.0 + ec) : double.PositiveInfinity;
+        check(captured || last.Entry || last.AirAp > 0.0 || (aired && ap < 1.15 * last.Ap), $"{name}: captured, ap {ap:F0} km, {last.Ap:F0} asked");
         // The plan has a moon as a point, and a pass of a moon that takes half a day leaves the way home a few hundred m/s off.
         bool moonPass = flight.Stops.Any(x => x.Then == Outcome.PassOn && system[x.Body].IsMoon);
         // A moon passed without a burn on the way through the sphere of its planet and out again: the turn at the planet is another one in the real sphere, and the moon can't make up for it.
         bool through = flight.Stops.Zip(flight.Stops.Skip(1)).Any(x => x.First is { Then: Outcome.PassOn } && system[x.First.Body].IsMoon && x.Second.Away.Length > 0.0);
-        check(spent < plan * 1.05 + (through ? 1100.0 : moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
+        check(spent < plan * 1.05 + (through ? 1100.0 : aired ? 600.0 : moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
         return log.ToString();
     }
 }

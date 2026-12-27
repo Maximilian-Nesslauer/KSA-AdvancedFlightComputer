@@ -30,8 +30,14 @@ public static partial class GuidanceWindow
             bool pass = _s.AeroPass;
             GaugeRowCheck(Specs.AeroPass, ref _s.AeroPass);
             if (pass != _s.AeroPass)
+            {
                 ConsoleUi.ShapeChanged = true;
-            if (pass)
+                if (pass)
+                    DropAeroPass();
+            }
+            if (pass && _s.AeroPassOut.Length() > 0.0)
+                GaugeRowText("V INF OUT", FormattableString.Invariant($"{_s.AeroPassOut.Length() / 1000.0:F2} km/s, FROM PLANNER"));
+            else if (pass)
                 GaugeRow(Specs.AeroPassApKm, ref _s.AeroPassApKm);
         }
         // The plan's limits: the player's, read at each re-plan.

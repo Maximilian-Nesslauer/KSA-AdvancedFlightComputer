@@ -69,6 +69,8 @@ public static partial class GuidanceWindow
             return RefuseOrbitalEntry(vehicle, "NO ATMOSPHERE.");
         if (vehicle.ComputeLiveThrust() > 0.0)
             return RefuseOrbitalEntry(vehicle, "AN ENGINE IS BURNING.");
+        if (_s.AeroPass && _s.AeroPassOut.Length() > 0.0 && vehicle.Orbit.IsBound())
+            return RefuseOrbitalEntry(vehicle, "AEROPASS: THE CRAFT IS IN ORBIT. THE PASS GOES ON TO ANOTHER BODY.");
         if (_s.AeroPass && vehicle.Orbit.IsBound() && vehicle.Orbit.ApoapsisAltitude < _s.AeroPassApKm * 1000.0)
             return RefuseOrbitalEntry(vehicle, "AEROPASS: THE APOAPSIS IS BELOW EXIT AP.");
         if (!KsaAeroSweep.TryStart(vehicle, parent, now, out KsaAeroSweep.Job job, out string error, bellyFirst: true, bellySide: EntryBellySideWanted()))
@@ -83,7 +85,11 @@ public static partial class GuidanceWindow
         st.AeroJob = job;
         if (_s.AeroPass)
         {
-            st.PassApoapsisM = parent.MeanRadius + Math.Max(10.0, _s.AeroPassApKm) * 1000.0;
+            st.PassNormal = _s.AeroPassNormal;
+            if (_s.AeroPassOut.Length() > 0.0)
+                st.PassOut = _s.AeroPassOut;
+            else
+                st.PassApoapsisM = parent.MeanRadius + Math.Max(10.0, _s.AeroPassApKm) * 1000.0;
             // From an orbit it is one of many passes.
             st.PassMany = vehicle.Orbit.IsBound();
         }

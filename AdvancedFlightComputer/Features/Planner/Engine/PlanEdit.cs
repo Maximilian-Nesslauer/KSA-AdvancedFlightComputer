@@ -65,6 +65,10 @@ public static class PlanEdit
         if (first.FromSite && first.LiftOff != LiftOff.Best)
             events[0] = first with { Hold = (first.LiftOff == LiftOff.Now ? plan.Earliest : first.LiftOffAt ?? plan.Earliest) + AscentToBurn, LiftOffAt = first.LiftOff == LiftOff.Time ? first.LiftOffAt ?? plan.Earliest : first.LiftOffAt };
 
+        // A pass through the air needs somewhere to go on to.
+        if (events[^1] is { Then: Outcome.PassOn, Means: Means.Air } end && events.Count > 1)
+            events[^1] = end with { Means = Means.Gravity };
+
         // The craft is in orbit there already.
         for (int i = events.Count - 1; i > 0; i--)
         {

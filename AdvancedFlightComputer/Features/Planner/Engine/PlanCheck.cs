@@ -91,6 +91,8 @@ public static class PlanCheck
 
     private static Aerocapture? Air(PlanVisit v) => v.Index > 0 && v.Far is { } far ? Aerocapture.Of(v.Body, v.Event, far) : null;
 
+    private static (double Low, double High)? PassAir(PlanVisit v) => v.Stop.Air != V3.Zero && v.Far is { } far ? PlanAir.Window(v.Body, v.Event, far, v.Stop.Air.Length) : null;
+
     /// <summary>When the craft is over the site or in the air above it.</summary>
     private static double Landing(PlanVisit v) => v.Stop.Land?.Orbit?.PassAt ?? v.Time + (v.Stop.Land?.Shift ?? 0.0);
 
@@ -107,7 +109,7 @@ public static class PlanCheck
             v => Math.Max(v.Body.Sphere > 0.0 ? 0.01 * v.Body.Sphere : 10.0, 1e-5 * v.Into!.To.Length)),
         // The price of a flyby has its periapsis from the turn between the legs.
         new("PE ALT", "km", v => v.Event.Then == Outcome.PassOn && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft && !Never(v) ? v.At.Pe - v.Body.Radius : null, v =>
-            v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Then == Outcome.PassOn ? Asked(v, LimitOn.Pe) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
+            v.Stop.Direct ? (v.Body.EntryAlt, null) : PassAir(v) is { } window ? (window.Low, window.High) : v.Event.Then == Outcome.PassOn ? Asked(v, LimitOn.Pe) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
                 : Air(v) is { } air ? (Math.Min(air.PeLow, air.PeHigh), Math.Max(air.PeLow, air.PeHigh)) : (null, null), Length),
         new("AP ALT", "km", v => Orbits(v) && v.At.Ap > 0.0 ? v.At.Ap - v.Body.Radius : null, v => PicksAp(v) ? (null, null) : (Math.Max(v.Event.Pe, v.Event.Ap), Math.Max(v.Event.Pe, v.Event.Ap)), Length),
         new("INC", "deg", v => v.Index > 0 && v.At.Normal != V3.Zero && !v.Stop.Direct ? Plane(v) : null,
@@ -118,7 +120,7 @@ public static class PlanCheck
         new("TOUR PE ALT", "km", v => v.Stop.Revs is > 0 ? v.Stop.PhasePe : null, v => (v.Event.TourPe, v.Event.TourPe), Length),
         new("V INF", "km/s", v => v.Far, v => Asked(v, LimitOn.Speed), Always(1e-3)),
         new("DV", "m/s", v => v.Stop.Dv, v => Asked(v, LimitOn.Burn), Always(1.0)),
-        new("ENTRY WINDOW", "km", v => Air(v)?.WindowKm, _ => (0.1, null), Always(0.0)),
+        new("ENTRY WINDOW", "km", v => Air(v)?.WindowKm ?? (v.Stop.Air != V3.Zero ? v.Stop.WindowKm : null), _ => (0.1, null), Always(0.0)),
         new("ENTRY SPEED", "km/s", v => v.Stop.Land is { Mode: not LandingMode.Orbit } land ? v.AtAir ?? land.EntrySpeed : null, v => (null, v.Event.EntryVMax), Always(1e-3)),
         new("ENTRY ANGLE", "deg", v => Angles(v) != null ? v.Stop.Land!.Site?.Fpa : null, v => Angles(v) is { } a ? (a.Shallow, a.Steep) : (null, null), Always(0.05)),
         new("SITE MISS", "km", v => v.Stop.Land is not { } land ? null : land.Site is not { } site || !land.Ok ? double.NaN

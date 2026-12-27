@@ -142,6 +142,8 @@ public sealed class PlanStop
     public double PeRadius, TurnDeg, ShortDv;
     /// <summary>The plane of a pass whose event limits it, body frame, or zero.</summary>
     public V3 PassNormal;
+    /// <summary>The velocity far from the body after a pass through the air, before the burn that does the rest. Zero for another pass.</summary>
+    public V3 Air;
 
     // Departure from a parent orbit to a moon: phasing first
     public int? Revs;
@@ -173,6 +175,8 @@ public sealed class PlanStop
         TurnDeg = f.TurnDeg;
         ShortDv = f.ShortDv;
         PassNormal = f.Normal;
+        Air = f.Air;
+        WindowKm = f.WindowKm;
         Penalty = f.Penalty;
     }
 

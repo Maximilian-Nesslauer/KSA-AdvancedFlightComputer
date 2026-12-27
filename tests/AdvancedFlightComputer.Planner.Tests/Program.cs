@@ -37,6 +37,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} pass checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("air"))
+        {
+            AirPasses.Run(system, Check, true);
+            Console.WriteLine($"{_failures} of {_checks} air pass checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("moons"))
         {
             MoonPaths(system, true);
@@ -65,6 +71,7 @@ internal static class Program
             Limits.Run(system, Check, verbose);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
+            AirPasses.Run(system, Check, verbose);
             MoonPaths(system, verbose);
         }
         void Part(string name, Action run)

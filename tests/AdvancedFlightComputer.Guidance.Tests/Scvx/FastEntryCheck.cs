@@ -195,6 +195,102 @@ internal static class FastEntryCheck
         return (ok, FormattableString.Invariant($"{(ok ? "ok  " : "FAIL")} {name}: {end}, apoapsis {(ap - R0) / 1000:F0} km, {apKm:F0} asked, {g:F2} g of {gMax:F1}, {t:F0} s"));
     }
 
+    /// <summary>A pass through the air that comes out with an energy, below or above escape, in the plane it went in.</summary>
+    static (bool Ok, string Text) Through(string name, Craft craft, double speed, double peKm, double outKm, double rho, double ldScale, double gMax, bool plane, FastEntry.State? along, double turnBy, bool verbose)
+    {
+        var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = gMax };
+        var nominal = Model(craft);
+        var truth = nominal.WithScales(rho, ldScale);
+        double[] y = Interface(speed, peKm);
+        var fast = new FastEntry();
+        var learnt = new Learnt();
+        FastEntry.Command? cmd = null;
+        double dt = 0.5, t = 0, next = 0, g = 0, want = 0.5 * outKm * Math.Abs(outKm) * 1e6;
+        FastEntry.State s0 = Inertial(y);
+        double3 normal = double3.Cross(new(s0.X, s0.Y, s0.Z), new(s0.Vx, s0.Vy, s0.Vz));
+        normal *= 1.0 / Math.Sqrt(double3.Dot(normal, normal));
+        string end = "TIME";
+        // The ground turns, and the axes of the flight do not: the plane comes along in the axes that sit with the ground now.
+        // The way out that the model finds from here without errors, and some degrees on from it.
+        double3 way = new(0, 0, 0);
+        if (along is { } goal)
+        {
+            double x(double3 d) => FastEntry.OffPlane(Mu, goal, new FastEntry.Aim(FastGoal.Orbit) { Nx = d.X, Ny = d.Y, Nz = d.Z });
+            way = new(Math.Sin(x(new(1, 0, 0)) * Math.PI / 180), Math.Sin(x(new(0, 1, 0)) * Math.PI / 180), Math.Sin(x(new(0, 0, 1)) * Math.PI / 180));
+            way = way * Math.Cos(turnBy * Math.PI / 180) + double3.Cross(normal, way) * Math.Sin(turnBy * Math.PI / 180);
+        }
+        double Fx() => way.X * Math.Cos(Omega * t) + way.Y * Math.Sin(Omega * t);
+        double Fy() => way.Y * Math.Cos(Omega * t) - way.X * Math.Sin(Omega * t);
+        FastEntry.Aim Aim() => new FastEntry.Aim(FastGoal.Orbit) { Fx = Fx(), Fy = Fy(), Fz = way.Z, EnergyJ = want, Nx = plane ? normal.X * Math.Cos(Omega * t) + normal.Y * Math.Sin(Omega * t) : 0, Ny = plane ? normal.Y * Math.Cos(Omega * t) - normal.X * Math.Sin(Omega * t) : 0, Nz = plane ? normal.Z : 0 };
+        int side = 0, reversals = 0;
+        while (t < 6000)
+        {
+            double h = y[0] - R0;
+            var state = Inertial(y);
+            if (h < 5_000) { end = "GROUND"; break; }
+            if (fast.Left) { end = "OUT"; break; }
+            learnt.Take(nominal, truth, h, y[3]);
+            var m = nominal.WithScales(learnt.Rho, learnt.Ld).WithRotation(Omega, y[2], y[5]);
+            if (t >= next)
+            {
+                cmd = FastEntry.Solve(m, cfg, Aim(), state, fast.BankDeg, fast.Side, fast.PulledOut, cmd);
+                next = t + 2.0;
+                if (verbose && t % 20 < 1)
+                    Console.WriteLine(FormattableString.Invariant($"        t {t,5:F0} h {h / 1000,5:F1} V {y[3],6:F0} bank {fast.BankDeg,6:F0} g {truth.LoadFactor(h, y[3]),4:F2} | {cmd.End} {cmd.EntryBankDeg:F0} to {cmd.SinkMs:F0} m/s then {cmd.ExitBankDeg:F0}, {cmd.MostG:F2} g, energy {cmd.ExitJ / 1e6:F2} of {want / 1e6:F2}, off {cmd.OffPlaneDeg:F1} other {cmd.OtherOffDeg:F1} {cmd.SolveMs:F0} ms"));
+            }
+            g = Math.Max(g, truth.LoadFactor(h, y[3]));
+            StepTruth(y, fast.Step(m, cfg, Aim(), state, cmd, double.NaN, dt) * Math.PI / 180, truth, dt);
+            if (side != 0 && fast.Side != side) reversals++;
+            side = fast.Side;
+            t += dt;
+        }
+        FastEntry.State last = Inertial(y);
+        double top = R0 + Top, got = FastEntry.EnergyOf(Mu, last), v = Math.Sqrt(2 * (got + Mu / top)), asked = Math.Sqrt(2 * (want + Mu / top));
+        var turned = new FastEntry.Aim(FastGoal.Orbit) { Nx = normal.X * Math.Cos(Omega * t) + normal.Y * Math.Sin(Omega * t), Ny = normal.Y * Math.Cos(Omega * t) - normal.X * Math.Sin(Omega * t), Nz = normal.Z, Fx = Fx(), Fy = Fy(), Fz = way.Z };
+        double turnOff = along != null && got > 0 ? FastEntry.OffTurn(Mu, last, turned) : 0;
+        double off = FastEntry.OffPlane(Mu, last, turned);
+        bool ok = end == "OUT" && g < 1.15 * gMax && Math.Abs(v - asked) < 80 && (!plane || Math.Abs(off) < 2.5);
+        return (ok, FormattableString.Invariant($"{(ok ? "ok  " : "FAIL")} {name}: {end}, speed off by {v - asked:F0} m/s, plane by {off:F2} deg, turn by {turnOff:F1} deg, {reversals} reversals, {g:F2} g of {gMax:F1}, {t:F0} s"));
+    }
+
+    /// <summary>The middle of the periapsis heights from which the model comes out with an energy, km. NaN without any.</summary>
+    static (double Pe, FastEntry.State? Out) Middle(Craft craft, double gMax, double speed, double outKm)
+    {
+        var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = gMax };
+        double want = 0.5 * outKm * Math.Abs(outKm) * 1e6, low = double.NaN, high = double.NaN;
+        var ways = new Dictionary<double, FastEntry.State>();
+        for (double pe = 50; pe <= 95; pe += 1.5)
+        {
+            double[] y = Interface(speed, pe);
+            var c = FastEntry.Solve(Model(craft).WithRotation(Omega, y[2], y[5]), cfg, new FastEntry.Aim(FastGoal.Orbit) { EnergyJ = want }, Inertial(y), 0.0, 0, false, null);
+            if (!c.Ok || Math.Abs(c.ExitJ - want) > 2e5) continue;
+            if (double.IsNaN(low)) low = pe;
+            high = pe;
+            ways[pe] = c.At;
+        }
+        return (0.5 * (low + high), ways.Count > 0 ? ways.MinBy(w => Math.Abs(w.Key - 0.5 * (low + high))).Value : null);
+    }
+
+    static int Throughs(bool verbose, string? only, double turnBy)
+    {
+        var cases = (from air in new[] { (1.0, 1.0), (1.15, 0.92), (0.85, 0.92) }
+                     from c in new[] { (Belly, 12_500.0, 3.0), (Capsule, 12_500, 4.5), (Ship, 12_500, 2.5), (Ship, 13_500, 3.5) }
+                     from v in new[] { -3.0, 1.0, 3.0, 4.5 }
+                     select ($"through {c.Item1.Name} {c.Item2 / 1000:F1} km/s to {v:F1} km/s far out, air x{air.Item1:F2} L/D x{air.Item2:F2}", c, v, air)).Where(c => only == null || c.Item1.Contains(only)).ToArray();
+        var lines = new (bool Ok, string Text)[cases.Length];
+        var aims = new ConcurrentDictionary<(string, double, double), Lazy<(double Pe, FastEntry.State? Out)>>();
+        Parallel.For(0, cases.Length, new ParallelOptions { MaxDegreeOfParallelism = verbose ? 1 : Math.Max(1, Environment.ProcessorCount / 2) }, i =>
+        {
+            var (name, c, v, air) = cases[i];
+            (double pe, FastEntry.State? along) = aims.GetOrAdd((c.Item1.Name, c.Item2, v), _ => new Lazy<(double Pe, FastEntry.State? Out)>(() => Middle(c.Item1, c.Item3, c.Item2, v))).Value;
+            lines[i] = double.IsNaN(pe) ? (false, $"FAIL {name}: no way through") : Through(FormattableString.Invariant($"{name}, pe {pe:F1} km"), c.Item1, c.Item2, pe, v, air.Item1, air.Item2, c.Item3, true, v > 0 ? along : null, turnBy, verbose);
+        });
+        foreach (var l in lines) Console.WriteLine("  " + l.Text);
+        int fails = lines.Count(l => !l.Ok);
+        Console.WriteLine(fails == 0 ? $"PASS aeropass through ({cases.Length})" : $"FAIL aeropass through ({fails} of {cases.Length})");
+        return fails == 0 ? 0 : 1;
+    }
+
     static int Passes(bool verbose, string? only)
     {
         var cases = new List<(string, Craft, double, double, double, bool, double, double, double)>();
@@ -248,6 +344,8 @@ internal static class FastEntryCheck
             foreach (string s in found) Console.WriteLine(s);
             return 0;
         }
+        if (args.Contains("--through"))
+            return Throughs(verbose, Array.IndexOf(args, "--only") is >= 0 and var q ? args[q + 1] : null, Array.IndexOf(args, "--turn") is >= 0 and var w ? double.Parse(args[w + 1], System.Globalization.CultureInfo.InvariantCulture) : 0.0);
         if (args.Contains("--passes"))
             return Passes(verbose, Array.IndexOf(args, "--only") is >= 0 and var o ? args[o + 1] : null);
         var cases = new List<Case>();
