@@ -15,7 +15,7 @@ Two separate searches do the work. They answer different questions.
 | --- | --- | --- |
 | **Question** | Which bodies to fly past, and roughly when? | What are the best dates and burns for this list of events? |
 | **Used by** | **MODE > SEARCH** | **MODE > SEQUENCE**, and every route put in the plan |
-| **Input** | Start, destination, limits | Events in a fixed order, each with a goal and limits |
+| **Input** | Start, destination, limits | Events in a fixed order, each with a means, an outcome and limits |
 | **First stage** | Forward dynamic programming over dates, for each order of bodies | Backward dynamic programming over dates, for the one order given |
 | **Second stage** | SADE, a self-adaptive differential evolution | A different self-adaptive differential evolution, then a downhill polish |
 | **Flybys** | Powered in the first stage, unpowered in the second | Powered or not, whichever is cheaper |
@@ -29,7 +29,7 @@ flowchart TD
     list --> sade[SADE on each route:<br/>one deep-space burn per leg]
     sade --> list
     list -- click a route --> events
-    mode -- SEQUENCE --> events[Events with goals,<br/>limits and held dates]
+    mode -- SEQUENCE --> events[Events with limits<br/>and held dates]
     events --> grid[Date grid and<br/>downhill polish]
     grid --> plain([Plan])
     plain --> evo[REFINING:<br/>differential evolution<br/>with deep-space burns]
@@ -39,6 +39,30 @@ flowchart TD
 A clicked route becomes ordinary events with held dates. From there on, the sequence solver owns it.
 
 ## The model
+
+### Events
+
+A `PlanEvent` names a body and describes what happens there with three values:
+
+- `Means`: what changes the path. Gravity, engine or air.
+- `Then`: what it leads to, as an `Outcome`. The start of the plan, a pass on to the next body, an orbit, the ground, or a craft in orbit.
+- `Lowers`: drag passes lower the orbit after the capture.
+
+The choices on the page (`GoalChoice`) are presets of these. `PlanEdit.Make` puts them together with limits that suit the body.
+
+| Choice | Means | Then | Lowers |
+| --- | --- | --- | --- |
+| **FLYBY** | Gravity | Pass on | no |
+| **CAPTURE** | Engine | Orbit | no |
+| **AEROBRAKE**, **CAPTURE BY > ENGINE** | Engine | Orbit | yes |
+| **AEROBRAKE**, **CAPTURE BY > AIR** | Air | Orbit | yes |
+| **LAND** | Air | Ground | no |
+| **CAPTURE TO LAND** | Engine | Ground | no |
+| **RENDEZVOUS** | Engine | Craft | no |
+
+**LAND** is not offered at a moon, at a body that turns slowly, or without an atmosphere. A landing there goes through an orbit.
+
+`PlanEvent.Modelled` lists the combinations that have a price. These are the ones in the table and the start of the plan. A plan with any other one, such as a pass through the air that goes on to another body, fails with `NOT MODELLED`. The page cannot make one.
 
 ### Bodies, units and frames
 
@@ -196,8 +220,12 @@ Off the grid, some limits become prices:
 | Departure before **EARLIEST DEPARTURE** | not allowed |
 | Leg about the star of 5 days or less | not allowed |
 | Held date | not varied at all |
+| Capture by air without an [entry window](#the-entry-window) | 9,000 m/s |
+| Capture by air with a window under 10 km of periapsis | up to 200 m/s, more for a thinner one |
 
-A price is not a wall: the solver can break a priced limit by a little if that saves more than it costs. Prices are not part of the delta-v shown.
+A price is not a wall: the solver can break a priced limit by a little if that saves more than it costs. Prices are not part of the delta-v shown. The price of a capture by air counts on the grid too, and also where the craft goes on afterwards.
+
+A latest arrival at a moon has a price only in the flight about its planet. The search about the star reads the limits of the event at the planet, so it can pick a date that is far too late for the moon. [The check](#checking-a-plan) then reports it.
 
 The best result is the plain plan, and the page shows it at once.
 
@@ -287,7 +315,7 @@ The arrival at a planet and the flight to its first moon depend on each other. A
 | **DIRECT** | Flies from the arrival hyperbola straight to the moon, with no burn at the planet. |
 | **BEST** | Solves **ORBIT** and **DIRECT** and keeps the cheaper. The refinement then runs on that one. |
 
-The choice exists for a **CAPTURE** at a planet reached from elsewhere, with a moon next. **DIRECT** and **BEST** also need the moon to be the last stop, with a capture or a landing there.
+The choice exists for a **CAPTURE** at a planet reached from elsewhere, with a moon next. **DIRECT** and **BEST** also need the moon to be the last stop, with a capture or a landing there. The capture can be by engine or by [air](#capture-in-the-air-of-a-moon).
 
 With **ORBIT**, the capture plane can roll about the arrival asymptote at no cost, because the craft can pass the planet on any side. The roll is free unless **INC** is set.
 
@@ -295,8 +323,10 @@ With **ORBIT**, the capture plane can roll about the arrival asymptote at no cos
 
 The searches about the star price a great many arrivals, far too many to solve a tour for each. `MoonCost` therefore fills a table before the search. It holds the cost from the arrival as far as the moon over two values: the excess speed, up to 80 km/s, and the angle between the arrival and the orbital plane of the moon. The grid, the polish and the evolution all read it.
 
-- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the burn at the moon. The apoapsis goes from just past the moon to half of the sphere of influence.
-- For **DIRECT**, it is the burn at the cheapest point where the arrival hyperbola can meet the orbit of the moon, on either side of the planet.
+- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the arrival at the moon. The apoapsis goes from just past the moon to half of the sphere of influence.
+- For **DIRECT**, it is the arrival at the cheapest point where the arrival hyperbola can meet the orbit of the moon, on either side of the planet.
+
+The arrival at the moon is a burn or, for a capture by air, the trim after the pass and the price of a missing or thin window.
 
 The table takes the orbit of the moon as a circle, and the moon as always in the right place. It also ignores **INC** and **TOUR PE ALT**. The real transfer keeps both, so with either set the dates are less well matched to the moon.
 
@@ -308,6 +338,49 @@ The estimate picks the date about the star. Then the moon has to be there:
 - **DIRECT:** `Phase` shifts the arrival at the planet by up to half a turn of the moon each way, in 48 steps, with the exact encounter for each. It then polishes the five best, with all free dates and burns. If the arrival at the planet is held, only that date is tried.
 
 The finished plan shows the exact values, not the estimate.
+
+### Capture in the air of a moon
+
+A moon with an atmosphere, such as Titan, can capture the craft by air. It works from an orbit about the planet and straight from the arrival there, so **ORBIT**, **DIRECT** and **BEST** all apply. The speed against the moon sets the [entry window](#the-entry-window).
+
+This can change which way is cheaper. By engine, a slow arrival at the moon saves a lot of delta-v. By air, the speed costs almost nothing while there is a window. Earth to Titan in the planner tests, with a model of Titan's air and a craft of 207 kg/m², L/D 0.35 and 2.5 g:
+
+| Way | Capture at Titan | Delta-v | Speed against Titan |
+| --- | --- | --- | --- |
+| **ORBIT** | by air | 8,760 m/s | 7.1 km/s |
+| **DIRECT** | by air | 7,680 m/s | 7.05 km/s |
+| **BEST**, which takes **ORBIT** | by engine | 10,580 m/s | 2.1 km/s |
+
+Both arrivals by air have a window of about 10 km.
+
+## Checking a plan
+
+The solver moves some limits and prices others. So `PlanCheck` reads every solved plan again, the refined one too, and holds it against what the events ask. It only reports. It changes neither the plan nor the choice between two plans.
+
+`PlanCheck.Quantities` is a table. Each `PlanQuantity` has a name, a unit, a way to read it from the plan, the least and the most that the event allows, and a tolerance.
+
+| Group | Quantities | Tolerance |
+| --- | --- | --- |
+| Time | **DEPART**, **ARRIVE**, **STAY**, **TIME AFTER BRAKING**, **PASS**, **RENDEZVOUS** | 1 minute |
+| Leg | **MISS**: how far the leg ends from its body | 1 % of the sphere of influence, or 10 km without one, and at least 1e-5 of the distance from the centre |
+| Orbit and pass | **PE ALT**, **AP ALT**, **TOUR PE ALT** | 0.1 % of the radius, at least 1 km |
+| Orbit | **INC** | 0.05 deg |
+| Air | **ENTRY WINDOW**, **ENTRY SPEED**, **ENTRY ANGLE** | at least 0.1 km wide, 1 m/s, 0.05 deg |
+| Landing | **SITE MISS**, **SUN ELEVATION**, **SOLAR TIME** | 0.5 % of the radius, 0.5 deg, 0.05 h |
+
+**V INF** is read too, but has no limit. The light counts only with **REQUIRE**.
+
+The check flies each leg from its start, over its burn, to its end. It takes the periapsis, the apoapsis and the plane from `PlanFlight`, which holds what the craft will aim at. The periapsis of a flyby comes from its price.
+
+These are the limits it finds broken in random test plans:
+
+- **A latest arrival at a moon**, which the search about the star does not see.
+- **An inclination out of reach.** The solver takes the nearest one the arrival allows.
+- **An orbit about a small moon** that would leave its sphere of influence. The solver lowers it.
+- **Drag passes longer than the stay.** Their time is not part of **MIN STAY**.
+- **Landings** with no pass, out of reach, too fast or in the wrong light. These events already say so themselves.
+
+`PlanStatus` turns the result into the word in the event bar. **OFF LIMIT** appears only where the word would otherwise be a good one, such as **GO**. The page of the event names the broken limit with its value. **TIME AFTER BRAKING**, **ENTRY WINDOW** and, at an arrival from another planet, **INC** have warnings of their own there.
 
 ## Limits
 
@@ -327,13 +400,16 @@ The finished plan shows the exact values, not the estimate.
 | --- | --- | --- |
 | [PlannerSession.cs](../../AdvancedFlightComputer/Features/Planner/PlannerSession.cs) | `Poll`, `Begin`, `TakeRefined` | The current plan, undo, and the background jobs |
 | [PlannerFrame.cs](../../AdvancedFlightComputer/Features/Planner/PlannerFrame.cs) | `Read`, `Start` | Bodies and craft of the game as a `PlanSystem` |
-| [PlanEvent.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEvent.cs) | `PlanEvent`, `MissionPlan`, `MoonPath` | The input of the solver |
-| [PlanEdit.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEdit.cs) | `Fix`, `Insert`, `PicksMoonPath` | Edits that keep a sequence flyable |
+| [PlanEvent.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEvent.cs) | `PlanEvent`, `Means`, `Outcome`, `MissionPlan`, `MoonPath` | The input of the solver |
+| [PlanEdit.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEdit.cs) | `Make`, `Fix`, `Insert`, `PicksMoonPath` | The choices on the page as events, and edits that keep a sequence flyable |
 | [PlanSolver.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSolver.cs) | `Solve`, `SolveStar`, `Evaluate`, `Phase` | Blocks, date grid, polish, exact cost |
 | [PlanRefine.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRefine.cs) | `Refine`, `Island`, `Approach`, `PlanNear` | Evolution with deep-space burns, and re-solves |
 | [PlanTour.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanTour.cs) | `Solve`, `Fly` | Coasts about one planet |
 | [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Starts`, `Meet` | Estimate and exact encounter from an arrival to a moon |
 | [PlanCosts.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCosts.cs) | `BurnFromOrbit`, `Flyby`, `Arrive` | Prices of burns, flybys, landings and rendezvous |
+| [EntryWindow.cs](../../AdvancedFlightComputer/Features/Planner/Engine/EntryWindow.cs) | `At`, `ForOrbit` | Entry angles of a craft in the air of a body |
+| [PlanCheck.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCheck.cs) | `Quantities`, `Read`, `Breaches` | A solved plan against the limits of its events |
+| [PlanStatus.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanStatus.cs) | `Of` | The word for an event in the event bar |
 | [PlanMath.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanMath.cs) | `Lambert`, `Coast`, `Minimise` | Two-body maths and Nelder-Mead |
 | [PlannerView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/PlannerView.cs) | `ShowRoute` | A clicked route as events with held dates |
 | [RoutesView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/RoutesView.cs) | `Onward` | The route list, and the way on to a moon |
@@ -352,8 +428,9 @@ The finished plan shows the exact values, not the estimate.
 
 A mission takes months, and no burn ends exactly where it should. So the planner never puts a whole plan into the flight computer. `PlannerBurns` creates one burn, waits until it has flown, and works out the next one from the orbit the craft is really on.
 
-- `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it.
+- `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it. A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
 - `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture or a trim of a drag pass.
+- A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 
 ### When to correct
@@ -368,7 +445,7 @@ The cutoff error is 0.1 m/s, plus the speed gained in one 0.02 s frame at full t
 
 ## The entry window
 
-At the speeds of an arrival from another planet, a craft can enter only between two angles. Below the shallow one, the lift cannot hold the craft in the air, even pointed straight down. Above the steep one, the load is over the limit at every bank. The roll counts: entry guidance turns 5 deg/s, so from lift up to lift down takes about as long as the dip.
+At the speeds of an arrival from another planet, a craft can enter only between two angles. Below the shallow one, the lift cannot hold the craft in the air, even pointed straight down. Above the steep one, the load is over the limit at every bank, or the craft reaches the ground before it is slow. The roll counts: entry guidance turns 5 deg/s, so from lift up to lift down takes about as long as the dip.
 
 `EntryWindow` finds both by flying the craft: a point mass with the ballistic coefficient, the L/D and the load limit of the craft, through the atmosphere of the game. For 207 kg/m², L/D 0.35 and 2.5 g at Earth:
 
@@ -378,9 +455,11 @@ At the speeds of an arrival from another planet, a craft can enter only between 
 | 11.8 km/s | 5.0 - 5.4 deg | 68 - 76 km |
 | 12.5 km/s | none | none. 3.5 g opens it |
 
+The search looks up to 30 deg first, and up to 75 deg if nothing works below that. A small body with a high atmosphere needs the steep angles. With the same craft and the model of Titan's air in the planner tests, a capture to an apoapsis of 1,500 km needs 33 to 36 deg at an arrival speed of 3 km/s, and 35 to 38 deg at 5 km/s.
+
 - A landing is planned at the middle of the window, with 15 % of its width free on both sides. The glide that the same flights give places the site.
 - `PlanNext` corrects until the periapsis is inside a quarter of the window, and closer when the aim is near an edge.
 - **MEASURE** takes the craft from the belly-first sweep of entry guidance, with its mass now. The angles hardly depend on the mass.
-- **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. A solution without a window gets a penalty. A return from a moon still captures by engine.
+- **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. An arrival without a window counts 9,000 m/s more in the search, and one with a window under 10 km up to 200 m/s more. The event bar says **NO WINDOW**, or **THIN WINDOW** under 4 km. A return from a moon still captures by engine.
 - [Above orbital speed](../guidance/orbital-entry.md#above-orbital-speed) explains the guidance that flies both.
 - The model leaves out the rotation of the body. This is the largest error of the window, about the width of the free margin at Earth.

@@ -49,7 +49,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - **DEPART FROM** on **PLAN** sets the first body: any planet, moon or small body. It is the body your craft orbits at first, or the home body without a craft. From another body the plan starts in a low orbit, **ON BOARD** and **MARGIN** go, and **SET LAUNCH PLANE** is off. A plan stays when you switch craft or lose the one you had.
 - **SEQUENCE** under the insert form lists the events and legs with the same look as the menu at the top. A click opens one.
 - **INSERT EVENT** on **PLAN** adds a body and what to do there: **FLYBY**, **CAPTURE**, **AEROBRAKE**, **LAND**, **CAPTURE TO LAND** or **RENDEZVOUS** with a craft. AFC inserts the arrival at the planet that a moon needs. A click on a body in the map adds it too.
-- At a planet with a moon next, **TO** and the name of the moon sets the way there. **ORBIT** captures at the planet first, and the solver picks the apoapsis and the plane of that orbit. **DIRECT** flies straight to the moon, which has to be the last stop. **BEST** takes the cheaper of the two. **SET** uses the orbit you enter.
+- At a planet with a moon next, **TO** and the name of the moon sets the way there. **ORBIT** captures at the planet first, and the solver picks the apoapsis and the plane of that orbit. **DIRECT** flies straight to the moon, which has to be the last stop, with a capture or a landing there. **BEST** takes the cheaper of the two. **SET** uses the orbit you enter.
 - Every edit solves again in the background. Then **REFINING** looks for a cheaper plan with up to one deep-space burn on each leg about the star, and puts it in place when it saves delta-v. Held dates and limits stay. After an edit or **RE-SOLVE** the planner moves the dates and burns of the plan it had to fit, and replaces them only with something cheaper. A plan with other bodies starts from nothing. The burns show in the list on **PLAN** and on the page of their leg, with their date, delta-v and direction. Legs between a planet and its moons get none. **UNDO** takes the last edit back. **RE-SOLVE** also reads your craft and the bodies again and moves the window on to now.
 - **EARLIEST DEPARTURE** and **WINDOW** limit the departure, and **MINIMISE** picks delta-v or time. **HOLD ARRIVAL** and **LIMIT ARRIVAL** on an event fix or limit its date. On **E1** the **PORKCHOP** picture shows the delta-v by departure and arrival, and a click holds both dates. **RELEASE DATES** on **PLAN** frees them.
 - The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
@@ -58,18 +58,37 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - **NEXT BURN** on **PLAN** shows the next burn from the orbit your craft is on: what it is for, when, its delta-v, and the miss before and after it. **CREATE** in the footer puts that one burn in the flight plan. After you fly it, the planner works out the next. A correction waits until a small cutoff error no longer spoils it, and is left out when the miss is small enough. The plan you fly stays held while you try others. **PLAN FLOWN** drops it.
 - **ENTRY** on a landing or an **AEROBRAKE** by air has the craft: **L/D**, **MASS / DRAG AREA** and **MAX LOAD**. **MEASURE** reads them from your craft. The planner aims into the window of entry angles that this craft can fly, and says so when there is none. **ANGLE > SET** uses angles you type.
 - **CAPTURE BY** on **AEROBRAKE** picks what stops the craft. **ENGINE** burns at the periapsis. **AIR** goes through the air once and comes out at **CAPTURE AP**, so only small burns remain. When the pass is next, **SET AEROPASS** in the footer sets it up on **LAND**. Then engage **LAND > ENTRY/BRAKING**. Between passes, the planner creates the burns that move the periapsis, and at the end the one that lifts it out of the air. A return from a moon captures by engine only.
+- **A moon with an atmosphere**, such as Titan, can also capture the craft by air. Insert the moon with **AEROBRAKE** and set **CAPTURE BY > AIR**. It works with every choice of **TO** at the planet. **BEST** compares the way by orbit with the straight one. By air the straight way can be much cheaper, because the arrival speed costs little.
+- The word on the button of an event says whether the plan works there. [When an event shows a warning](#when-an-event-shows-a-warning) explains the ones about the air and about your limits.
 - In a picture, a drag turns the view, the wheel zooms, and a middle click resets it.
 
 The planner treats spheres of influence as points, so expect corrections. The delta-v does not include the launch, or the final descent of a landing with an atmosphere.
 
 [Transfer planning](../dev/transfer-planning.md) explains how the planner finds dates, burns and the way to a moon.
 
+### When an event shows a warning
+
+| Word | Meaning | What to do |
+| --- | --- | --- |
+| **NO WINDOW** | A capture by air at a speed at which your craft has no safe entry angle. It would leave the air again or go over **MAX LOAD**. | Do not fly this plan. Use **MEASURE** first, so that the numbers are those of your craft. Then give the planner more dates: a longer **WINDOW**, and no held dates or tight limits. Raise **MAX LOAD** if the craft can take it, or use **CAPTURE BY > ENGINE**. |
+| **THIN WINDOW** | There is a safe entry, but less than 4 km of periapsis between too high and too low. | It can work, but a small error spoils it. Fly every correction the planner offers, or widen the window with the same steps. |
+| **OFF LIMIT** | The plan does not hold a limit you set on this event. | Open the event. It names the limit and the value in the plan. See the list below. |
+
+The planner already looks for a slower arrival when there is no window. **NO WINDOW** therefore means that it found none, or none worth it, inside your dates. A **LAND** event without a window says **ENTRY V HIGH** instead.
+
+What to do about **OFF LIMIT** depends on the limit:
+
+- **ARRIVE** at a moon: the planner picks the dates between the planets without looking at a limit at the moon. Set **LIMIT ARRIVAL** at the planet before it too, early enough to leave time for the flight to the moon.
+- **INC**: the arrival cannot reach this inclination, and the plan uses the nearest one. Pick one in reach or other dates.
+- **PE ALT** or **AP ALT** at a small moon: its sphere of influence ends below the orbit you asked for, and the planner lowers the orbit. Ask for a lower one.
+- **BRAKING EXCEEDS THE STAY**: the drag passes take longer than the craft stays. Raise **MIN STAY** to the number shown, or lower **PASSES**.
+
 ### Routes past other bodies
 
 **MODE > SEARCH** on the **PLAN** page searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. The search itself creates no burn.
 
 - Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row shows the route: it takes the place of the events of the plan, on the map and in the menu at the top, with its dates held. The arrival at the planet of a moon is not held, because it has to move by some days to meet the moon. **RELEASE DATES** in **MODE > SEQUENCE** frees them, and **UNDO** there brings back the plan from before the routes.
-- The route starts at **DEPART FROM**. Destinations are planets, moons, small bodies and craft. A moon or craft at another planet is searched as a route to its planet, and a start at a moon as one from its planet. The delta-v in the list goes as far as a moon at the destination, as an estimate, and leaves out a start at a moon or the way to a craft at another planet. The plan adds the moon and its delta-v.
+- The route starts at **DEPART FROM**. Destinations are planets, moons, small bodies and craft. A moon or craft at another planet is searched as a route to its planet, and a start at a moon as one from its planet. The delta-v in the list goes as far as a moon at the destination, as an estimate, and leaves out a start at a moon or the way to a craft at another planet. The plan adds the moon and its delta-v. The estimate for a moon counts a capture by engine. For one by air, click the route and then change the event at the moon.
 - Between two moons of one planet the route flies past its other moons. To a moon of the body you start at, a search needs your craft in orbit there. Without one, insert the event by hand.
 - **ARRIVAL** sets the end: **FLYBY** (no burn), **ELLIPSE** (capture into a long ellipse) or **LOW ORBIT**.
 - **ORDER** tries every order of bodies up to **MAX FLYBYS**, or only the one you pick with **FIXED**.

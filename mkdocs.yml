@@ -114,6 +114,7 @@ nav:
           - AutoStage: dev/autostage.md
           - Maneuvers and transfers: dev/maneuvers-and-transfers.md
           - Transfer planning: dev/transfer-planning.md
+          - Mission planner constraints (design): dev/transfer-planning-design.md
           - Console and testing: dev/console-and-testing.md
       - Guidance:
           - guidance/README.md
