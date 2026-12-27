@@ -141,7 +141,8 @@ public sealed class PlanScene
             else if (arriving is { } to && at.Orbit is { } picked)
             {
                 V3 n = b.ToBody(picked.Normal);
-                scene.Captured(b, e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + picked.Pe, inbound: true, SceneInk.PathNow, whole: true), n, picked.Pe);
+                double pe = e.Lowers ? PlanCosts.ArrivalPe(b, e, to.Length) : picked.Pe;
+                scene.Captured(b, e.Lowers ? e : e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true), n, pe);
             }
             else if (arriving is { } v)
             {
@@ -157,7 +158,7 @@ public sealed class PlanScene
                     scene.FromMoon(b, into);
             }
             if (index > 0 && leaving is { } next)
-                scene.Hyperbola(b, next, PlanLimits.Plane(next, e).Normal, b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
+                scene.Hyperbola(b, next, at.Orbit is { HasPlane: true } from ? b.ToBody(from.Normal) : PlanLimits.Plane(next, e).Normal, b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
         }
         return scene;
     }

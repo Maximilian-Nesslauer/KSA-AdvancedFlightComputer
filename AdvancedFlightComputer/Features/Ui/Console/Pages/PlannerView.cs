@@ -1070,7 +1070,10 @@ internal static class PlannerView
             return;
         if (into.Centre == null && at.Orbit is { } picked)
         {
-            Row("CAPTURE ORBIT", Fmt.Orbit(picked.Pe, picked.Ap));
+            if (!e.Lowers)
+                Row("CAPTURE ORBIT", Fmt.Orbit(picked.Pe, picked.Ap));
+            if (b.Sphere > 0.0 && Math.Max(e.Lowers ? e.Ap : picked.Ap, 0.0) + b.Radius > b.Sphere)
+                ConsoleUi.WarningWrapped("AP OUTSIDE THE SPHERE OF INFLUENCE (" + Fmt.Km(b.Sphere - b.Radius).ToUpperInvariant() + " ALT).");
             Row("INC", Fmt.Deg(PlanMath.Acos(b.ToBody(picked.Normal).Z) / PlanMath.Deg));
             return;
         }

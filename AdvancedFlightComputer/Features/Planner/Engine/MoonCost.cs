@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using static AdvancedFlightComputer.Planner.Engine.PlanCosts;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
@@ -11,11 +12,11 @@ internal readonly record struct Encounter(double T, V3 R, V3 V, V3 Relative, Arr
 
 /// <summary>
 /// What it costs to reach a moon from an arrival at its planet, by way of an orbit about the planet or straight. The searches about the star read it from a table over the arrival speed and the angle to the plane
-/// of the moon. The table takes a round orbit and a moon that is where it has to be. <see cref="PlanTour"/> and <see cref="Meet"/> find the real transfer.
+/// of the moon, and over the roll of the capture plane when the event limits it. The table takes a round orbit and a moon that is where it has to be. <see cref="PlanTour"/> and <see cref="Meet"/> find the real transfer.
 /// </summary>
 internal sealed class MoonCost
 {
-    private const int Speeds = 72, Tilts = 24;
+    private const int Speeds = 72, Tilts = 30, Rolls = 36;
     private const double MostSpeed = 80.0;
     /// <summary>What a day about the planet is worth, m/s, as in <see cref="PlanTour"/>.</summary>
     private const double DayDv = 0.3, DayDvFast = 20.0;
@@ -24,7 +25,11 @@ internal sealed class MoonCost
     private readonly PlanBody _planet, _moon;
     private readonly PlanEvent _at, _next;
     private readonly double _dayDv;
-    private readonly double[] _table = new double[(Speeds + 1) * (Tilts + 1)];
+    // Most planets are met near the plane of their moons, so the angles are closer together there. One layer for each roll from -180 to 180 deg, or one for the best roll.
+    private readonly double[][] _table;
+    private readonly double[] _shares;
+    // With the periapsis asked for, a third burn there can pay.
+    private readonly double[] _stretches;
 
     public bool Direct { get; }
     public PlanBody Moon => _moon;
@@ -36,25 +41,50 @@ internal sealed class MoonCost
         (_system, _at, _next, Direct) = (system, at, next, direct);
         (_planet, _moon) = (system[at.Body], system[next.Body]);
         _dayDv = aim == PlanAim.LeastTime ? DayDvFast : DayDv;
-        for (int i = 0; i <= Speeds; i++)
+        _shares = at.TourPe is { } pe ? new[] { Math.Max(0.0, (pe - at.Pe) / (_moon.Orbit.SemiMajor - _planet.Radius - at.Pe)) } : PlanLimits.HasPlane(at) ? FineShares : Shares;
+        _stretches = at.TourPe != null ? new[] { 0.0, 1.0001, 1.02, 1.1, 1.3, 1.7, 2.5, 5.0 } : new[] { 0.0 };
+        double[] Layer(double? roll)
         {
-            double share = (double)i / Speeds, speed = MostSpeed * share * share;
-            for (int j = 0; j <= Tilts; j++)
+            var layer = new double[(Speeds + 1) * (Tilts + 1)];
+            for (int i = 0; i <= Speeds; i++)
             {
-                double lean = 90.0 * Deg * j / Tilts;
-                _table[i * (Tilts + 1) + j] = direct ? Straight(speed, lean) : ByOrbit(speed, lean);
+                double share = (double)i / Speeds, speed = MostSpeed * share * share;
+                for (int j = 0; j <= Tilts; j++)
+                {
+                    double lean = 90.0 * Deg * j * j / (Tilts * Tilts);
+                    layer[i * (Tilts + 1) + j] = direct ? Straight(speed, lean) : ByOrbit(speed, lean, roll);
+                }
             }
+            return layer;
+        }
+        if (direct || !PlanLimits.HasPlane(at))
+            _table = new[] { Layer(null) };
+        else
+        {
+            _table = new double[Rolls + 1][];
+            Parallel.For(0, Rolls, new ParallelOptions { MaxDegreeOfParallelism = 4 }, k => _table[k] = Layer((360.0 * k / Rolls - 180.0) * Deg));
+            _table[Rolls] = _table[0];
         }
     }
 
     /// <summary>The estimate for an arrival velocity against the planet, m/s.</summary>
     public double Of(V3 arrive)
     {
-        double lean = Math.Abs(Asin(V3.Dot(arrive.Unit(), _moon.Orbit.Normal)));
-        double x = Math.Min(Speeds * Math.Sqrt(arrive.Length / MostSpeed), Speeds - 1e-9), y = Math.Min(lean / (90.0 * Deg) * Tilts, Tilts - 1e-9);
+        double lean = Asin(V3.Dot(arrive.Unit(), _moon.Orbit.Normal));
+        if (_table.Length == 1)
+            return Of(_table[0], arrive.Length, Math.Abs(lean));
+        // Seen from the other side of the plane of the moon the roll goes the other way.
+        double roll = (Roll(arrive) ?? 0.0) * (lean < 0.0 ? -1.0 : 1.0), z = Math.Clamp((roll / Deg + 180.0) / 360.0 * Rolls, 0.0, Rolls - 1e-9);
+        int k = (int)z;
+        return Of(_table[k], arrive.Length, Math.Abs(lean)) * (1.0 - z + k) + Of(_table[k + 1], arrive.Length, Math.Abs(lean)) * (z - k);
+    }
+
+    private static double Of(double[] table, double speed, double lean)
+    {
+        double x = Math.Min(Speeds * Math.Sqrt(speed / MostSpeed), Speeds - 1e-9), y = Math.Min(Tilts * Math.Sqrt(lean / (90.0 * Deg)), Tilts - 1e-9);
         int i = (int)x, j = (int)y, c = i * (Tilts + 1) + j;
         (x, y) = (x - i, y - j);
-        return (_table[c] * (1.0 - y) + _table[c + 1] * y) * (1.0 - x) + (_table[c + Tilts + 1] * (1.0 - y) + _table[c + Tilts + 2] * y) * x;
+        return (table[c] * (1.0 - y) + table[c + 1] * y) * (1.0 - x) + (table[c + Tilts + 1] * (1.0 - y) + table[c + Tilts + 2] * y) * x;
     }
 
     // Seen along the arrival: the normal next to that of the moon's orbit, and the one a quarter turn on.
@@ -102,9 +132,10 @@ internal sealed class MoonCost
     /// <param name="Towards">Where the moon is met, with x along the arrival over the plane of the moon and z its normal.</param>
     private readonly record struct Way(double Dv, double Days, V3 Towards);
 
-    private Way? Over(double speed, double lean, double ap, double roll, double rq)
+    /// <param name="stretch">A burn at the raised periapsis takes the apoapsis to this many times the distance of the moon. 0 leaves it.</param>
+    private Way? Over(double speed, double lean, double ap, double roll, double rq, double stretch = 0.0)
     {
-        double mu = _planet.Mu, rm = _moon.Orbit.SemiMajor, ra = _planet.Radius + ap, rp = _planet.Radius + _at.Pe, e = (ra - rq) / (ra + rq), far = (rq * (1.0 + e) / rm - 1.0) / e;
+        double mu = _planet.Mu, rm = _moon.Orbit.SemiMajor, ra = _planet.Radius + ap, rp = _planet.Radius + _at.Pe, rt = stretch > 0.0 ? stretch * rm : ra, e = (rt - rq) / (rt + rq), far = (rq * (1.0 + e) / rm - 1.0) / e;
         if (!(far > -1.0 && far < 1.0))
             return null;
         var u = new V3(Math.Cos(lean), 0.0, Math.Sin(lean));
@@ -118,54 +149,62 @@ internal sealed class MoonCost
         V3 q = (V3.UnitZ - p * p.Z) * (up / (flat * flat)) + V3.Cross(V3.UnitZ, p) * (Math.Sqrt(flat * flat - up * up) / (flat * flat)), plane = V3.Cross(p, q);
         double before = Math.Sqrt(2.0 * mu * rp / (ra * (ra + rp))), after = Math.Sqrt(2.0 * mu * rq / (ra * (ra + rq))), vm = Math.Sqrt(mu / rm);
         double burn = 1000.0 * Math.Sqrt(Math.Max(0.0, before * before + after * after - 2.0 * before * after * V3.Dot(n, plane)));
-        double meet = Math.Sqrt(Math.Max(0.0, mu * (2.0 / rm - 2.0 / (ra + rq)) + vm * vm - 2.0 * vm * after * ra / rm * plane.Z));
-        return new Way(BurnFromOrbit(_planet, speed, _at.Pe, ap) + burn + AtMoon(meet), TimeFromPeriapsis(e, rq, mu, Acos(far)), p * far + q * sin);
+        double go = Math.Sqrt(2.0 * mu * rt / (rq * (rt + rq))), shift = 1000.0 * Math.Abs(go - after * ra / rq);
+        double meet = Math.Sqrt(Math.Max(0.0, mu * (2.0 / rm - 2.0 / (rt + rq)) + vm * vm - 2.0 * vm * go * rq / rm * plane.Z));
+        return new Way(BurnFromOrbit(_planet, speed, _at.Pe, ap) + burn + shift + AtMoon(meet), TimeFromPeriapsis(e, rq, mu, Acos(far)), p * far + q * sin);
     }
 
     private double Raised(double share) => _planet.Radius + _at.Pe + (_moon.Orbit.SemiMajor - _planet.Radius - _at.Pe) * share;
 
-    private double ByOrbit(double speed, double lean)
+    private double ByOrbit(double speed, double lean, double? only)
     {
-        const int Steps = 9, Rolls = 9;
+        const int Steps = 9, Sides = 9;
         double best = double.PositiveInfinity, dv = 1e5;
         (double least, double most) = Apoapses();
         for (int i = 0; i <= Steps; i++)
         {
             double ap = least * Math.Pow(most / least, (double)i / Steps), wait = _dayDv * PeriodOf(_planet, _at.Pe, ap);
-            for (int k = -Rolls; k <= Rolls; k++)
+            for (int k = only == null ? -Sides : Sides; k <= Sides; k++)
             {
-                foreach (double share in Shares)
+                foreach (double share in _shares)
                 {
-                    if (Over(speed, lean, ap, k * 90.0 * Deg / Rolls, Raised(share)) is { } way && way.Dv + wait < best)
-                        (best, dv) = (way.Dv + wait, way.Dv);
+                    foreach (double stretch in _stretches)
+                    {
+                        if (Over(speed, lean, ap, only ?? k * 90.0 * Deg / Sides, Raised(share), stretch) is { } way && way.Dv + wait < best)
+                            (best, dv) = (way.Dv + wait, way.Dv);
+                    }
                 }
             }
         }
         return dv;
     }
 
+    private static readonly double[] FineShares = { 0.0, 0.3, 0.5, 0.65, 0.75, 0.82, 0.88, 0.915, 0.94, 0.96, 0.975, 0.985, 0.992, 0.997 };
     private static readonly double[] Shares = { 0.0, 0.3, 0.5, 0.65, 0.8, 0.9, 0.96, 0.985, 0.997 };
 
     /// <summary>Transfers by way of an orbit that find the moon in its place: apoapsis altitude, roll, turns of the orbit to wait, flight days and raised periapsis altitude, as <see cref="PlanTour"/> takes them.</summary>
     public IEnumerable<double[]> Starts(V3 arrive, double t)
     {
-        const int Steps = 9, Rolls = 12;
+        const int Steps = 9, Sides = 12;
         double lean = Asin(V3.Dot(arrive.Unit(), _moon.Orbit.Normal));
         V3 z = _moon.Orbit.Normal, x = arrive.Unit() - z * Math.Sin(lean);
         x = x.Length < 1e-6 ? V3.Cross(Planes(arrive).Across, z).Unit() : x.Unit();
         V3 y = V3.Cross(z, x);
-        double[] rolls = Roll(arrive) is { } asked ? new[] { asked } : Enumerable.Range(-Rolls, 2 * Rolls + 1).Select(k => k * 90.0 * Deg / Rolls).ToArray();
+        double[] rolls = Roll(arrive) is { } asked ? new[] { asked } : Enumerable.Range(-Sides, 2 * Sides + 1).Select(k => k * 90.0 * Deg / Sides).ToArray();
         (double least, double most) = Apoapses();
         for (int i = 0; i <= Steps; i++)
         {
             double ap = least * Math.Pow(most / least, (double)i / Steps), period = PeriodOf(_planet, _at.Pe, ap);
-            foreach (double share in Shares)
+            foreach (double share in _shares)
             {
                 (Way Way, double Roll)? best = null;
                 foreach (double roll in rolls)
                 {
-                    if (Over(arrive.Length, lean, ap, roll, Raised(share)) is { } way && (best == null || way.Dv < best.Value.Way.Dv))
-                        best = (way, roll);
+                    foreach (double stretch in _stretches)
+                    {
+                        if (Over(arrive.Length, lean, ap, roll, Raised(share), stretch) is { } way && (best == null || way.Dv < best.Value.Way.Dv))
+                            best = (way, roll);
+                    }
                 }
                 if (best is not { } b)
                     continue;

@@ -28,6 +28,8 @@ internal sealed class Hop
 {
     public required PlanLeg Leg;
     public double LeaveDv;
+    /// <summary>What the way on from the last orbit costs, for the choice between tours. Another event pays it, m/s.</summary>
+    public double LeaveOnDv;
     public FlybyCost Flyby;
     public Phasing? Phasing;
     public ArrivalCost Arrival;
@@ -336,9 +338,17 @@ internal static class PlanTour
 
     private static double[] SpreadByRatio(double from, double to, int count) => Enumerable.Range(0, count).Select(i => from * Math.Pow(to / from, (double)i / (count - 1))).ToArray();
 
-    public static TourResult Solve(PlanSystem system, PlanBody b, List<(int Index, PlanEvent Event)> events, TourState start, MissionPlan plan, double window, CancellationToken stop, TourEntry? entry = null)
+    public static TourResult Solve(PlanSystem system, PlanBody b, List<(int Index, PlanEvent Event)> events, TourState start, MissionPlan plan, double window, CancellationToken stop, TourEntry? entry = null, V3? leaving = null)
     {
         int n = events.Count - 1;
+        Hop? Fly(PlanSystem system, PlanBody b, PlanEvent e, PlanEvent f, bool first, TourState state, double wait, double days, double raise, bool ends = false)
+        {
+            Hop? hop = PlanTour.Fly(system, b, e, f, first, state, wait, days, raise);
+            // The orbit at the end is worth more where the way on leaves it with a small burn.
+            if (ends && hop != null && leaving is { } on && hop.After.Orbit is { HasPlane: true } o)
+                hop.LeaveOnDv = PlanLeave.Burn(b, o.ToPeriapsis, o.Normal, b.Radius + o.Pe, b.Radius + o.Ap, on);
+            return hop;
+        }
         double dayDv = plan.Aim == PlanAim.LeastTime ? 20.0 : 0.3;
         PlanBody At(int k) => system[events[k].Event.Body];
         bool Straight(PlanEvent f) => f.Then == Outcome.Ground && !f.FromOrbit;
@@ -367,7 +377,7 @@ internal static class PlanTour
             double moonPeriod = (to == b ? from : to).Period;
             var found = new List<(TourState State, double Cost, double[] Path)>();
             // Dates asked for need the whole grid.
-            bool seeded = k == 0 && entry != null && f.Limits[LimitOn.Time] == null && e.TourPe == null && entry.Starts.Count > 0;
+            bool seeded = k == 0 && entry != null && f.Limits[LimitOn.Time] == null && entry.Starts.Count > 0;
             if (seeded)
             {
                 foreach (double[] path in entry!.Starts)
@@ -450,8 +460,8 @@ internal static class PlanTour
                         var row = new (TourState State, double Cost)?[times.Length];
                         for (int i = 0; i < times.Length; i++)
                         {
-                            if (times[i] > 0.01 && Fly(system, b, e, f, k == 0, state, wait, times[i], raise) is { } hop)
-                                row[i] = (hop.After, node.Cost + hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty + dayDv * (hop.Leg.Arrive - state.T));
+                            if (times[i] > 0.01 && Fly(system, b, e, f, k == 0, state, wait, times[i], raise, k == n - 1) is { } hop)
+                                row[i] = (hop.After, node.Cost + hop.LeaveOnDv + hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty + dayDv * (hop.Leg.Arrive - state.T));
                         }
                         for (int i = 0; i < row.Length; i++)
                         {
@@ -499,9 +509,9 @@ internal static class PlanTour
                 double least = e.Then == Outcome.PassOn && At(k) != b ? 0.0
                     : At(k) == b && state.Orbit is { Round: false } o ? Math.Max(0.0, (state.T + e.Stay - o.T) / PeriodOf(b, o.Pe, o.Ap))
                     : k == 0 && start.Free ? 0.0 : e.Stay;
-                if (wait < least - 1e-9 || Fly(system, b, e, events[k + 1].Event, k == 0, state, wait, days, g[o0 + 3 * k + 2]) is not { } hop)
+                if (wait < least - 1e-9 || Fly(system, b, e, events[k + 1].Event, k == 0, state, wait, days, g[o0 + 3 * k + 2], k == n - 1) is not { } hop)
                     return null;
-                cost += hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty;
+                cost += hop.LeaveOnDv + hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty;
                 hops.Add(hop);
                 state = hop.After;
             }

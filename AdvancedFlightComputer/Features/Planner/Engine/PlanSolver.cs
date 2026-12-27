@@ -143,7 +143,7 @@ public static partial class PlanSolver
                 PlanEvent z = events[first[^1]];
                 start = tour.End.T + z.Stay;
                 (double pe, double ap) = OrbitAfter(system, z);
-                chain[0] = StarEvent.Of(system, Make(z, pe, ap));
+                chain[0] = StarEvent.Of(system, Make(z, pe, ap)) with { Held = HeldAfter(tour) };
             }
         }
 
@@ -191,10 +191,16 @@ public static partial class PlanSolver
                         entry = new TourEntry((ap, roll) => moon.Captured(ap, roll, arriving, at.T), least, most, moon.Roll(arriving), moon.Starts(arriving, at.T).ToArray());
                     }
                     HeldOrbit orbit = OrbitOfArrival(system, events[block[0]], star.Legs[k - 1].Arriving!.Value, at.T + (at.BrakeDays ?? 0.0));
-                    TourResult tour = PlanTour.Solve(system, BodyOf(block[0]), block.Select(i => (i, events[i])).ToList(), new TourState(orbit.T, false, orbit, null), plan, 0.0, stop, entry);
+                    TourResult tour = PlanTour.Solve(system, BodyOf(block[0]), block.Select(i => (i, events[i])).ToList(), new TourState(orbit.T, false, orbit, null), plan, 0.0, stop, entry, k < blocks.Count - 1 ? star.Legs[k].Leaving : null);
                     if (tour.Failure.Length > 0)
                         return PlanSolution.Fail(plan, tour.Failure);
                     tours[k] = tour;
+                    // The dates after it depend on the orbit it ends in.
+                    if (k < blocks.Count - 1 && HeldAfter(tour) is { } held)
+                    {
+                        again |= it < 2 && Math.Abs(PlanLeave.Burn(chain[k].Body, held.ToPeriapsis, held.Normal, chain[k].Body.Radius + held.Pe, chain[k].Body.Radius + held.Ap, star.Legs[k].Leaving!.Value) - (at.DepartDv ?? 0.0)) > 2.0;
+                        chain[k] = chain[k] with { Held = held };
+                    }
                     double ready = tour.End.T + events[block[^1]].Stay;
                     // A moon reached too late needs an earlier arrival at its planet.
                     double late = tour.Hops.Select((hop, h) => hop.Leg.Arrive - (events[block[h + 1]].Limits[LimitOn.Time]?.Most ?? double.PositiveInfinity)).Max();
@@ -259,7 +265,7 @@ public static partial class PlanSolver
                 }
                 else if (block.Count > 1 && k < blocks.Count - 1)
                 {
-                    double leave = at.DepartDv ?? 0.0;
+                    double leave = chain[k].Held != null ? DepartCost(chain[k], star.Legs[k].Leaving!.Value) : at.DepartDv ?? 0.0;
                     at.Dv = at.ArriveDv ?? at.Dv;
                     at.DepartDv = at.DepartAt = at.ArriveDv = null;
                     stops[block[0]] = at;
@@ -328,6 +334,8 @@ public static partial class PlanSolver
             least = most;
         return least == own.Least && most == own.Most ? e : e with { Limits = e.Limits.With(LimitOn.Time, new Bound(least, most)) };
     }
+
+    private static HeldOrbit? HeldAfter(TourResult tour) => tour.End.Orbit is { HasPlane: true } o ? o : null;
 
     private static PlanEvent Make(PlanEvent from, double pe, double ap)
         => new() { Body = from.Body, Means = Means.Engine, Then = Outcome.Start, Pe = pe, Ap = ap };
@@ -463,6 +471,20 @@ public static partial class PlanSolver
         public bool Exact { get; init; }
         /// <summary>The craft goes on to moons, so the departure belongs to a later event.</summary>
         public bool Tours { get; init; }
+
+        /// <summary>The orbit after the moons, once a tour found one. The craft leaves the planet from it.</summary>
+        public HeldOrbit? Held { get; init; }
+
+        /// <summary>What leaving for the next body costs, and the orbit it is left from where the search picks that.</summary>
+        public (HeldOrbit? Orbit, double Dv) Leave(PlanSystem system, double t, V3 arrive, V3 leave)
+        {
+            if (Held is { HasPlane: true } o)
+                return (null, PlanLeave.Burn(Body, o.ToPeriapsis, o.Normal, Body.Radius + o.Pe, Body.Radius + o.Ap, leave));
+            if (Tours || Body.Craft)
+                return (null, BurnFromOrbit(Body, leave.Length, Leaves.Pe, Leaves.Ap));
+            (HeldOrbit orbit, double dv) = PlanLeave.After(system, Event, arrive, leave, t + Brakes);
+            return (orbit.HasPlane ? orbit : null, dv);
+        }
 
         /// <summary>Days of drag passes after the arrival, before the stay counts.</summary>
         public double Brakes { get; } = Event.Lowers ? Braking(Body, Event).Days : 0.0;
@@ -688,12 +710,42 @@ public static partial class PlanSolver
         }
         if (best.Count == 0)
             return new StarResult("NO TRANSFER INSIDE DATE LIMITS", new(), new(), null);
+        // Dates of the cells of a way through the grids.
+        double[] DatesOf(int c)
+        {
+            var times = new List<double>();
+            for (int k = 0; k < n; k++)
+            {
+                Grid g = grids[k];
+                int m = g.Arrive.Length;
+                if (k == 0 || chain[k].Event.Stops)
+                    times.Add(g.Depart[c / m]);
+                times.Add(g.Arrive[c % m]);
+                c = g.Next[c];
+            }
+            return times.ToArray();
+        }
+        // The grid leaves a stop by speed alone. What the plane and the long axis of the orbit there add shows for a whole way, so the choice is made again among the good ones.
+        bool stopover = chain.Skip(1).Take(n - 1).Any(c => c.Event.Stops);
+        if (stopover)
+        {
+            const double Near = 2000.0;
+            const int Looks = 4000;
+            double floor = best.Min(r => r.Cost);
+            int[] cells = Enumerable.Range(0, head.Cost.Length).Where(c => head.Cost[c] < floor + Near).ToArray();
+            int step = Math.Max(1, cells.Length / Looks);
+            best = best.Select(r => r.Cell).Concat(cells.Where((_, i) => i % step == 0)).Distinct().Select(c => (Cell: c, Real: Evaluate(system, chain, DatesOf(c))))
+                .Where(x => x.Real != null).Select(x => (x.Real!.Value.Dv + x.Real.Value.Penalty + dayDv * (x.Real.Value.Stops[^1].T - x.Real.Value.Stops[0].T), x.Cell, x.Cell / width)).ToList();
+            stop.ThrowIfCancellationRequested();
+            if (best.Count == 0)
+                return new StarResult("NO TRANSFER INSIDE DATE LIMITS", new(), new(), null);
+        }
         var seeds = new List<(double Cost, int Cell, int Row)>();
         foreach (var row in best.OrderBy(r => r.Cost))
         {
             if (seeds.All(s => Math.Abs(s.Row - row.Row) > 3))
                 seeds.Add(row);
-            if (seeds.Count >= 7)
+            if (seeds.Count >= (stopover ? 12 : 7))
                 break;
         }
 
@@ -702,23 +754,14 @@ public static partial class PlanSolver
         foreach (var seed in seeds)
         {
             stop.ThrowIfCancellationRequested();
-            int c = seed.Cell;
-            var times = new List<double>();
             held.Clear();
             for (int k = 0; k < n; k++)
             {
-                Grid g = grids[k];
-                int m = g.Arrive.Length;
                 if (k == 0 || chain[k].Event.Stops)
-                {
-                    times.Add(g.Depart[c / m]);
                     held.Add(k == 0 && chain[0].Event.Hold != null);
-                }
-                times.Add(g.Arrive[c % m]);
                 held.Add(chain[k + 1].Event.Hold != null);
-                c = g.Next[c];
             }
-            found.Add(Polish(system, chain, plan, start, times.ToArray(), held, dayDv));
+            found.Add(Polish(system, chain, plan, start, DatesOf(seed.Cell), held, dayDv));
         }
         found = found.OrderBy(f => f.Cost).ToList();
         var all = new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), grids.Select(g => g.Most).ToArray());
@@ -765,7 +808,7 @@ public static partial class PlanSolver
         return best is { } z ? (z.Times, z.Burns) : null;
     }
 
-    private static double DepartCost(StarEvent e, V3 leaving) => BurnFromOrbit(e.Body, leaving.Length, e.Event.Pe, e.Event.Ap);
+    private static double DepartCost(StarEvent e, V3 leaving) => e.Held is { } ? e.Leave(null!, 0.0, V3.Zero, leaving).Dv : BurnFromOrbit(e.Body, leaving.Length, e.Event.Pe, e.Event.Ap);
 
     // Each date moved inside what the events ask, so that a search over the dates can't leave it.
     private static double[] Inside(List<StarEvent> chain, double[] times)
@@ -836,7 +879,8 @@ public static partial class PlanSolver
                 {
                     at.ArriveDv = at.Dv;
                     at.DepartAt = away.Depart;
-                    at.DepartDv = BurnFromOrbit(b, away.Leaving!.Value.Length, chain[k].Leaves.Pe, chain[k].Leaves.Ap);
+                    (HeldOrbit? orbit, at.DepartDv) = chain[k].Leave(system, into.Arrive, into.Arriving!.Value, away.Leaving!.Value);
+                    at.Orbit ??= orbit;
                     at.Dv += at.DepartDv.Value;
                 }
                 penalty += at.Penalty;

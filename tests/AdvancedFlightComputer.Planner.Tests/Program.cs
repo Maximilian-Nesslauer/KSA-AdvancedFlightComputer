@@ -31,6 +31,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} entry checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("moons"))
+        {
+            MoonPaths(system, true);
+            Console.WriteLine($"{_failures} of {_checks} moon checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("limits"))
         {
             Limits.Run(system, Check, true);
@@ -133,6 +139,11 @@ internal static class Program
         if (verbose)
             Console.WriteLine($"{name}: {s.Dv:F0} ({dv:F0})  {string.Join(" ", s.Stops.Select(x => x.Dv.ToString("F0")))} ({string.Join(" ", theirs.Select(x => x.ToString("F0")))}) {took:F0} ms");
         // The searches start from grids that differ in the last digits, so a result may be better, but not worse.
+        // It leaves a stop as if from any orbit of that size. Here the plane and the long axis of the orbit count too.
+        double real = s.Stops.Select((at, k) => k == 0 || at.DepartDv is not { } leave || s.Legs[k].Leaving is not { } far || s.Legs[k].Centre != null || system[plan.Events[k].Body].Craft ? 0.0
+            : PlanCosts.OrbitAfter(system, plan.Events[k]) is var o ? leave - PlanCosts.BurnFromOrbit(system[plan.Events[k].Body], far.Length, o.Pe, o.Ap) : 0.0).Sum();
+        Check(real > -0.01, $"{name}: leaves a stop for {real:F1} m/s less than it can");
+        dv = real > 0.0 ? 1.02 * dv + real : dv;
         Check(s.Dv + s.Penalty <= dv + pen + 5.0 + 0.005 * dv, $"{name}: {s.Dv + s.Penalty:F1} m/s against {dv + pen:F1}");
         Check(s.Dv + s.Penalty >= (dv + pen) * 0.95 - 5.0, $"{name}: {s.Dv + s.Penalty:F1} m/s is far under {dv + pen:F1}");
         Near(s.Stops.Sum(x => x.Dv), s.Dv, 1e-6, name + " total");
@@ -584,13 +595,14 @@ internal static class Program
     // The ways to a moon: what the search about the star assumes is near what the transfer costs, the solver takes the cheaper one, and both fly.
     private static void MoonPaths(PlanSystem system, bool verbose)
     {
-        var all = new (string Planet, string Moon, double? Inc)[] { ("SATURN", "TITAN", null), ("JUPITER", "EUROPA", null), ("JUPITER", "CALLISTO", null), ("JUPITER", "CALLISTO", 30.0), ("MARS", "PHOBOS", null) };
+        var all = new (string Planet, string Moon, double? Inc, double? TourPe)[] { ("SATURN", "TITAN", null, null), ("JUPITER", "EUROPA", null, null), ("JUPITER", "CALLISTO", null, null), ("JUPITER", "CALLISTO", 30.0, null), ("MARS", "PHOBOS", null, null),
+            ("SATURN", "TITAN", 90.0, null), ("SATURN", "TITAN", null, 200000.0), ("JUPITER", "CALLISTO", 120.0, 500000.0), ("JUPITER", "GANYMEDE", 60.0, null) };
         // Independent plans, so they run side by side.
         string[] lines = all.AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 4)).Select(c =>
         {
             MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Start(system["EARTH"]) }, Earliest = 12053.0, Window = 900.0 }, 1, c.Moon, GoalChoice.Capture, out _)!;
-            plan = plan.With(1, plan.Events[1] with { Inc = c.Inc });
-            string name = c.Moon + (c.Inc != null ? " inclined" : "");
+            plan = plan.With(1, plan.Events[1] with { Inc = c.Inc, TourPe = c.TourPe });
+            string name = c.Moon + (c.Inc is { } tilt ? " inclined " + tilt : "") + (c.TourPe != null ? " tour" : "");
             PlanSolution Way(MoonPath path)
             {
                 PlanSolution s = PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { Moon = path }));
@@ -618,8 +630,7 @@ internal static class Program
                 {
                     double told = new MoonCost(system, s.Plan.Events[1], s.Plan.Events[2], s == direct).Of(s.Legs[0].Arriving!.Value), real = s.Stops[1].Dv + s.Stops[2].Dv;
                     text += $"  {(s == direct ? "direct" : "orbit")} {s.Dv:F0} (at the planet {real:F0}, estimate {told:F0})";
-                    if (c.Inc == null)
-                        Near(told / real, 1.0, s == direct ? 0.03 : 0.12, $"{name} estimate {told:F0} against {real:F0}");
+                    Near(told / real, 1.0, s == direct ? 0.03 : 0.05, $"{name} estimate {told:F0} against {real:F0}");
                 }
                 Check(best.Dv <= Math.Min(orbit.Dv, direct.Dv) + 1.0, $"{name}: the cheaper way {best.Dv:F0}");
                 Check(best.Dv < set.Dv + 5.0, $"{name}: {best.Dv:F0} against the orbit asked for {set.Dv:F0}");

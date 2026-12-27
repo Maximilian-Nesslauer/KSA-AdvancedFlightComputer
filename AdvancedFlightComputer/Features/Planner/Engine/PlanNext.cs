@@ -927,6 +927,20 @@ public static class PlanNext
         {
             double first = Math.Max(from, leg.Depart - 0.5 * period);
             V3 v = Needs(first + 0.5 * period);
+            // On a long orbit the turn to the plane of the way out is cheap at the apoapsis before.
+            if (Shape(now.R, now.V, mu) is { E: > 0.05 } held && !home)
+            {
+                double far = held.Pe / (1.0 - held.E) * (1.0 + held.E), at = now.T + TimeTo(now.R, now.V, mu, held.Pe * (1.0 + 1e-12), outward: true) + 0.5 * period;
+                if (at - period > from)
+                    at -= period;
+                at += period * Math.Floor(Math.Max(0.0, leg.Depart - 0.25 * period - at) / period);
+                V3 toPe = (V3.Cross(now.V, V3.Cross(now.R, now.V)) * (1.0 / mu) - now.R.Unit()).Unit();
+                if (at > from && PlanLeave.Turned(here, toPe, held.Normal, held.Pe, far, v) is { TurnDv: > 5.0 } way)
+                {
+                    V3 slow = Coast(now.R, now.V, at - now.T, mu).V;
+                    return new NextBurn { Kind = NextKind.Phasing, Centre = now.Centre, Target = target.Name, T = at, Change = V3.Cross(toPe, way.Normal) * slow.Length - slow, PeRadius = held.Pe, ApRadius = far, TrimLater = true };
+                }
+            }
             double Cost(double t)
             {
                 (V3 r, V3 v0) = Coast(now.R, now.V, t - now.T, mu);
@@ -1029,6 +1043,9 @@ public static class PlanNext
         bool back = !open && leg.To == leg.Centre && leg.From != leg.Centre && (to.Entry || pe / (1.0 - e) * (1.0 + e) > 1.1 * to.Ap + 100.0);
         if (open || back)
         {
+            // The burn that leaves an orbit can be shortly before periapsis.
+            if (open && next != null && to.Then != Outcome.PassOn && now.T > 0.5 * (to.T + next.Depart))
+                return NextBurn.No("LEAVING " + b.Name.ToUpperInvariant() + ". CORRECTION AFTER THE SPHERE OF INFLUENCE", next.To);
             if (!inbound && !back)
                 return next != null && to.Then == Outcome.PassOn ? NextBurn.No("LEAVING " + b.Name.ToUpperInvariant(), next.To) : NextBurn.No("PERIAPSIS HAS PASSED", b.Name);
             double toPe = TimeTo(now.R, now.V, b.Mu, pe * (1.0 + 1e-12), outward: true), at = now.T + toPe;

@@ -38,7 +38,7 @@ internal static class Flights
 
         public void To(double end, bool stopAtSphere = false)
         {
-            for (int guard = 0; S.T < end && guard < 200000; guard++)
+            for (int guard = 0; S.T < end && guard < 5000000; guard++)
             {
                 // A small part of the time it takes to fall here.
                 double r = S.R.Length, dt = Math.Min(end - S.T, 0.02 * Math.Sqrt(r * r * r / Mu) / DayS);
@@ -129,6 +129,9 @@ internal static class Flights
             ("EARTH MOON EARTH OWN AIR", new[] { From("EARTH"), E("MOON", GoalChoice.Flyby), E("EARTH", GoalChoice.LandDirect, e => e with { Ship = Entries.Ship }) }),
             ("MOON EARTH", new[] { From("MOON"), E("EARTH", GoalChoice.Capture) }),
             ("EARTH TITAN DIRECT BY AIR", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", GoalChoice.Aerobrake, e => e with { Means = Means.Air, Ship = Entries.Ship }) }),
+            // The craft leaves again, from the ellipse it was caught in.
+            ("EARTH MARS EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }),
+            ("EARTH MARS POLAR VENUS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Inc, Bound.At(90.0)) }), E("VENUS", GoalChoice.Capture) }),
         };
         var lines = new string[cases.Length];
         var fails = new List<(bool, string)>[cases.Length];
