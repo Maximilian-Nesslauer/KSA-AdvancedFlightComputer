@@ -1,10 +1,10 @@
 # Mission planner: constraints and planet blocks (design)
 
-Status: design for review, 2026-12-27. Steps 0 to 3 of the [order of work](#order-of-work) are built. The rest is a plan. How the planner works today: [Transfer planning](transfer-planning.md).
+Status, 2026-12-27: all steps of the [order of work](#order-of-work) are built. Nothing of steps 0 to 8 has been flown in the game. [What is not built](#what-is-not-built) lists the rest. The text below is the design as it was written, so some of it differs from what was built. How the planner works today: [Transfer planning](transfer-planning.md).
 
 ## The proposal in short
 
-1. **An event is a visit, not a goal.** It says where, by what means (gravity, engine or air) and what holds afterwards (pass on, orbit, ground or craft). Events are built this way now. In the end every combination is allowed unless physics forbids it. Today only those with a price are.
+1. **An event is a visit, not a goal.** It says where, by what means (gravity, engine or air) and what holds afterwards (pass on, orbit, ground or craft). Every combination with a price is allowed.
 2. **Every quantity of a visit is FREE, SET or LIMITED.** The solver picks the free ones and says what decided them. Active limits are never broken.
 3. **A planet and its moons are one block with one contract:** arrival date and velocity in, departure date and velocity out, a cost, and the active limits. The Sun search only sees that contract.
 
@@ -14,7 +14,7 @@ Aerocapture at Titan straight from the arrival already works. Together these als
 
 ## What is wrong today
 
-The first list is what steps 0 to 3 fixed, and the second what is left.
+The first list is what steps 0 to 3 fixed, and the second what steps 4 to 8 fixed.
 
 | Fixed | How |
 | --- | --- |
@@ -95,9 +95,9 @@ The choices on the page are presets (`GoalChoice`), which `PlanEdit.Make` turns 
 | **LAND** | Air | Ground |
 | **CAPTURE TO LAND** | Engine | Ground. The orbit is in **PE ALT** and **AP ALT**. |
 | **RENDEZVOUS** | Engine | Craft |
-| *step 7* | Air | Pass on |
+| **FLYBY**, by air | Air | Pass on |
 
-`PlanEvent.Modelled` lists the combinations with a price, and a plan with another one fails with `NOT MODELLED`. Air and pass on has no price yet. Air and orbit without `Lowers` has none either, so a capture by air needs `Lowers` for now.
+`PlanEvent.Modelled` lists the combinations with a price, and a plan with another one fails with `NOT MODELLED`. Air and orbit without `Lowers` has none, so a capture by air needs `Lowers` for now.
 
 There is no "leaves for" field: the next event says where the craft goes. In the end these are all plain sequences:
 
@@ -148,7 +148,7 @@ Pressing a free value sets it to the number shown, so "keep what you found, but 
 2. **By a rising price.** Quantities that follow from others (sun elevation, entry speed, plane after a tour) add a price for each scaled unit of violation. It rises between stages of the polish. The date grid uses a soft price too, because a hard cut on a grid with steps of days can miss a narrow window altogether.
 3. **By a check.** `PlanCheck` reads every quantity again from the finished trajectory. Outside the tolerance, the plan is not accepted.
 
-Of these, `PlanCheck` is built, but it only reports. It flies the legs again, but takes the aims at each body from `PlanFlight` and the periapsis of a flyby from its price.
+All three are built. It flies the legs again, but takes the aims at each body from `PlanFlight` and the periapsis of a flyby from its price.
 
 Its tolerances: 1 minute, 1 km or 0.1 % of the radius, 0.05 deg, 1 m/s. The miss of a leg, the site and the light have [wider ones](transfer-planning.md#checking-a-plan).
 
@@ -284,7 +284,7 @@ This changes `yarnball.h`, `YarnballNative.cs` and `build/NativeChecks` together
 
 - `FlownStop` stores numbers for every aim, and whether each is **held** or **free**. A correction burn may move the free ones if that is cheaper, but not the held ones. Today only the apoapsis before a moon has such a flag, `FreeAp`.
 - `afc-mission-plan.json` stores the `Outcome` of a stop as a number, under the name `Then`. Older files have the number of the old goal under `Goal`, and `FlownStop.Goal` still reads it, so a flight under way survives the update. The file has no version. The names tell the two apart.
-- **AEROPASS** aims at an apoapsis only and turns the orbit plane by 5-13 deg on the way to exits of up to 2,000 km. It needs an exit energy of either sign and a plane to hold. Until it can do both, the planner must not offer "air, pass on", which `PlanEvent.Modelled` refuses today, and has to add the plane error to a capture by air.
+- **AEROPASS** aimed at an apoapsis only and turned the orbit plane by 5-13 deg on the way to exits of up to 2,000 km. It now takes an exit energy of either sign, a plane and a turn.
 - The plan on the page isn't saved with the game, only flights under way. With limits a plan takes more work to set up, so it should be.
 
 ## The page
@@ -304,7 +304,7 @@ AP ALT       1,500 KM     LIMIT   < 2,000
 
 ## Order of work
 
-Each step ships alone, with the existing tests green. Steps 0 to 3 are built.
+Each step ships alone, with the existing tests green.
 
 | Step | What | Done when |
 | --- | --- | --- |
@@ -312,11 +312,11 @@ Each step ships alone, with the existing tests green. Steps 0 to 3 are built.
 | 1, built | Titan by air: `DirectToMoon` accepts air, `EntryWindow` searches past 30 deg, thin windows cost something | Earth to Titan by air solves both ways, with the periapsis inside the window |
 | 2, built | Quantity table and `PlanCheck`, reporting only | Runs over every plan in the planner tests, and each breach it finds is explained |
 | 3, built | `Means`, `Outcome` and `Lowers` in `PlanEvent` in place of `PlanGoal`, with presets | Same dates and delta-v as before for every test plan. Old saves load. |
-| 4 | FREE, SET and LIMIT, hard limits, clash report, page rows | Random limits: every answer holds them, or names a clash that a solve without it confirms |
-| 5 | Block contract: estimates obey limits, also [dates at a moon](#latest-arrivals-at-moons), departures priced from the real orbit | Estimate within 5 % of the real cost with limits on. It is within about 3 % today without them. |
-| 6 | Hyperbolas in `PlanTour`: moon passes on the way in and out | Reproduces today's **DIRECT** plans, then drops `Meet` and `Phase` |
-| 7 | AEROPASS to an exit energy and a plane, then "air, pass on" | Offline flights with errors, then a flight in the game |
-| 8 | Moon price in yarnball | Never returns a dearer best route to a moon than now, on the same window |
+| 4, built | FREE, SET and LIMIT, hard limits, clash report, page rows | Random limits: every answer holds them, or names a clash that a solve without it confirms |
+| 5, built | Block contract: estimates obey limits, also [dates at a moon](#latest-arrivals-at-moons), departures priced from the real orbit | Estimate within 5 % of the real cost with limits on. It is within about 3 % today without them. |
+| 6, built | Hyperbolas in `PlanTour`: moon passes on the way in and out | Reproduces today's **DIRECT** plans, then drops `Meet` and `Phase` |
+| 7, built | AEROPASS to an exit energy and a plane, then "air, pass on" | Offline flights with errors: done. A flight in the game: open. |
+| 8, built | Moon price in yarnball | Never returns a dearer best route to a moon than now, on the same window |
 
 Steps 2 to 4 give the constraints. Steps 5 to 8 give the new trajectories.
 
@@ -346,7 +346,15 @@ The burn is cheap because it happens deep in Saturn's gravity, so an assist can 
 | Spheres of influence are points, which is poor for the Moon (17 % of its distance) | Not solved here. Burns are still worked out from the real orbit, one at a time. |
 | Air passes rest on a model of the craft | The margin is shown and priced. Step 7 needs flights in the game. |
 
-## Decisions needed
+## What is not built
+
+- **Quantities:** **SIDE**, the b-plane angle, **ARG PE**, a delta-v limit for one leg, turns to wait, and a periapsis or an apoapsis of an orbit that is limited instead of set.
+- **Refinement of a route to a moon** is a search by chance. The grid route is never dearer than before, but a refined one can be.
+- **A pass by air** rests on a model of the craft and, for Titan, of the air. It needs a flight in the game.
+
+## Decisions
+
+All three were agreed on 2026-12-27.
 
 1. **Hard limits everywhere, with PREFER only for light?** Recommended: yes. Otherwise a plan can quietly miss what was asked for.
 2. **No plan, or the nearest plan, when limits clash?** Recommended: draw the nearest plan greyed out with the clash named, and don't let it make burns.

@@ -259,7 +259,11 @@ AEROPASS uses the same prediction to leave the air again on an orbit.
 - **From an arrival (aerocapture):** after the dip, the craft holds its height until it is slow enough, and then rolls to 60 deg of bank and climbs out. The speed at which it rolls sets the apoapsis. During the climb, the bank corrects what is left.
 - **From an orbit (drag pass):** the lift points sideways and the pass takes off what the air takes off. The craft uses its lift only when it would come out under EXIT AP.
 
-At the top of the air, guidance ends and lets the craft go. The periapsis is still in the air, so it has to go up at the apoapsis. The switch goes off by itself after a pass, so the next entry lands.
+- **On to another body:** the mission planner gives the velocity far from the body to come out with, in place of EXIT AP, and the plane. A bound orbit has a negative energy and a way out a positive one, so one aim (`FastEntry.Aim.EnergyJ`) covers both. LAND shows it as V INF OUT. AEROPASS refuses it from an orbit.
+
+**Plane and turn.** Lift on one side turns the plane by several degrees. With a plane to hold, the prediction puts in one roll reversal where it takes most of that out. The time in the air sets how far the path turns within the plane, and the guidance trades some of the exit speed for it. Offline, over 48 passes with air and L/D off the model, the speed at the top of the air was off by 11 m/s on average and 74 m/s at most, the plane by up to 2.4 deg, and the turn by up to 3.3 deg.
+
+At the top of the air, guidance ends and lets the craft go. After a capture the periapsis is still in the air, so it has to go up at the apoapsis. The switch goes off by itself after a pass, so the next entry lands, and takes the exit of the planner with it.
 
 !!! note
     Neither part has flown in the game yet. The numbers are from the offline check.
@@ -431,7 +435,7 @@ The game log has each refused solve, the schedule, reach changes, LEAST HEATING,
 | Flag | What it checks |
 |---|---|
 | `--orbital-entry` (CI) | The entry planner and tracker in closed loop on synthetic vehicles, the heating floor, the equilibrium glide's bounds and the corridor's first node |
-| `--fast-entry` | Arrivals at 11 to 12.5 km/s in closed loop with air and L/D off the model, up to the hand-over and some to the end of the entry. Up to 6 of 105 may miss: these go wrong mostly after the hand-over, or have no plan in time for it. `--passes` flies aerocaptures and drag passes, `--window` prints the periapsis heights that work |
+| `--fast-entry` | Arrivals at 11 to 12.5 km/s in closed loop with air and L/D off the model, up to the hand-over and some to the end of the entry. Up to 6 of 105 may miss: these go wrong mostly after the hand-over, or have no plan in time for it. `--passes` flies aerocaptures and drag passes, `--through` flies passes to an exit speed of either sign with a plane and a turn, `--window` prints the periapsis heights that work |
 | `--orbital-entry-gains` | A sweep of the tracker's gains with measured drag noise |
 | `--orbital-entry-cross` | The aimed deorbit's 3-D start of the air against a flight over a turning Earth, 0-500 km across |
 | `--entry-crossrange` | The crossrange's bank floor: `EntryCrossrange.Reach` against a 3-D flight at one bank, and closed-loop flights 0-450 km across, as it was and with the floor, with the craft's L/D as modelled and 8 % short |

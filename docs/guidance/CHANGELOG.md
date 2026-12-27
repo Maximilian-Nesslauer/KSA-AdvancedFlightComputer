@@ -13,6 +13,10 @@
 - **MISSION: entry window.** Landings aim at the entry angles that the L/D and the load limit of the craft allow. **MEASURE** reads both from the craft.
 - **ORBITAL ENTRY: arrivals faster than an orbit.** The lift points down to hold the craft in the air until it is slower than an orbit, and the entry planner takes over there. Not flown in the game yet.
 - **AEROPASS.** One pass through the air to an orbit, from an arrival or from an orbit. **CAPTURE BY > AIR** on an **AEROBRAKE** event plans it, and **SET AEROPASS** sets it up. Not flown in the game yet.
+- **MISSION: limits.** Each quantity of an event is free, set, or inside a bound, and a plan holds all of them or does not count. When limits clash, the page shows the nearest plan greyed out, names the clash and makes no burns. **LIMIT COSTS** shows what each one costs.
+- **MISSION: moons on the way.** A plan can pass a moon on the way into an orbit about its planet, or out to another planet. Departures after a stop are priced from the real orbit.
+- **MISSION: through the air and on.** **PASS BY > AIR** on a **FLYBY** goes through the air to the next body, such as Titan on the way into an orbit about Saturn. **AEROPASS** flies it to a speed, a plane and a turn. Not flown in the game yet.
+- **MISSION: routes to a moon** are searched with the price of the way on to it, and some that arrive from other directions stay in the list.
 - **MISSION: MODE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. Each route is then refined with deep-space burns, the cheapest first. Destinations are planets, moons, small bodies and craft. A click on a route shows it on the map and in the plan, with its dates held and the arrival orbit that the search priced.
 
 ## [0.22.0] - 2026-12-24

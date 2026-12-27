@@ -52,7 +52,8 @@ The choices on the page (`GoalChoice`) are presets of these. `PlanEdit.Make` put
 
 | Choice | Means | Then | Lowers |
 | --- | --- | --- | --- |
-| **FLYBY** | Gravity | Pass on | no |
+| **FLYBY**, **PASS BY > GRAVITY** | Gravity | Pass on | no |
+| **FLYBY**, **PASS BY > AIR** | Air | Pass on | no |
 | **CAPTURE** | Engine | Orbit | no |
 | **AEROBRAKE**, **CAPTURE BY > ENGINE** | Engine | Orbit | yes |
 | **AEROBRAKE**, **CAPTURE BY > AIR** | Air | Orbit | yes |
@@ -62,7 +63,7 @@ The choices on the page (`GoalChoice`) are presets of these. `PlanEdit.Make` put
 
 **LAND** is not offered at a moon, at a body that turns slowly, or without an atmosphere. A landing there goes through an orbit.
 
-`PlanEvent.Modelled` lists the combinations that have a price. These are the ones in the table and the start of the plan. A plan with any other one, such as a pass through the air that goes on to another body, fails with `NOT MODELLED`. The page cannot make one.
+`PlanEvent.Modelled` lists the combinations that have a price. These are the ones in the table and the start of the plan. A plan with any other one fails with `NOT MODELLED`. The page cannot make one.
 
 ### Bodies, units and frames
 
@@ -117,6 +118,8 @@ The sequence solver prices a flyby in two parts:
   $\left\lvert\sqrt{v_{\text{in}}^2 + 2\mu/r_p} - \sqrt{v_{\text{out}}^2 + 2\mu/r_p}\right\rvert$.
 - **Missing turn.** If $r_p$ would lie below **MIN PE ALT**, the pass stays at that altitude and a burn turns the rest: $2\bar v\,\sin\big((\delta - \delta_{\max})/2\big)$, where $\delta_{\max}$ is the turn at the lowest pass.
 
+With a set periapsis or plane the pass usually cannot reach the wanted velocity, and a burn after it does the rest.
+
 A flyby is free when both parts are zero. A craft has no gravity, so a flyby of one costs the whole change of velocity. The grid of the route search uses a simpler price: gravity turns as far as it can, and the burn is the velocity difference that remains far from the body.
 
 ## Route search: which bodies
@@ -165,7 +168,13 @@ The islands do not exchange members. The best island wins, and the grid route st
 
 The engine flies between bodies about one centre, so a route to a moon of another planet ends at its planet. The list still counts as far as the moon. `RoutesView.Onward` takes the [estimate for the way to the moon](#the-estimate-for-the-dates) and puts it in the place of the arrival burn at the planet, with the cheaper of the ways by orbit and straight. A flyby of the moon counts only the way by orbit.
 
-The delta-v in the list and its order use this total. The engine does not know it: the grid search ranks and prunes by the arrival at the planet, and SADE minimises that too. An order of bodies that pays off only at the moon can therefore be missed. A refined route takes its place in the list only if the total is no higher.
+The engine gets this estimate as a table (`ArrivalPrice`, `System::arrival`): prices over the arrival speed and the angle to the orbital plane of the moon. The grid search, its pruning and SADE all use it, so the delta-v in the list, its order and what survives are those of the whole way. On the same grid the best route to a moon is therefore never dearer than one found by the arrival at the planet alone.
+
+- **Other directions.** An order also keeps up to two routes that cost at most 5 % more than its best and arrive at least 20 deg from it and from each other. The table takes the moon as always in place, and another direction may suit the real moon better.
+- **Margin.** Orders within 35 % of the best stay, against 15 % without a moon. The refinement can save thousands of m/s on one order and nothing on another.
+- **The list** shows one route of each order before a second one of any (`Route.Pick`).
+
+In `tests/AdvancedFlightComputer.Routes.Tests` (`Moons.cs`), over two windows for six moons, the best grid route got cheaper by up to 180 m/s, and never dearer. After the refinement, the result is a search by chance: it came out from 83 m/s cheaper to 172 m/s dearer than before with two short islands. For the dearest case, 12 longer islands from the same route gave the same spread with either price.
 
 A start at a moon, and the way to a craft at another planet, are not in the total. The plan adds them.
 
@@ -188,8 +197,8 @@ Each leg gets a table with departure dates as rows and arrival dates as columns:
 - The rows of the first leg cover **WINDOW** from **EARLIEST DEPARTURE**.
 - The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $1.7\,t_H$, or to $1.25\,t_H$ when one orbit is larger than 4 AU. A leg back to the same body gets 0.35 to 1.9 of its periods.
 - Dates are about 3 days apart. A side has at most 170 dates in a plan with one leg about the star, 130 with two and 100 with more, so long ranges get wider steps.
-- **HOLD DEPARTURE** and **HOLD ARRIVAL** shrink a side to one date. **LIMIT ARRIVAL** cuts off the later columns.
-- After a flyby, the next leg departs on the arrival dates. After a stop, it gets its own departure dates, from the earliest arrival plus **MIN STAY** to 700 days after the latest one.
+- A set date shrinks a side to one date, and a bound cuts off the dates outside it.
+- After a flyby, the next leg departs on the arrival dates. After a stop, it gets its own departure dates, from the earliest arrival plus the least **STAY** to 700 days after the latest one, or to the longest stay.
 
 Every cell with a flight time in range holds one Lambert arc with its two excess velocities.
 
@@ -210,24 +219,44 @@ At the first leg the departure burn is added. Each cell then holds the cheapest 
 
 The grid is only as fine as its steps. The solver takes up to seven good departures that are more than three rows apart, and moves the dates of each downhill with the Nelder-Mead simplex method (`PlanMath.Minimise`), with starting steps of 12, 3 and 0.6 days. Nelder-Mead compares only cost values, which suits a cost with kinks.
 
-Off the grid, some limits become prices:
+Off the grid, the dates cannot leave their limits. Other limits become prices:
 
-| Limit | Price |
+| Limit | How it counts |
 | --- | --- |
 | Departure after the end of **WINDOW** | 300 m/s per day |
-| Arrival after **LIMIT ARRIVAL** | 300 m/s per day |
-| Stay shorter than **MIN STAY** | 300 m/s per day |
 | Departure before **EARLIEST DEPARTURE** | not allowed |
 | Leg about the star of 5 days or less | not allowed |
-| Held date | not varied at all |
-| Capture by air without an [entry window](#the-entry-window) | 9,000 m/s |
-| Capture by air with a window under 10 km of periapsis | up to 200 m/s, more for a thinner one |
+| Set date | not varied at all |
+| **DEPART**, **ARRIVE** and **STAY** inside a bound | moved back inside. A latest arrival at a moon also limits the arrival at its planet. |
+| **INC** and **LAN** off by an angle | 2,000 m/s per degree |
+| **V INF** over its limit | 200 m/s for each m/s |
+| **DV** over its limit | 200 times the excess |
+| Capture or pass by air without an [entry window](#the-entry-window) | 9,000 m/s |
+| Capture or pass by air with a window under 10 km of periapsis | up to 200 m/s, more for a thinner one |
 
-A price is not a wall: the solver can break a priced limit by a little if that saves more than it costs. Prices are not part of the delta-v shown. The price of a capture by air counts on the grid too, and also where the craft goes on afterwards.
-
-A latest arrival at a moon has a price only in the flight about its planet. The search about the star reads the limits of the event at the planet, so it can pick a date that is far too late for the moon. [The check](#checking-a-plan) then reports it.
+A price only leads the search towards a limit. Whether a plan holds it is for [the check](#checking-a-plan) to say, and a plan that does not is no answer. Prices are not part of the delta-v shown. The price of a pass by air counts on the grid too, and also where the craft goes on afterwards.
 
 The best result is the plain plan, and the page shows it at once.
+
+## Limits of an event
+
+Each event has a `LimitSet`. A quantity is free, set to one value, or inside a bound on one side or both (**FREE**, **SET**, **MIN**, **MAX**, **RANGE**). `PlanLimits.Rows` lists what an event can limit:
+
+| Row | Where |
+| --- | --- |
+| **DEPART**, **ARRIVE** | every event |
+| **STAY** | a stop that the craft leaves again |
+| **PE ALT** | a flyby without air. Free means above the lowest safe altitude, which always holds. |
+| **INC**, **LAN** | flybys and orbits |
+| **TOUR PE ALT** | an orbit about a planet with a moon next |
+| **V INF** | an arrival from outside |
+| **DV** | the burns at one event |
+
+**A plan holds every active limit, or it does not count.** The light at a landing site is the one exception: **PREFER** pays for it with delta-v.
+
+- **When no plan holds them,** the page draws the nearest one greyed out and makes no burns from it. `PlanClash` takes one limit away at a time and solves again. Its table has each limit that clashes, the value the quantity takes without it, and the total delta-v then. No plan found is not a proof that none exists.
+- **When one does,** the same solves run after the refinement and show what each limit costs, as **LIMIT COSTS**.
+- The plan on the page, with its limits, is saved in `afc-mission-page.json`.
 
 ## Refining a plan with deep-space burns
 
@@ -315,7 +344,9 @@ The arrival at a planet and the flight to its first moon depend on each other. A
 | **DIRECT** | Flies from the arrival hyperbola straight to the moon, with no burn at the planet. |
 | **BEST** | Solves **ORBIT** and **DIRECT** and keeps the cheaper. The refinement then runs on that one. |
 
-The choice exists for a **CAPTURE** at a planet reached from elsewhere, with a moon next. **DIRECT** and **BEST** also need the moon to be the last stop, with a capture or a landing there. The capture can be by engine or by [air](#capture-in-the-air-of-a-moon).
+The choice exists for a **CAPTURE** at a planet between a moon and another planet, on the way in or out. The capture at the moon can be by engine or by [air](#capture-in-the-air-of-a-moon). The moon can also be a flyby, see [below](#past-a-moon-on-the-way-in-or-out).
+
+An event at the planet that the planner put in itself has the mark `Auto` and shows as **ON THE WAY**. It asks for nothing, and it goes when the moon goes.
 
 With **ORBIT**, the capture plane can roll about the arrival asymptote at no cost, because the craft can pass the planet on any side. The roll is free unless **INC** is set.
 
@@ -328,7 +359,7 @@ The searches about the star price a great many arrivals, far too many to solve a
 
 The arrival at the moon is a burn or, for a capture by air, the trim after the pass and the price of a missing or thin window.
 
-The table takes the orbit of the moon as a circle, and the moon as always in the right place. It also ignores **INC** and **TOUR PE ALT**. The real transfer keeps both, so with either set the dates are less well matched to the moon.
+The table takes the orbit of the moon as a circle, and the moon as always in the right place. With **INC** or **LAN** limited it has a third value, the roll of the capture plane about the arrival. **TOUR PE ALT** and the dates asked for at the moon count too.
 
 ### The real transfer
 
@@ -338,6 +369,30 @@ The estimate picks the date about the star. Then the moon has to be there:
 - **DIRECT:** `Phase` shifts the arrival at the planet by up to half a turn of the moon each way, in 48 steps, with the exact encounter for each. It then polishes the five best, with all free dates and burns. If the arrival at the planet is held, only that date is tried.
 
 The finished plan shows the exact values, not the estimate.
+
+### Past a moon on the way in or out
+
+A moon can be passed between the arrival at its planet and the capture there, or on the way out to another planet. The craft is on a hyperbola about the planet on the outer side of the moon and has no orbit to wait in. `PlanJoin` therefore moves the arrival within one turn of the moon until the moon is there, and then polishes all dates, burns and numbers of the way together.
+
+One pass of Titan by gravity helps less than it sounds, because a capture deep at Saturn is cheap:
+
+| Periapsis asked for at Saturn | Saved by Titan's gravity |
+| --- | --- |
+| 5,000 km | nothing |
+| 100,000 km | about 90 m/s |
+
+### Through the air on the way
+
+**PASS BY > AIR** on a **FLYBY** goes through the air and on to the next body (`PlanAir`). The air takes speed off and turns the path. `EntryWindow.Through` flies the craft for pairs of speeds in and out. It gives the entry angles that work, and the turn that comes with each. What the air cannot do is a burn after the pass. The periapsis follows from the window and cannot be limited.
+
+From the planner tests, with the model of Titan's air and a craft of 207 kg/m², L/D 0.35 and 2.5 g:
+
+| Plan from Earth | By engine | Through the air | Window |
+| --- | --- | --- | --- |
+| Saturn, periapsis 5,000 km | 8,572 m/s | 7,562 m/s, by Titan | 4 km |
+| Saturn, periapsis 100,000 km | 9,114 m/s | 7,593 m/s, by Titan | 10 km |
+
+Both captures at Saturn cost nothing after the pass. The thin window at 5,000 km adds 233 m/s of price, which the delta-v does not show.
 
 ### Capture in the air of a moon
 
@@ -355,7 +410,7 @@ Both arrivals by air have a window of about 10 km.
 
 ## Checking a plan
 
-The solver moves some limits and prices others. So `PlanCheck` reads every solved plan again, the refined one too, and holds it against what the events ask. It only reports. It changes neither the plan nor the choice between two plans.
+The solver moves some limits and prices others. So `PlanCheck` reads every solved plan again, the refined one too, and holds it against what the events ask. A plan that breaks an active limit does not count as solved.
 
 `PlanCheck.Quantities` is a table. Each `PlanQuantity` has a name, a unit, a way to read it from the plan, the least and the most that the event allows, and a tolerance.
 
@@ -364,31 +419,26 @@ The solver moves some limits and prices others. So `PlanCheck` reads every solve
 | Time | **DEPART**, **ARRIVE**, **STAY**, **TIME AFTER BRAKING**, **PASS**, **RENDEZVOUS** | 1 minute |
 | Leg | **MISS**: how far the leg ends from its body | 1 % of the sphere of influence, or 10 km without one, and at least 1e-5 of the distance from the centre |
 | Orbit and pass | **PE ALT**, **AP ALT**, **TOUR PE ALT** | 0.1 % of the radius, at least 1 km |
-| Orbit | **INC** | 0.05 deg |
+| Orbit and pass | **INC**, **LAN** | 0.05 deg |
 | Air | **ENTRY WINDOW**, **ENTRY SPEED**, **ENTRY ANGLE** | at least 0.1 km wide, 1 m/s, 0.05 deg |
 | Landing | **SITE MISS**, **SUN ELEVATION**, **SOLAR TIME** | 0.5 % of the radius, 0.5 deg, 0.05 h |
 
-**V INF** is read too, but has no limit. The light counts only with **REQUIRE**.
+The light counts only with **REQUIRE**.
 
 The check flies each leg from its start, over its burn, to its end. It takes the periapsis, the apoapsis and the plane from `PlanFlight`, which holds what the craft will aim at. The periapsis of a flyby comes from its price.
 
-These are the limits it finds broken in random test plans:
-
-- **A latest arrival at a moon**, which the search about the star does not see.
-- **An inclination out of reach.** The solver takes the nearest one the arrival allows.
-- **An orbit about a small moon** that would leave its sphere of influence. The solver lowers it.
-- **Drag passes longer than the stay.** Their time is not part of **MIN STAY**.
-- **Landings** with no pass, out of reach, too fast or in the wrong light. These events already say so themselves.
+Some limits cannot hold whatever the dates are: an orbit about a small moon that would leave its sphere of influence, or an inclination below the declination of the arrival. The clash report names them. `tests/AdvancedFlightComputer.Planner.Tests` (`limits`) puts random limits on plans. Every answer has to hold them or name a clash.
 
 `PlanStatus` turns the result into the word in the event bar. **OFF LIMIT** appears only where the word would otherwise be a good one, such as **GO**. The page of the event names the broken limit with its value. **TIME AFTER BRAKING**, **ENTRY WINDOW** and, at an arrival from another planet, **INC** have warnings of their own there.
 
 ## Limits
 
 - **Spheres of influence are points** about the star. Bodies move on fixed ellipses, and only the central body pulls on a coast. The dates and burns are a good start, not a flyable solution, so expect corrections.
-- **The orbit is assumed to point the right way** for a departure about the star. Turning it into the departure plane costs extra.
+- **The first orbit is assumed to point the right way.** Turning it into the departure plane costs extra. A departure after a stop is priced from the real orbit: its plane, its long axis, and a turn at apoapsis when that is cheaper (`PlanLeave`).
 - **Launch and final descent:** the delta-v leaves out the launch, and the final descent of a landing with an atmosphere.
 - **At most one revolution** for each Lambert arc.
 - **One deep-space burn** at most for each leg about the star, and none on legs about a planet.
+- **A pass at a moon without a burn is hard to fly** when it has to bend the path a lot. In the offline flights, Earth, Callisto, Jupiter and Saturn cost 900 to 1,000 m/s more in corrections than planned.
 - **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
 - **A start at a moon is solved in two steps:** first the way to the orbit about its planet, with at most 40 days to choose the departure from, then the flight about the star. The two are not optimised together.
 - **Bodies:** the planets and small bodies of one star, their moons, and craft around any of these. Orbits with an eccentricity of 0.98 or more, and unbound ones, are left out.
@@ -405,15 +455,20 @@ These are the limits it finds broken in random test plans:
 | [PlanSolver.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSolver.cs) | `Solve`, `SolveStar`, `Evaluate`, `Phase` | Blocks, date grid, polish, exact cost |
 | [PlanRefine.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRefine.cs) | `Refine`, `Island`, `Approach`, `PlanNear` | Evolution with deep-space burns, and re-solves |
 | [PlanTour.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanTour.cs) | `Solve`, `Fly` | Coasts about one planet |
-| [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Starts`, `Meet` | Estimate and exact encounter from an arrival to a moon |
+| [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Grid`, `Starts` | Estimate from an arrival to a moon, and transfers to start from |
 | [PlanCosts.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCosts.cs) | `BurnFromOrbit`, `Flyby`, `Arrive` | Prices of burns, flybys, landings and rendezvous |
-| [EntryWindow.cs](../../AdvancedFlightComputer/Features/Planner/Engine/EntryWindow.cs) | `At`, `ForOrbit` | Entry angles of a craft in the air of a body |
+| [EntryWindow.cs](../../AdvancedFlightComputer/Features/Planner/Engine/EntryWindow.cs) | `At`, `ForOrbit`, `Through` | Entry angles of a craft in the air of a body |
+| [PlanAir.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanAir.cs) | `Pass` | A pass through the air that goes on |
+| [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | | Departures from the real orbit |
+| [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
+| [PlanLimits.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLimits.cs) | `Rows`, `LimitSet` | What an event can limit |
+| [PlanClash.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanClash.cs) | `Prices` | Limits that clash, and what each limit costs |
 | [PlanCheck.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCheck.cs) | `Quantities`, `Read`, `Breaches` | A solved plan against the limits of its events |
 | [PlanStatus.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanStatus.cs) | `Of` | The word for an event in the event bar |
 | [PlanMath.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanMath.cs) | `Lambert`, `Coast`, `Minimise` | Two-body maths and Nelder-Mead |
 | [PlannerView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/PlannerView.cs) | `ShowRoute` | A clicked route as events with held dates |
 | [RoutesView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/RoutesView.cs) | `Onward` | The route list, and the way on to a moon |
-| [RouteSession.cs](../../AdvancedFlightComputer/Features/Routes/RouteSession.cs) | `Solve`, `Refine`, `Dv` | The search inputs, results and jobs |
+| [RouteSession.cs](../../AdvancedFlightComputer/Features/Routes/RouteSession.cs) | `Solve`, `Refine` | The search inputs, results and jobs |
 | [RouteFrame.cs](../../AdvancedFlightComputer/Features/Routes/RouteFrame.cs) | `Find`, `Read` | Ends and bodies of a route search |
 | [RouteJob.cs](../../AdvancedFlightComputer/Features/Routes/Engine/RouteJob.cs) | `Search`, `Refine` | Threads, islands and the stop rule |
 | [RouteDefaults.cs](../../AdvancedFlightComputer/Features/Routes/Engine/RouteDefaults.cs) | `For`, `LooseCapture` | Search ranges and the capture ellipse |
@@ -431,6 +486,9 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it. A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
 - `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture or a trim of a drag pass.
 - A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
+- A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
+- With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
+- Before a pass by air there is only the correction to the middle of the window. **SET AEROPASS** then hands the speed, the direction and the plane of the way out to [AEROPASS](../guidance/orbital-entry.md#aeropass). What the pass leaves of the error is taken out by the next correction.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 
 ### When to correct
