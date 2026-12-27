@@ -43,9 +43,9 @@ internal static class Entries
 
         foreach ((string name, PlanEvent[] events) in new[]
         {
-            ("MARS EARTH", new[] { PlanEdit.Make(system["MARS"], PlanGoal.Depart), PlanEdit.Make(earth, PlanGoal.Land) with { Lat = 25.0, Light = LightLimit.Off } }),
-            ("EARTH MOON EARTH", new[] { PlanEdit.Make(earth, PlanGoal.Depart), PlanEdit.Make(system["MOON"], PlanGoal.Capture), PlanEdit.Make(earth, PlanGoal.Land) with { Lat = 25.0, Light = LightLimit.Off } }),
-            ("EARTH MARS", new[] { PlanEdit.Make(earth, PlanGoal.Depart), PlanEdit.Make(system["MARS"], PlanGoal.Land) with { Lat = 10.0, Light = LightLimit.Off } }),
+            ("MARS EARTH", new[] { PlanEdit.Start(system["MARS"]), PlanEdit.Make(earth, GoalChoice.LandDirect) with { Lat = 25.0, Light = LightLimit.Off } }),
+            ("EARTH MOON EARTH", new[] { PlanEdit.Start(earth), PlanEdit.Make(system["MOON"], GoalChoice.Capture), PlanEdit.Make(earth, GoalChoice.LandDirect) with { Lat = 25.0, Light = LightLimit.Off } }),
+            ("EARTH MARS", new[] { PlanEdit.Start(earth), PlanEdit.Make(system["MARS"], GoalChoice.LandDirect) with { Lat = 10.0, Light = LightLimit.Off } }),
         })
         {
             var plan = new MissionPlan { Events = PlanEdit.Fix(system, new MissionPlan { Events = events }).Events, Earliest = 12053.0, Window = 700.0 };
@@ -63,15 +63,15 @@ internal static class Entries
             check(stop.Entry && stop.Ship == Ship && stop.Pe < at.PeOf(land.EntrySpeed, a.Shallow) + 0.5 && stop.Pe > at.PeOf(land.EntrySpeed, a.Steep) - 0.5, $"{name}: the corrections aim into the window");
         }
         // A capture by air costs the trim and the raise only, aims into the window, and leaves the drag passes to the next burns.
-        PlanEvent braked = PlanEdit.Make(earth, PlanGoal.Aerobrake) with { Ap = 20000.0, FinalAp = 400.0, Ship = Ship };
-        var home = new MissionPlan { Events = new[] { PlanEdit.Make(system["MARS"], PlanGoal.Depart), braked }, Earliest = 12053.0, Window = 700.0 };
-        PlanSolution engine = PlanSolver.Solve(system, home), byAir = PlanSolver.Solve(system, home.With(1, braked with { ByAir = true }));
+        PlanEvent braked = PlanEdit.Make(earth, GoalChoice.Aerobrake) with { Ap = 20000.0, FinalAp = 400.0, Ship = Ship };
+        var home = new MissionPlan { Events = new[] { PlanEdit.Start(system["MARS"]), braked }, Earliest = 12053.0, Window = 700.0 };
+        PlanSolution engine = PlanSolver.Solve(system, home), byAir = PlanSolver.Solve(system, home.With(1, braked with { Means = Means.Air }));
         check(engine.Ok && byAir.Ok && byAir.Dv < engine.Dv - 300.0, $"aerocapture: {byAir.Dv:F0} m/s, {engine.Dv:F0} by the engine, {byAir.Failure}");
         if (byAir.Ok)
         {
             double vinf = byAir.Legs[^1].Arriving!.Value.Length;
             FlownStop pass = PlanFlight.Of(system, byAir, "TEST").Stops[^1];
-            Aerocapture air = Aerocapture.Of(earth, braked with { ByAir = true }, vinf)!.Value;
+            Aerocapture air = Aerocapture.Of(earth, braked with { Means = Means.Air }, vinf)!.Value;
             check(air.Ok && pass.AirAp == earth.Radius + 20000.0 && Math.Abs(pass.Pe - earth.Radius - air.Pe) < 0.1 && air.Pe > air.PeLow && air.Pe < air.PeHigh, $"the air pass aims at {pass.Pe - earth.Radius:F1} km, window {air.PeLow:F1}-{air.PeHigh:F1}");
             double error = EntryWindow.PeError(earth, Ship, vinf, pass.Pe, pass.AirAp);
             check(error > 0.4 && pass.Pe + error < earth.Radius + air.PeHigh && pass.Pe - error > earth.Radius + air.PeLow, $"an error of {error:F1} km stays in the window");
@@ -100,9 +100,9 @@ internal static class Entries
         PlanBody mars = system["MARS"];
         foreach (double most in new[] { 2.5, 1.0, 0.5 })
         {
-            PlanEvent air = PlanEdit.Make(mars, PlanGoal.Aerobrake) with { Ap = 20000.0, ByAir = true, Ship = Ship with { MaxG = most } };
-            var there = new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), air }, Earliest = 12053.0, Window = 800.0 };
-            MissionPlan back = there.With(there.Events.Append(PlanEdit.Make(system["EARTH"], PlanGoal.Capture)));
+            PlanEvent air = PlanEdit.Make(mars, GoalChoice.Aerobrake) with { Ap = 20000.0, Means = Means.Air, Ship = Ship with { MaxG = most } };
+            var there = new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), air }, Earliest = 12053.0, Window = 800.0 };
+            MissionPlan back = there.With(there.Events.Append(PlanEdit.Make(system["EARTH"], GoalChoice.Capture)));
             PlanSolution one = PlanSolver.Solve(system, there), two = PlanSolver.Solve(system, back);
             check(one.Ok && two.Ok, $"Mars by air at {most} g: {one.Failure} {two.Failure}");
             if (!one.Ok || !two.Ok)
@@ -124,7 +124,7 @@ internal static class Entries
     private static void Titan(PlanSystem system, Action<bool, string> check, bool verbose)
     {
         PlanBody titan = system["TITAN"], saturn = system["SATURN"];
-        PlanEvent by = PlanEdit.Make(titan, PlanGoal.Aerobrake) with { ByAir = true, Ship = Ship };
+        PlanEvent by = PlanEdit.Make(titan, GoalChoice.Aerobrake) with { Means = Means.Air, Ship = Ship };
         EntryWindow w = titan.Air!.For(Ship);
         foreach (double vinf in new[] { 3.0, 5.0 })
         {
@@ -136,9 +136,9 @@ internal static class Entries
             EntryWindow.Flight high = w.Fly(a.Speed, a.Angles.Shallow + 0.1, 180.0), low = w.Fly(a.Speed, a.Angles.Steep - 0.1, 0.0);
             check(high.Apoapsis <= titan.Radius + by.Ap && low.Apoapsis >= titan.Radius + by.Ap && low.MostG <= Ship.MaxG, $"Titan at v inf {vinf:F0}: the edges of the window hold");
         }
-        var plan = new MissionPlan { Events = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), by } }).Events, Earliest = 12053.0, Window = 800.0 };
+        var plan = new MissionPlan { Events = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), by } }).Events, Earliest = 12053.0, Window = 800.0 };
         check(plan.Events.Count == 3 && PlanEdit.DirectToMoon(system, plan, 1), "Titan by air can go direct");
-        PlanSolution Way(MoonPath path, bool air) => PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { Moon = path }).With(2, by with { ByAir = air }));
+        PlanSolution Way(MoonPath path, bool air) => PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { Moon = path }).With(2, by with { Means = air ? Means.Air : Means.Engine }));
         var ways = new (MoonPath Path, bool Air)[] { (MoonPath.Orbit, true), (MoonPath.Direct, true), (MoonPath.Best, true), (MoonPath.Best, false) };
         PlanSolution[] all = ways.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(x => Way(x.Path, x.Air)).ToArray();
         for (int i = 0; i < all.Length; i++)

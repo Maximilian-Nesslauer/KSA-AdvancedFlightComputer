@@ -126,7 +126,7 @@ internal static class PlannerMapOverlay
         {
             ConsoleStyle.PopFont();
         }
-        if (globe && plan.Events[e].Goal == PlanGoal.Land && Clicked() && lens.Ground(ImGui.GetMousePos()) is { } ground)
+        if (globe && plan.Events[e].Then == Outcome.Ground && Clicked() && lens.Ground(ImGui.GetMousePos()) is { } ground)
         {
             (double lat, double lon) = PlanPass.Ground(ground, _scene.Spin);
             PlannerView.MoveSite(e, lat, lon);
@@ -239,7 +239,7 @@ internal static class PlannerMapOverlay
                         // The burn of a capture points back.
                         if ((pass.ToPeriapsis * pass.PeRadius - mark.At).Length < 1e-3 * pass.PeRadius)
                         {
-                            Arrow(dl, in lens, mark.At, pass.Inbound && s.Plan.Events[index].Goal != PlanGoal.Flyby ? -pass.Prograde : pass.Prograde, scene.Extent, at, Palette.Plan.Solid);
+                            Arrow(dl, in lens, mark.At, pass.Inbound && s.Plan.Events[index].Then != Outcome.PassOn ? -pass.Prograde : pass.Prograde, scene.Extent, at, Palette.Plan.Solid);
                             break;
                         }
                     }

@@ -38,6 +38,9 @@ public static partial class PlanSolver
         IReadOnlyList<PlanEvent> events = plan.Events;
         if (events.Count < 2)
             return PlanSolution.Fail(plan, "NO DESTINATION");
+        for (int i = 0; i < events.Count; i++)
+            if (!events[i].Modelled)
+                return PlanSolution.Fail(plan, $"NOT MODELLED: E{i + 1} WITH THIS MEANS AND END");
         PlanBody BodyOf(int i) => system[events[i].Body];
 
         // Every block is an event about the star with the events about its moons.
@@ -75,13 +78,13 @@ public static partial class PlanSolver
                 int from = block[k], to = block[k + 1];
                 legs[to - 1] = hop.Leg;
                 PlanStop at = stops[from];
-                if (events[from].Goal == PlanGoal.Flyby && k > 0)
+                if (events[from].Then == Outcome.PassOn && k > 0)
                     at.Take(hop.Flyby);
                 else
                 {
                     hop.Phasing?.CopyTo(at);
                     at.DepartAt = hop.Leg.Depart;
-                    if (events[from].Goal != PlanGoal.Depart || k > 0)
+                    if (events[from].Then != Outcome.Start || k > 0)
                         at.DepartDv = hop.LeaveDv;
                     at.ArriveDv ??= at.Dv;
                     at.Dv += hop.LeaveDv;
@@ -253,7 +256,7 @@ public static partial class PlanSolver
     public static double Cost(PlanSolution s) => s.Dv + s.Penalty + (s.Plan.Aim == PlanAim.LeastTime ? DayDv * (s.Stops[^1].T - s.Stops[0].T) : 0.0);
 
     private static PlanEvent Make(PlanEvent from, double pe, double ap)
-        => new() { Body = from.Body, Goal = PlanGoal.Depart, Pe = pe, Ap = ap };
+        => new() { Body = from.Body, Means = Means.Engine, Then = Outcome.Start, Pe = pe, Ap = ap };
 
     /// <summary>Puts the real pass and the real phasing in the place of the estimates of the search.</summary>
     private static void Finish(PlanSystem system, IReadOnlyList<PlanEvent> events, PlanStop[] stops, PlanLeg[] legs)
@@ -286,7 +289,7 @@ public static partial class PlanSolver
         {
             PlanEvent e = events[i];
             PlanStop at = stops[i];
-            if (e.Goal != PlanGoal.Rendezvous || at.Meet is not { } meet)
+            if (e.Then != Outcome.Craft || at.Meet is not { } meet)
                 continue;
             Meeting exact = meet.FromMoon ? RendezvousFromMoon(system, e, at.T, meet) : Rendezvous(system, e, at.T, legs[i - 1].Arriving!.Value, exact: true).Meet;
             double change = exact.Dv - (meet.FromMoon ? meet.Estimate : at.ArriveDv ?? at.Dv);
@@ -315,7 +318,7 @@ public static partial class PlanSolver
         PlanLeg leg = legs[i - 1];
         PlanBody b = system[e.Body], moon = system[before.Body];
         double rp = b.Radius + e.Pe;
-        bool flyby = before.Goal == PlanGoal.Flyby;
+        bool flyby = before.Then == Outcome.PassOn;
         (double F, double Wait, SiteOrbit Pass, Apse Path, V3 Leaving, FlybyCost Flyby, double LeaveDv, double Depart, double T, V3 U, double Inbound, double Capture, V3 Sun, V3 From, V3 Arrival)? best = null;
         (V3 Arrival, V3 Sun, double Capture)? any = null;
         for (int k = 0; k < (flyby || e.Hold != null ? 1 : 350); k++)
@@ -359,11 +362,11 @@ public static partial class PlanSolver
             from.Take(z.Flyby);
         else
         {
-            from.Dv += z.LeaveDv - (from.DepartDv ?? (before.Goal == PlanGoal.Depart ? from.Dv : 0.0));
-            if (before.Goal != PlanGoal.Depart)
+            from.Dv += z.LeaveDv - (from.DepartDv ?? (before.Then == Outcome.Start ? from.Dv : 0.0));
+            if (before.Then != Outcome.Start)
                 from.DepartDv = z.LeaveDv;
             from.DepartAt = z.Depart;
-            if (before.Goal == PlanGoal.Depart)
+            if (before.Then == Outcome.Start)
                 from.T = z.Depart;
         }
         double h = z.Path.PeSpeed * rp, p = h * h / b.Mu;
@@ -702,7 +705,7 @@ public static partial class PlanSolver
             var at = new PlanStop { T = into?.Arrive ?? away!.Depart };
             if (into == null)
                 at.Dv = DepartCost(chain[k], away!.Leaving!.Value);
-            else if (away != null && e.Goal == PlanGoal.Flyby)
+            else if (away != null && e.Then == Outcome.PassOn)
                 at.Take(Flyby(b, into.Arriving!.Value, away.Leaving!.Value, e.MinAlt));
             else
             {

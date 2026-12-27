@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using AdvancedFlightComputer.Planner.Engine;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
@@ -100,31 +102,32 @@ internal static class Flights
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0)
     {
         PlanSystem system = WithSpheres(points, Entries.Air);
-        PlanEvent E(string body, PlanGoal goal, Func<PlanEvent, PlanEvent>? with = null)
+        PlanEvent From(string body) => PlanEdit.Start(system[body]);
+        PlanEvent E(string body, GoalChoice goal, Func<PlanEvent, PlanEvent>? with = null)
         {
             PlanEvent e = PlanEdit.Make(system[body], goal);
             return with == null ? e : with(e);
         }
         var cases = new (string Name, PlanEvent[] Events)[]
         {
-            ("EARTH MARS", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Capture) }),
-            ("EARTH VENUS MARS", new[] { E("EARTH", PlanGoal.Depart), E("VENUS", PlanGoal.Flyby), E("MARS", PlanGoal.Capture) }),
-            ("EARTH MOON", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Capture) }),
-            ("EARTH CALLISTO", new[] { E("EARTH", PlanGoal.Depart), E("JUPITER", PlanGoal.Capture), E("CALLISTO", PlanGoal.Capture) }),
-            ("EARTH TITAN DIRECT", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", PlanGoal.Capture) }),
-            ("EARTH MARS AEROBRAKE", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Aerobrake) }),
-            ("EARTH MARS LAND", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Land) }),
-            ("EARTH VENUS EARTH JUPITER", new[] { E("EARTH", PlanGoal.Depart), E("VENUS", PlanGoal.Flyby), E("EARTH", PlanGoal.Flyby), E("JUPITER", PlanGoal.Capture) }),
-            ("GANYMEDE CALLISTO", new[] { E("GANYMEDE", PlanGoal.Depart), E("CALLISTO", PlanGoal.Capture) }),
-            ("EARTH MARS DEIMOS", new[] { E("EARTH", PlanGoal.Depart), E("MARS", PlanGoal.Capture), E("DEIMOS", PlanGoal.Capture) }),
-            ("EARTH SATURN TITAN SET", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Set }), E("TITAN", PlanGoal.Capture) }),
-            ("EARTH MOON EARTH LAND", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land) }),
-            ("JUPITER GANYMEDE", new[] { E("JUPITER", PlanGoal.Depart), E("GANYMEDE", PlanGoal.Capture) }),
-            ("MARS EARTH", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land) }),
-            ("MARS EARTH OWN AIR", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
-            ("EARTH MOON EARTH OWN AIR", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
-            ("MOON EARTH", new[] { E("MOON", PlanGoal.Depart), E("EARTH", PlanGoal.Capture) }),
-            ("EARTH TITAN DIRECT BY AIR", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", PlanGoal.Aerobrake, e => e with { ByAir = true, Ship = Entries.Ship }) }),
+            ("EARTH MARS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture) }),
+            ("EARTH VENUS MARS", new[] { From("EARTH"), E("VENUS", GoalChoice.Flyby), E("MARS", GoalChoice.Capture) }),
+            ("EARTH MOON", new[] { From("EARTH"), E("MOON", GoalChoice.Capture) }),
+            ("EARTH CALLISTO", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("CALLISTO", GoalChoice.Capture) }),
+            ("EARTH TITAN DIRECT", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", GoalChoice.Capture) }),
+            ("EARTH MARS AEROBRAKE", new[] { From("EARTH"), E("MARS", GoalChoice.Aerobrake) }),
+            ("EARTH MARS LAND", new[] { From("EARTH"), E("MARS", GoalChoice.LandDirect) }),
+            ("EARTH VENUS EARTH JUPITER", new[] { From("EARTH"), E("VENUS", GoalChoice.Flyby), E("EARTH", GoalChoice.Flyby), E("JUPITER", GoalChoice.Capture) }),
+            ("GANYMEDE CALLISTO", new[] { From("GANYMEDE"), E("CALLISTO", GoalChoice.Capture) }),
+            ("EARTH MARS DEIMOS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("DEIMOS", GoalChoice.Capture) }),
+            ("EARTH SATURN TITAN SET", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Set }), E("TITAN", GoalChoice.Capture) }),
+            ("EARTH MOON EARTH LAND", new[] { From("EARTH"), E("MOON", GoalChoice.Flyby), E("EARTH", GoalChoice.LandDirect) }),
+            ("JUPITER GANYMEDE", new[] { From("JUPITER"), E("GANYMEDE", GoalChoice.Capture) }),
+            ("MARS EARTH", new[] { From("MARS"), E("EARTH", GoalChoice.LandDirect) }),
+            ("MARS EARTH OWN AIR", new[] { From("MARS"), E("EARTH", GoalChoice.LandDirect, e => e with { Ship = Entries.Ship }) }),
+            ("EARTH MOON EARTH OWN AIR", new[] { From("EARTH"), E("MOON", GoalChoice.Flyby), E("EARTH", GoalChoice.LandDirect, e => e with { Ship = Entries.Ship }) }),
+            ("MOON EARTH", new[] { From("MOON"), E("EARTH", GoalChoice.Capture) }),
+            ("EARTH TITAN DIRECT BY AIR", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", GoalChoice.Aerobrake, e => e with { Means = Means.Air, Ship = Entries.Ship }) }),
         };
         var lines = new string[cases.Length];
         var fails = new List<(bool, string)>[cases.Length];
@@ -150,7 +153,7 @@ internal static class Flights
     public static void Timing(PlanSystem points, Action<bool, string> check, bool verbose)
     {
         PlanSystem system = WithSpheres(points);
-        PlanSolution s = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), PlanEdit.Make(system["MARS"], PlanGoal.Capture) }, Earliest = 12053.0, Window = 700.0 });
+        PlanSolution s = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system["MARS"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 700.0 });
         PlanFlight flight = PlanFlight.Of(system, s, "TEST");
         PlanLeg leg = s.Legs[0];
         var limits = new CraftLimits(0.15, 0.003, 0.02);
@@ -180,6 +183,40 @@ internal static class Flights
         PlanFlight back = System.Text.Json.JsonSerializer.Deserialize<PlanFlight>(text)!;
         NextBurn again = PlanNext.Find(system, back, new CraftState("", r, v + new V3(0.1, 0.0, 0.0), t), limits), before = PlanNext.Find(system, flight, new CraftState("", r, v + new V3(0.1, 0.0, 0.0), t), limits);
         check(again == before && again.Ready, "a kept flight gives the same burn");
+    }
+
+    /// <summary>A flight written by an earlier version of the mod has goals by number, and reads as the same flight.</summary>
+    public static void Saves(PlanSystem system, Action<bool, string> check)
+    {
+        PlanEvent land = PlanEdit.Make(system["EARTH"], GoalChoice.LandDirect);
+        foreach (GoalChoice goal in Enum.GetValues<GoalChoice>())
+        {
+            string body = goal == GoalChoice.Rendezvous ? "MARS" : "EARTH";
+            PlanEvent end = PlanEdit.Make(system[body], goal, goal == GoalChoice.Rendezvous ? "MARS STATION" : ""), start = PlanEdit.Start(system[body == "EARTH" ? "MARS" : "EARTH"]);
+            var plan = new MissionPlan { Events = goal == GoalChoice.Flyby ? new[] { start, end, PlanEdit.Make(system["VENUS"], GoalChoice.Capture) } : new[] { start, end }, Earliest = 12053.0, Window = 800.0 };
+            PlanSolution s = PlanSolver.Solve(system, plan);
+            check(s.Ok, $"a saved {goal}: {s.Failure}");
+            if (!s.Ok)
+                continue;
+            var held = new Dictionary<string, PlanFlight> { ["SHIP"] = PlanFlight.Of(system, s, "SHIP") };
+            string now = JsonSerializer.Serialize(held);
+            int number = goal switch { GoalChoice.Flyby => 1, GoalChoice.Capture => 2, GoalChoice.Aerobrake => 3, GoalChoice.Rendezvous => 5, _ => 4 };
+            JsonNode old = JsonNode.Parse(now)!;
+            JsonArray stops = old["SHIP"]!["Stops"]!.AsArray();
+            for (int i = 0; i < stops.Count; i++)
+            {
+                stops[i]!.AsObject().Remove("Then");
+                stops[i]!["Goal"] = i == 0 ? 0 : i == 1 ? number : 2;
+            }
+            check(!now.Contains("\"Goal\""), $"a saved {goal} has no goal by number");
+            check(Read(now) == now && Read(old.ToJsonString()) == now, $"a saved {goal} reads as the same flight");
+        }
+        static string Read(string text) => JsonSerializer.Serialize(JsonSerializer.Deserialize<Dictionary<string, PlanFlight>>(text));
+        // Kinds of events without a price do not solve.
+        PlanEvent pass = PlanEdit.Make(system["VENUS"], GoalChoice.Flyby) with { Means = Means.Air };
+        PlanSolution none = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), pass, PlanEdit.Make(system["MARS"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 800.0 });
+        check(!none.Ok && none.Failure == "NOT MODELLED: E2 WITH THIS MEANS AND END", none.Failure);
+        check(land is { Means: Means.Air, FromOrbit: false } && PlanEdit.Make(system["MOON"], GoalChoice.LandDirect).FromOrbit, "a direct landing takes air");
     }
 
     private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check)
@@ -261,7 +298,7 @@ internal static class Flights
         check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");
         check(captured || last.Entry || last.AirAp > 0.0, name + ": captured");
         // The plan has a moon as a point, and a pass of a moon that takes half a day leaves the way home a few hundred m/s off.
-        bool moonPass = flight.Stops.Any(x => x.Goal == PlanGoal.Flyby && system[x.Body].IsMoon);
+        bool moonPass = flight.Stops.Any(x => x.Then == Outcome.PassOn && system[x.Body].IsMoon);
         check(spent < plan * 1.05 + (moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");
         return log.ToString();
     }

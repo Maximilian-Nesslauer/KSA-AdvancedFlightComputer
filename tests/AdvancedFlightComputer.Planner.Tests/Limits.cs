@@ -18,12 +18,13 @@ internal static class Limits
     // The same trajectory as the answer to other limits: each limit moved away from the value has to show, and only that one.
     private static void Catches(PlanSystem system, Action<bool, string> check)
     {
-        PlanEvent E(string body, PlanGoal goal) => PlanEdit.Make(system[body], goal);
+        PlanEvent From(string body) => PlanEdit.Start(system[body]);
+        PlanEvent E(string body, GoalChoice goal) => PlanEdit.Make(system[body], goal);
         PlanSolution Solve(params PlanEvent[] events) => PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = 12053.0, Window = 800.0 }));
-        PlanEvent home = E("EARTH", PlanGoal.Depart), land = E("MARS", PlanGoal.Land) with { Lat = 10.0, Light = LightLimit.Off };
-        PlanSolution mars = Solve(home, E("MARS", PlanGoal.Capture) with { Inc = 60.0 }), stay = Solve(home, E("MARS", PlanGoal.Capture), E("EARTH", PlanGoal.Capture)), venus = Solve(home, E("VENUS", PlanGoal.Flyby), E("MARS", PlanGoal.Capture)),
-            titan = Solve(home, E("SATURN", PlanGoal.Capture) with { Moon = MoonPath.Orbit }, E("TITAN", PlanGoal.Capture)), down = Solve(home, land with { SetAngles = true }), orbit = Solve(home, land with { FromOrbit = true }),
-            air = Solve(home, E("MARS", PlanGoal.Aerobrake) with { Ap = 20000.0, ByAir = true, Ship = Entries.Ship }), meet = Solve(home, PlanEdit.Make(system["MARS"], GoalChoice.Rendezvous, "MARS STATION"));
+        PlanEvent home = From("EARTH"), land = E("MARS", GoalChoice.LandDirect) with { Lat = 10.0, Light = LightLimit.Off };
+        PlanSolution mars = Solve(home, E("MARS", GoalChoice.Capture) with { Inc = 60.0 }), stay = Solve(home, E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture)), venus = Solve(home, E("VENUS", GoalChoice.Flyby), E("MARS", GoalChoice.Capture)),
+            titan = Solve(home, E("SATURN", GoalChoice.Capture) with { Moon = MoonPath.Orbit }, E("TITAN", GoalChoice.Capture)), down = Solve(home, land with { SetAngles = true }), orbit = Solve(home, land with { Means = Means.Engine }),
+            air = Solve(home, E("MARS", GoalChoice.Aerobrake) with { Ap = 20000.0, Means = Means.Air, Ship = Entries.Ship }), meet = Solve(home, PlanEdit.Make(system["MARS"], GoalChoice.Rendezvous, "MARS STATION"));
         foreach ((string name, PlanSolution s) in new[] { ("Mars", mars), ("Mars and back", stay), ("by Venus", venus), ("Titan", titan), ("landing", down), ("landing from orbit", orbit), ("by air", air), ("rendezvous", meet) })
             check(s.Ok && PlanCheck.Breaches(system, s).Count == 0, $"limits of {name}: {s.Failure} {string.Join(", ", PlanCheck.Breaches(system, s).Select(Text))}");
 
@@ -54,7 +55,7 @@ internal static class Limits
         PlanLeg leg = mars.Legs[0], off = new() { Depart = leg.Depart, Arrive = leg.Arrive, From = leg.From, To = leg.To, Velocity = leg.Velocity * 1.001, Leaving = leg.Leaving, Arriving = leg.Arriving, Mu = leg.Mu };
         check(PlanCheck.Breaches(system, new PlanSolution { Plan = mars.Plan, Legs = new[] { off }, Stops = mars.Stops }).Any(r => r.Quantity.Name == "MISS"), "a leg that starts wrong misses");
         // The lowest inclination of an arrival is above 0.
-        PlanSolution low = Solve(home, E("MARS", PlanGoal.Capture) with { Inc = 0.0 });
+        PlanSolution low = Solve(home, E("MARS", GoalChoice.Capture) with { Inc = 0.0 });
         check(PlanCheck.Breaches(system, low) is [{ Quantity.Name: "INC", Limit: 0.0, Value: > 1.0 }] breaches && PlanStatus.Of(system, low, 1, null, breaches) is { Tone: PlanVerdict.Warn, Text: "OFF LIMIT" }, "an inclination out of reach is off its limit");
     }
 
@@ -83,7 +84,7 @@ internal static class Limits
         bool Chance(double p) => random.NextDouble() < p;
         for (int i = 0; i < Plans; i++)
         {
-            MissionPlan p = new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart) }, Earliest = 12053.0 + 3000.0 * random.NextDouble(), Window = 400.0 + 500.0 * random.NextDouble() };
+            MissionPlan p = new() { Events = new[] { PlanEdit.Start(system["EARTH"]) }, Earliest = 12053.0 + 3000.0 * random.NextDouble(), Window = 400.0 + 500.0 * random.NextDouble() };
             for (int k = 0, n = Chance(0.3) ? 2 : 1; k < n; k++)
             {
                 string name = Chance(0.5) ? moons[random.Next(moons.Length)] : planets[random.Next(planets.Length)];
@@ -93,11 +94,11 @@ internal static class Limits
             for (int k = 1; k < p.Events.Count; k++)
             {
                 PlanEvent e = p.Events[k];
-                if (e.Goal is PlanGoal.Capture or PlanGoal.Aerobrake && Chance(0.3))
+                if (e.Then is Outcome.Orbit && Chance(0.3))
                     e = e with { Inc = 180.0 * random.NextDouble() };
-                if (e.Goal is PlanGoal.Aerobrake or PlanGoal.Land && system[e.Body].Air != null)
-                    e = e with { Ship = Entries.Ship, ByAir = e.Goal == PlanGoal.Aerobrake && Chance(0.6) };
-                if (e.Goal == PlanGoal.Land)
+                if (e.MeetsAir && system[e.Body].Air != null)
+                    e = e with { Ship = Entries.Ship, Means = e.Lowers && Chance(0.6) ? Means.Air : e.Means };
+                if (e.Then == Outcome.Ground)
                     e = e with { Lat = 60.0 * random.NextDouble() - 30.0, Lon = 360.0 * random.NextDouble(), Light = (LightLimit)random.Next(3) };
                 if (PlanEdit.IsRoot(system, p, k) && Chance(0.3))
                     e = e with { TourPe = e.Pe + 1e5 * random.NextDouble() };
@@ -123,7 +124,7 @@ internal static class Limits
                 if (Known(system, s, r) is { } why)
                     counts.AddOrUpdate(r.Quantity.Name + ": " + why, 1, (_, n) => n + 1);
                 else
-                    bad.Add($"{string.Join(" ", p.Events.Select(e => e.Body + ":" + e.Goal))}: {Text(r)}, {PlanStatus.Of(system, s, r.Event, null).Text}");
+                    bad.Add($"{string.Join(" ", p.Events.Select(e => e.Body + ":" + Program.KindOf(e)))}: {Text(r)}, {PlanStatus.Of(system, s, r.Event, null).Text}");
             }
         });
         if (verbose)

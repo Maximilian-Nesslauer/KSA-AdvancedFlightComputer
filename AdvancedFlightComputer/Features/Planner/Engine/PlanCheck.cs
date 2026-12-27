@@ -58,7 +58,7 @@ public static class PlanCheck
 
     private static Func<PlanVisit, double> Always(double value) => _ => value;
 
-    private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event.Goal is PlanGoal.Capture && !v.Stop.Direct && !v.Body.Craft;
+    private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Lowers: false } && !v.Stop.Direct && !v.Body.Craft;
 
     // The solver picks the apoapsis on the way to a moon, unless the event sets it.
     private static bool PicksAp(PlanVisit v) => v.Event.Moon != MoonPath.Set && PlanEdit.PicksMoonPath(v.System, v.Solution.Plan, v.Index);
@@ -92,12 +92,12 @@ public static class PlanCheck
         new("MISS", "km", v => v.Meets && v.End is { } end ? (end.R - v.Body.Orbit.At(v.Time).R).Length : null, _ => (null, 0.0),
             v => Math.Max(v.Body.Sphere > 0.0 ? 0.01 * v.Body.Sphere : 10.0, 1e-5 * v.Into!.To.Length)),
         // The price of a flyby has its periapsis from the turn between the legs.
-        new("PE ALT", "km", v => v.Event.Goal == PlanGoal.Flyby && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft ? v.At.Pe - v.Body.Radius : null, v =>
-            v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Goal == PlanGoal.Flyby ? (v.Event.MinAlt, null) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
+        new("PE ALT", "km", v => v.Event.Then == Outcome.PassOn && v.Stop.PeRadius > 0.0 ? v.Stop.PeRadius - v.Body.Radius : v.At.Pe > 0.0 && v.Index > 0 && !v.Body.Craft ? v.At.Pe - v.Body.Radius : null, v =>
+            v.Stop.Direct ? (v.Body.EntryAlt, null) : v.Event.Then == Outcome.PassOn ? (v.Event.MinAlt, null) : Orbits(v) ? (v.Event.Pe, v.Event.Pe)
                 : Air(v) is { } air ? (Math.Min(air.PeLow, air.PeHigh), Math.Max(air.PeLow, air.PeHigh)) : (null, null), Length),
         new("AP ALT", "km", v => Orbits(v) && v.At.Ap > 0.0 ? v.At.Ap - v.Body.Radius : null, v => PicksAp(v) ? (null, null) : (Math.Max(v.Event.Pe, v.Event.Ap), Math.Max(v.Event.Pe, v.Event.Ap)), Length),
         new("INC", "deg", v => v.Index > 0 && v.At.Normal != V3.Zero && !v.Stop.Direct ? Plane(v) : null,
-            v => v.Event.Goal is PlanGoal.Capture or PlanGoal.Aerobrake ? (v.Event.Inc, v.Event.Inc) : (null, null), Always(0.05)),
+            v => v.Event.Then == Outcome.Orbit ? (v.Event.Inc, v.Event.Inc) : (null, null), Always(0.05)),
         new("TOUR PE ALT", "km", v => v.Stop.Revs is > 0 ? v.Stop.PhasePe : null, v => (v.Event.TourPe, v.Event.TourPe), Length),
         new("V INF", "km/s", v => v.Far, Open, Always(1e-3)),
         new("ENTRY WINDOW", "km", v => Air(v)?.WindowKm, _ => (0.1, null), Always(0.0)),

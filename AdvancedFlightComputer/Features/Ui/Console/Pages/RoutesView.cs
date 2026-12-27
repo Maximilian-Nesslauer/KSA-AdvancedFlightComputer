@@ -164,10 +164,10 @@ internal static class RoutesView
     {
         if (PlannerSession.System is not { } system || system.Find(RouteSession.Destination) is not { Craft: false, Parent: { } planet } moon || planet.Name != frame.Target.Name)
             return null;
-        PlanEvent at = RouteSession.CaptureAt(planet) is var (pe, _) ? PlanEdit.Make(planet, PlanGoal.Capture) with { Pe = pe } : PlanEdit.Make(planet, PlanGoal.Capture);
+        PlanEvent at = RouteSession.CaptureAt(planet) is var (pe, _) ? PlanEdit.Make(planet, GoalChoice.Capture) with { Pe = pe } : PlanEdit.Make(planet, GoalChoice.Capture);
         PlanEvent next = MoonEvent(moon, RouteSession.Arrival);
         // The tables take a moment, and the search takes longer, so a worker makes them meanwhile.
-        bool[] kinds = next.Goal == PlanGoal.Capture ? new[] { false, true } : new[] { false };
+        bool[] kinds = next is { Then: Outcome.Orbit, Lowers: false } ? new[] { false, true } : new[] { false };
         Task<MoonCost[]> ways = Task.Run(() => kinds.Select(direct => new MoonCost(system, at, next, direct)).ToArray());
         return route =>
         {
@@ -179,7 +179,7 @@ internal static class RoutesView
     /// <summary>The event at the moon a route goes on to.</summary>
     public static PlanEvent MoonEvent(PlanBody moon, RouteArrival arrival)
     {
-        PlanEvent e = PlanEdit.Make(moon, arrival == RouteArrival.Flyby ? PlanGoal.Flyby : PlanGoal.Capture);
+        PlanEvent e = PlanEdit.Make(moon, arrival == RouteArrival.Flyby ? GoalChoice.Flyby : GoalChoice.Capture);
         return arrival == RouteArrival.Ellipse ? PlanEdit.Loose(moon, e) : e;
     }
 

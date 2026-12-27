@@ -263,7 +263,7 @@ public static class PlanNext
     /// <summary>The capture at a body whose sphere is so small that the craft is at periapsis minutes after it enters. It is planned from outside. Null for other bodies and other goals.</summary>
     private static NextBurn? Ahead(FlownStop to, PlanBody target, CraftState now, Miss miss, double bear, double mu, CraftLimits limits)
     {
-        if (!(to.Ap > 0.0) || to.Goal == PlanGoal.Flyby || !miss.Enters || miss.Pe < 1.02 * target.Radius || !(miss.Time > now.T + limits.LeadDays))
+        if (!(to.Ap > 0.0) || to.Then == Outcome.PassOn || !miss.Enters || miss.Pe < 1.02 * target.Radius || !(miss.Time > now.T + limits.LeadDays))
             return null;
         (V3 r, V3 v) = Coast(now.R, now.V, miss.Time - now.T, mu);
         (V3 rb, V3 vb) = target.Orbit.At(miss.Time);
@@ -438,7 +438,7 @@ public static class PlanNext
         if (to.Through.Length > 0)
             return Math.Max(200.0, 0.02 * to.Pe);
         double high = to.Pe - b.Radius;
-        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe, to.AirAp) : Math.Max(10.0, (to.Goal == PlanGoal.Flyby ? 0.01 : 0.05) * high);
+        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe, to.AirAp) : Math.Max(10.0, (to.Then == Outcome.PassOn ? 0.01 : 0.05) * high);
         if (b.Sphere > b.Radius)
             pe = Math.Min(pe, 0.2 * (b.Sphere - b.Radius));
         // The offset changes faster than the periapsis, because the body pulls the path in.
@@ -1007,7 +1007,7 @@ public static class PlanNext
         if (open || back)
         {
             if (!inbound && !back)
-                return next != null && to.Goal == PlanGoal.Flyby ? NextBurn.No("LEAVING " + b.Name.ToUpperInvariant(), next.To) : NextBurn.No("PERIAPSIS HAS PASSED", b.Name);
+                return next != null && to.Then == Outcome.PassOn ? NextBurn.No("LEAVING " + b.Name.ToUpperInvariant(), next.To) : NextBurn.No("PERIAPSIS HAS PASSED", b.Name);
             double toPe = TimeTo(now.R, now.V, b.Mu, pe * (1.0 + 1e-12), outward: true), at = now.T + toPe;
             // First the last look at the approach.
             NextBurn trim = Correct(system, leg, to, b, now, limits, stop, inside: true);
@@ -1019,7 +1019,7 @@ public static class PlanNext
                 return NextBurn.No("ON COURSE FOR THE ENTRY. ENTRY GUIDANCE IS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe };
             if (to.AirAp > 0.0)
                 return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp };
-            if (to.Goal == PlanGoal.Flyby)
+            if (to.Then == Outcome.PassOn)
             {
                 if (next == null || !(to.FlybyDv > 1.0) || next.Centre == b.Name || !(at > now.T + limits.LeadDays))
                     return NextBurn.No("NO BURN AT THIS FLYBY", b.Name) with { PeRadius = pe };
@@ -1037,10 +1037,10 @@ public static class PlanNext
             return pass;
         if (next != null)
             return next.Centre == b.Name ? Onward(system, next, flight.Stops[flight.Leg + 2], system[next.To], now, limits, stop) : Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop);
-        return NextBurn.No(to.Goal switch
+        return NextBurn.No(to.Then switch
         {
-            PlanGoal.Land => "IN ORBIT. LAND > DEORBIT FLIES THE LANDING",
-            PlanGoal.Rendezvous => "IN ORBIT. THE RENDEZVOUS IS NOT PLANNED HERE",
+            Outcome.Ground => "IN ORBIT. LAND > DEORBIT FLIES THE LANDING",
+            Outcome.Craft => "IN ORBIT. THE RENDEZVOUS IS NOT PLANNED HERE",
             _ => "PLAN COMPLETE",
         }, b.Name);
     }

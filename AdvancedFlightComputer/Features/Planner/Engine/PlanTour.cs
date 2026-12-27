@@ -226,7 +226,7 @@ internal static class PlanTour
             depart = state.T + wait;
             (V3 r, V3 v) = from.Orbit.At(depart);
             V3 normal = V3.Cross(r, v).Unit();
-            if (to == b && f.Goal == PlanGoal.Rendezvous)
+            if (to == b && f.Then == Outcome.Craft)
             {
                 PlanBody craft = system[f.Craft];
                 V3 target = craft.Orbit.Normal, u = r.Unit();
@@ -242,7 +242,7 @@ internal static class PlanTour
                     Estimate = 1000.0 * (z.PeSpeed - vc) + 2000.0 * vc * Math.Sin(off / 2.0),
                 };
             }
-            else if (to == b && f.Goal == PlanGoal.Land && !f.FromOrbit)
+            else if (to == b && f.Then == Outcome.Ground && !f.FromOrbit)
             {
                 if (Entry(b, f, r, normal, depart, days, b.Orbit.At(depart + days).R) is not { } z)
                     return null;
@@ -251,7 +251,7 @@ internal static class PlanTour
             }
             else if (to == b)
             {
-                double rp = b.Radius + (f.Goal == PlanGoal.Aerobrake ? f.Dip : f.Pe);
+                double rp = b.Radius + (f.Lowers ? f.Dip : f.Pe);
                 V3 plane = ReturnPlane(b, f, r, normal);
                 if (Apse.Of(r, plane, rp, days, mu, -1) is not { } z)
                     return null;
@@ -264,7 +264,7 @@ internal static class PlanTour
                     return null;
                 leg = new PlanLeg { From = r, Velocity = arc.V1, Leaving = arc.V1 - v, To = r2, Arriving = arc.V2 - v2 };
             }
-            if (e.Goal == PlanGoal.Flyby)
+            if (e.Then == Outcome.PassOn)
             {
                 flyby = PlanCosts.Flyby(from, state.Arriving!.Value, leg.Leaving!.Value, e.MinAlt);
                 leave = flyby.Dv;
@@ -302,7 +302,7 @@ internal static class PlanTour
         else if (to == b)
         {
             (double pe, double ap) = OrbitAfter(system, f);
-            bool brakes = f.Goal == PlanGoal.Aerobrake;
+            bool brakes = f.Lowers;
             double speed = SpeedAtPe(b, brakes ? f.Dip : f.Pe, f.Ap), days2 = 0.0;
             arrival.Dv = 1000.0 * (brakes ? Math.Max(0.0, leg.PeSpeed - speed) : Math.Abs(leg.PeSpeed - speed));
             if (brakes)
@@ -317,10 +317,10 @@ internal static class PlanTour
             var orbit = new HeldOrbit(t2 + days2, leg.ToPeriapsis, leg.Normal, pe, ap);
             arrival.Orbit = orbit;
             after2 = after2 with { T = t2 + days2, Orbit = orbit };
-            if (f.Goal == PlanGoal.Land)
+            if (f.Then == Outcome.Ground)
                 arrival.Land = new Landing { Mode = LandingMode.Orbit, FromMoon = true };
         }
-        else if (f.Goal != PlanGoal.Flyby)
+        else if (f.Then != Outcome.PassOn)
             arrival = Arrive(system, f, t2, leg.Arriving!.Value, b.Orbit.At(t2).R);
         if (f.NoLaterThan is { } limit && t2 > limit)
             arrival.Penalty += 300.0 * (t2 - limit);
@@ -336,7 +336,7 @@ internal static class PlanTour
         int n = events.Count - 1;
         double dayDv = plan.Aim == PlanAim.LeastTime ? 20.0 : 0.3;
         PlanBody At(int k) => system[events[k].Event.Body];
-        bool Straight(PlanEvent f) => f.Goal == PlanGoal.Land && !f.FromOrbit;
+        bool Straight(PlanEvent f) => f.Then == Outcome.Ground && !f.FromOrbit;
         // With a free capture its apoapsis and roll come first in a path.
         int o0 = entry == null ? 0 : 2;
         if (entry != null)
@@ -414,7 +414,7 @@ internal static class PlanTour
                 }
                 else
                 {
-                    bool flyby = e.Goal == PlanGoal.Flyby;
+                    bool flyby = e.Then == Outcome.PassOn;
                     waits = flyby ? new[] { 0.0 } : k == 0 && start.Free && e.Hold is { } at ? new[] { Math.Max(0.0, at - state.T) }
                         : Spread(k == 0 && start.Free ? 0.0 : e.Stay, (k == 0 && start.Free ? 0.0 : e.Stay) + Math.Max(1.2 * from.Period, Math.Min(1.2 * moonPeriod, 20.0)), 40);
                     if (to == b && Straight(f))
@@ -424,7 +424,7 @@ internal static class PlanTour
                     }
                     else if (to == b)
                     {
-                        double h = Hohmann(b.Mu, b.Radius + (f.Goal == PlanGoal.Rendezvous ? system[f.Craft].CraftAlt : f.Pe), Radius(from, b));
+                        double h = Hohmann(b.Mu, b.Radius + (f.Then == Outcome.Craft ? system[f.Craft].CraftAlt : f.Pe), Radius(from, b));
                         flights = Spread(h * 0.4, h * 0.999, 14);
                     }
                     else
@@ -491,7 +491,7 @@ internal static class PlanTour
                 double wait = g[o0 + 3 * k], days = g[o0 + 3 * k + 1];
                 if (!(days > 0.0))
                     return null;
-                double least = e.Goal == PlanGoal.Flyby && At(k) != b ? 0.0
+                double least = e.Then == Outcome.PassOn && At(k) != b ? 0.0
                     : At(k) == b && state.Orbit is { Round: false } o ? Math.Max(0.0, (state.T + e.Stay - o.T) / PeriodOf(b, o.Pe, o.Ap))
                     : k == 0 && start.Free ? 0.0 : e.Stay;
                 if (wait < least - 1e-9 || Fly(system, b, e, events[k + 1].Event, k == 0, state, wait, days, g[o0 + 3 * k + 2]) is not { } hop)
@@ -533,7 +533,7 @@ internal static class PlanTour
         for (int k = 0; k < n; k++)
         {
             PlanEvent e = events[k].Event;
-            if (!(e.Goal == PlanGoal.Flyby && At(k) != b) && !(k == 0 && e.Hold != null))
+            if (!(e.Then == Outcome.PassOn && At(k) != b) && !(k == 0 && e.Hold != null))
                 open.Add(o0 + 3 * k);
             if (events[k + 1].Event.Hold == null)
                 open.Add(o0 + 3 * k + 1);

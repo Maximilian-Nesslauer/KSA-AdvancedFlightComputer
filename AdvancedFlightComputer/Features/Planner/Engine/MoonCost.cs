@@ -90,10 +90,10 @@ internal sealed class MoonCost
     }
 
     // The burn at the moon for a speed against it.
-    private double AtMoon(double speed) => _next.Goal switch
+    private double AtMoon(double speed) => _next.Then switch
     {
-        PlanGoal.Flyby => 0.0,
-        PlanGoal.Aerobrake => Aerocapture.Of(_moon, _next, speed) is { } air ? air.TrimDv + air.Penalty : BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
+        Outcome.PassOn => 0.0,
+        Outcome.Orbit when _next.Lowers => Aerocapture.Of(_moon, _next, speed) is { } air ? air.TrimDv + air.Penalty : BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
         _ => BurnFromOrbit(_moon, speed, _next.Pe, _next.Ap),
     };
 

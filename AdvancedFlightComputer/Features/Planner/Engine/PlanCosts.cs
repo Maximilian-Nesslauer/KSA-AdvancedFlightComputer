@@ -188,7 +188,7 @@ public readonly record struct Aerocapture(double Speed, EntryAngles Angles, doub
     /// <summary>Null when the event does not capture by air.</summary>
     public static Aerocapture? Of(PlanBody b, PlanEvent e, double vinf)
     {
-        if (e.Goal != PlanGoal.Aerobrake || !e.ByAir || b.Air == null || e.Ship is not { } ship)
+        if (e.Then != Outcome.Orbit || e.Means != Means.Air || b.Air == null || e.Ship is not { } ship)
             return null;
         EntryWindow w = b.Air.For(ship);
         double speed = Math.Sqrt(vinf * vinf + PlanCosts.EscapeSq(b, b.Radius + b.EntryAlt)), ra = b.Radius + e.Ap;
@@ -223,10 +223,10 @@ public static class PlanCosts
     public static double PeriodOf(PlanBody b, double pe, double ap) => 2.0 * Math.PI * Math.Sqrt(Math.Pow(b.Radius + (pe + ap) / 2.0, 3.0) / b.Mu) / DayS;
 
     /// <summary>The orbit an event leaves the craft in, altitudes.</summary>
-    public static (double Pe, double Ap) OrbitAfter(PlanSystem system, PlanEvent e) => e.Goal switch
+    public static (double Pe, double Ap) OrbitAfter(PlanSystem system, PlanEvent e) => e.Then switch
     {
-        PlanGoal.Rendezvous => (system[e.Craft].CraftAlt, system[e.Craft].CraftAlt),
-        PlanGoal.Aerobrake => (e.FinalAp, e.FinalAp),
+        Outcome.Craft => (system[e.Craft].CraftAlt, system[e.Craft].CraftAlt),
+        Outcome.Orbit when e.Lowers => (e.FinalAp, e.FinalAp),
         _ => (e.Pe, e.Ap),
     };
 
@@ -687,17 +687,17 @@ public static class PlanCosts
     public static ArrivalCost Arrive(PlanSystem system, PlanEvent e, double t, V3 arrive, V3 fromStar)
     {
         PlanBody b = system[e.Body];
-        switch (e.Goal)
+        switch (e.Then)
         {
-            case PlanGoal.Rendezvous:
+            case Outcome.Craft:
                 (double dv, Meeting meet) = Rendezvous(system, e, t, arrive, exact: false);
                 return new ArrivalCost { Dv = dv, Meet = meet };
-            case PlanGoal.Land:
+            case Outcome.Ground:
                 Landing land = Land(b, e, t, arrive, fromStar);
                 return new ArrivalCost { Dv = land.Dv, Penalty = land.Penalty, Land = land };
-            case PlanGoal.Capture:
+            case Outcome.Orbit when !e.Lowers:
                 return new ArrivalCost { Dv = BurnFromOrbit(b, arrive.Length, e.Pe, e.Ap) };
-            case PlanGoal.Aerobrake:
+            case Outcome.Orbit:
                 (double days, double raise) = Braking(b, e);
                 if (Aerocapture.Of(b, e, arrive.Length) is { } air)
                     return new ArrivalCost { Dv = air.TrimDv + raise, Penalty = air.Penalty, WindowKm = air.WindowKm, RaiseDv = air.TrimDv + raise, BrakeDays = days, Braked = true };
@@ -710,7 +710,7 @@ public static class PlanCosts
 
     /// <summary>The periapsis altitude an arrival aims at.</summary>
     public static double ArrivalPe(PlanBody b, PlanEvent e, double vinf)
-        => e.Goal != PlanGoal.Aerobrake ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
+        => !e.Lowers ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
 
     /// <summary>The normal of the plane through a velocity with the inclination asked for, or the lowest one. Body frame.</summary>
     public static V3 PlaneThrough(V3 v, double? incDeg)

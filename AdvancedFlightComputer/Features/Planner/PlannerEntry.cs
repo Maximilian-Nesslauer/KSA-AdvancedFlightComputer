@@ -23,7 +23,7 @@ internal static class PlannerEntry
     /// <summary>Gives the craft to the events that go through air and have none.</summary>
     public static MissionPlan Fill(PlanSystem system, MissionPlan plan)
     {
-        bool Lacks(PlanEvent e) => e.Ship == null && e.Goal is PlanGoal.Land or PlanGoal.Aerobrake && system.Find(e.Body) is { Air: not null };
+        bool Lacks(PlanEvent e) => e.Ship == null && e.MeetsAir && system.Find(e.Body) is { Air: not null };
         if (!plan.Events.Any(Lacks))
             return plan;
         EntryCraft craft = plan.Events.Select(e => e.Ship).FirstOrDefault(x => x != null) ?? _known ?? Usual;
@@ -35,7 +35,7 @@ internal static class PlannerEntry
     {
         _known = craft;
         if (PlannerSession.Plan is { } plan && PlannerSession.System is { } system)
-            PlannerSession.Set(plan.With(plan.Events.Select(e => e.Goal is PlanGoal.Land or PlanGoal.Aerobrake && system.Find(e.Body) is { Air: not null } ? e with { Ship = craft } : e).ToArray()), field: "ship");
+            PlannerSession.Set(plan.With(plan.Events.Select(e => e.MeetsAir && system.Find(e.Body) is { Air: not null } ? e with { Ship = craft } : e).ToArray()), field: "ship");
     }
 
     /// <summary>Starts the sweep of the craft in the air of a body.</summary>

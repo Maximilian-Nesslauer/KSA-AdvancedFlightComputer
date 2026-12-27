@@ -4,8 +4,11 @@ using System.Linq;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
-/// <summary>What the craft does at an event. A new one goes at the end, because plans are kept by these names.</summary>
-public enum PlanGoal { Depart, Flyby, Capture, Aerobrake, Land, Rendezvous }
+/// <summary>What changes the path of the craft at a body.</summary>
+public enum Means { Gravity, Engine, Air }
+
+/// <summary>What an event leads to: the start of the plan, a pass on to the next body, an orbit, the ground, or a craft in orbit. A new one goes at the end, because flights are kept by these numbers.</summary>
+public enum Outcome { Start, PassOn, Orbit, Ground, Craft }
 
 /// <summary>How the craft goes on from the planet it arrives at to a moon: from the orbit asked for, from an orbit whose apoapsis the solver picks, straight from the arrival, or the cheaper of the last two.</summary>
 public enum MoonPath { Set, Orbit, Direct, Best }
@@ -16,11 +19,14 @@ public enum LightLimit { Off, Prefer, Require }
 
 public enum PlanAim { LeastDv, LeastTime }
 
-/// <summary>One event of a plan: a body, a goal and its limits. Altitudes in km, angles in deg, spans in days or hours as named, times in days on the clock of the plan.</summary>
+/// <summary>One event of a plan: a body, what the craft does there by which means, and the limits. Altitudes in km, angles in deg, spans in days or hours as named, times in days on the clock of the plan.</summary>
 public sealed record PlanEvent
 {
     public required string Body { get; init; }
-    public required PlanGoal Goal { get; init; }
+    public required Means Means { get; init; }
+    public required Outcome Then { get; init; }
+    /// <summary>Drag passes lower the orbit to <see cref="FinalAp"/> after the capture.</summary>
+    public bool Lowers { get; init; }
 
     /// <summary>The time asked for, or null for the solver to pick.</summary>
     public double? Hold { get; init; }
@@ -49,8 +55,6 @@ public sealed record PlanEvent
     public double? TourPe { get; init; }
 
     // Aerobrake
-    /// <summary>The air takes the craft from its arrival to the capture apoapsis, not the engine.</summary>
-    public bool ByAir { get; init; }
     public double Dip { get; init; }
     public double FinalAp { get; init; }
     public int BrakePasses { get; init; } = 120;
@@ -59,8 +63,6 @@ public sealed record PlanEvent
     public string Site { get; init; } = "";
     public double Lat { get; init; }
     public double Lon { get; init; }
-    /// <summary>Lands from a capture orbit, not straight from the arrival.</summary>
-    public bool FromOrbit { get; init; }
     /// <summary>Hours after capture in which the orbit passes over the site.</summary>
     public double PassMin { get; init; } = 6.0;
     public double PassMax { get; init; } = 72.0;
@@ -84,13 +86,23 @@ public sealed record PlanEvent
     /// <summary>The option picked, as hours after capture, or null for the cheapest.</summary>
     public double? RdvWanted { get; init; }
 
-    public bool Stops => Goal is not PlanGoal.Flyby;
+    public bool Stops => Then != Outcome.PassOn;
+
+    /// <summary>Lands from a capture orbit, not straight from the arrival.</summary>
+    public bool FromOrbit => Then == Outcome.Ground && Means != Means.Air;
 
     /// <summary>The craft can go on from here: it holds an orbit.</summary>
-    public bool InOrbit => Goal is not PlanGoal.Flyby and not PlanGoal.Land;
+    public bool InOrbit => Then is not Outcome.PassOn and not Outcome.Ground;
+
+    /// <summary>The craft can fly in the air of the body, where it has some.</summary>
+    public bool MeetsAir => Then == Outcome.Ground || Lowers;
+
+    /// <summary>The solver has a price for this kind of event.</summary>
+    public bool Modelled => (Means, Then, Lowers) is (Means.Gravity, Outcome.PassOn, false) or (Means.Engine, Outcome.Start or Outcome.Craft, false) or (Means.Engine, Outcome.Orbit, _) or (Means.Air, Outcome.Orbit, true)
+        or (Means.Engine or Means.Air, Outcome.Ground, false);
 }
 
-/// <summary>The goals a body offers. LAND comes as two choices, straight in and through a capture orbit.</summary>
+/// <summary>The kinds of event the page offers. Each is a means, an outcome and defaults, which <see cref="PlanEdit.Make"/> puts together.</summary>
 public enum GoalChoice { Flyby, Capture, Aerobrake, LandDirect, CaptureToLand, Rendezvous }
 
 /// <summary>The events of a mission and the search limits.</summary>

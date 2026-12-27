@@ -218,7 +218,7 @@ internal static class PlannerSession
 
     /// <summary>Starts the plan at another body: from the orbit of the craft where it is, else from a low orbit.</summary>
     public static void SetStart(string body)
-        => Set(PlanEdit.SetStart(System!, Plan!, body == PlannerFrame.PlaceOf(Source) ? PlannerFrame.Start(System!, Source) : PlanEdit.Make(System![body], PlanGoal.Depart)));
+        => Set(PlanEdit.SetStart(System!, Plan!, body == PlannerFrame.PlaceOf(Source) ? PlannerFrame.Start(System!, Source) : PlanEdit.Start(System![body])));
 
     public static int EventOfPage => Page > 0 && Page % 2 == 1 ? Page / 2 : -1;
     public static int LegOfPage => Page > 0 && Page % 2 == 0 ? Page / 2 - 1 : -1;
@@ -302,7 +302,7 @@ internal static class PlannerSession
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         Task<PlannerTrade[]> others = refined.ContinueWith(_ => trades.Select(t =>
         {
-            PlanEvent landing = plan.Events[plan.Last] with { FromOrbit = t.FromOrbit, Light = t.Light };
+            PlanEvent landing = plan.Events[plan.Last] with { Means = t.FromOrbit ? Means.Engine : Means.Air, Light = t.Light };
             return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near) };
         }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Trades = others };
@@ -313,7 +313,7 @@ internal static class PlannerSession
     private static PlannerTrade[] Variants(PlanSystem system, MissionPlan plan)
     {
         PlanEvent last = plan.Events[plan.Last];
-        if (last.Goal != PlanGoal.Land)
+        if (last.Then != Outcome.Ground)
             return Array.Empty<PlannerTrade>();
         var trades = new List<PlannerTrade>();
         if (!system[last.Body].LandsFromOrbit)

@@ -148,7 +148,7 @@ internal static class PlannerFrame
     public static PlanEvent Start(PlanSystem system, Vehicle? source)
     {
         PlanBody? place = system.Find(PlaceOf(source));
-        PlanEvent e = PlanEdit.Make(place ?? system.Find(Universe.CurrentSystem?.HomeBody?.Id ?? "") ?? system.All.First(b => !b.Craft), PlanGoal.Depart);
+        PlanEvent e = PlanEdit.Start(place ?? system.Find(Universe.CurrentSystem?.HomeBody?.Id ?? "") ?? system.All.First(b => !b.Craft));
         if (place == null || source?.Parent is not IOrbiter)
             return e;
         if (source.Situation.HasAnyContact() || !(source.Orbit.Periapsis > source.Parent.GetNearSurfaceRadius()))

@@ -125,7 +125,7 @@ public sealed class PlanScene
             scene.Landing(b, e, land);
         else if (at.Meet is { } meet)
             scene.Meeting(system, b, e, at, meet, into);
-        else if (e.Goal == PlanGoal.Flyby)
+        else if (e.Then == Outcome.PassOn)
             scene.Flyby(b, e, at, arriving, leaving);
         else
         {
@@ -152,7 +152,7 @@ public sealed class PlanScene
             }
             else if (at.Orbit is { } held)
             {
-                scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe);
+                scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Lowers ? e.Dip : e.Pe);
                 if (into != null)
                     scene.FromMoon(b, into);
             }
@@ -208,9 +208,9 @@ public sealed class PlanScene
     {
         double ap = Math.Max(e.Ap, pe);
         Ellipse(b, toPe, normal, pe, ap, SceneInk.Orbit);
-        if (e.Goal == PlanGoal.Aerobrake)
+        if (e.Lowers)
             Ellipse(b, toPe, normal, Math.Min(e.Pe, e.FinalAp), e.FinalAp, SceneInk.Target);
-        Marks.Add(new SceneMark(toPe * (b.Radius + pe), e.Goal == PlanGoal.Aerobrake && e.ByAir ? "AIR PASS" : "CAPTURE BURN", SceneInk.Burn));
+        Marks.Add(new SceneMark(toPe * (b.Radius + pe), e.Means == Means.Air ? "AIR PASS" : "CAPTURE BURN", SceneInk.Burn));
         Extent = Math.Clamp(b.Radius + 0.55 * ap, 2.4 * b.Radius, 7.0 * b.Radius);
         Eye = Side(normal);
     }

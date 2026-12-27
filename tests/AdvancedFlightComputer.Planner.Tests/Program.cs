@@ -47,6 +47,7 @@ internal static class Program
         }
         Entries.Run(system, Check, args.Contains("-v"));
         Limits.Run(system, Check, args.Contains("-v"));
+        Flights.Saves(system, Check);
         Mathematics(system);
         Sequences(system);
         foreach (JsonElement one in file.RootElement.GetProperty("cases").EnumerateArray())
@@ -106,9 +107,10 @@ internal static class Program
             events.Add(new PlanEvent
             {
                 Body = T("body"),
-                Goal = T("goal") switch { "DEP" => PlanGoal.Depart, "SLING" => PlanGoal.Flyby, "CAPTURE" => PlanGoal.Capture, "AEROBRAKE" => PlanGoal.Aerobrake, "LAND" => PlanGoal.Land, _ => PlanGoal.Rendezvous },
+                Then = T("goal") switch { "DEP" => Outcome.Start, "SLING" => Outcome.PassOn, "CAPTURE" or "AEROBRAKE" => Outcome.Orbit, "LAND" => Outcome.Ground, _ => Outcome.Craft }, Lowers = T("goal") == "AEROBRAKE",
+                Means = T("goal") == "SLING" ? Means.Gravity : T("goal") == "LAND" && T("mode") != "ORBIT" ? Means.Air : Means.Engine,
                 Hold = O("hold"), NoLaterThan = O("nlt"), Pe = N("pe"), Ap = N("ap"), Inc = O("inc"), Stay = N("stay"), Passes = (int)N("passes"), FromSite = T("start") == "SITE",
-                AzMin = N("azmin"), AzMax = N("azmax"), MinAlt = N("minalt"), TourPe = O("pe2"), Dip = N("dip"), FinalAp = N("fin"), BrakePasses = (int)N("n"), Lat = N("lat"), Lon = N("lon"), FromOrbit = T("mode") == "ORBIT",
+                AzMin = N("azmin"), AzMax = N("azmax"), MinAlt = N("minalt"), TourPe = O("pe2"), Dip = N("dip"), FinalAp = N("fin"), BrakePasses = (int)N("n"), Lat = N("lat"), Lon = N("lon"),
                 PassMin = N("pmin"), PassMax = N("pmax"), Fpa = N("fpa"), FpaMax = N("fpamax"), EntryVMax = N("vmax"), Light = T("lim") switch { "OFF" => LightLimit.Off, "REQ" => LightLimit.Require, _ => LightLimit.Prefer },
                 LstFrom = N("lst0"), LstTo = N("lst1"), SunElMin = N("elmin"), LightDv = N("pref"), Craft = T("veh"), RdvMax = N("rmax"), RdvWanted = O("rwant"),
             });
@@ -342,9 +344,11 @@ internal static class Program
         return b.Append("</svg>").ToString();
     }
 
-    private static PlanEvent Depart(PlanSystem system) => PlanEdit.Make(system["EARTH"], PlanGoal.Depart);
+    private static PlanEvent Depart(PlanSystem system) => PlanEdit.Start(system["EARTH"]);
 
-    private static string Shape(MissionPlan plan) => string.Join(" ", plan.Events.Select(e => e.Body + ":" + e.Goal));
+    internal static string KindOf(PlanEvent e) => e.Then == Outcome.Start ? "Depart" : PlanEdit.ChoiceOf(e) is GoalChoice.LandDirect or GoalChoice.CaptureToLand ? "Land" : PlanEdit.ChoiceOf(e).ToString();
+
+    private static string Shape(MissionPlan plan) => string.Join(" ", plan.Events.Select(e => e.Body + ":" + KindOf(e)));
 
     private static void Sequences(PlanSystem system)
     {
@@ -382,13 +386,13 @@ internal static class Program
                     p = PlanEdit.Remove(system, p, 1 + random.Next(p.Events.Count - 1));
             }
             string shape = Shape(p);
-            Check(p.Events[0].Goal == PlanGoal.Depart, shape);
+            Check(p.Events[0].Then == Outcome.Start, shape);
             for (int k = 1; k < p.Events.Count; k++)
             {
                 PlanBody at = system[p.Events[k].Body], before = system[p.Events[k - 1].Body];
                 Check(at.Parent == null || before == at.Parent || before.Parent == at.Parent, "moon without its planet: " + shape);
                 Check(before.Parent == null || at == before.Parent || at.Parent == before.Parent, "leaves a moon for elsewhere: " + shape);
-                Check(k == p.Last || p.Events[k].Goal != PlanGoal.Land, "goes on from the ground: " + shape);
+                Check(k == p.Last || p.Events[k].Then != Outcome.Ground, "goes on from the ground: " + shape);
             }
             Check(Shape(PlanEdit.Fix(system, p)) == shape, "a second pass changes " + shape);
         }
@@ -396,7 +400,7 @@ internal static class Program
 
     private static void FromAMoon(PlanSystem system)
     {
-        MissionPlan plan = new() { Events = new[] { PlanEdit.Make(system["MOON"], PlanGoal.Depart) }, Earliest = 10958.0, Window = 500.0 };
+        MissionPlan plan = new() { Events = new[] { PlanEdit.Start(system["MOON"]) }, Earliest = 10958.0, Window = 500.0 };
         PlanSolution home = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "EARTH", GoalChoice.Capture, out _)!);
         Check(home.Ok && home.Stops[0].Dv is > 800.0 and < 1100.0, "Moon to Earth: " + home.Failure + " " + (home.Ok ? home.Stops[0].Dv : 0));
         PlanSolution mars = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "MARS", GoalChoice.Capture, out _)!);
@@ -570,7 +574,7 @@ internal static class Program
         {
             MissionPlan mars = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 800.0 }, 1, "MARS", GoalChoice.Capture, out _)!;
             MissionPlan plan = PlanEdit.SetBody(system, mars, 0, body.Name);
-            Check(plan.Events[0].Body == body.Name && plan.Events[0].Goal == PlanGoal.Depart, body.Name + " as the start: " + Shape(plan));
+            Check(plan.Events[0].Body == body.Name && plan.Events[0].Then == Outcome.Start, body.Name + " as the start: " + Shape(plan));
             PlanSolution s = PlanSolver.Solve(system, plan);
             Check(s.Ok || body.Parent?.Parent != null, $"from {body.Name}: {Shape(plan)}: {s.Failure}");
             Check(Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")) == "EARTH:Depart MARS:Capture", body.Name + " and back: " + Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")));
@@ -584,7 +588,7 @@ internal static class Program
         // Independent plans, so they run side by side.
         string[] lines = all.AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 4)).Select(c =>
         {
-            MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 900.0 }, 1, c.Moon, GoalChoice.Capture, out _)!;
+            MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Start(system["EARTH"]) }, Earliest = 12053.0, Window = 900.0 }, 1, c.Moon, GoalChoice.Capture, out _)!;
             plan = plan.With(1, plan.Events[1] with { Inc = c.Inc });
             string name = c.Moon + (c.Inc != null ? " inclined" : "");
             PlanSolution Way(MoonPath path)
@@ -626,7 +630,7 @@ internal static class Program
             return text + $"  set {set.Dv:F0}";
         }).ToArray();
         // A moon on the way to another planet, and the search for burns after the choice of the way.
-        MissionPlan start = new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 900.0 };
+        MissionPlan start = new() { Events = new[] { PlanEdit.Start(system["EARTH"]) }, Earliest = 12053.0, Window = 900.0 };
         MissionPlan on = PlanEdit.Insert(system, PlanEdit.Insert(system, start, 1, "CALLISTO", GoalChoice.Capture, out _)!, 3, "SATURN", GoalChoice.Capture, out _)!;
         PlanSolution middle = PlanSolver.Solve(system, on);
         Check(middle.Ok && Shape(on) == "EARTH:Depart JUPITER:Capture CALLISTO:Capture JUPITER:Capture SATURN:Capture", "by Callisto to Saturn: " + middle.Failure + " " + Shape(on));
@@ -650,7 +654,7 @@ internal static class Program
         // As the game gives it: no mass at all.
         PlanBody craft = new() { Name = "PROBE", Craft = true, Orbit = system.All.First(b => b is { Craft: true, Parent: null }).Orbit };
         system = new PlanSystem(system.Star, system.Mu, system.All.Append(craft).ToList());
-        MissionPlan plan = new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), PlanEdit.Make(craft, PlanGoal.Flyby), PlanEdit.Make(system["MARS"], PlanGoal.Capture) }, Earliest = 12053.0, Window = 500.0 };
+        MissionPlan plan = new() { Events = new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(craft, GoalChoice.Flyby), PlanEdit.Make(system["MARS"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 500.0 };
         PlanSolution s = PlanSolver.Solve(system, plan);
         Check(s.Ok && double.IsFinite(s.Dv), "past a craft: " + s.Failure);
         if (s.Ok)
@@ -662,7 +666,7 @@ internal static class Program
     // A route between planets for a plan that starts at a moon and ends at one: the dates between the planets are held, and the moons fit around them.
     private static void MoonToMoon(PlanSystem system)
     {
-        MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Make(system["MOON"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 500.0 }, 1, "JUPITER", GoalChoice.Capture, out _)!;
+        MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Start(system["MOON"]) }, Earliest = 12053.0, Window = 500.0 }, 1, "JUPITER", GoalChoice.Capture, out _)!;
         PlanSolution free = PlanSolver.Solve(system, plan);
         Check(free.Ok && plan.Events[1] is { Auto: true, Body: "EARTH" }, "Moon to Jupiter: " + free.Failure);
         PlanLeg star = free.Legs.Single(l => l.Centre == null);

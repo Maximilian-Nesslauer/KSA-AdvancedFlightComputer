@@ -108,7 +108,7 @@ internal static class PlannerReadouts
             text.BottomLeft.Add(("ARRIVAL DV", Fmt.DvWhole(arriveDv)));
             text.BottomLeft.Add(("DEPARTURE DV", Fmt.DvWhole(departDv)));
         }
-        if (at.TurnDeg > 0.0 && e.Goal == PlanGoal.Flyby)
+        if (at.TurnDeg > 0.0 && e.Then == Outcome.PassOn)
             text.BottomLeft.Add(("TURN", Fmt.Deg(at.TurnDeg)));
         if (at.Land is { } land)
         {

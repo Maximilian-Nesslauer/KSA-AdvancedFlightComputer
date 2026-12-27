@@ -47,7 +47,7 @@ public static class PlanStatus
         }
         if (at.WindowKm is { } window && window < Aerocapture.ThinKm)
             return window > 0.0 ? (PlanVerdict.Warn, "THIN WINDOW") : (PlanVerdict.Bad, "NO WINDOW");
-        if (e.Goal == PlanGoal.Flyby && at.Dv > PoweredDv)
+        if (e.Then == Outcome.PassOn && at.Dv > PoweredDv)
             return (PlanVerdict.Warn, "POWERED");
         return (PlanVerdict.Good, at.Dv < 1.0 ? "BALLISTIC" : "GO");
     }

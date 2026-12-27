@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Serialization;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Engine;
@@ -29,7 +30,14 @@ public sealed record FlownLeg
 public sealed record FlownStop
 {
     public string Body { get; init; } = "";
-    public PlanGoal Goal { get; init; }
+    public Outcome Then { get; init; }
+    /// <summary>What saves had in the place of <see cref="Then"/>: a number for DEPART, FLYBY, CAPTURE, AEROBRAKE, LAND or RENDEZVOUS. It is only read.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Goal
+    {
+        get => null;
+        init => Then = value switch { 1 => Outcome.PassOn, 2 or 3 => Outcome.Orbit, 4 => Outcome.Ground, 5 => Outcome.Craft, null => Then, _ => Outcome.Start };
+    }
     public double T { get; init; }
     public double Pe { get; init; }
     /// <summary>The apoapsis after the capture burn, or 0 for no capture.</summary>
@@ -66,7 +74,7 @@ public sealed record PlanFlight
     {
         MissionPlan plan = s.Plan;
         var legs = new List<FlownLeg>();
-        var stops = new List<FlownStop> { new() { Body = plan.Events[0].Body, Goal = PlanGoal.Depart, T = s.Stops[0].T } };
+        var stops = new List<FlownStop> { new() { Body = plan.Events[0].Body, Then = Outcome.Start, T = s.Stops[0].T } };
         for (int i = 1; i < plan.Events.Count; i++)
         {
             PlanLeg leg = s.Legs[i - 1];
@@ -92,7 +100,7 @@ public sealed record PlanFlight
 
     private static FlownStop Stop(PlanBody b, PlanEvent e, PlanStop s, PlanLeg into, PlanLeg? away, string next)
     {
-        var stop = new FlownStop { Body = b.Name, Goal = e.Goal, Ship = e.Ship };
+        var stop = new FlownStop { Body = b.Name, Then = e.Then, Ship = e.Ship };
         // A return from a moon arrives on an orbit about the centre itself.
         V3 v = into.Arriving ?? V3.Zero;
         V3 back = into.Normal != V3.Zero ? into.Normal : into.To.Length > 0.0 && into.Velocity.Length > 0.0 ? V3.Cross(into.From, into.Velocity).Unit() : V3.Zero;
@@ -103,26 +111,26 @@ public sealed record PlanFlight
         {
             V3 h = V3.Cross(away.From, away.Velocity);
             double ec = (V3.Cross(away.Velocity, h) * (1.0 / b.Mu) - away.From.Unit()).Length;
-            return stop with { Goal = PlanGoal.Flyby, Pe = V3.Dot(h, h) / b.Mu / (1.0 + ec), Normal = h.Unit(), Through = next };
+            return stop with { Then = Outcome.PassOn, Pe = V3.Dot(h, h) / b.Mu / (1.0 + ec), Normal = h.Unit(), Through = next };
         }
-        switch (e.Goal)
+        switch (e.Then)
         {
-            case PlanGoal.Flyby:
+            case Outcome.PassOn:
                 V3 turn = away?.Leaving is { } on ? V3.Cross(v, on) : V3.Zero;
                 return stop with { Pe = Math.Max(s.PeRadius, b.Radius + e.MinAlt), Normal = turn.Length > 1e-9 * v.Length * v.Length ? turn.Unit() : Plane(null), FlybyDv = s.Dv };
-            case PlanGoal.Rendezvous when s.Meet is { } m:
+            case Outcome.Craft when s.Meet is { } m:
                 return stop with { Pe = m.Radius, Ap = Math.Max(m.ApRadius, m.Radius), Normal = m.FromMoon ? m.Normal : b.FromBody(m.Normal) };
-            case PlanGoal.Land when s.Land is { Orbit: { } o }:
+            case Outcome.Ground when s.Land is { Orbit: { } o }:
                 return stop with { Pe = b.Radius + o.Pe, Ap = b.Radius + o.Ap, Normal = b.FromBody(o.Pass.Normal) };
-            case PlanGoal.Land when s.Land is { Arc: { } arc }:
+            case Outcome.Ground when s.Land is { Arc: { } arc }:
                 return stop with { Pe = arc.P / (1.0 + arc.E), Normal = b.FromBody(arc.W) * Math.Sign(V3.Dot(b.FromBody(arc.W), back) is var side && side != 0.0 ? side : 1.0), Entry = true };
-            case PlanGoal.Land when s.Land is { Site: { } site }:
+            case Outcome.Ground when s.Land is { Site: { } site }:
                 V3 vb = b.ToBody(v);
                 EntryConic c = PlanCosts.Entry(b, v.Length, site.Fpa);
                 return stop with { Pe = c.P / (1.0 + c.E), Normal = b.FromBody(V3.Cross(-vb.Unit(), site.P).Unit()), Entry = b.EntryAlt > 0.0 };
-            case PlanGoal.Aerobrake when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
+            case Outcome.Orbit when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
                 return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
-            case PlanGoal.Aerobrake:
+            case Outcome.Orbit when e.Lowers:
                 return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
             default:
                 double pe = s.Orbit?.Pe ?? e.Pe, ap = s.Orbit?.Ap ?? e.Ap;
@@ -146,7 +154,7 @@ public sealed record PlanFlight
                 left |= V3.Dot(now.R - r, now.V - v) > 0.0 && (now.T > stop.T || (now.R - r).Length < 3.0 * b.Sphere);
             }
             // About the planet of the next moon: the way straight on, or an orbit that already meets the moon.
-            left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Goal == PlanGoal.Flyby || PlanNext.Meets(system, next, now));
+            left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Then == Outcome.PassOn || PlanNext.Meets(system, next, now));
             if (!left)
                 break;
             f = f with { Leg = f.Leg + 1 };
