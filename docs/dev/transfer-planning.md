@@ -381,4 +381,6 @@ At the speeds of an arrival from another planet, a craft can enter only between 
 - A landing is planned at the middle of the window, with 15 % of its width free on both sides. The glide that the same flights give places the site.
 - `PlanNext` corrects until the periapsis is inside a quarter of the window, and closer when the aim is near an edge.
 - **MEASURE** takes the craft from the belly-first sweep of entry guidance, with its mass now. The angles hardly depend on the mass.
+- **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. A solution without a window gets a penalty. A return from a moon still captures by engine.
+- [Above orbital speed](../guidance/orbital-entry.md#above-orbital-speed) explains the guidance that flies both.
 - The model leaves out the rotation of the body. This is the largest error of the window, about the width of the free margin at Earth.

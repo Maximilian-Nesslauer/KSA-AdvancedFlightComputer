@@ -53,7 +53,7 @@ $$
 
 ## Mission planner (`Planner`)
 
-The MISSION view of TRANSFER plans a sequence of events with patched conics. No burn is created.
+The MISSION view of TRANSFER plans a sequence of events with patched conics, and creates its burns one at a time.
 
 [Transfer planning](transfer-planning.md) explains the method in full: the model, the date grid, the evolution and the moons.
 
@@ -63,6 +63,8 @@ The MISSION view of TRANSFER plans a sequence of events with patched conics. No 
 - **Re-solves (`PlanNear`):** both solves also start from the dates and burns about the star of the last solution, or of the route picked. `PlanSolver` moves them downhill under the new limits and keeps them unless the grid or the evolution finds a cheaper plan. A plan with other legs about the star starts from the grid alone.
 - **Game part (`PlannerFrame`, `PlannerSession`):** the main thread reads the bodies into a `PlanSystem` in the CCE frame of the star. A body more than `1e-4` of its distance from its ellipse at two later times is left out, with a log line. One worker solves at a time, 350 ms after the last edit. The craft is optional: `PlannerSession.StartsAtCraft` says whether the plan starts where it is, and only then do its propellant and launch hand-off count.
 - **Map (`PlannerMap`, `PlannerMapOverlay`, `PlannerReadouts`, `AfcConsole.Map`):** the same pages over the map of the game. `PlannerMap` owns the switch and the camera, and skips the stock UI pass and the map grid with its own patches, because `Program.DrawUI` off would also end AFC's draw hook. The overlay draws the `PlanScene` about the real body. What the text at the corners and at the marks says is decided only in `PlannerReadouts`. `PlanPass` holds the hyperbolas and their b-planes, checked against a separate integrator.
+- **Burns (`PlanFlight`, `PlanNext`, `PlannerBurns`):** the plan as it is flown, and the next burn from the state of the craft. One burn is in the flight plan at a time.
+- **Air (`EntryWindow`, `Aerocapture`, `PlannerEntry`):** the angles a craft can enter at, the periapsis of a capture by air, and the sweep that measures the craft.
 - **Pages (`PlannerView`, `PlannerPicture`):** `MODE > SEARCH` shows the route search below, and `PlannerView.ShowRoute` turns the route picked into events with held dates. A refined form replaces it while the plan is still the one the route made. `StageMenu` draws the menu at the top and the list on PLAN.
 - **Checks (`tests/AdvancedFlightComputer.Planner.Tests`):** `mockup.json` holds the results of the solver this was ported from. The checks compare against it and fly each leg with a separate integrator. Set `PLANNER_SVG` to a folder to write every picture as an SVG.
 - **Limits:** planets of one star, their moons, and craft around any of these. Sphere of influence effects, launch and final descent are not modelled.
@@ -72,7 +74,7 @@ The MISSION view of TRANSFER plans a sequence of events with patched conics. No 
 The route search of the mission planner searches routes past other bodies with the Yarnball engine in `third_party/yarnball`, a Rust library behind a C interface.
 
 See [Route search: which bodies](transfer-planning.md#route-search-which-bodies) for the method.
-It is a list to read: no burn is created.
+The search creates no burn. The mission plan does, once a route is in it.
 
 - **Search:** dynamic programming over a date grid for every flyby sequence, single-revolution Lambert legs, powered flybys. `RouteDefaults` sizes the launch window, the longest leg and the grid step from the two orbital periods, so a moon system gets hours where a planet system gets months.
 - **Refinement:** one deep-space burn per leg and unpowered flybys, improved by differential evolution on several threads (`RouteJob.Refine`). `RouteSession` refines every listed route after a search, the best first, and sorts the list by score after each.

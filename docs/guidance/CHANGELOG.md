@@ -9,6 +9,10 @@
 - **MISSION: whole passes at captures.** A faint dashed line shows the way in from the sphere of influence, and the way on without the capture burn.
 - **MISSION: any start, with or without a craft.** **DEPART FROM** starts a plan at any planet, moon or small body. It is the body the craft orbits at first. The map planner opens without a craft, and a plan stays when the craft changes.
 - **MISSION: re-solves keep the refined plan.** An edit or **RE-SOLVE** starts from the dates and burns of the plan before it, inside the new limits, in place of the date grid alone.
+- **MISSION: burns.** **NEXT BURN** and **CREATE** put the burns of a plan in the flight plan one at a time, each from the orbit the craft is on, with corrections between them.
+- **MISSION: entry window.** Landings aim at the entry angles that the L/D and the load limit of the craft allow. **MEASURE** reads both from the craft.
+- **ORBITAL ENTRY: arrivals faster than an orbit.** The lift points down to hold the craft in the air until it is slower than an orbit, and the entry planner takes over there. Not flown in the game yet.
+- **AEROPASS.** One pass through the air to an orbit, from an arrival or from an orbit. **CAPTURE BY > AIR** on an **AEROBRAKE** event plans it, and **SET AEROPASS** sets it up. Not flown in the game yet.
 - **MISSION: MODE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. Each route is then refined with deep-space burns, the cheapest first. Destinations are planets, moons, small bodies and craft. A click on a route shows it on the map and in the plan, with its dates held and the arrival orbit that the search priced.
 
 ## [0.22.0] - 2026-12-24

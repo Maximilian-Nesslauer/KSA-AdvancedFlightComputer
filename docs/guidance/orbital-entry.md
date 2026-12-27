@@ -9,6 +9,7 @@ Both planners are SCvx in the same light form: RK4 multiple shooting, Jacobians 
 | Step | Mode | Ends when | Then |
 |---|---|---|---|
 | Aimed deorbit | DEORBIT ONLY with AIM AT SITE (on) | The burn ends | ORBITAL ENTRY, if ENTRY AFTER DEORBIT is on |
+| Fast entry | ORBITAL ENTRY, on an arrival faster than an orbit | Below orbital speed, at the entry planner's first converged plan | Entry |
 | Entry | ORBITAL ENTRY | Bellyflop's first converged plan from BELLYFLOP FROM MACH (10); at the latest the hand-over energy (HAND-OVER ALTITUDE 38 km, HAND-OVER MACH 5) | Bellyflop, retro burn, parachutes or hold |
 | Bellyflop | last phase of ORBITAL ENTRY | 1 s before touchdown's plan turns 15 deg from the attitude flown; at the latest 5 s before touchdown's ignition or 12 s before bellyflop's ground | Touchdown guidance |
 | Flip and landing burn | Touchdown guidance (6-DOF) | Contact | |
@@ -227,6 +228,42 @@ A DEORBIT ONLY burn on its own goes at the next chance, so the entry starts wher
 Ranges are measured over the ground in the body's turning frame, from where the site is when the plan takes hold. The flight's along-track range is unwrapped past 180 deg, so a site more than half way round is far ahead, not behind.
 
 
+## Above orbital speed
+
+The entry planner needs a craft that falls when it does nothing. Faster than an orbit, a craft climbs out of the air instead, and only lift pointed down holds it in. A return from the Moon reaches the air at about 11 km/s and one from Mars at about 11.8 km/s, against 7.8 km/s from a low orbit.
+
+A wider bank limit alone does not extend the planner to these speeds. With 180 deg it still skipped out below an entry angle of about 5 deg at 11 km/s, and where it converged it pulled 9 g and more against a limit of 2.5 g. So `FastEntry` flies the first part, and the entry planner takes over below orbital speed.
+
+### The profile
+
+`FastEntry` is a numerical predictor-corrector. It flies the rest of the pass many times on the entry model, in axes that do not turn while the air turns with the body, and picks the best of a small family of bank profiles:
+
+1. **To the first dip:** one bank. It sets how deep the craft goes, and so the load.
+2. **From a chosen sink rate:** the bank that holds a flight path angle close to level. That is lift down above orbital speed and lift up below it. The craft rolls 5 deg/s, so the roll has to start before the bottom of the dip.
+3. **Below 0.97 of orbital speed squared:** a shallow glide with -0.3 deg of path, until the entry planner has a converged plan. The tracker then starts at the bank the craft has.
+
+A profile that leaves the air is out. Among the rest, the load and heating limits come first, then a range to go at the hand-over that the entry planner can fly. The prediction may use only 80 % of the lift down, so there is some left for air that is thinner than the model.
+
+The solve runs on the entry's worker once a second in the air and takes 10 to 60 ms. It uses the density and the L/D that the entry has measured so far.
+
+- **Start:** the squared speed at the top of the air is over 1.08 of a circular orbit there. An arrival takes this path by itself.
+- **Reversals:** none before the pull-out. After it, the craft reverses only when a flight with the roll in it stays in the air and inside the limits.
+- **Site out of reach:** the status says SITE TOO CLOSE or SITE TOO FAR. At the hand-over, the aim moves along the track to the nearest range that the planner can fly, and stays there.
+
+The angles between which this works are narrow. The mission planner aims arrivals at them, see [The entry window](../dev/transfer-planning.md#the-entry-window).
+
+### AEROPASS
+
+AEROPASS uses the same prediction to leave the air again on an orbit.
+
+- **From an arrival (aerocapture):** after the dip, the craft holds its height until it is slow enough, and then rolls to 60 deg of bank and climbs out. The speed at which it rolls sets the apoapsis. During the climb, the bank corrects what is left.
+- **From an orbit (drag pass):** the lift points sideways and the pass takes off what the air takes off. The craft uses its lift only when it would come out under EXIT AP.
+
+At the top of the air, guidance ends and lets the craft go. The periapsis is still in the air, so it has to go up at the apoapsis. The switch goes off by itself after a pass, so the next entry lands.
+
+!!! note
+    Neither part has flown in the game yet. The numbers are from the offline check.
+
 ## Bellyflop planner at a glance
 
 | | |
@@ -394,6 +431,7 @@ The game log has each refused solve, the schedule, reach changes, LEAST HEATING,
 | Flag | What it checks |
 |---|---|
 | `--orbital-entry` (CI) | The entry planner and tracker in closed loop on synthetic vehicles, the heating floor, the equilibrium glide's bounds and the corridor's first node |
+| `--fast-entry` | Arrivals at 11 to 12.5 km/s in closed loop with air and L/D off the model, up to the hand-over and some to the end of the entry. Up to 6 of 105 may miss: these go wrong mostly after the hand-over, or have no plan in time for it. `--passes` flies aerocaptures and drag passes, `--window` prints the periapsis heights that work |
 | `--orbital-entry-gains` | A sweep of the tracker's gains with measured drag noise |
 | `--orbital-entry-cross` | The aimed deorbit's 3-D start of the air against a flight over a turning Earth, 0-500 km across |
 | `--entry-crossrange` | The crossrange's bank floor: `EntryCrossrange.Reach` against a 3-D flight at one bank, and closed-loop flights 0-450 km across, as it was and with the floor, with the craft's L/D as modelled and 8 % short |
@@ -407,6 +445,7 @@ The game log has each refused solve, the schedule, reach changes, LEAST HEATING,
 |---|---|
 | `Features/Guidance/Scvx/OrbitalEntry/EntryPlanner.cs`, `EntryDynamics.cs`, `EntryModel.cs`, `EntryConfig.cs`, `EntryPlan.cs` | Entry planner: energy-domain problem, corridor, coast prediction |
 | `Features/Guidance/Scvx/OrbitalEntry/EntryTracker.cs`, `EntryTrim.cs` | Drag tracker and bank reversals; angle-of-attack schedule |
+| `Features/Guidance/Scvx/OrbitalEntry/FastEntry.cs`, `Features/Guidance/Modes/FastEntryStep.cs` | Above orbital speed and AEROPASS: the prediction, and its step in the mode |
 | `Features/Guidance/Scvx/Bellyflop/BellyflopPlanner.cs`, `BellyflopModel.cs`, `BellyflopConfig.cs`, `BellyflopPlan.cs` | Bellyflop planner and model |
 | `Features/Guidance/Modes/OrbitalEntry.cs`, `OrbitalEntryState.cs` | The mode: phases, re-plans, tracker, attitude, hand-overs after the entry |
 | `Features/Guidance/Modes/Bellyflop.cs` | Bellyflop's range target, take-over, command filter, roll-trim bank, hand-over to touchdown |

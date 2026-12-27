@@ -43,7 +43,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - The trajectory turns with the ground of the body, so places on the surface are right. The game's sunlight is that of now: the dashed ring is the day-night line at the event.
 - The text at the corners about the body has the times, v-infinity, delta-v and b-plane values of the open stage.
 
-**PLAN > MISSION** on **TRANSFER** plans a whole mission as a sequence of events. It finds the dates and the delta-v and adds no burn.
+**PLAN > MISSION** on **TRANSFER** plans a whole mission as a sequence of events. It finds the dates and the delta-v, and creates the burns one at a time.
 
 - The menu at the top has a button for **PLAN**, each event (**E1**, **E2**, ...) with its date, status and delta-v, and each leg between them. A click opens its page. **+ EVENT** opens the insert form.
 - **DEPART FROM** on **PLAN** sets the first body: any planet, moon or small body. It is the body your craft orbits at first, or the home body without a craft. From another body the plan starts in a low orbit, **ON BOARD** and **MARGIN** go, and **SET LAUNCH PLANE** is off. A plan stays when you switch craft or lose the one you had.
@@ -55,6 +55,9 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
 - A landing takes a site from the list or a latitude and longitude, or a click on the globe. **LIGHT AT THE SITE** limits the solar time and the sun elevation. **CAPTURE TO LAND** also takes the hours after capture in which the orbit has to pass over the site. **OTHER WAYS** compares the plan with direct and orbital landings, with and without light.
 - A capture also shows the rest of the pass as a faint dashed line: the way in from the sphere of influence, and where the craft goes without the capture burn.
+- **NEXT BURN** on **PLAN** shows the next burn from the orbit your craft is on: what it is for, when, its delta-v, and the miss before and after it. **CREATE** in the footer puts that one burn in the flight plan. After you fly it, the planner works out the next. A correction waits until a small cutoff error no longer spoils it, and is left out when the miss is small enough. The plan you fly stays held while you try others. **PLAN FLOWN** drops it.
+- **ENTRY** on a landing or an **AEROBRAKE** by air has the craft: **L/D**, **MASS / DRAG AREA** and **MAX LOAD**. **MEASURE** reads them from your craft. The planner aims into the window of entry angles that this craft can fly, and says so when there is none. **ANGLE > SET** uses angles you type.
+- **CAPTURE BY** on **AEROBRAKE** picks what stops the craft. **ENGINE** burns at the periapsis. **AIR** goes through the air once and comes out at **CAPTURE AP**, so only small burns remain. When the pass is next, **SET AEROPASS** in the footer sets it up on **LAND**. Then engage **LAND > ENTRY/BRAKING**. Between passes, the planner creates the burns that move the periapsis, and at the end the one that lifts it out of the air. A return from a moon captures by engine only.
 - In a picture, a drag turns the view, the wheel zooms, and a middle click resets it.
 
 The planner treats spheres of influence as points, so expect corrections. The delta-v does not include the launch, or the final descent of a landing with an atmosphere.
@@ -63,7 +66,7 @@ The planner treats spheres of influence as points, so expect corrections. The de
 
 ### Routes past other bodies
 
-**MODE > SEARCH** on the **PLAN** page searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It adds no burn.
+**MODE > SEARCH** on the **PLAN** page searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. The search itself creates no burn.
 
 - Pick a **DESTINATION** and click **SOLVE**. The list shows the bodies on the way, the departure, the flight time and the delta-v of up to eight routes, cheapest first. A click on a row shows the route: it takes the place of the events of the plan, on the map and in the menu at the top, with its dates held. The arrival at the planet of a moon is not held, because it has to move by some days to meet the moon. **RELEASE DATES** in **MODE > SEQUENCE** frees them, and **UNDO** there brings back the plan from before the routes.
 - The route starts at **DEPART FROM**. Destinations are planets, moons, small bodies and craft. A moon or craft at another planet is searched as a route to its planet, and a start at a moon as one from its planet. The delta-v in the list goes as far as a moon at the destination, as an estimate, and leaves out a start at a moon or the way to a craft at another planet. The plan adds the moon and its delta-v.
