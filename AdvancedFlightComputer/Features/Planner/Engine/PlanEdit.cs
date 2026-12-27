@@ -271,7 +271,7 @@ public static class PlanEdit
 
     /// <summary>The moon is the last stop, so the craft can reach it without an orbit about its planet.</summary>
     public static bool DirectToMoon(PlanSystem system, MissionPlan plan, int index)
-        => PicksMoonPath(system, plan, index) && index == plan.Last - 1 && plan.Events[index + 1].Goal is PlanGoal.Capture or PlanGoal.Land;
+        => PicksMoonPath(system, plan, index) && index == plan.Last - 1 && plan.Events[index + 1].Goal is PlanGoal.Capture or PlanGoal.Aerobrake or PlanGoal.Land;
 
     /// <summary>The craft goes on to a moon of this body.</summary>
     public static bool IsRoot(PlanSystem system, MissionPlan plan, int index)

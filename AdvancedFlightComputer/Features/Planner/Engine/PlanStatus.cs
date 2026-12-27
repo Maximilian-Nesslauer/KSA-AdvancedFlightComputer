@@ -36,6 +36,8 @@ public static class PlanStatus
                 return (PlanVerdict.Bad, "ENTRY V HIGH");
             return land.Lit ? (PlanVerdict.Good, "GO") : (e.Light == LightLimit.Require ? PlanVerdict.Bad : PlanVerdict.Warn, "LIGHT OUT");
         }
+        if (at.WindowKm is { } window && window < Aerocapture.ThinKm)
+            return window > 0.0 ? (PlanVerdict.Warn, "THIN WINDOW") : (PlanVerdict.Bad, "NO WINDOW");
         if (e.Goal == PlanGoal.Flyby && at.Dv > PoweredDv)
             return (PlanVerdict.Warn, "POWERED");
         return (PlanVerdict.Good, at.Dv < 1.0 ? "BALLISTIC" : "GO");

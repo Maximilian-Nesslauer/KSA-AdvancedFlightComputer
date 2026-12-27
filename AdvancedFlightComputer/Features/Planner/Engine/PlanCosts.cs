@@ -124,6 +124,8 @@ public struct ArrivalCost
 {
     public double Dv, Penalty, CaptureDv, RaiseDv, BrakeDays;
     public bool Braked;
+    /// <summary>The width of the entry window of a capture by air, as a periapsis, km. 0 without a window, and null when the air does not capture.</summary>
+    public double? WindowKm;
     public Landing? Land;
     public Meeting? Meet;
     public HeldOrbit? Orbit;
@@ -174,6 +176,14 @@ public readonly record struct EntryUse(double From, double To, double Glide, boo
 public readonly record struct Aerocapture(double Speed, EntryAngles Angles, double Pe, double PeLow, double PeHigh, double TrimDv)
 {
     public bool Ok => Angles.Ok;
+    public double WindowKm => Ok ? PeHigh - PeLow : 0.0;
+
+    /// <summary>A window under this width needs trims that the errors of a flight may not allow, km.</summary>
+    public const double ThinKm = 4.0;
+    private const double WideKm = 10.0, NoWindowDv = 9000.0, ThinDv = 200.0;
+
+    /// <summary>What the search counts for an arrival without a window or with a thin one, m/s.</summary>
+    public double Penalty => Ok ? ThinDv * Math.Max(0.0, 1.0 - WindowKm / WideKm) : NoWindowDv;
 
     /// <summary>Null when the event does not capture by air.</summary>
     public static Aerocapture? Of(PlanBody b, PlanEvent e, double vinf)
@@ -690,7 +700,7 @@ public static class PlanCosts
             case PlanGoal.Aerobrake:
                 (double days, double raise) = Braking(b, e);
                 if (Aerocapture.Of(b, e, arrive.Length) is { } air)
-                    return new ArrivalCost { Dv = air.TrimDv + raise, Penalty = air.Ok ? 0.0 : 9000.0, RaiseDv = air.TrimDv + raise, BrakeDays = days, Braked = true };
+                    return new ArrivalCost { Dv = air.TrimDv + raise, Penalty = air.Penalty, WindowKm = air.WindowKm, RaiseDv = air.TrimDv + raise, BrakeDays = days, Braked = true };
                 double capture = BurnFromOrbit(b, arrive.Length, e.Dip, e.Ap);
                 return new ArrivalCost { Dv = capture + raise, CaptureDv = capture, RaiseDv = raise, BrakeDays = days, Braked = true };
             default:

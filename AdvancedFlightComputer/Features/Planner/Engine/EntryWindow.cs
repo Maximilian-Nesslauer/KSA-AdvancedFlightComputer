@@ -72,9 +72,10 @@ public sealed class EntryWindow
 
     /// <summary>How the flight at one bank ends.</summary>
     /// <param name="Apoapsis">The apoapsis radius after an exit, km, infinite when it escapes, or 0 when it stays in the air.</param>
-    public readonly record struct Flight(double Apoapsis, double MostG, double RangeDeg, double Speed)
+    /// <param name="Hits">It comes down to the ground before it is slow.</param>
+    public readonly record struct Flight(double Apoapsis, double MostG, double RangeDeg, double Speed, bool Hits = false)
     {
-        public bool Stays => Apoapsis == 0.0;
+        public bool Stays => Apoapsis == 0.0 && !Hits;
     }
 
     private double Density(double h) => _air.Density(h);
@@ -125,8 +126,10 @@ public sealed class EntryWindow
                 double semi = -_mu / (2.0 * energy);
                 return new Flight(semi * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - h * h / (_mu * semi)))), most, range / Deg, v);
             }
-            if (v < slow || r < _radius + 0.02 * _top)
+            if (v < slow)
                 break;
+            if (r < _radius + 0.02 * _top)
+                return new Flight(0.0, most, range / Deg, v, Hits: true);
         }
         return new Flight(0.0, most, range / Deg, v);
     }
@@ -147,6 +150,13 @@ public sealed class EntryWindow
     }
 
     private EntryAngles Known(int speed, int orbit) => _known.GetOrAdd((speed, orbit), key => Search(key.Speed * SpeedStep, key.Orbit));
+
+    // The lowest entry angle at which a test holds. A body with a high top of the air needs steep ones: about 35 deg at Titan.
+    private static double Lowest(Func<double, bool> holds)
+    {
+        const double Least = 0.3, Usual = 30.0, Most = 75.0;
+        return holds(Usual) ? First(Least, Usual, holds) : First(Usual, Most, holds);
+    }
 
     // The lowest angle in a range at which a test holds, when it holds at all larger ones.
     private static double First(double from, double to, Func<double, bool> holds)
@@ -176,13 +186,12 @@ public sealed class EntryWindow
 
     private EntryAngles Search(double speed, double orbit)
     {
-        const double Least = 0.3, Most = 30.0;
         // All the lift down keeps it in, or keeps the apoapsis low enough.
-        double shallow = First(Least, Most, g => Fly(speed, g, 180.0).Apoapsis <= orbit);
-        double steep = First(Least, Most, g => Fly(speed, g, 0.0).MostG > Craft.MaxG);
+        double shallow = Lowest(g => Fly(speed, g, 180.0).Apoapsis <= orbit);
+        double steep = Lowest(g => Fly(speed, g, 0.0) is { } f && (f.MostG > Craft.MaxG || f.Hits));
         // All the lift up still has to come out again.
         if (orbit > 0.0)
-            steep = Math.Min(steep, First(Least, Most, g => Fly(speed, g, 0.0).Apoapsis < orbit));
+            steep = Math.Min(steep, Lowest(g => Fly(speed, g, 0.0).Apoapsis < orbit));
         // The craft also has to stay in until it is slow enough, with a roll that takes time.
         if (steep > shallow)
             steep = First(shallow, steep, g => !Bears(speed, g));

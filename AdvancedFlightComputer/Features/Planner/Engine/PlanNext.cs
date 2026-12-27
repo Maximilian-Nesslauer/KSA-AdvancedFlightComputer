@@ -557,8 +557,11 @@ public static class PlanNext
         double speed = fly(found.Change) is { } out1 ? RelativeSpeed(target, out1, aim.T, mu) : 1.0, enough = Math.Max(100.0, 0.05 * to.Pe);
         if (Aim(Fly, time, speed) is { } sight && sight.After.Size < enough && (found.Change + sight.Change).Length < 0.03 + 1.01 * found.Change.Length)
             return found.Change + sight.Change;
-        // Half a turn away the burn cannot pick the side of the body. The craft passes on the side that is in reach, and a correction on the way picks the plane.
-        return time == null && Aim(Fly, null, speed, Impact(target, to.Pe, speed)) is { } any && Math.Abs(any.After.Pe - to.Pe) < enough ? found.Change + any.Change : null;
+        // Half a turn away the burn cannot pick the side of the body. The craft passes on the side that is in reach, and a correction on the way picks the plane. On the way to a moon of the body the time
+        // counts more than the side, so the burn aims at the body itself.
+        if (time != null)
+            return found.Change;
+        return Aim(Fly, null, speed, Impact(target, to.Pe, speed)) is { } any && Math.Abs(any.After.Pe - to.Pe) < enough ? found.Change + any.Change : null;
     }
 
     /// <summary>

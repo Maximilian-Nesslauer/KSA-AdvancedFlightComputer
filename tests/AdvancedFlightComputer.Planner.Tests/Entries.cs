@@ -12,6 +12,8 @@ internal static class Entries
     {
         "EARTH" => new EntryAir(b.Mu, b.Radius, b.EntryAlt, h => 1.225 * Math.Exp(-h / 7.2)),
         "MARS" => new EntryAir(b.Mu, b.Radius, b.EntryAlt, h => 0.02 * Math.Exp(-h / 11.0)),
+        // About as Huygens found it.
+        "TITAN" => new EntryAir(b.Mu, b.Radius, b.EntryAlt, h => h < 234.0 ? 5.4 * Math.Exp(-h / 23.9) : 3e-4 * Math.Exp(-(h - 234.0) / 45.0)),
         _ => null,
     };
 
@@ -86,7 +88,79 @@ internal static class Entries
                 Console.WriteLine($"  {pe:F0} x {ap:F0} km: {next.Kind} {next.Dv:F1} m/s, Pe {next.PeRadius - earth.Radius:F1} {next.Why}");
             check(next.Kind == kind && (kind == NextKind.None ? next.AirPassAp == earth.Radius + 400.0 : next.Ready && Math.Abs(next.PeRadius - earth.Radius - want) < 1.0), $"{pe:F0} x {ap:F0} km: {next.Kind}, Pe {next.PeRadius - earth.Radius:F1}, {next.Why}");
         }
+        Stopover(system, check, verbose);
+        Titan(system, check, verbose);
         if (verbose)
             Console.WriteLine($"  entries {clock.ElapsedMilliseconds} ms");
+    }
+
+    // A capture by air has to be bearable also when the craft goes on from there.
+    private static void Stopover(PlanSystem system, Action<bool, string> check, bool verbose)
+    {
+        PlanBody mars = system["MARS"];
+        foreach (double most in new[] { 2.5, 1.0, 0.5 })
+        {
+            PlanEvent air = PlanEdit.Make(mars, PlanGoal.Aerobrake) with { Ap = 20000.0, ByAir = true, Ship = Ship with { MaxG = most } };
+            var there = new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), air }, Earliest = 12053.0, Window = 800.0 };
+            MissionPlan back = there.With(there.Events.Append(PlanEdit.Make(system["EARTH"], PlanGoal.Capture)));
+            PlanSolution one = PlanSolver.Solve(system, there), two = PlanSolver.Solve(system, back);
+            check(one.Ok && two.Ok, $"Mars by air at {most} g: {one.Failure} {two.Failure}");
+            if (!one.Ok || !two.Ok)
+                continue;
+            foreach (PlanSolution s in new[] { one, two })
+            {
+                Aerocapture at = Aerocapture.Of(mars, air, s.Legs[0].Arriving!.Value.Length)!.Value;
+                (PlanVerdict tone, string word) = PlanStatus.Of(system, s, 1, null);
+                if (verbose)
+                    Console.WriteLine($"  Mars by air at {most} g, {s.Stops.Count} events: {s.Dv:F0} m/s, v inf {s.Legs[0].Arriving!.Value.Length:F2} km/s, window {at.WindowKm:F1} km, {word}");
+                check(at.Ok == (tone != PlanVerdict.Bad), $"Mars by air at {most} g: window {at.WindowKm:F1} km, but {word}");
+                check(at.Ok || s.Stops[1].Penalty > 0.0, $"Mars by air at {most} g: an arrival without a window counts for nothing");
+            }
+            check(two.Stops[1].WindowKm > 0.0 == one.Stops[1].WindowKm > 0.0, $"Mars by air at {most} g: the way on finds a window when the last stop does");
+        }
+    }
+
+    // Capture in the air of a moon, straight from the arrival and by way of an orbit about its planet.
+    private static void Titan(PlanSystem system, Action<bool, string> check, bool verbose)
+    {
+        PlanBody titan = system["TITAN"], saturn = system["SATURN"];
+        PlanEvent by = PlanEdit.Make(titan, PlanGoal.Aerobrake) with { ByAir = true, Ship = Ship };
+        EntryWindow w = titan.Air!.For(Ship);
+        foreach (double vinf in new[] { 3.0, 5.0 })
+        {
+            Aerocapture a = Aerocapture.Of(titan, by, vinf)!.Value;
+            if (verbose)
+                Console.WriteLine($"  Titan at v inf {vinf:F0}: {a.Angles.Shallow:F1}-{a.Angles.Steep:F1} deg, Pe {a.PeLow:F0}-{a.PeHigh:F0} km");
+            check(a.Ok && a.Angles.Steep > 30.0 && a.PeLow > 50.0 && a.PeHigh < 500.0, $"Titan at v inf {vinf:F0}: {a.Angles.Shallow:F1}-{a.Angles.Steep:F1} deg, Pe {a.PeLow:F0}-{a.PeHigh:F0} km");
+            // Both edges flown again.
+            EntryWindow.Flight high = w.Fly(a.Speed, a.Angles.Shallow + 0.1, 180.0), low = w.Fly(a.Speed, a.Angles.Steep - 0.1, 0.0);
+            check(high.Apoapsis <= titan.Radius + by.Ap && low.Apoapsis >= titan.Radius + by.Ap && low.MostG <= Ship.MaxG, $"Titan at v inf {vinf:F0}: the edges of the window hold");
+        }
+        var plan = new MissionPlan { Events = PlanEdit.Fix(system, new MissionPlan { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), by } }).Events, Earliest = 12053.0, Window = 800.0 };
+        check(plan.Events.Count == 3 && PlanEdit.DirectToMoon(system, plan, 1), "Titan by air can go direct");
+        PlanSolution Way(MoonPath path, bool air) => PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { Moon = path }).With(2, by with { ByAir = air }));
+        var ways = new (MoonPath Path, bool Air)[] { (MoonPath.Orbit, true), (MoonPath.Direct, true), (MoonPath.Best, true), (MoonPath.Best, false) };
+        PlanSolution[] all = ways.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(x => Way(x.Path, x.Air)).ToArray();
+        for (int i = 0; i < all.Length; i++)
+        {
+            PlanSolution s = all[i];
+            string name = $"Titan {ways[i].Path} {(ways[i].Air ? "by air" : "by engine")}";
+            check(s.Ok, name + ": " + s.Failure);
+            if (!s.Ok)
+                continue;
+            if (verbose)
+                Console.WriteLine($"  {name}: {s.Dv:F0} m/s, v inf at Titan {s.Legs[1].Arriving!.Value.Length:F2} km/s, window {s.Stops[2].WindowKm:F0} km, {PlanStatus.Of(system, s, 2, null).Text}");
+            check(ways[i].Air == s.Stops[2].WindowKm is not null, name + ": says whether it needs a window");
+            if (!ways[i].Air)
+                continue;
+            Aerocapture a = Aerocapture.Of(titan, by, s.Legs[1].Arriving!.Value.Length)!.Value;
+            FlownStop stop = PlanFlight.Of(system, s, "TEST").Stops[^1];
+            check(a.Ok && stop.AirAp == titan.Radius + by.Ap && stop.Pe > titan.Radius + a.PeLow && stop.Pe < titan.Radius + a.PeHigh, $"{name}: aims at {stop.Pe - titan.Radius:F0} km, window {a.PeLow:F0}-{a.PeHigh:F0}");
+        }
+        if (all.All(s => s.Ok))
+        {
+            check(all[2].Dv + all[2].Penalty <= Math.Min(all[0].Dv + all[0].Penalty, all[1].Dv + all[1].Penalty) + 1.0, "Titan by air: the cheaper way");
+            check(all[2].Dv < all[3].Dv - 1000.0, $"Titan by air {all[2].Dv:F0} m/s, by engine {all[3].Dv:F0}");
+        }
     }
 }

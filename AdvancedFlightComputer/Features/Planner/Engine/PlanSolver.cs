@@ -520,7 +520,8 @@ public static partial class PlanSolver
                 }
                 else if (leave != null)
                 {
-                    double a = there.Arrive(system, g.Arrive[j], arriving, g.To[j]).Dv;
+                    ArrivalCost at = there.Arrive(system, g.Arrive[j], arriving, g.To[j]);
+                    double a = at.Dv + at.Penalty;
                     for (int d = 0; d < next.Depart.Length; d++)
                     {
                         if (next.Depart[d] >= g.Arrive[j] + e.Stay - 0.01 && leave[d].Cost + a < x)
@@ -712,7 +713,6 @@ public static partial class PlanSolver
                     at.DepartAt = away.Depart;
                     at.DepartDv = BurnFromOrbit(b, away.Leaving!.Value.Length, chain[k].Leaves.Pe, chain[k].Leaves.Ap);
                     at.Dv += at.DepartDv.Value;
-                    at.Penalty = 0.0;
                     if (away.Depart < into.Arrive + e.Stay)
                         penalty += 300.0 * (into.Arrive + e.Stay - away.Depart);
                 }

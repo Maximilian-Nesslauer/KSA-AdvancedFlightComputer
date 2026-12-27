@@ -124,6 +124,7 @@ internal static class Flights
             ("MARS EARTH OWN AIR", new[] { E("MARS", PlanGoal.Depart), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
             ("EARTH MOON EARTH OWN AIR", new[] { E("EARTH", PlanGoal.Depart), E("MOON", PlanGoal.Flyby), E("EARTH", PlanGoal.Land, e => e with { Ship = Entries.Ship }) }),
             ("MOON EARTH", new[] { E("MOON", PlanGoal.Depart), E("EARTH", PlanGoal.Capture) }),
+            ("EARTH TITAN DIRECT BY AIR", new[] { E("EARTH", PlanGoal.Depart), E("SATURN", PlanGoal.Capture, e => e with { Moon = MoonPath.Direct }), E("TITAN", PlanGoal.Aerobrake, e => e with { ByAir = true, Ship = Entries.Ship }) }),
         };
         var lines = new string[cases.Length];
         var fails = new List<(bool, string)>[cases.Length];
@@ -252,8 +253,13 @@ internal static class Flights
             EntryAngles a = w.At(speed);
             check(pe <= w.PeOf(speed, a.Shallow) && pe >= w.PeOf(speed, a.Steep), $"{name}: flown periapsis {pe - target.Radius:F1} km, window {w.PeOf(speed, a.Steep) - target.Radius:F1} to {w.PeOf(speed, a.Shallow) - target.Radius:F1} km");
         }
+        if (last is { AirAp: > 0.0, Ship: { } flown })
+        {
+            Aerocapture a = Aerocapture.Of(target, events[^1] with { Ship = flown }, Math.Sqrt(V3.Dot(sim.S.V, sim.S.V) - 2.0 * target.Mu / sim.S.R.Length))!.Value;
+            check(pe > target.Radius + a.PeLow && pe < target.Radius + a.PeHigh, $"{name}: flown periapsis {pe - target.Radius:F1} km, window {a.PeLow:F1} to {a.PeHigh:F1} km");
+        }
         check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");
-        check(captured || last.Entry, name + ": captured");
+        check(captured || last.Entry || last.AirAp > 0.0, name + ": captured");
         // The plan has a moon as a point, and a pass of a moon that takes half a day leaves the way home a few hundred m/s off.
         bool moonPass = flight.Stops.Any(x => x.Goal == PlanGoal.Flyby && system[x.Body].IsMoon);
         check(spent < plan * 1.05 + (moonPass ? 400.0 : 150.0), $"{name}: {spent:F0} m/s flown, {plan:F0} planned");

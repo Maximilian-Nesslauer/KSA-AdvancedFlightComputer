@@ -129,6 +129,8 @@ public sealed class PlanStop
     public double? ArriveDv, DepartDv;
     public double? DepartAt;
     public double? CaptureDv, RaiseDv, BrakeDays;
+    /// <summary>See <see cref="ArrivalCost.WindowKm"/>.</summary>
+    public double? WindowKm;
     public Landing? Land;
     public Meeting? Meet;
     /// <summary>The craft goes past this body straight to its moon.</summary>
@@ -153,6 +155,7 @@ public sealed class PlanStop
         Land = a.Land;
         Meet = a.Meet;
         Orbit = a.Orbit;
+        WindowKm = a.WindowKm;
         if (a.Braked)
         {
             CaptureDv = a.CaptureDv;
