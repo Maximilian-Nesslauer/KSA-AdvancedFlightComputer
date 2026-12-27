@@ -368,15 +368,15 @@ The cutoff error is 0.1 m/s, plus the speed gained in one 0.02 s frame at full t
 
 ## The entry window
 
-At the speeds of an arrival from another planet, a craft can enter only between two angles. Below the shallow one, the lift cannot hold the craft in the air, even pointed straight down. Above the steep one, the load is over the limit, even with the lift pointed up.
+At the speeds of an arrival from another planet, a craft can enter only between two angles. Below the shallow one, the lift cannot hold the craft in the air, even pointed straight down. Above the steep one, the load is over the limit at every bank. The roll counts: entry guidance turns 5 deg/s, so from lift up to lift down takes about as long as the dip.
 
 `EntryWindow` finds both by flying the craft: a point mass with the ballistic coefficient, the L/D and the load limit of the craft, through the atmosphere of the game. For 207 kg/m², L/D 0.35 and 2.5 g at Earth:
 
 | Speed at the top of the air | Entry angle | Periapsis |
 | --- | --- | --- |
-| 11.0 km/s | 4.6 - 5.4 deg | 62 - 77 km |
-| 11.8 km/s | 5.0 - 5.6 deg | 65 - 76 km |
-| 12.5 km/s | 5.3 - 5.7 deg | 67 - 75 km |
+| 11.0 km/s | 4.6 - 5.35 deg | 63 - 77 km |
+| 11.8 km/s | 5.0 - 5.4 deg | 68 - 76 km |
+| 12.5 km/s | none | none. 3.5 g opens it |
 
 - A landing is planned at the middle of the window, with 15 % of its width free on both sides. The glide that the same flights give places the site.
 - `PlanNext` corrects until the periapsis is inside a quarter of the window, and closer when the aim is near an edge.

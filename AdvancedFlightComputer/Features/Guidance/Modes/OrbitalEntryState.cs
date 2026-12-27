@@ -58,6 +58,18 @@ public sealed class OrbitalEntryState
     public bool ChutesArmed;
     public bool HoldLatched;
     public Brutal.Numerics.double3 HoldNoseCci, HoldBellyCci;
+    // ---- above orbital speed, and passes through the air (FastEntryStep) ----
+    public FastEntry Fast;
+    public volatile FastEntry.Command FastCommand;
+    public volatile FastEntry.Command FastPending;
+    /// <summary>Below orbital speed, with the planner at work. And the planner has taken over.</summary>
+    public bool FastBelow, FastDone;
+    /// <summary>How far the aim moved along the track for a site out of reach at orbital speed, rad: positive for one too close.</summary>
+    public double FastShiftRad;
+    /// <summary>AEROPASS: the apoapsis radius to come out with, m, or 0 for a landing. And one of many passes. Set when it engages.</summary>
+    public double PassApoapsisM;
+    public bool PassMany;
+
     public string LastRefusal = "";
     public double LastSolveMs;
     public double PredictedStartS = double.NaN;
@@ -154,6 +166,10 @@ public sealed class OrbitalEntryState
         NextSolveAt = double.NegativeInfinity;
         Solves = Refusals = 0;
         BellyflopDirect = HoldLatched = RetroAsked = ChutesArmed = false;
+        Fast = null;
+        FastCommand = FastPending = null;
+        FastBelow = FastDone = PassMany = false;
+        FastShiftRad = PassApoapsisM = 0.0;
         LastRefusal = "";
         LastSolveMs = 0;
         PredictedStartS = double.NaN;

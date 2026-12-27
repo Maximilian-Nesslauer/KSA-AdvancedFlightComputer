@@ -359,7 +359,10 @@ public static partial class GuidanceWindow
             }
         }
         st.DragModelMs2 = modelDrag;
-        if (st.Phase == OrbitalEntryPhase.Entry && e < ef && now >= st.NextSolveAt && st.Worker != null && !st.Worker.Busy)
+        bool fastFlies = StepFastEntry(vehicle, parent, st, cfg, nominal, r, orbit.StateVectors.VelocityCci, e, rangeRad, now, out bool wantsPlan);
+        if (st.Phase == OrbitalEntryPhase.Idle)
+            return;
+        if (wantsPlan && st.Phase == OrbitalEntryPhase.Entry && e < ef && now >= st.NextSolveAt && st.Worker != null && !st.Worker.Busy)
         {
             using var _queue = new AdvancedFlightComputer.Core.PerfTracker.Scope("Entry.QueueSolve");
             // BELLYFLOP: the entry aims at the ground through bellyflop's predicted fall from the hand-over.
@@ -423,12 +426,14 @@ public static partial class GuidanceWindow
                 : "HOLDING ENTRY ATTITUDE.";
             st.SetStatus(FormattableString.Invariant($"HAND-OVER: MACH {mach:F1} AT {alt / 1000:F1} KM, {st.RangeM / 1000:F0} KM TO GO. ") + next);
         }
+        else if (fastFlies && st.Phase == OrbitalEntryPhase.Entry)
+            bankDeg = FastEntryBank(parent, st, cfg, nominal, r, orbit.StateVectors.VelocityCci, st.FastShiftRad > 0.0 ? 0.0 : headingErr, dt);
         else
         {
             int side = st.Tracker.Side;
             using var _tracker = new AdvancedFlightComputer.Core.PerfTracker.Scope("Entry.Tracker");
             var outp = st.Tracker.Update(new EntryTracker.Input(dt, e, drag, st.HdotMs, ld, atm.ScaleHeightAt(Math.Max(alt, 0.0)),
-                                                                headingErr, vMag / nominal.SpeedUnit, st.Plan, alt < atm.TopAltitude,
+                                                                st.FastShiftRad > 0.0 ? 0.0 : headingErr, vMag / nominal.SpeedUnit, st.Plan, alt < atm.TopAltitude,
                                                                 st.AttitudeOwn ? st.Attitude.AirAxisAccelRadS2 * 180.0 / Math.PI : double.NaN));
             if (side != 0 && outp.Side != side) st.Reversals++;
             st.Last = outp;
@@ -643,6 +648,13 @@ public static partial class GuidanceWindow
             x0 = start.Value.X;
             st.PredictedStartS = start.Value.SecondsAhead;
             st.NextSolveAt = now + 10.0;
+        }
+        // After an entry above orbital speed, a site out of reach there: the plan aims beside it, inside the limits.
+        if (st.FastShiftRad != 0.0)
+        {
+            x0[EntryDynamics.IS] += st.FastShiftRad;
+            if (st.FastShiftRad > 0.0)
+                crossM = 0.0;
         }
         EntryPlan warm = st.Plan;
         st.Worker.TryRun(st, ct =>

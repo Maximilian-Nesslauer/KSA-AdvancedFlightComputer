@@ -14,7 +14,8 @@ public readonly record struct EntryCraft(double Ballistic, double LiftToDrag, do
 /// <param name="GlideDeg">The way over the ground from the top of the air to the end, deg of arc.</param>
 public readonly record struct EntryAngles(double Shallow, double Steep, double GlideDeg)
 {
-    public bool Ok => Steep > Shallow;
+    /// <summary>There is a window, and a craft can hit it.</summary>
+    public bool Ok => Steep > Shallow + 0.05;
     /// <summary>A share of the width stays free on both sides.</summary>
     public const double Margin = 0.15;
     public double Low => Shallow + Margin * (Steep - Shallow);
@@ -59,6 +60,8 @@ public sealed class EntryWindow
 {
     private const double G0 = 9.80665e-3;
     private const double SpeedStep = 0.25;
+    /// <summary>The roll of entry guidance, deg/s. From lift up to lift down takes it 36 s, about as long as the dip.</summary>
+    private const double RollRate = 5.0;
     private readonly double _mu, _radius, _top;
     private readonly EntryAir _air;
     private readonly ConcurrentDictionary<(int Speed, int Orbit), EntryAngles> _known = new();
@@ -77,8 +80,12 @@ public sealed class EntryWindow
     private double Density(double h) => _air.Density(h);
 
     /// <summary>Flies from the top of the air. Speeds in km/s, angles in deg, the entry angle positive down.</summary>
-    public Flight Fly(double speed, double fpaDeg, double bankDeg)
+    public Flight Fly(double speed, double fpaDeg, double bankDeg) => Fly(speed, fpaDeg, bankDeg, double.NegativeInfinity);
+
+    /// <summary>The same down to orbital speed, with a roll that starts when the sink rate falls to <paramref name="sink"/>, km/s, and then holds the height.</summary>
+    private Flight Fly(double speed, double fpaDeg, double bankDeg, double sink)
     {
+        bool rolls = false;
         double r = _radius + _top, v = speed, g = -fpaDeg * Deg, range = 0.0, most = 0.0;
         double lift = Craft.LiftToDrag * Math.Cos(bankDeg * Deg), side = Math.Sqrt(1.0 + Craft.LiftToDrag * Craft.LiftToDrag), slow = 0.25 * Math.Sqrt(_mu / _radius);
         (double R, double V, double G, double S) Rate(double r0, double v0, double g0)
@@ -89,9 +96,19 @@ public sealed class EntryWindow
         for (int i = 0; i < 12000; i++)
         {
             double drag = 0.5 * Density(r - _radius) * v * v * 1e3 / Craft.Ballistic;
+            rolls |= v * Math.Sin(g) > -sink && drag > 1e-3 * G0;
             most = Math.Max(most, drag * side / G0);
             // Short steps where the drag changes fast.
             double dt = Math.Clamp(1.5 / Math.Max(0.1, Math.Abs(v * Math.Sin(g))), 0.1, 2.0);
+            if (rolls)
+            {
+                // The lift that takes the climb out in 12 s and holds the height then. Slower than an orbit the entry has made it.
+                double up = -v * Math.Sin(g) / 12.0 + _mu / (r * r) - v * v / r, want = Math.Acos(Math.Clamp(up / Math.Max(1e-9, Craft.LiftToDrag * drag), -1.0, 1.0)) / Deg;
+                bankDeg += Math.Clamp(want - bankDeg, -RollRate * dt, RollRate * dt);
+                if (v * v * r < 0.97 * _mu)
+                    break;
+                lift = Craft.LiftToDrag * Math.Cos(bankDeg * Deg);
+            }
             var a = Rate(r, v, g);
             var b = Rate(r + 0.5 * dt * a.R, v + 0.5 * dt * a.V, g + 0.5 * dt * a.G);
             var c = Rate(r + 0.5 * dt * b.R, v + 0.5 * dt * b.V, g + 0.5 * dt * b.G);
@@ -147,12 +164,25 @@ public sealed class EntryWindow
         return to;
     }
 
+    /// <summary>A bank into the dip and a time to roll exist that keep the craft in and its load below the limit.</summary>
+    private bool Bears(double speed, double fpaDeg)
+    {
+        for (double bank = 0.0; bank <= 180.0; bank += 30.0)
+            for (double sink = 0.0; sink <= 0.32; sink += 0.04)
+                if (Fly(speed, fpaDeg, bank, sink) is { Stays: true } f && f.MostG <= Craft.MaxG)
+                    return true;
+        return false;
+    }
+
     private EntryAngles Search(double speed, double orbit)
     {
         const double Least = 0.3, Most = 30.0;
         // All the lift down keeps it in, or keeps the apoapsis low enough.
         double shallow = First(Least, Most, g => Fly(speed, g, 180.0).Apoapsis <= orbit);
         double steep = First(Least, Most, g => Fly(speed, g, 0.0).MostG > Craft.MaxG);
+        // To land the craft also has to stay in, with a roll that takes time.
+        if (orbit <= 0.0 && steep > shallow)
+            steep = First(shallow, steep, g => !Bears(speed, g));
         // All the lift up still has to come out again.
         if (orbit > 0.0)
             steep = Math.Min(steep, First(Least, Most, g => Fly(speed, g, 0.0).Apoapsis < orbit));

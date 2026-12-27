@@ -1,0 +1,209 @@
+using System.Collections.Concurrent;
+using AdvancedFlightComputer.Guidance.Scvx.OrbitalEntry;
+using static OrbitalEntryCrossCheck;
+
+/// <summary>
+/// --fast-entry: entry above orbital speed (<see cref="FastEntry"/>), flown closed loop over a turning body with the truth of --orbital-entry-cross.
+///
+/// LAND: from the top of the air at 11 to 12.5 km/s, the fast guidance down to orbital speed, then the entry planner and its tracker as OrbitalEntry flies them, to the hand-over of the entry. The air is denser or thinner than the model and the L/D is lower, and both are learnt in flight.
+/// </summary>
+internal static class FastEntryCheck
+{
+    internal sealed record Case(string Name, Craft Craft, double Speed, double PeKm, double RangeKm, double CrossKm, double Rho, double LdScale, double GMax, bool Whole);
+
+    internal static readonly Craft Belly = new("belly-flop", 100_000, 420, 1.15, 0.35), Capsule = new("capsule", 5_800, 11.9, 1.3, 0.3), Ship = new("starship-like", 120_000, 450, 1.2, 0.59);
+
+    /// <summary>The state in the inertial axes that sit with the ground now, where the site is where the map has it.</summary>
+    internal static FastEntry.State Inertial(double[] y)
+    {
+        double3 up = Up(y[2], y[1]), head = North(y[2], y[1]) * Math.Cos(y[5]) + East(y[1]) * Math.Sin(y[5]);
+        double3 r = up * y[0], v = (head * Math.Cos(y[4]) + up * Math.Sin(y[4])) * y[3] + double3.Cross(new(0, 0, Omega), r);
+        return new FastEntry.State(r.X, r.Y, r.Z, v.X, v.Y, v.Z, 0, 0, Omega);
+    }
+
+    /// <summary>The top of the air at the equator, heading east-north-east, from an inertial speed and the periapsis the craft would have without air.</summary>
+    internal static double[] Interface(double speed, double peKm)
+    {
+        double psi = 70 * Math.PI / 180, lat = 0.1, r = R0 + Top + 5_000.0, pe = R0 + peKm * 1000;
+        double g = -Math.Acos(pe * Math.Sqrt(speed * speed + 2 * Mu * (1 / pe - 1 / r)) / (r * speed));
+        double3 up = Up(lat, 0), head = North(lat, 0) * Math.Cos(psi) + East(0) * Math.Sin(psi);
+        double3 v = (head * Math.Cos(g) + up * Math.Sin(g)) * speed + double3.Cross(new(0, 0, Omega), up * r) * -1.0;
+        double va = Math.Sqrt(double3.Dot(v, v)), n = double3.Dot(v, North(lat, 0)), e = double3.Dot(v, East(0));
+        return [r, 0, lat, va, Math.Asin(double3.Dot(v, up) / va), Math.Atan2(e, n)];
+    }
+
+    internal static void StepTruth(double[] y, double bank, EntryModel m, double dt)
+    {
+        double[] k1 = new double[6], k2 = new double[6], k3 = new double[6], k4 = new double[6], t = new double[6];
+        Truth(y, bank, m, k1);
+        for (int j = 0; j < 6; j++) t[j] = y[j] + 0.5 * dt * k1[j];
+        Truth(t, bank, m, k2);
+        for (int j = 0; j < 6; j++) t[j] = y[j] + 0.5 * dt * k2[j];
+        Truth(t, bank, m, k3);
+        for (int j = 0; j < 6; j++) t[j] = y[j] + dt * k3[j];
+        Truth(t, bank, m, k4);
+        for (int j = 0; j < 6; j++) y[j] += dt / 6 * (k1[j] + 2 * k2[j] + 2 * k3[j] + k4[j]);
+    }
+
+    /// <summary>What the craft measures against the model: density and L/D, smoothed as the flight does.</summary>
+    internal sealed class Learnt
+    {
+        public double Rho = 1, Ld = 1;
+        public void Take(EntryModel model, EntryModel truth, double h, double v)
+        {
+            double drag = truth.DragAccel(h, v);
+            if (drag < 0.3) return;
+            Rho += 0.2 * (drag / model.DragAccel(h, v) - Rho);
+            Ld += 0.2 * (truth.Ld(truth.Mach(h, v)) / model.Ld(model.Mach(h, v)) - Ld);
+        }
+    }
+
+    static (bool Ok, string Text) Land(Case c, bool whole, bool verbose)
+    {
+        var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = c.GMax };
+        var nominal = Model(c.Craft);
+        var truth = nominal.WithScales(c.Rho, c.LdScale);
+        double[] y = Interface(c.Speed, c.PeKm);
+        // The site: a range ahead along the ground track, and to the left of it.
+        double3 up = Up(y[2], y[1]), head = North(y[2], y[1]) * Math.Cos(y[5]) + East(y[1]) * Math.Sin(y[5]), left = double3.Cross(up, head);
+        double a = c.RangeKm * 1000 / R0, x = c.CrossKm * 1000 / R0;
+        double3 site = (up * Math.Cos(a) + head * Math.Sin(a)) * Math.Cos(x) + left * Math.Sin(x);
+        double tLat = Math.Asin(Math.Clamp(site.Z, -1, 1)), tLon = Math.Atan2(site.Y, site.X);
+
+        var fast = new FastEntry();
+        var learnt = new Learnt();
+        FastEntry.Command? cmd = null;
+        EntryTracker? tracker = null;
+        var planner = new EntryPlanner();
+        EntryPlan? plan = null;
+        double ef = EntryPlanner.FinalEnergy(nominal, cfg), dt = 0.5, t = 0, next = 0, g = 0, ms = 0, planMs = 0, overAt = double.NaN, overKm = 0, overNear = 0, overFar = 0, climb = 0, outside = 0, low = 1e9, overBank = 0;
+        int solves = 0, refused = 0, reversals = 0, side = 0;
+        string end = "TIME";
+        double shift = 0;
+        bool below = false;
+        string why = "";
+        while (t < 6000)
+        {
+            double h = y[0] - R0, v = y[3], e = EntryDynamics.Energy(y[0] / R0, v / nominal.SpeedUnit);
+            if (h > Top + 10_000) { end = "SKIPPED OUT"; break; }
+            if (e >= ef) { end = "DONE"; break; }
+            if (h < 5_000) { end = "GROUND"; break; }
+            var geo = Geometry(y[2], y[1], y[5], tLat, tLon);
+            double down = geo.Down < -0.5 * Math.PI ? geo.Down + 2 * Math.PI : geo.Down;
+            var state = Inertial(y);
+            learnt.Take(nominal, truth, h, v);
+            var m = nominal.WithScales(learnt.Rho, learnt.Ld).WithRotation(Omega, y[2], y[5]);
+            double bank;
+            double ratio = FastEntry.SpeedRatio(m, state);
+            if (!below && fast.PulledOut && ratio < FastEntry.LeaveRatio)
+            {
+                (below, next, overKm) = (true, 0, down * R0 / 1000);
+                (overNear, overFar) = (cmd!.NearM / 1000, cmd.FarM / 1000);
+                shift = FastEntry.AimShift(m, cfg, e, down);
+                outside = Math.Abs(shift) * R0 / 1000;
+                cmd = FastEntry.Waiting;
+            }
+            if (below && t >= next)
+            {
+                // From orbital speed on the planner tries, and the fast guidance flies until it has a plan.
+                var p = cfg.Clone();
+                double e0 = e;
+                double[] start = [y[0] / R0, y[4], down + shift];
+                if (truth.DragAccel(h, v) < cfg.PlanStartDrag && EntryPlanner.PredictStart(m, cfg, y[0], v, y[4], down + shift) is { } ahead)
+                    (e0, start) = (ahead.E, ahead.X);
+                p.CrossrangeBankDeg = shift > 0 ? 0 : EntryCrossrange.BankFor(m, p, e0, start, geo.Cross * R0).BankDeg;
+                var res = planner.Solve(m, p, e0, start, plan);
+                solves++;
+                if (res.Plan is { Converged: true }) { plan = res.Plan; planMs = Math.Max(planMs, plan.SolveMs); }
+                else { refused++; if (why.Length == 0) why = FormattableString.Invariant($" [{res.Why} at {h / 1000:F0} km, {truth.DragAccel(h, v):F1} m/s2, climb {v * Math.Sin(y[4]):F0}, floor {p.CrossrangeBankDeg:F0} deg]"); }
+                if (tracker == null && (plan != null || ratio < FastEntry.LastRatio))
+                {
+                    tracker = new EntryTracker(cfg);
+                    tracker.Take(fast.BankDeg, fast.Side);
+                    (overAt, overBank) = (t, fast.BankDeg);
+                    if (!whole) { end = "HANDED OVER"; break; }
+                }
+                next = t + 5.0;
+                if (verbose) Console.WriteLine(FormattableString.Invariant($"        t {t,5:F0} h {h / 1000,5:F1} V {v,6:F0} bank {(tracker?.BankDeg ?? fast.BankDeg),6:F0} | {(res.Plan is { Converged: true } ? "plan" : "refused " + res.Why)} down {down * R0 / 1000:F0} hdg {geo.HeadingErr * 57.3:F1}"));
+            }
+            if (tracker == null)
+            {
+                if (!below && t >= next)
+                {
+                    double3 s = Up(tLat, tLon);
+                    cmd = FastEntry.Solve(m, cfg, new FastEntry.Aim(FastGoal.Land, s.X, s.Y, s.Z), state, fast.BankDeg, fast.Side, fast.PulledOut, cmd);
+                    ms = Math.Max(ms, cmd.SolveMs);
+                    next = t + 2.0;
+                    if (verbose && t % 20 < 2)
+                        Console.WriteLine(FormattableString.Invariant($"        t {t,5:F0} h {h / 1000,5:F1} V {v,6:F0} bank {fast.BankDeg,6:F0} g {truth.LoadFactor(h, v),4:F2} | {cmd.End} entry {cmd.EntryBankDeg:F0} to {cmd.SinkMs:F0} m/s path {cmd.PathDeg:F2} most {cmd.MostG:F2} g, range {cmd.RangeM / 1000:F0} want {cmd.NearM / 1000:F0}-{cmd.FarM / 1000:F0} in {cmd.Seconds:F0} s, {cmd.SolveMs:F0} ms, down {down * R0 / 1000:F0} hdg {geo.HeadingErr * 57.3:F1}"));
+                }
+                bank = fast.Step(m, cfg, new FastEntry.Aim(FastGoal.Land), state, cmd, geo.HeadingErr, dt);
+                if (side != 0 && fast.Side != side) reversals++;
+                side = fast.Side;
+            }
+            else
+                bank = tracker.Update(new EntryTracker.Input(dt, e, truth.DragAccel(h, v), v * Math.Sin(y[4]), truth.Ld(0), Hs, shift > 0 ? 0.0 : geo.HeadingErr, v / nominal.SpeedUnit, plan, h < Top, 3.0)).BankDeg;
+            g = Math.Max(g, truth.LoadFactor(h, v));
+            low = Math.Min(low, h);
+            climb = Math.Max(climb, h - low);
+            StepTruth(y, bank * Math.PI / 180, truth, dt);
+            t += dt;
+        }
+        var last = Geometry(y[2], y[1], y[5], tLat, tLon);
+        double miss = last.Down * R0 / 1000, cross = last.Cross * R0 / 1000;
+        bool ok = g < 1.15 * c.GMax && (whole ? end == "DONE" && (outside > 50 || (Math.Abs(miss) < 25 && Math.Abs(cross) < 25)) : plan != null);
+        return (ok, FormattableString.Invariant($"{(ok ? "ok  " : "FAIL")} {c.Name}: {end}, miss {miss:F0} km along {cross:F0} across, {g:F2} g of {c.GMax:F1}, over at {overAt:F0} s at bank {overBank:F0} with {overKm:F0} km to go ({overNear:F0}-{overFar:F0} wanted), climb {climb / 1000:F0} km, {reversals} reversals, plans {solves} ({refused} refused), out of reach by {outside:F0} km, {t:F0} s{why}"));
+    }
+
+    /// <summary>The periapsis heights from which the model says a craft can be held in the air inside its load limit.</summary>
+    static string Window(Craft craft, double gMax, double speed)
+    {
+        var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = gMax };
+        double low = double.NaN, high = double.NaN;
+        for (double pe = 40; pe <= 100; pe += 1)
+        {
+            double[] y = Interface(speed, pe);
+            var c = FastEntry.Solve(Model(craft).WithRotation(Omega, y[2], y[5]), cfg, new FastEntry.Aim(FastGoal.Land, 0, 1, 0), Inertial(y), 0.0, 0, false, null);
+            if (!c.Ok) continue;
+            if (double.IsNaN(low)) low = pe;
+            high = pe;
+        }
+        return FormattableString.Invariant($"  {craft.Name} at {speed / 1000:F1} km/s, {gMax:F1} g: periapsis {low:F0} to {high:F0} km");
+    }
+
+    public static int Run(bool verbose, string[] args)
+    {
+        if (args.Contains("--window"))
+        {
+            var jobs = (from c in new[] { (Belly, 2.5), (Capsule, 4.0), (Ship, 2.5) } from v in new[] { 9_000.0, 11_000, 11_800, 12_500 } select (c, v)).ToArray();
+            var found = new string[jobs.Length];
+            Parallel.For(0, jobs.Length, n => found[n] = Window(jobs[n].c.Item1, jobs[n].c.Item2, jobs[n].v));
+            foreach (string s in found) Console.WriteLine(s);
+            return 0;
+        }
+        var cases = new List<Case>();
+        foreach (var (craft, gMax, speeds) in new[] { (Belly, 2.5, new[] { (11_000.0, 70.0), (11_800.0, 70.0), (12_500.0, 71.0) }), (Capsule, 4.0, [(11_000.0, 58.0), (12_000.0, 58.0)]), (Ship, 2.5, [(11_000.0, 72.0), (12_500.0, 73.0)]) })
+            foreach (var (speed, pe) in speeds)
+                foreach (double range in new[] { 3000.0, 4000, 5000, 6000, 8000 })
+                    foreach (var (rho, ld) in new[] { (1.0, 1.0), (1.15, 0.92), (0.85, 0.92) })
+                        cases.Add(new($"{craft.Name} {speed / 1000:F1} km/s pe {pe:F0} km, site {range:F0} km, air x{rho:F2} L/D x{ld:F2}", craft, speed, pe, range, range % 2000 == 0 ? 100 : -60, rho, ld, craft == Belly && speed > 12_000 ? 3.5 : gMax, cases.Count % 7 == 0));
+        if (Array.IndexOf(args, "--only") is >= 0 and var i)
+            cases = cases.Where(c => c.Name.Contains(args[i + 1])).ToList();
+        // Every case down to the hand-over, where the planner must have a plan at once, and some of them all the way: the planner takes most of the time.
+        bool all = args.Contains("--all") || cases.Count < 5;
+        var lines = new string[cases.Count];
+        int fails = 0;
+        Parallel.For(0, cases.Count, new ParallelOptions { MaxDegreeOfParallelism = verbose ? 1 : Math.Max(1, Environment.ProcessorCount / 2) }, n =>
+        {
+            var (ok, text) = Land(cases[n], all || cases[n].Whole, verbose);
+            lines[n] = text;
+            if (args.Contains("--live")) Console.WriteLine(text);
+            if (!ok) Interlocked.Increment(ref fails);
+        });
+        foreach (string l in lines) Console.WriteLine("  " + l);
+        // A few go wrong after the hand-over, where the planner of slower entries refuses plans on these simple crafts (as --entry-crossrange reports too), or gets its first plan late. More is a fault of the fast part.
+        int allowed = cases.Count * 6 / 100;
+        Console.WriteLine(fails <= allowed ? $"PASS fast-entry ({fails} of {cases.Count} missed, {allowed} allowed)" : $"FAIL fast-entry ({fails} of {cases.Count}, {allowed} allowed)");
+        return fails <= allowed ? 0 : 1;
+    }
+}

@@ -65,6 +65,15 @@ public sealed class EntryTracker
     /// <summary>The drag has reached the start value once: from then on the tracker flies the plan, whatever the drag does next. A lifting craft pulled up out of the thin air at its first touch (2026-11-21) and, unlatched, went back to lift-up and floated on.</summary>
     public bool InAir => _inAir;
 
+    /// <summary>Takes the craft over in the air from another guidance, at the bank and side it flies.</summary>
+    public void Take(double bankDeg, int side)
+    {
+        Reset();
+        _bank = bankDeg;
+        _side = side;
+        _inAir = true;
+    }
+
     public void Reset()
     {
         _bank = 0;

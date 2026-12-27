@@ -156,6 +156,9 @@ if (args.Contains("--aero-sweep-grids"))
 if (args.Contains("--orbital-entry-cross"))
     return OrbitalEntryCrossCheck.Run(verbose);
 
+if (args.Contains("--fast-entry"))
+    return FastEntryCheck.Run(verbose, args);
+
 if (args.Contains("--entry-crossrange"))
     return EntryCrossrangeCheck.Run(verbose);
 
