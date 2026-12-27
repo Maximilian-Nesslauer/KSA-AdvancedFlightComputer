@@ -58,6 +58,8 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 The planner treats spheres of influence as points, so expect corrections. The delta-v does not include the launch, or the final descent of a landing with an atmosphere.
 
+[Transfer planning](../dev/transfer-planning.md) explains how the planner finds dates, burns and the way to a moon.
+
 ### Routes past other bodies
 
 **MODE > SEARCH** on the **PLAN** page searches routes that fly past other bodies on the way, for example Earth to Jupiter by way of Venus. It adds no burn.
@@ -75,6 +77,8 @@ The planner treats spheres of influence as points, so expect corrections. The de
 - The search runs in the background, and **CANCEL** stops it. More flybys and longer windows take longer.
 
 The delta-v assumes that your orbit already points the right way, and it treats spheres of influence as points. Use a route as the plan, and aim each burn with the porkchop, a maneuver node and corrections.
+
+[Route search: which bodies](../dev/transfer-planning.md#route-search-which-bodies) explains the search and its refinement.
 
 ## Flyby targeting
 

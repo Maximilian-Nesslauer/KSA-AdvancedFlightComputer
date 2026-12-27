@@ -60,6 +60,7 @@ flowchart TD
 | The attitude controller ($SO(3)$ axis-angle) and the gimbal (circular-cone), RCS and fin mixers | [Attitude control](../guidance/attitude/index.md) |
 | AutoStage, spent-stage drop, fairing release and staging delays | [AutoStage architecture](autostage.md) |
 | Quick-tools, multi-pass splitting, flyby targeting, lunar launch and turn-warp | [Maneuvers and transfers](maneuvers-and-transfers.md) |
+| Mission planner: route search, date grid, differential evolution (SADE) and moon tours | [Transfer planning](transfer-planning.md) |
 | AFC console shell, pure UI logic (`Ui/Logic`) and test suites (`tests/`) | [Console and testing](console-and-testing.md) |
 
 ## Guidance subsystems and shared physics contract

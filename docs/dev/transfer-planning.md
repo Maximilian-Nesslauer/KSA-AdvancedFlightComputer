@@ -1,0 +1,349 @@
+# Transfer planning
+
+This page explains how the mission planner gets from a destination to dates, burns and a delta-v: the model it uses, the date grid, the two evolutionary searches, and what happens at a planet with moons.
+
+- For the controls, see [Mission planner](../user-guide/maneuvers.md#mission-planner) in the User Guide.
+- For the short code overview, see [Maneuvers and transfers](maneuvers-and-transfers.md#mission-planner-planner).
+
+The planner only calculates. It creates no burn in the flight plan.
+
+## The chain
+
+Two separate searches do the work. They answer different questions.
+
+| | Route search | Sequence solver |
+| --- | --- | --- |
+| **Question** | Which bodies to fly past, and roughly when? | What are the best dates and burns for this list of events? |
+| **Used by** | **MODE > SEARCH** | **MODE > SEQUENCE**, and every route put in the plan |
+| **Input** | Start, destination, limits | Events in a fixed order, each with a goal and limits |
+| **First stage** | Forward dynamic programming over dates, for each order of bodies | Backward dynamic programming over dates, for the one order given |
+| **Second stage** | SADE, a self-adaptive differential evolution | A different self-adaptive differential evolution, then a downhill polish |
+| **Flybys** | Powered in the first stage, unpowered in the second | Powered or not, whichever is cheaper |
+| **Code** | `third_party/yarnball` (Rust), `Features/Routes` | `Features/Planner/Engine` (C#) |
+
+```mermaid
+flowchart TD
+    pick([Pick a destination]) --> mode{MODE}
+    mode -- SEARCH --> orders[Try the flyby orders<br/>on a date grid]
+    orders --> list[Up to 8 routes]
+    list --> sade[SADE on each route:<br/>one deep-space burn per leg]
+    sade --> list
+    list -- click a route --> events
+    mode -- SEQUENCE --> events[Events with goals,<br/>limits and held dates]
+    events --> grid[Date grid and<br/>downhill polish]
+    grid --> plain([Plan])
+    plain --> evo[REFINING:<br/>differential evolution<br/>with deep-space burns]
+    evo -- only if cheaper --> plan([Refined plan])
+```
+
+A clicked route becomes ordinary events with held dates. From there on, the sequence solver owns it.
+
+## The model
+
+### Bodies, units and frames
+
+`PlannerFrame` reads the game on the main thread. Every body becomes a fixed Kepler ellipse, with the period taken from the game. The reading is checked against the game at two later times, and a body more than `1e-4` of its distance off its ellipse is left out. The result holds no game object, so worker threads can use it.
+
+| | Sequence solver | Route search |
+| --- | --- | --- |
+| Length, speed | km, km/s | SI at the interface, km and km/s inside |
+| Time | days of game time | seconds from the moment of the read, days inside |
+| Delta-v | m/s | m/s at the interface, km/s inside |
+| Frame | CCE frame of the star | CCI frame of the body the route flies about |
+
+`RouteFrame.Common` turns route vectors into the CCE frame when a route goes into the plan.
+
+### Patched conics
+
+About the star, a sphere of influence is a point. A leg starts at the centre of one body and ends at the centre of the next. Only the velocity against the body matters there, the excess velocity
+
+$$
+\mathbf v_\infty = \mathbf v_{\text{craft}} - \mathbf v_{\text{body}} .
+$$
+
+What happens near the body is then priced with a hyperbola that has this $\mathbf v_\infty$ far away.
+
+### Lambert arcs
+
+Lambert's problem asks for the conic that joins two positions in a given time. The two dates of a leg give both positions, so **the dates alone fix a leg without a burn**. Both searches solve it with universal variables and bisection, for prograde arcs of at most one revolution. At a transfer angle of 0 or 180 degrees the plane is undefined, so arcs very close to that are rejected.
+
+### Departure and capture burns
+
+A burn between a hyperbola and an orbit happens at periapsis, where the craft is fastest and a burn changes the energy most (the Oberth effect). For periapsis radius $r_p$ and apoapsis radius $r_a$ of the orbit:
+
+$$
+\Delta v = \sqrt{v_\infty^2 + \frac{2\mu}{r_p}} - \sqrt{\frac{2\mu}{r_p} - \frac{2\mu}{r_p + r_a}} .
+$$
+
+The first term is the speed on the hyperbola and the second the speed on the orbit. A higher apoapsis makes the burn smaller. A craft as a target has no gravity, so there the burn is the whole $v_\infty$.
+
+The formula assumes that the orbit already points the right way: its periapsis is where the hyperbola needs it. An aerobrake adds the burn that raises periapsis out of the air at the end. Landings and rendezvous have their own prices in `PlanCosts`.
+
+### Flybys
+
+Gravity turns $\mathbf v_\infty$ without changing its length. A lower pass turns it more. With $\bar v^2$ the mean of the squared excess speeds in and out, a turn by $\delta$ needs the periapsis
+
+$$
+r_p = \frac{\mu}{\bar v^2}\left(\frac{1}{\sin(\delta/2)} - 1\right).
+$$
+
+The sequence solver prices a flyby in two parts:
+
+- **Speed change.** If the excess speeds differ, a burn at periapsis makes up for it:
+  $\left\lvert\sqrt{v_{\text{in}}^2 + 2\mu/r_p} - \sqrt{v_{\text{out}}^2 + 2\mu/r_p}\right\rvert$.
+- **Missing turn.** If $r_p$ would lie below **MIN PE ALT**, the pass stays at that altitude and a burn turns the rest: $2\bar v\,\sin\big((\delta - \delta_{\max})/2\big)$, where $\delta_{\max}$ is the turn at the lowest pass.
+
+A flyby is free when both parts are zero. A craft has no gravity, so a flyby of one costs the whole change of velocity. The grid of the route search uses a simpler price: gravity turns as far as it can, and the burn is the velocity difference that remains far from the body.
+
+## Route search: which bodies
+
+`mga.rs` in the Yarnball engine tries orders of bodies. The orders form a tree, searched depth first:
+
+1. **Candidates.** A body is worth a flyby if it lies no further out than 1.05 times the larger of the two end orbits, and if its gravity is strong enough: the circular speed at its lowest flyby radius must be at least 8 % of its own orbital speed. The departure body also counts if there is room for a flyby. A body may appear more than once.
+2. **Dates.** All dates lie on one grid. The Lambert arcs between two bodies are computed once and shared by all orders that use the pair.
+3. **Dynamic programming.** For each arc the search keeps only the cheapest way to have flown up to it. The cost of a flyby depends only on the arc before it and the arc after it, so this finds the best route on the grid for that order without trying every combination of dates.
+4. **Pruning.** A branch ends when even its cheapest entry costs over 15 % more than the best complete route so far. The target is tried first at each level, so there is a bound early.
+
+The result is the best route of each order within that 15 %. **ORDER > FIXED** searches one order and returns up to five separate launch windows within 50 % of the best. The list shows up to eight routes.
+
+The default ranges come from the two orbital periods (`RouteDefaults`), so moons of one planet get hours where planets get months. **TIME COST** adds a price per day of flight. It counts in the score that sorts the list, but not in the delta-v shown.
+
+### Refining a route with SADE
+
+The grid route has no deep-space burns and may need burns at its flybys. The refinement changes the model: every flyby is **unpowered**, and every leg has **one deep-space burn**, which may shrink to nothing. This is the MGA-1DSM model (multiple gravity assists, one deep-space manoeuvre per leg). One trajectory is a list of numbers:
+
+| Part | Variables |
+| --- | --- |
+| First leg | departure date, two numbers for the direction of $\mathbf v_\infty$, its size, burn position $\eta$, flight time |
+| Each later leg | plane angle $\beta$ of the flyby, its periapsis, burn position $\eta$, flight time |
+
+Each leg leaves its body with a known velocity, coasts for the share $\eta$ of the flight time, and burns onto a Lambert arc to the next body. $\eta$ lies between 0.01 and 0.9.
+
+`sade.rs` searches these numbers. **Differential evolution** keeps a population of candidate trajectories and builds new ones from the differences between members. It needs no gradients, and a spread-out population can leave a local minimum. **Self-adaptive** means that it also tunes its own two settings:
+
+- **Mutation, `rand/1`.** For member $i$, three other members are drawn at random: $\mathbf m = \mathbf x_a + F\,(\mathbf x_b - \mathbf x_c)$.
+- **Crossover, exponential.** A run of consecutive variables is taken from $\mathbf m$, and the rest stays as in member $i$. The crossover rate $CR$ sets how long the run gets.
+- **Selection.** The trial replaces member $i$ if it is no worse.
+- **Adaptation, as in jDE.** Each member carries its own $F$ and $CR$. For each trial, each of them is drawn again with a probability of 10 %, $F$ from 0.1 to 1 and $CR$ from 0 to 1. The new values stay only if the trial replaces the member, so good settings survive with the members they produced.
+
+Only $F$ and $CR$ adapt. The mutation strategy is the same throughout. A variable outside its bounds is drawn again inside them.
+
+| Setting | Value |
+| --- | --- |
+| Population | 30: the grid route, 5 copies with small changes, 24 random |
+| Round | 500 generations, or until the population has collapsed. A new round draws every $F$ and $CR$ again and keeps the members. |
+| Islands | half of the processor threads, 1 to 6, each with its own random numbers |
+| Stop | after at least 5 000 generations, when 3 000 bring less than 0.5 m/s, and at 40 000 in any case |
+
+The islands do not exchange members. The best island wins, and the grid route stays if nothing beats it. `RouteSession` refines the listed routes one after another, the best first.
+
+### Routes to a moon
+
+The engine flies between bodies about one centre, so a route to a moon of another planet ends at its planet. The list still counts as far as the moon. `RoutesView.Onward` takes the [estimate for the way to the moon](#the-estimate-for-the-dates) and puts it in the place of the arrival burn at the planet, with the cheaper of the ways by orbit and straight. A flyby of the moon counts only the way by orbit.
+
+The delta-v in the list and its order use this total. The engine does not know it: the grid search ranks and prunes by the arrival at the planet, and SADE minimises that too. An order of bodies that pays off only at the moon can therefore be missed. A refined route takes its place in the list only if the total is no higher.
+
+A start at a moon, and the way to a craft at another planet, are not in the total. The plan adds them.
+
+## Sequence solver: which dates
+
+`PlanSolver` works on a list of events. It first groups them into **blocks**: one event about the star, together with the events at the moons of the same planet. The blocks form a chain of legs about the star. The [moons](#planets-with-moons) are solved inside their block.
+
+The solver minimises
+
+$$
+J = \sum \Delta v + \text{penalties} + c_d\,(t_{\text{end}} - t_{\text{start}}),
+$$
+
+where $c_d$ is 0 with **MINIMISE > DV**, and 4 m/s per day with **MINIMISE > TIME**.
+
+### The date grid
+
+Each leg gets a table with departure dates as rows and arrival dates as columns:
+
+- The rows of the first leg cover **WINDOW** from **EARLIEST DEPARTURE**.
+- The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $1.7\,t_H$, or to $1.25\,t_H$ when one orbit is larger than 4 AU. A leg back to the same body gets 0.35 to 1.9 of its periods.
+- Dates are about 3 days apart. A side has at most 170 dates in a plan with one leg about the star, 130 with two and 100 with more, so long ranges get wider steps.
+- **HOLD DEPARTURE** and **HOLD ARRIVAL** shrink a side to one date. **LIMIT ARRIVAL** cuts off the later columns.
+- After a flyby, the next leg departs on the arrival dates. After a stop, it gets its own departure dates, from the earliest arrival plus **MIN STAY** to 700 days after the latest one.
+
+Every cell with a flight time in range holds one Lambert arc with its two excess velocities.
+
+### From the last event to the first
+
+The tables are then filled with costs, starting at the last leg. A cell of the last leg costs its arrival. A cell of an earlier leg costs what happens at its end body, plus the cheapest continuation:
+
+$$
+C_k(t_k, t_{k+1}) = \min_{\text{next cell}} \Big[\, \text{cost at body } k{+}1 \;+\; C_{k+1}(\text{next cell}) \,\Big].
+$$
+
+- At a **flyby**, the continuation must leave on the arrival date, and the cost is the flyby price for the two excess velocities.
+- At a **stop**, it may leave on any date after the stay, and the cost is the capture plus the departure burn.
+
+At the first leg the departure burn is added. Each cell then holds the cheapest complete mission for its departure date and first arrival date. This table is the **PORKCHOP** picture, so for a plan with several legs it already includes everything that follows. A click on it holds both dates. A plan that starts with a flight to a moon has no porkchop.
+
+### Polish
+
+The grid is only as fine as its steps. The solver takes up to seven good departures that are more than three rows apart, and moves the dates of each downhill with the Nelder-Mead simplex method (`PlanMath.Minimise`), with starting steps of 12, 3 and 0.6 days. Nelder-Mead compares only cost values, which suits a cost with kinks.
+
+Off the grid, some limits become prices:
+
+| Limit | Price |
+| --- | --- |
+| Departure after the end of **WINDOW** | 300 m/s per day |
+| Arrival after **LIMIT ARRIVAL** | 300 m/s per day |
+| Stay shorter than **MIN STAY** | 300 m/s per day |
+| Departure before **EARLIEST DEPARTURE** | not allowed |
+| Leg about the star of 5 days or less | not allowed |
+| Held date | not varied at all |
+
+A price is not a wall: the solver can break a priced limit by a little if that saves more than it costs. Prices are not part of the delta-v shown.
+
+The best result is the plain plan, and the page shows it at once.
+
+## Refining a plan with deep-space burns
+
+After the plain solve, **REFINING** runs a second search on the same legs (`PlanRefine`). It is also a differential evolution with self-adapting settings, but not the SADE of the route search.
+
+### What a member holds
+
+A member holds the free dates, as days from its starting plan, and four numbers for each leg about the star: a **share** $s$ and a **kick** $\mathbf k$ with three components. The leg is then built like this:
+
+1. Solve Lambert for the two dates. This gives the departure velocity $\mathbf v_L$ of the leg without a burn.
+2. Leave with $\mathbf v_L + \mathbf k$ and coast for the share $s$ of the flight time.
+3. Solve Lambert from there to the end body. The burn is the velocity change between the two arcs.
+
+With $\mathbf k = \mathbf 0$ the craft is still on the first arc, so the burn is zero. **A leg without a deep-space burn is therefore one point in the search space, and every plan of the grid is a member with all kicks at zero.**
+
+This is how burns emerge. Nobody decides that a leg needs one. A small kick changes the departure burn, the burn on the way and the excess velocity at the next body. If the sum gets cheaper, for example because a flyby then turns the craft without a burn, the member survives and later generations build on it. If no kick helps, the members at zero win.
+
+The share lies between 0.02 and 0.95. A leg with a burn must also stay above half the distance of its lower end from the star, unless the leg without one already goes lower. This keeps the search away from burns next to the star.
+
+### How it evolves
+
+- **Mutation, `current-to-pbest/1`.** $\mathbf m = \mathbf x_i + F\,(\mathbf x_{\text{good}} - \mathbf x_i) + F\,(\mathbf x_a - \mathbf x_b)$. The good member is drawn from the best seventh of the population. This pulls every member towards good plans, which `rand/1` does not.
+- **Crossover, binomial.** Each variable is taken from $\mathbf m$ with probability $CR$, and at least one always is.
+- **Adaptation.** The same rule as above: each member has its own $F$ and $CR$, starting at 0.5 and 0.9, each drawn again with a probability of 10 % and kept only when the trial replaces the member.
+- **Moves on whole burns.** In 1 of 25 trials a random leg loses its burn. In about as many, it takes over the share and kick of the good member.
+
+| Setting | Value |
+| --- | --- |
+| Population | 4 times the number of variables, from 24 to 72 |
+| First members | the starting plan without burns, then random ones over a wide range of sizes. If there are known burns, every fourth member starts at or near them. |
+| Islands | half of the processor threads, 1 to 4 |
+| Stop | after at least 800 generations, when 600 bring less than 0.5 m/s, and at 6 000 in any case |
+
+Every other island starts from the known plan, if there is one, and otherwise from the best departure of the grid. The rest start from other good departures. The islands do not exchange members.
+
+### Polish and burn removal
+
+The best member of each island is polished with Nelder-Mead, over the free dates and the burns that exist. Then `Tidy` takes out one burn at a time and polishes again. If the plan without it costs less than 5 m/s more, the burn stays out, so each burn has to earn its place.
+
+### Never worse than the known plan
+
+- `Refine` returns the known plan unless an island beats it.
+- The real transfers to moons come after the search about the star, so the total can still come out higher. `PlannerSession` therefore compares the whole plans, and takes the refined one only if it is more than 0.5 m/s cheaper.
+
+## Re-solves
+
+An edit starts a new solve 350 ms after the last change, and cancels the one that runs. The plain solve, the refinement and the variants of **OTHER WAYS** run one after the other in the background.
+
+A solve does not forget the plan before it. `PlanNear` carries the dates and burns of the legs about the star from the last solution, or from a clicked route:
+
+1. If the new plan has the same bodies about the star in the same order, the old dates are moved to fit the held dates, the stays and the earliest departure. The dates and burns are then polished under the new limits, and burns that save too little go out.
+2. The date grid runs as usual.
+3. The cheaper of the two is the plain plan. The refinement starts from both.
+
+So a small edit keeps the plan close to what it was, and something else replaces it only if it is cheaper. If the bodies differ, only the grid counts.
+
+A **clicked route** works the same way. `PlannerView.ShowRoute` makes its bodies into events, holds their dates and passes its burns on as the starting point. The refinement can then still change the burns. For a destination at a moon, the arrival at its planet is not held, because it has to move to meet the moon. **RELEASE DATES** frees the other dates, within a window of up to 60 days on each side of the departure.
+
+## Planets with moons
+
+About a planet, distances are short and the moons move fast, so the date grid used about the star does not fit. `PlanTour` handles these legs.
+
+### Tours
+
+A tour is the list of coasts inside one block, such as orbit to moon, moon to moon, or moon back to orbit. Each coast has three numbers:
+
+- the **wait** before it, in days, or in turns of the orbit if that is an ellipse
+- the **flight time**
+- the **raised periapsis** to leave from (**TOUR PE ALT**), for a coast that starts in an elliptical orbit about the planet
+
+A **beam search** goes through the coasts in order. It tries many waits and flight times from the states it holds, then keeps up to 90 of the best results, which must differ in arrival time by over 3 % of the period of the moon. After the last coast it keeps ten, and polishes the best nine with Nelder-Mead over the whole tour. A day costs 0.3 m/s here, or 20 m/s with **MINIMISE > TIME**, so of two similar tours the shorter one wins.
+
+From an elliptical orbit, the craft can change its orbit at periapsis so that it comes back when the moon is right, turn the plane and raise periapsis at apoapsis, and leave at periapsis.
+
+If a tour takes longer than the stay at the planet, the stay is extended and the search about the star runs again. If the fourth pass still does not fit, the solver gives up with `TOUR EXCEEDS STAY`. The stays settle before the refinement starts.
+
+### From the arrival to the first moon
+
+The arrival at a planet and the flight to its first moon depend on each other. A long capture ellipse is cheap to enter, and the direction of the arrival decides how much the plane has to turn. On the event at the planet, the row **TO** with the name of the moon sets how the solver treats this (`MoonPath`):
+
+| Choice | What the solver does |
+| --- | --- |
+| **SET** | Captures into **PE ALT** and **AP ALT** as entered. The dates about the star do not take the moon into account. |
+| **ORBIT** | Captures at **PE ALT**, and picks the apoapsis and the plane of the orbit. |
+| **DIRECT** | Flies from the arrival hyperbola straight to the moon, with no burn at the planet. |
+| **BEST** | Solves **ORBIT** and **DIRECT** and keeps the cheaper. The refinement then runs on that one. |
+
+The choice exists for a **CAPTURE** at a planet reached from elsewhere, with a moon next. **DIRECT** and **BEST** also need the moon to be the last stop, with a capture or a landing there.
+
+With **ORBIT**, the capture plane can roll about the arrival asymptote at no cost, because the craft can pass the planet on any side. The roll is free unless **INC** is set.
+
+### The estimate for the dates
+
+The searches about the star price a great many arrivals, far too many to solve a tour for each. `MoonCost` therefore fills a table before the search. It holds the cost from the arrival as far as the moon over two values: the excess speed, up to 80 km/s, and the angle between the arrival and the orbital plane of the moon. The grid, the polish and the evolution all read it.
+
+- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the burn at the moon. The apoapsis goes from just past the moon to half of the sphere of influence.
+- For **DIRECT**, it is the burn at the cheapest point where the arrival hyperbola can meet the orbit of the moon, on either side of the planet.
+
+The table takes the orbit of the moon as a circle, and the moon as always in the right place. It also ignores **INC** and **TOUR PE ALT**. The real transfer keeps both, so with either set the dates are less well matched to the moon.
+
+### The real transfer
+
+The estimate picks the date about the star. Then the moon has to be there:
+
+- **ORBIT:** `MoonCost.Starts` lists transfers of the same shape, with the number of turns in the capture orbit chosen so that the moon is in place. `PlanTour` flies them exactly and polishes the best, with the apoapsis and the roll among the free numbers. If the arrival at the moon is held or **TOUR PE ALT** is set, the beam search finds the starting points instead.
+- **DIRECT:** `Phase` shifts the arrival at the planet by up to half a turn of the moon each way, in 48 steps, with the exact encounter for each. It then polishes the five best, with all free dates and burns. If the arrival at the planet is held, only that date is tried.
+
+The finished plan shows the exact values, not the estimate.
+
+## Limits
+
+- **Spheres of influence are points** about the star. Bodies move on fixed ellipses, and only the central body pulls on a coast. The dates and burns are a good start, not a flyable solution, so expect corrections.
+- **The orbit is assumed to point the right way** for a departure about the star. Turning it into the departure plane costs extra.
+- **Launch and final descent:** the delta-v leaves out the launch, and the final descent of a landing with an atmosphere.
+- **At most one revolution** for each Lambert arc.
+- **One deep-space burn** at most for each leg about the star, and none on legs about a planet.
+- **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
+- **A start at a moon is solved in two steps:** first the way to the orbit about its planet, with at most 40 days to choose the departure from, then the flight about the star. The two are not optimised together.
+- **Bodies:** the planets and small bodies of one star, their moons, and craft around any of these. Orbits with an eccentricity of 0.98 or more, and unbound ones, are left out.
+- **No guarantee of the best plan.** The grid has a finite step and the evolution is random. A cheaper plan can exist.
+
+## Code map
+
+| File | Main type or method | Role |
+| --- | --- | --- |
+| [PlannerSession.cs](../../AdvancedFlightComputer/Features/Planner/PlannerSession.cs) | `Poll`, `Begin`, `TakeRefined` | The current plan, undo, and the background jobs |
+| [PlannerFrame.cs](../../AdvancedFlightComputer/Features/Planner/PlannerFrame.cs) | `Read`, `Start` | Bodies and craft of the game as a `PlanSystem` |
+| [PlanEvent.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEvent.cs) | `PlanEvent`, `MissionPlan`, `MoonPath` | The input of the solver |
+| [PlanEdit.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEdit.cs) | `Fix`, `Insert`, `PicksMoonPath` | Edits that keep a sequence flyable |
+| [PlanSolver.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSolver.cs) | `Solve`, `SolveStar`, `Evaluate`, `Phase` | Blocks, date grid, polish, exact cost |
+| [PlanRefine.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRefine.cs) | `Refine`, `Island`, `Approach`, `PlanNear` | Evolution with deep-space burns, and re-solves |
+| [PlanTour.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanTour.cs) | `Solve`, `Fly` | Coasts about one planet |
+| [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Starts`, `Meet` | Estimate and exact encounter from an arrival to a moon |
+| [PlanCosts.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCosts.cs) | `BurnFromOrbit`, `Flyby`, `Arrive` | Prices of burns, flybys, landings and rendezvous |
+| [PlanMath.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanMath.cs) | `Lambert`, `Coast`, `Minimise` | Two-body maths and Nelder-Mead |
+| [PlannerView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/PlannerView.cs) | `ShowRoute` | A clicked route as events with held dates |
+| [RoutesView.cs](../../AdvancedFlightComputer/Features/Ui/Console/Pages/RoutesView.cs) | `Onward` | The route list, and the way on to a moon |
+| [RouteSession.cs](../../AdvancedFlightComputer/Features/Routes/RouteSession.cs) | `Solve`, `Refine`, `Dv` | The search inputs, results and jobs |
+| [RouteFrame.cs](../../AdvancedFlightComputer/Features/Routes/RouteFrame.cs) | `Find`, `Read` | Ends and bodies of a route search |
+| [RouteJob.cs](../../AdvancedFlightComputer/Features/Routes/Engine/RouteJob.cs) | `Search`, `Refine` | Threads, islands and the stop rule |
+| [RouteDefaults.cs](../../AdvancedFlightComputer/Features/Routes/Engine/RouteDefaults.cs) | `For`, `LooseCapture` | Search ranges and the capture ellipse |
+| [yarnball.h](../../third_party/yarnball/capi/include/yarnball.h) | `yb_search`, `yb_refiner_evolve` | C interface of the route engine |
+| [mga.rs](../../third_party/yarnball/engine/src/mga.rs) | `search_in`, `extend` | Flyby orders and dynamic programming |
+| [mga1dsm.rs](../../third_party/yarnball/engine/src/mga1dsm.rs) | `Mga1Dsm`, `Refiner` | Trajectory model with one burn per leg |
+| [sade.rs](../../third_party/yarnball/engine/src/sade.rs) | `Sade` | Self-adaptive differential evolution |
+
+`tests/AdvancedFlightComputer.Planner.Tests` and `tests/AdvancedFlightComputer.Routes.Tests` check both searches without the game.
