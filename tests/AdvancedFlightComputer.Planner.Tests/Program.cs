@@ -37,6 +37,7 @@ internal static class Program
         Resolves(system, args.Contains("-v"));
         Starts(system);
         MoonToMoon(system);
+        MoonPaths(system, args.Contains("-v"));
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
         return _failures == 0 ? 0 : 1;
     }
@@ -526,6 +527,75 @@ internal static class Program
             Check(Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")) == "EARTH:Depart MARS:Capture", body.Name + " and back: " + Shape(PlanEdit.SetBody(system, plan, 0, "EARTH")));
         }
     }
+
+    // The ways to a moon: what the search about the star assumes is near what the transfer costs, the solver takes the cheaper one, and both fly.
+    private static void MoonPaths(PlanSystem system, bool verbose)
+    {
+        var all = new (string Planet, string Moon, double? Inc)[] { ("SATURN", "TITAN", null), ("JUPITER", "EUROPA", null), ("JUPITER", "CALLISTO", null), ("JUPITER", "CALLISTO", 30.0), ("MARS", "PHOBOS", null) };
+        // Independent plans, so they run side by side.
+        string[] lines = all.AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 4)).Select(c =>
+        {
+            MissionPlan plan = PlanEdit.Insert(system, new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 900.0 }, 1, c.Moon, GoalChoice.Capture, out _)!;
+            plan = plan.With(1, plan.Events[1] with { Inc = c.Inc });
+            string name = c.Moon + (c.Inc != null ? " inclined" : "");
+            PlanSolution Way(MoonPath path)
+            {
+                PlanSolution s = PlanSolver.Solve(system, plan.With(1, plan.Events[1] with { Moon = path }));
+                lock (Together)
+                {
+                    Check(s.Ok, $"{name} {path}: {s.Failure}");
+                    if (!s.Ok)
+                        return s;
+                    for (int i = 0; i < s.Legs.Count; i++)
+                        FlyLeg(s, i, name + " " + path);
+                    Check(s.Stops[2].T > s.Stops[1].T && s.Stops[1].T > s.Stops[0].T, $"{name} {path}: events in order");
+                    Near((system[c.Moon].Orbit.At(s.Stops[2].T).R - s.Legs[1].To).Length, 0.0, 5.0, $"{name} {path}: the moon is there, km");
+                    Near(s.Stops.Sum(x => x.Dv), s.Dv, 1e-6, $"{name} {path} total");
+                    Scenes(system, s, s.Plan, name + " " + path);
+                }
+                return s;
+            }
+            PlanSolution set = Way(MoonPath.Set), orbit = Way(MoonPath.Orbit), direct = Way(MoonPath.Direct), best = Way(MoonPath.Best);
+            if (!set.Ok || !orbit.Ok || !direct.Ok || !best.Ok)
+                return "";
+            string text = name + ":";
+            lock (Together)
+            {
+                foreach (PlanSolution s in new[] { orbit, direct })
+                {
+                    double told = new MoonCost(system, s.Plan.Events[1], s.Plan.Events[2], s == direct).Of(s.Legs[0].Arriving!.Value), real = s.Stops[1].Dv + s.Stops[2].Dv;
+                    text += $"  {(s == direct ? "direct" : "orbit")} {s.Dv:F0} (at the planet {real:F0}, estimate {told:F0})";
+                    if (c.Inc == null)
+                        Near(told / real, 1.0, s == direct ? 0.03 : 0.12, $"{name} estimate {told:F0} against {real:F0}");
+                }
+                Check(best.Dv <= Math.Min(orbit.Dv, direct.Dv) + 1.0, $"{name}: the cheaper way {best.Dv:F0}");
+                Check(best.Dv < set.Dv + 5.0, $"{name}: {best.Dv:F0} against the orbit asked for {set.Dv:F0}");
+                Check(best.Plan.Events[1].Moon == MoonPath.Best && direct.Stops[1].Direct && orbit.Stops[1].Orbit != null, name + ": says the way it took");
+                if (c.Inc is { } inc)
+                    Near(Acos(system[c.Planet].ToBody(orbit.Stops[1].Orbit!.Value.Normal).Z) / Deg, Math.Max(inc, PlanStatus.LeastInclination(system, orbit, 1)!.Value), 0.01, name + " inclination");
+            }
+            return text + $"  set {set.Dv:F0}";
+        }).ToArray();
+        // A moon on the way to another planet, and the search for burns after the choice of the way.
+        MissionPlan start = new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart) }, Earliest = 12053.0, Window = 900.0 };
+        MissionPlan on = PlanEdit.Insert(system, PlanEdit.Insert(system, start, 1, "CALLISTO", GoalChoice.Capture, out _)!, 3, "SATURN", GoalChoice.Capture, out _)!;
+        PlanSolution middle = PlanSolver.Solve(system, on);
+        Check(middle.Ok && Shape(on) == "EARTH:Depart JUPITER:Capture CALLISTO:Capture JUPITER:Capture SATURN:Capture", "by Callisto to Saturn: " + middle.Failure + " " + Shape(on));
+        if (middle.Ok)
+        {
+            Check(middle.Stops[1].Orbit != null && !middle.Stops[1].Direct, "an orbit when the craft goes on");
+            Near(middle.Stops.Sum(x => x.Dv), middle.Dv, 1e-6, "by Callisto to Saturn total");
+            for (int i = 0; i < middle.Legs.Count; i++)
+                FlyLeg(middle, i, "by Callisto to Saturn");
+        }
+        MissionPlan titan = PlanEdit.Insert(system, start, 1, "TITAN", GoalChoice.Capture, out _)!;
+        PlanSolution quick = PlanSolver.Solve(system, titan), refined = PlanSolver.Solve(system, titan, refine: new PlanRefine());
+        Check(refined.Ok && PlanSolver.Cost(refined) <= PlanSolver.Cost(quick) + 1.0, $"refined Titan {refined.Dv:F0} against {quick.Dv:F0}");
+        if (verbose)
+            Console.WriteLine(string.Join("\n", lines) + $"\nby Callisto to Saturn {middle.Dv:F0}\nTitan refined {quick.Dv:F0} to {refined.Dv:F0}");
+    }
+
+    private static readonly object Together = new();
 
     // A route between planets for a plan that starts at a moon and ends at one: the dates between the planets are held, and the moons fit around them.
     private static void MoonToMoon(PlanSystem system)

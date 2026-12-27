@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Ui.Logic;
+using AdvancedFlightComputer.Planner.Engine;
 using AdvancedFlightComputer.Routes.Engine;
 using KSA;
 // The game may have a type of the same name.
@@ -38,12 +39,25 @@ internal static class RouteSession
     public static readonly List<string> Sequence = new();
     public static bool FixedSequence;
 
+    /// <summary>What a route costs beyond the way to the planet of a moon, m/s. It takes the place of the arrival burn at the planet. Null when the route ends at its destination.</summary>
+    private static Func<Route, double>? _onward;
+    /// <summary>The routes on screen count as far as a moon.</summary>
+    public static bool Onward => _onward != null;
+
     public static int Selected { get; private set; } = -1;
     /// <summary>What the routes on screen were asked to do at the destination.</summary>
     public static RouteArrival SolvedArrival => _solvedQuery.Arrival;
     /// <summary>The orbit the routes on screen end in, with its radius in m, or null for a flyby.</summary>
     public static EndOrbit? Capture => _problem is not { Capture: true } problem || Frame == null ? null
         : problem.CaptureOrbit.PeriapsisRadius > 0.0 ? problem.CaptureOrbit : new EndOrbit(Frame.Target.SafeRadius, 0.0);
+    /// <summary>The altitudes of <see cref="Capture"/> at a body, km.</summary>
+    public static (double Pe, double Ap)? CaptureAt(PlanBody planet)
+    {
+        if (Capture is not { } orbit)
+            return null;
+        double pe = orbit.PeriapsisRadius / 1000.0;
+        return (Math.Round(pe - planet.Radius), Math.Round(pe * (1.0 + orbit.Eccentricity) / (1.0 - orbit.Eccentricity) - planet.Radius));
+    }
     /// <summary>The destination the routes on screen were searched for.</summary>
     public static string SolvedDestination => _solvedQuery.Destination;
     public static string Failure { get; private set; } = "";
@@ -114,7 +128,8 @@ internal static class RouteSession
         return LatestS > EarliestS && EarliestS >= 0.0 && MaxLegS > 0.0 ? "" : "DEPARTURE WINDOW EMPTY";
     }
 
-    public static void Solve()
+    /// <param name="onward">Makes the cost of the way on from the planet of the destination, from the bodies as read.</param>
+    public static void Solve(Func<RouteFrame, Func<Route, double>?> onward)
     {
         if (Searching || SolveRefusal().Length > 0 || Ends is not { } ends)
             return;
@@ -141,12 +156,14 @@ internal static class RouteSession
                     ? RouteDefaults.LooseCapture(frame.Target.SafeRadius, frame.Target.SphereOfInfluence) : default,
                 MaxMemory = SearchMemory,
             };
-            _job = RouteJob.Search(frame.System, _problem, FixedSequence ? SequenceOf(frame) : null);
             Frame = frame;
+            _onward = onward(frame);
+            _job = RouteJob.Search(frame.System, _problem, FixedSequence ? SequenceOf(frame) : null);
             _solvedQuery = Query;
         }
         catch (Exception ex)
         {
+            Frame = null;
             frame?.Dispose();
             Fail(ex);
         }
@@ -206,7 +223,7 @@ internal static class RouteSession
             Refine();
             return;
         }
-        _routes.AddRange(job.Routes.Take(ShownRoutes));
+        _routes.AddRange(job.Routes.OrderBy(Score).Take(ShownRoutes));
         Solved = true;
         Refine();
     }
@@ -220,12 +237,19 @@ internal static class RouteSession
         _routes[at] = now;
         _refined.Add(now);
         // Stable, so equal routes keep their order.
-        Route[] sorted = _routes.OrderBy(route => route.Score).ToArray();
+        Route[] sorted = _routes.OrderBy(Score).ToArray();
         _routes.Clear();
         _routes.AddRange(sorted);
         Route? keep = ReferenceEquals(shown, old) ? now : shown;
         Selected = keep == null ? -1 : _routes.FindIndex(route => ReferenceEquals(route, keep));
     }
+
+    /// <summary>The delta-v of a route as far as its destination, m/s.</summary>
+    public static double Dv(Route route) => route.TotalDv + Beyond(route);
+
+    private static double Score(Route route) => route.Score + Beyond(route);
+
+    private static double Beyond(Route route) => _onward is { } onward ? onward(route) - route.ArrivalDv : 0.0;
 
     public static Route? SelectedRoute => Selected >= 0 && Selected < _routes.Count ? _routes[Selected] : null;
 
@@ -258,6 +282,7 @@ internal static class RouteSession
         _routes.Clear();
         _refined.Clear();
         _problem = null;
+        _onward = null;
         Selected = -1;
         Solved = false;
         Failure = "";

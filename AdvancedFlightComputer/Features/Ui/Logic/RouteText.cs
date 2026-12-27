@@ -32,7 +32,7 @@ internal static class RouteText
     public const string TimeCostTip = "The DV that one day less of flight is worth. 0 looks for the lowest DV.";
     public const string WindowTip = "Counts from now.";
     public const string LegTip = "The longest flight between two bodies.";
-    public const string DvTip = "DV: departure from PARK ALT of E1, burns on the way, and arrival. A start or destination at another planet's moon counts from its planet: the plan adds the rest. Spheres of influence are points here, so expect corrections.";
+    public const string DvTip = "DV: departure from PARK ALT of E1, burns on the way, and arrival. A destination at another planet's moon counts as far as the moon, as an estimate. A start at a moon counts from its planet. Spheres of influence are points here, so expect corrections.";
     public const string Empty = "SOLVE lists routes here.";
     public const string None = "NO ROUTE IN THESE LIMITS";
     public const string Changed = "INPUTS CHANGED";

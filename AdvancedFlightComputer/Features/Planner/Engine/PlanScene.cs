@@ -131,6 +131,18 @@ public sealed class PlanScene
         {
             if (index == 0)
                 scene.Departure(b, e, away!, leaving, launch);
+            else if (at.Direct)
+            {
+                V3 normal = b.ToBody(V3.Cross(away!.From, away.Velocity)).Unit();
+                scene.Lines.Add(new SceneLine(away.Path(Steps * 2).Select(b.ToBody).ToArray(), SceneInk.PathNow, Leg: index));
+                scene.Extent = 1.2 * away.To.Length;
+                scene.Eye = Side(normal);
+            }
+            else if (arriving is { } to && at.Orbit is { } picked)
+            {
+                V3 n = b.ToBody(picked.Normal);
+                scene.Captured(b, e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + picked.Pe, inbound: true, SceneInk.PathNow), n, picked.Pe);
+            }
             else if (arriving is { } v)
             {
                 double pe = e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe;

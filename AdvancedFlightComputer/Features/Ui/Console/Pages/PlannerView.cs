@@ -489,8 +489,24 @@ internal static class PlannerView
                 Field(i, "MIN PE ALT", "##AfcPlannerMinAlt"u8, e.MinAlt, (x, v) => x with { MinAlt = v }, 50.0, 0.0, 1e7, "km");
                 break;
             case PlanGoal.Capture when !b.Craft:
-                Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 50.0, 0.0, 1e8, "km");
-                Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
+                bool ways = PlanEdit.PicksMoonPath(System, Plan, i);
+                if (ways)
+                {
+                    // DIRECT needs the moon to be the last stop.
+                    MoonPath[] paths = PlanEdit.DirectToMoon(System, Plan, i) ? new[] { MoonPath.Best, MoonPath.Orbit, MoonPath.Direct, MoonPath.Set } : new[] { MoonPath.Orbit, MoonPath.Set };
+                    int now = Math.Max(0, Array.IndexOf(paths, e.Moon));
+                    int path = ConsoleUi.ChoiceRow("TO " + Plan.Events[i + 1].Body.ToUpperInvariant(), "AfcPlannerMoonPath", paths.Select(p => PlannerText.MoonPaths[(int)p]).ToArray(), now, default, paths.Select(p => PlannerText.MoonPathCards[(int)p]).ToArray());
+                    if (path >= 0 && path != now)
+                    {
+                        PlannerSession.SetEvent(i, e with { Moon = paths[path] });
+                        ConsoleUi.ShapeChanged = true;
+                        return;
+                    }
+                }
+                if (!ways || e.Moon != MoonPath.Direct)
+                    Field(i, "PE ALT", "##AfcPlannerPe"u8, e.Pe, (x, v) => x with { Pe = v }, 50.0, 0.0, 1e8, "km");
+                if (!ways || e.Moon == MoonPath.Set)
+                    Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
                 break;
             case PlanGoal.Aerobrake:
                 Field(i, "CAPTURE AP", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
@@ -506,7 +522,7 @@ internal static class PlannerView
                 break;
         }
         if (e.Goal is PlanGoal.Capture or PlanGoal.Aerobrake && !b.Craft)
-            Optional(i, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 90.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", "Off: the lowest inclination the arrival allows.");
+            Optional(i, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 90.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", PlanEdit.PicksMoonPath(System, Plan, i) && e.Moon != MoonPath.Set ? "Off: the solver picks it." : "Off: the lowest inclination the arrival allows.");
         if (!last && e.Stops)
             Field(i, "MIN STAY", "##AfcPlannerStay"u8, e.Stay, (x, v) => x with { Stay = v }, 1.0, 0.0, 20000.0, "days");
         if (PlanEdit.IsRoot(System, Plan, i))
@@ -770,6 +786,11 @@ internal static class PlannerView
     {
         if (into.Arriving is { } v)
             Row(b.Craft ? "RELATIVE SPEED" : "V INF", PlannerText.SpeedKm(v.Length));
+        if (at.Direct)
+        {
+            Row("PATH", "DIRECT TO " + Plan.Events[i + 1].Body.ToUpperInvariant());
+            return;
+        }
         if (at.CaptureDv is { } capture)
         {
             Row("CAPTURE DV", Fmt.DvWhole(capture));
@@ -780,6 +801,12 @@ internal static class PlannerView
             Row(b.Craft ? "RENDEZVOUS DV" : "CAPTURE DV", Fmt.DvWhole(arrive));
         if (b.Craft)
             return;
+        if (into.Centre == null && at.Orbit is { } picked)
+        {
+            Row("CAPTURE ORBIT", Fmt.Orbit(picked.Pe, picked.Ap));
+            Row("INC", Fmt.Deg(PlanMath.Acos(b.ToBody(picked.Normal).Z) / PlanMath.Deg));
+            return;
+        }
         if (b.Sphere > 0.0 && e.Ap + b.Radius > b.Sphere)
             ConsoleUi.WarningWrapped("AP OUTSIDE THE SPHERE OF INFLUENCE (" + Fmt.Km(b.Sphere - b.Radius).ToUpperInvariant() + " ALT).");
         if (PlanStatus.LeastInclination(System, s, i) is not { } least)
@@ -1065,13 +1092,11 @@ internal static class PlannerView
         }
         // The orbits that the search priced, so the plan costs what the list says.
         int end = stops[^1].Time == null && !System[stops[^1].Body].Craft ? plan.Last - 1 : plan.Last;
-        if (RouteSession.Capture is { } orbit && plan.Events[end] is { Goal: PlanGoal.Capture } capture && System[capture.Body] is { Craft: false } planet)
-        {
-            double pe = orbit.PeriapsisRadius / 1000.0, ap = pe * (1.0 + orbit.Eccentricity) / (1.0 - orbit.Eccentricity);
-            plan = plan.With(end, capture with { Pe = Math.Round(pe - planet.Radius), Ap = Math.Round(ap - planet.Radius) });
-        }
-        if (end < plan.Last && plan.Events[^1].Goal == PlanGoal.Capture && RouteSession.SolvedArrival == RouteArrival.Ellipse)
-            plan = plan.With(plan.Last, PlanEdit.Loose(System[plan.Events[^1].Body], plan.Events[^1]));
+        if (plan.Events[end] is { Goal: PlanGoal.Capture } capture && System[capture.Body] is { Craft: false } planet && RouteSession.CaptureAt(planet) is var (pe, ap))
+            plan = plan.With(end, capture with { Pe = pe, Ap = ap });
+        // The arrival at the planet of a moon moves by up to half a turn of the moon to meet it, so it is not held.
+        if (end < plan.Last)
+            plan = plan.With(end, plan.Events[end] with { Hold = null, Moon = MoonPath.Best }).With(plan.Last, RoutesView.MoonEvent(System[plan.Events[^1].Body], RouteSession.SolvedArrival));
         if (!frame.AtStart && plan.Events[1].Auto)
             plan = plan.With(1, plan.Events[1] with { Stay = 1.0 });
         bool star = frame.Centre == System.Star;

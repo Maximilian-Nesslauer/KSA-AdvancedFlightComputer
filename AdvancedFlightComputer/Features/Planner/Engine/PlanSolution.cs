@@ -131,7 +131,9 @@ public sealed class PlanStop
     public double? CaptureDv, RaiseDv, BrakeDays;
     public Landing? Land;
     public Meeting? Meet;
-    /// <summary>The orbit about the parent after a return from a moon.</summary>
+    /// <summary>The craft goes past this body straight to its moon.</summary>
+    public bool Direct;
+    /// <summary>The orbit about this body after a return from a moon, or the one the solver picked to go on to a moon from.</summary>
     public HeldOrbit? Orbit;
 
     // Flyby
@@ -188,6 +190,9 @@ public sealed class PlanSolution
     public double Dv { get; init; }
     public double Penalty { get; init; }
     public PlanChart? Chart { get; init; }
+
+    /// <summary>The same solution as the answer to another plan.</summary>
+    internal PlanSolution For(MissionPlan plan) => new() { Failure = Failure, Plan = plan, Legs = Legs, Stops = Stops, Dv = Dv, Penalty = Penalty, Chart = Chart };
 
     public static PlanSolution Fail(MissionPlan plan, string why) => new() { Plan = plan, Failure = why };
 }

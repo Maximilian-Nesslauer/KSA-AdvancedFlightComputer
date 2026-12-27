@@ -40,6 +40,7 @@ public static class PlanEdit
             LstFrom = body.IsMoon ? 8.0 : 10.0,
             LstTo = body.IsMoon ? 16.0 : 14.0,
             Craft = craft,
+            Moon = goal == PlanGoal.Capture && body is { IsMoon: false, Craft: false } ? MoonPath.Best : MoonPath.Set,
         };
     }
 
@@ -262,6 +263,15 @@ public static class PlanEdit
     /// <summary>The craft comes back from a moon to the body it orbits.</summary>
     public static bool IsReturn(PlanSystem system, MissionPlan plan, int index)
         => index > 0 && system[plan.Events[index - 1].Body].IsMoon && !system[plan.Events[index].Body].IsMoon;
+
+    /// <summary>The craft arrives from elsewhere, stops, and goes on to a moon of this body.</summary>
+    public static bool PicksMoonPath(PlanSystem system, MissionPlan plan, int index)
+        => index > 0 && plan.Events[index].Goal == PlanGoal.Capture && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
+            && (system[plan.Events[index - 1].Body].Parent?.Name ?? plan.Events[index - 1].Body) != plan.Events[index].Body;
+
+    /// <summary>The moon is the last stop, so the craft can reach it without an orbit about its planet.</summary>
+    public static bool DirectToMoon(PlanSystem system, MissionPlan plan, int index)
+        => PicksMoonPath(system, plan, index) && index == plan.Last - 1 && plan.Events[index + 1].Goal is PlanGoal.Capture or PlanGoal.Land;
 
     /// <summary>The craft goes on to a moon of this body.</summary>
     public static bool IsRoot(PlanSystem system, MissionPlan plan, int index)

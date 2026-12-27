@@ -640,9 +640,16 @@ public static class PlanCosts
     public static HeldOrbit OrbitOfArrival(PlanSystem system, PlanEvent e, V3 arrive, double t)
     {
         PlanBody b = system[e.Body];
-        V3 v = b.ToBody(arrive), n = PlaneThrough(v, e.Inc), a0 = -v.Unit(), a1 = V3.Cross(n, a0);
-        double pe = e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe, ni = Math.Acos(-1.0 / (1.0 + (b.Radius + pe) * V3.Dot(v, v) / b.Mu));
         (double after, double ap) = OrbitAfter(system, e);
+        return OrbitOfArrival(b, arrive, t, PlaneThrough(b.ToBody(arrive), e.Inc), e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe, after, ap);
+    }
+
+    /// <param name="n">The normal of the orbit, in the body frame.</param>
+    /// <param name="pe">Where the craft arrives, altitude. The orbit goes from <paramref name="after"/> to <paramref name="ap"/>.</param>
+    public static HeldOrbit OrbitOfArrival(PlanBody b, V3 arrive, double t, V3 n, double pe, double after, double ap)
+    {
+        V3 v = b.ToBody(arrive), a0 = -v.Unit(), a1 = V3.Cross(n, a0);
+        double ni = Math.Acos(-1.0 / (1.0 + (b.Radius + pe) * V3.Dot(v, v) / b.Mu));
         return new HeldOrbit(t, b.FromBody(a0 * Math.Cos(ni) + a1 * Math.Sin(ni)), b.FromBody(n), after, ap);
     }
 }

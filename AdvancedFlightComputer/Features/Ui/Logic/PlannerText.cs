@@ -8,6 +8,16 @@ internal static class PlannerText
     public static readonly string[] Sequences = { "SEQUENCE", "SEARCH" };
     public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. A click on a route puts it in the plan." };
 
+    /// <summary>In the order of MoonPath of the planner engine, which this layer does not see.</summary>
+    public static readonly string[] MoonPaths = { "SET", "ORBIT", "DIRECT", "BEST" };
+    public static readonly string[] MoonPathCards =
+    {
+        "Capture orbit as entered.",
+        "Capture orbit first. The solver picks its apoapsis and plane.",
+        "Straight to the moon. No burn at the planet.",
+        "The cheaper of ORBIT and DIRECT.",
+    };
+
     /// <summary>In the order of GoalChoice of the planner engine, which this layer does not see.</summary>
     public static readonly string[] Goals = { "FLYBY", "CAPTURE", "AEROBRAKE", "LAND", "CAPTURE TO LAND", "RENDEZVOUS" };
     public static readonly string[] Aims = { "DV", "TIME" };
@@ -35,7 +45,7 @@ internal static class PlannerText
     public const string LegBurns = "BURNS ON LEGS";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
-    public const string RouteNote = "ROUTE IN PLAN. DATES HELD.";
+    public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON.";
     public const string HoldTip = "Fixes the time. Off: the solver picks it.";
     public const string LimitTip = "The latest arrival.";
     public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";

@@ -34,7 +34,13 @@ internal sealed class Hop
     public TourState After;
 }
 
-internal sealed record TourResult(string Failure, List<Hop> Hops, TourState End)
+/// <summary>A tour that starts with a capture whose apoapsis altitude, km, and plane are free.</summary>
+/// <param name="Roll">The roll of the plane when it is not free.</param>
+/// <param name="Starts">Paths of the first coast to start from.</param>
+internal sealed record TourEntry(Func<double, double, (TourState State, double Dv)> At, double Least, double Most, double? Roll, IReadOnlyList<double[]> Starts);
+
+/// <param name="Start">The orbit the tour starts from, and what the capture into it costs when the solver picked it.</param>
+internal sealed record TourResult(string Failure, List<Hop> Hops, TourState End, TourState Start = default, double EntryDv = 0.0)
 {
     public static TourResult Fail(string why) => new(why, new(), default);
 }
@@ -323,22 +329,49 @@ internal static class PlanTour
 
     private static double[] SpreadByRatio(double from, double to, int count) => Enumerable.Range(0, count).Select(i => from * Math.Pow(to / from, (double)i / (count - 1))).ToArray();
 
-    public static TourResult Solve(PlanSystem system, PlanBody b, List<(int Index, PlanEvent Event)> events, TourState start, MissionPlan plan, double window, CancellationToken stop)
+    public static TourResult Solve(PlanSystem system, PlanBody b, List<(int Index, PlanEvent Event)> events, TourState start, MissionPlan plan, double window, CancellationToken stop, TourEntry? entry = null)
     {
         int n = events.Count - 1;
         double dayDv = plan.Aim == PlanAim.LeastTime ? 20.0 : 0.3;
         PlanBody At(int k) => system[events[k].Event.Body];
         bool Straight(PlanEvent f) => f.Goal == PlanGoal.Land && !f.FromOrbit;
+        // With a free capture its apoapsis and roll come first in a path.
+        int o0 = entry == null ? 0 : 2;
+        if (entry != null)
+            start = entry.At(entry.Most, entry.Roll ?? 0.0).State;
+        (TourState State, double Dv)? Begin(double[] g) => entry == null ? (start, 0.0) : g[0] >= entry.Least && g[0] <= entry.Most ? entry.At(g[0], g[1]) : null;
         double arrivalPeriod = start.Orbit is { Round: false } held ? PeriodOf(b, held.Pe, held.Ap) : 0.0;
 
-        var beam = new List<(TourState State, double Cost, double[] Path)> { (start, 0.0, Array.Empty<double>()) };
+        var beam = new List<(TourState State, double Cost, double[] Path)>();
+        if (entry == null)
+            beam.Add((start, 0.0, Array.Empty<double>()));
+        else
+        {
+            foreach (double ap in SpreadByRatio(entry.Least, entry.Most, 7))
+            {
+                (TourState state, double dv) = entry.At(ap, entry.Roll ?? 0.0);
+                beam.Add((state, dv, new[] { ap, entry.Roll ?? 0.0 }));
+            }
+        }
         for (int k = 0; k < n; k++)
         {
             PlanEvent e = events[k].Event, f = events[k + 1].Event;
             PlanBody from = At(k), to = At(k + 1);
             double moonPeriod = (to == b ? from : to).Period;
             var found = new List<(TourState State, double Cost, double[] Path)>();
-            int width = to.Craft && k > 0 ? 6 : to == b && Straight(f) ? 14 : beam.Count;
+            // Dates asked for need the whole grid.
+            bool seeded = k == 0 && entry != null && f.Hold == null && e.TourPe == null && entry.Starts.Count > 0;
+            if (seeded)
+            {
+                foreach (double[] path in entry!.Starts)
+                {
+                    stop.ThrowIfCancellationRequested();
+                    (TourState state, double dv) = entry.At(path[0], path[1]);
+                    if (Fly(system, b, e, f, true, state, path[2], path[3], path[4]) is { } hop)
+                        found.Add((hop.After, dv + hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty + dayDv * (hop.Leg.Arrive - state.T), path));
+                }
+            }
+            int width = seeded ? 0 : to.Craft && k > 0 ? 6 : to == b && Straight(f) ? 14 : beam.Count;
             foreach (var node in beam.Take(width))
             {
                 stop.ThrowIfCancellationRequested();
@@ -446,19 +479,20 @@ internal static class PlanTour
 
         (List<Hop> Hops, TourState End, double Cost)? Run(double[] g)
         {
-            TourState state = start;
+            if (Begin(g) is not { } from)
+                return null;
+            (TourState state, double cost) = from;
             var hops = new List<Hop>(n);
-            double cost = 0.0;
             for (int k = 0; k < n; k++)
             {
                 PlanEvent e = events[k].Event;
-                double wait = g[3 * k], days = g[3 * k + 1];
+                double wait = g[o0 + 3 * k], days = g[o0 + 3 * k + 1];
                 if (!(days > 0.0))
                     return null;
                 double least = e.Goal == PlanGoal.Flyby && At(k) != b ? 0.0
                     : At(k) == b && state.Orbit is { Round: false } o ? Math.Max(0.0, (state.T + e.Stay - o.T) / PeriodOf(b, o.Pe, o.Ap))
                     : k == 0 && start.Free ? 0.0 : e.Stay;
-                if (wait < least - 1e-9 || Fly(system, b, e, events[k + 1].Event, k == 0, state, wait, days, g[3 * k + 2]) is not { } hop)
+                if (wait < least - 1e-9 || Fly(system, b, e, events[k + 1].Event, k == 0, state, wait, days, g[o0 + 3 * k + 2]) is not { } hop)
                     return null;
                 cost += hop.LeaveDv + hop.Arrival.Dv + hop.Arrival.Penalty;
                 hops.Add(hop);
@@ -472,13 +506,15 @@ internal static class PlanTour
         {
             if (events.All(e => e.Event.Hold == null))
                 return g;
-            TourState state = start;
+            if (Begin(g) is not { } from)
+                return g;
+            TourState state = from.State;
             for (int k = 0; k < n; k++)
             {
-                double depart = At(k) == b && state.Orbit is { Round: false } o ? o.T + g[3 * k] * PeriodOf(b, o.Pe, o.Ap) : state.T + g[3 * k];
+                double depart = At(k) == b && state.Orbit is { Round: false } o ? o.T + g[o0 + 3 * k] * PeriodOf(b, o.Pe, o.Ap) : state.T + g[o0 + 3 * k];
                 if (events[k + 1].Event.Hold is { } at)
-                    g[3 * k + 1] = at - depart;
-                if (!(g[3 * k + 1] > 0.0) || Fly(system, b, events[k].Event, events[k + 1].Event, k == 0, state, g[3 * k], g[3 * k + 1], g[3 * k + 2]) is not { } hop)
+                    g[o0 + 3 * k + 1] = at - depart;
+                if (!(g[o0 + 3 * k + 1] > 0.0) || Fly(system, b, events[k].Event, events[k + 1].Event, k == 0, state, g[o0 + 3 * k], g[o0 + 3 * k + 1], g[o0 + 3 * k + 2]) is not { } hop)
                     return g;
                 state = hop.After;
             }
@@ -486,17 +522,24 @@ internal static class PlanTour
         }
 
         var open = new List<int>();
+        if (entry != null)
+        {
+            open.Add(0);
+            if (entry.Roll == null)
+                open.Add(1);
+        }
         for (int k = 0; k < n; k++)
         {
             PlanEvent e = events[k].Event;
             if (!(e.Goal == PlanGoal.Flyby && At(k) != b) && !(k == 0 && e.Hold != null))
-                open.Add(3 * k);
+                open.Add(o0 + 3 * k);
             if (events[k + 1].Event.Hold == null)
-                open.Add(3 * k + 1);
+                open.Add(o0 + 3 * k + 1);
             if (At(k) == b && e.TourPe == null)
-                open.Add(3 * k + 2);
+                open.Add(o0 + 3 * k + 2);
         }
         (List<Hop> Hops, TourState End, double Cost)? best = null;
+        double[] way = Array.Empty<double>();
         foreach (var z in beam.Take(9))
         {
             stop.ThrowIfCancellationRequested();
@@ -509,10 +552,11 @@ internal static class PlanTour
             }
             double[] at = open.Select(i => z.Path[i]).ToArray();
             foreach (double s in new[] { 0.012, 0.002 })
-                at = Minimise(at, at.Select(v => Math.Max(0.002, Math.Abs(v)) * s * (v > 4000.0 ? 4.0 : 1.0)).ToArray(), x => Run(Whole(x))?.Cost ?? 1e8, open.Count * 110, 0.05);
-            if (Run(Whole(at)) is { } q && (best == null || q.Cost < best.Value.Cost))
-                best = q;
+                at = Minimise(at, at.Select((v, i) => entry != null && open[i] == 1 ? 10.0 * s : Math.Max(0.002, Math.Abs(v)) * s * (v > 4000.0 ? 4.0 : 1.0)).ToArray(), x => Run(Whole(x))?.Cost ?? 1e8, open.Count * 110, 0.05);
+            double[] whole = Whole(at);
+            if (Run(whole) is { } q && (best == null || q.Cost < best.Value.Cost))
+                (best, way) = (q, whole);
         }
-        return best is { } result ? new TourResult("", result.Hops, result.End) : TourResult.Fail("NO CONVERGENCE");
+        return best is { } result && Begin(way) is { } began ? new TourResult("", result.Hops, result.End, began.State, began.Dv) : TourResult.Fail("NO CONVERGENCE");
     }
 }

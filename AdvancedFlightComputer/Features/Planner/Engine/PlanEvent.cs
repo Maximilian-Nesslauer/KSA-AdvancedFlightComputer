@@ -7,6 +7,9 @@ namespace AdvancedFlightComputer.Planner.Engine;
 /// <summary>What the craft does at an event. A new one goes at the end, because plans are kept by these names.</summary>
 public enum PlanGoal { Depart, Flyby, Capture, Aerobrake, Land, Rendezvous }
 
+/// <summary>How the craft goes on from the planet it arrives at to a moon: from the orbit asked for, from an orbit whose apoapsis the solver picks, straight from the arrival, or the cheaper of the last two.</summary>
+public enum MoonPath { Set, Orbit, Direct, Best }
+
 public enum LiftOff { Now, Time, Best }
 
 public enum LightLimit { Off, Prefer, Require }
@@ -40,6 +43,8 @@ public sealed record PlanEvent
     // Flyby
     public double MinAlt { get; init; }
 
+    /// <summary>Counts at the arrival at a planet with a moon next (see <see cref="PlanEdit.PicksMoonPath"/>).</summary>
+    public MoonPath Moon { get; init; }
     /// <summary>The periapsis to raise to before a transfer to a moon, or null for the solver to pick.</summary>
     public double? TourPe { get; init; }
 
