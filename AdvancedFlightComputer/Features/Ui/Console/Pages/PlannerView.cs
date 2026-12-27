@@ -800,8 +800,9 @@ internal static class PlannerView
         ConsoleUi.SectionHead("SOLUTION", When(at.T));
         if (tone is PlanVerdict.Bad or PlanVerdict.Warn)
             Row("STATUS", status, tone);
-        // The other rows of the event warn of these three themselves.
-        foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("INC" or "TIME AFTER BRAKING" or "ENTRY WINDOW") && double.IsFinite(r.Value)))
+        // Other rows of the event warn of these themselves. The one for the inclination needs an arrival from the star, and an orbit the solver did not pick.
+        bool ownInc = at.Orbit == null && PlanStatus.LeastInclination(System, s, i) != null;
+        foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("TIME AFTER BRAKING" or "ENTRY WINDOW") && !(ownInc && r.Quantity.Name == "INC") && double.IsFinite(r.Value)))
             ConsoleUi.WarningWrapped(r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
         Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
         if (PlannerSession.Before is { } before && before.Stops.Count == s.Stops.Count)
