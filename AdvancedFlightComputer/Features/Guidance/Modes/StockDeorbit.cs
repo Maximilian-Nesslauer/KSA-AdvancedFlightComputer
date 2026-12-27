@@ -263,6 +263,7 @@ public static partial class GuidanceWindow
                 // Orbital entry guidance takes the craft from here when asked to (OrbitalEntryAfterDeorbit), on the next step, ahead of the claim.
                 if (_s.OrbitalEntryAfterDeorbit)
                 {
+                    _s.AeroPass = false;
                     _s.OrbitalEntry.EngagePending = true;
                     _s.LandingStatus = "ENTRY BURN COMPLETE. ORBITAL ENTRY GUIDANCE TAKES OVER.";
                 }

@@ -2117,6 +2117,9 @@ public sealed class VehicleAutopilotState
     /// <summary>The craft's orbital entry: phase, plan, tracker and the ENTRY TRAJ window's history.</summary>
     internal OrbitalEntryState OrbitalEntry = new();
 
+    /// <summary>AEROPASS: orbital entry flies through the air to an orbit with this apoapsis, km, instead of to the site.</summary>
+    public bool AeroPass;
+    public double AeroPassApKm = 1000.0;
     /// <summary>Dynamic pressure limit of the entry plan, kPa. 0 is off.</summary>
     public double OrbitalEntryQMaxKPa = 16.0;
     /// <summary>Aerodynamic load limit of the entry plan, g. 0 is off.</summary>

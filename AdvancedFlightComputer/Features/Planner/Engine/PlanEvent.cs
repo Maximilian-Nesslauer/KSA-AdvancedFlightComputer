@@ -49,6 +49,8 @@ public sealed record PlanEvent
     public double? TourPe { get; init; }
 
     // Aerobrake
+    /// <summary>The air takes the craft from its arrival to the capture apoapsis, not the engine.</summary>
+    public bool ByAir { get; init; }
     public double Dip { get; init; }
     public double FinalAp { get; init; }
     public int BrakePasses { get; init; } = 120;

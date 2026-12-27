@@ -18,6 +18,14 @@ public static partial class GuidanceWindow
     /// <summary>The bank of the fast part flies the craft.</summary>
     internal static bool FastEntryFlying => OrbitalEntryLive && _s.OrbitalEntry.Fast != null;
 
+    /// <summary>Sets AEROPASS for the pass that the planner has next.</summary>
+    internal static void SetAeroPass(Vehicle vehicle, double apoapsisKm)
+    {
+        VehicleAutopilotState s = VehicleAutopilotState.For(vehicle);
+        s.AeroPass = true;
+        s.AeroPassApKm = Math.Round(apoapsisKm);
+    }
+
     private static FastEntry.State FastState(IParentBody parent, double3 r, double3 v)
     {
         double3 w = parent.GetAngularVelocityCci();
@@ -47,12 +55,14 @@ public static partial class GuidanceWindow
             GuidanceLog.Info(vehicle, FormattableString.Invariant($"Orbital entry: {(pass ? "AEROPASS" : "FAST ENTRY")}, {state.Speed:F0} m/s, {Math.Sqrt(ratio):F2} of orbital speed at the top of the air."));
         }
         FastEntry fast = st.Fast;
-        if (pass && fast.PulledOut && state.R - model.BodyRadius > model.AtmosphereTop && state.SinkRate > 0.0)
+        if (pass && fast.Left)
         {
             double ap = FastEntry.Apoapsis(model.Mu, state) - model.BodyRadius;
             StopOrbitalEntry(vehicle, double.IsFinite(ap)
                 ? FormattableString.Invariant($"AEROPASS DONE. AP {ap / 1000:F0} KM, {(st.PassApoapsisM - model.BodyRadius) / 1000:F0} ASKED. RAISE THE PERIAPSIS AT APOAPSIS.")
                 : "AEROPASS DONE. NOT CAPTURED.");
+            // The next entry lands again, unless it is asked for another pass.
+            _s.AeroPass = false;
             wantsPlan = false;
             return true;
         }

@@ -30,6 +30,8 @@ public sealed record NextBurn
     public double Bearable { get; init; } = double.NaN;
     /// <summary>The periapsis that the coast after the burn has at the target, as a radius, km.</summary>
     public double PeRadius { get; init; } = double.NaN;
+    /// <summary>The next thing is a pass through the air: the apoapsis to come out with, as a radius, km, or 0.</summary>
+    public double AirPassAp { get; init; }
     /// <summary>The apoapsis a capture leaves, as a radius, km.</summary>
     public double ApRadius { get; init; } = double.NaN;
     /// <summary>Another correction is expected after this one.</summary>
@@ -436,7 +438,7 @@ public static class PlanNext
         if (to.Through.Length > 0)
             return Math.Max(200.0, 0.02 * to.Pe);
         double high = to.Pe - b.Radius;
-        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe) : Math.Max(10.0, (to.Goal == PlanGoal.Flyby ? 0.01 : 0.05) * high);
+        double pe = to.Entry || to.AirAp > 0.0 ? EntryWindow.PeError(b, to.Ship, vinf, to.Pe, to.AirAp) : Math.Max(10.0, (to.Goal == PlanGoal.Flyby ? 0.01 : 0.05) * high);
         if (b.Sphere > b.Radius)
             pe = Math.Min(pe, 0.2 * (b.Sphere - b.Radius));
         // The offset changes faster than the periapsis, because the body pulls the path in.
@@ -1013,7 +1015,7 @@ public static class PlanNext
             if (to.Entry)
                 return NextBurn.No("ON COURSE FOR THE ENTRY. ENTRY GUIDANCE IS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe };
             if (to.AirAp > 0.0)
-                return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe };
+                return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp };
             if (to.Goal == PlanGoal.Flyby)
             {
                 if (next == null || !(to.FlybyDv > 1.0) || next.Centre == b.Name || !(at > now.T + limits.LeadDays))
@@ -1066,7 +1068,7 @@ public static class PlanNext
         // A few km of the height decide how deep the air is.
         double allowed = Math.Max(0.5, 0.02 * b.EntryAlt);
         if (Math.Abs(pe - to.Dip) <= allowed)
-            return NextBurn.No("DRAG PASS NEXT. ENGAGE AEROPASS ON LAND", b.Name) with { PeRadius = pe, ApRadius = ap };
+            return NextBurn.No("DRAG PASS NEXT. ENGAGE AEROPASS ON LAND", b.Name) with { PeRadius = pe, ApRadius = ap, AirPassAp = to.FinalAp };
         return Slow(b, now, at, to.Dip, NextKind.PassTrim);
     }
 

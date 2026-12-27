@@ -5,6 +5,8 @@ using static OrbitalEntryCrossCheck;
 /// <summary>
 /// --fast-entry: entry above orbital speed (<see cref="FastEntry"/>), flown closed loop over a turning body with the truth of --orbital-entry-cross.
 ///
+/// --passes: AEROPASS. The same guidance through the air and out again, from an arrival to an orbit and for one of many drag passes.
+///
 /// LAND: from the top of the air at 11 to 12.5 km/s, the fast guidance down to orbital speed, then the entry planner and its tracker as OrbitalEntry flies them, to the hand-over of the entry. The air is denser or thinner than the model and the L/D is lower, and both are learnt in flight.
 /// </summary>
 internal static class FastEntryCheck
@@ -155,6 +157,71 @@ internal static class FastEntryCheck
         return (ok, FormattableString.Invariant($"{(ok ? "ok  " : "FAIL")} {c.Name}: {end}, miss {miss:F0} km along {cross:F0} across, {g:F2} g of {c.GMax:F1}, over at {overAt:F0} s at bank {overBank:F0} with {overKm:F0} km to go ({overNear:F0}-{overFar:F0} wanted), climb {climb / 1000:F0} km, {reversals} reversals, plans {solves} ({refused} refused), out of reach by {outside:F0} km, {t:F0} s{why}"));
     }
 
+    /// <summary>A pass through the air from an inertial speed and periapsis, to come out with an apoapsis.</summary>
+    static (bool Ok, string Text) Pass(string name, Craft craft, double speed, double peKm, double apKm, bool many, double rho, double ldScale, double gMax, bool verbose)
+    {
+        var cfg = new EntryConfig { DynamicPressureMax = 16_000, LoadFactorMax = gMax };
+        var nominal = Model(craft);
+        var truth = nominal.WithScales(rho, ldScale);
+        double[] y = Interface(speed, peKm);
+        var fast = new FastEntry();
+        var learnt = new Learnt();
+        FastEntry.Command? cmd = null;
+        double dt = 0.5, t = 0, next = 0, g = 0, want = R0 + apKm * 1000, before = FastEntry.Apoapsis(Mu, Inertial(y));
+        string end = "TIME";
+        while (t < 6000)
+        {
+            double h = y[0] - R0;
+            var state = Inertial(y);
+            if (h < 5_000) { end = "GROUND"; break; }
+            if (fast.Left) { end = "OUT"; break; }
+            learnt.Take(nominal, truth, h, y[3]);
+            var m = nominal.WithScales(learnt.Rho, learnt.Ld).WithRotation(Omega, y[2], y[5]);
+            var aim = new FastEntry.Aim(FastGoal.Orbit, ApoapsisM: want, Pass: many);
+            if (t >= next)
+            {
+                cmd = FastEntry.Solve(m, cfg, aim, state, fast.BankDeg, fast.Side, fast.PulledOut, cmd);
+                next = t + 2.0;
+                if (verbose && t % 20 < 1)
+                    Console.WriteLine(FormattableString.Invariant($"        t {t,5:F0} h {h / 1000,5:F1} V {y[3],6:F0} bank {fast.BankDeg,6:F0} g {truth.LoadFactor(h, y[3]),4:F2} | {cmd.End} {cmd.EntryBankDeg:F0} to {cmd.SinkMs:F0} m/s then {cmd.ExitBankDeg:F0}, {cmd.MostG:F2} g, ap {(cmd.ApoapsisM - R0) / 1000:F0} km"));
+            }
+            g = Math.Max(g, truth.LoadFactor(h, y[3]));
+            StepTruth(y, fast.Step(m, cfg, aim, state, cmd, double.NaN, dt) * Math.PI / 180, truth, dt);
+            t += dt;
+        }
+        double ap = FastEntry.Apoapsis(Mu, Inertial(y)), off = (ap - want) / 1000;
+        // One of many passes only has to take some off, and not too much.
+        bool ok = end == "OUT" && g < 1.15 * gMax && (many ? ap < before - 1000 && off > -0.05 * apKm - 20 : Math.Abs(off) < 0.1 * apKm + 20);
+        return (ok, FormattableString.Invariant($"{(ok ? "ok  " : "FAIL")} {name}: {end}, apoapsis {(ap - R0) / 1000:F0} km, {apKm:F0} asked, {g:F2} g of {gMax:F1}, {t:F0} s"));
+    }
+
+    static int Passes(bool verbose, string? only)
+    {
+        var cases = new List<(string, Craft, double, double, double, bool, double, double, double)>();
+        foreach (var (rho, ld) in new[] { (1.0, 1.0), (1.15, 0.92), (0.85, 0.92) })
+        {
+            foreach (var (craft, speed, pe, gMax) in new[] { (Belly, 11_000.0, 73.0, 2.5), (Belly, 11_800, 73, 2.5), (Capsule, 11_000, 63, 4.0), (Capsule, 12_000, 64, 4), (Ship, 11_000, 73, 2.5), (Ship, 12_500, 74.5, 2.5) })
+                foreach (double ap in new[] { 400.0, 2_000, 20_000 })
+                    cases.Add(($"capture {craft.Name} {speed / 1000:F1} km/s pe {pe:F0} to {ap:F0} km, air x{rho:F2} L/D x{ld:F2}", craft, speed, pe, ap, false, rho, ld, gMax));
+            foreach (var (craft, ap0, pe) in new[] { (Belly, 20_000.0, 90.0), (Belly, 3_000, 88), (Ship, 1_000, 92), (Capsule, 6_000, 80) })
+            {
+                double r = R0 + Top + 5_000, rp = R0 + pe * 1000, speed = Math.Sqrt(2 * Mu * (1 / r - 1 / (rp + R0 + ap0 * 1000)));
+                cases.Add(($"drag pass {craft.Name} from {ap0:F0} km pe {pe:F0}, air x{rho:F2} L/D x{ld:F2}", craft, speed, pe, 400, true, rho, ld, 2.5));
+            }
+        }
+        if (only != null) cases = cases.Where(c => c.Item1.Contains(only)).ToList();
+        var lines = new (bool Ok, string Text)[cases.Count];
+        Parallel.For(0, cases.Count, new ParallelOptions { MaxDegreeOfParallelism = verbose ? 1 : Math.Max(1, Environment.ProcessorCount / 2) }, i =>
+        {
+            var c = cases[i];
+            lines[i] = Pass(c.Item1, c.Item2, c.Item3, c.Item4, c.Item5, c.Item6, c.Item7, c.Item8, c.Item9, verbose);
+            Console.WriteLine("  " + lines[i].Text);
+        });
+        int fails = lines.Count(l => !l.Ok);
+        Console.WriteLine(fails == 0 ? $"PASS aeropass ({cases.Count})" : $"FAIL aeropass ({fails} of {cases.Count})");
+        return fails == 0 ? 0 : 1;
+    }
+
     /// <summary>The periapsis heights from which the model says a craft can be held in the air inside its load limit.</summary>
     static string Window(Craft craft, double gMax, double speed)
     {
@@ -181,6 +248,8 @@ internal static class FastEntryCheck
             foreach (string s in found) Console.WriteLine(s);
             return 0;
         }
+        if (args.Contains("--passes"))
+            return Passes(verbose, Array.IndexOf(args, "--only") is >= 0 and var o ? args[o + 1] : null);
         var cases = new List<Case>();
         foreach (var (craft, gMax, speeds) in new[] { (Belly, 2.5, new[] { (11_000.0, 70.0), (11_800.0, 70.0), (12_500.0, 71.0) }), (Capsule, 4.0, [(11_000.0, 58.0), (12_000.0, 58.0)]), (Ship, 2.5, [(11_000.0, 72.0), (12_500.0, 73.0)]) })
             foreach (var (speed, pe) in speeds)

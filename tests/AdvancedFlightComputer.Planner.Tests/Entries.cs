@@ -60,6 +60,32 @@ internal static class Entries
             EntryWindow at = system[events[^1].Body].Air!.For(Ship);
             check(stop.Entry && stop.Ship == Ship && stop.Pe < at.PeOf(land.EntrySpeed, a.Shallow) + 0.5 && stop.Pe > at.PeOf(land.EntrySpeed, a.Steep) - 0.5, $"{name}: the corrections aim into the window");
         }
+        // A capture by air costs the trim and the raise only, aims into the window, and leaves the drag passes to the next burns.
+        PlanEvent braked = PlanEdit.Make(earth, PlanGoal.Aerobrake) with { Ap = 20000.0, FinalAp = 400.0, Ship = Ship };
+        var home = new MissionPlan { Events = new[] { PlanEdit.Make(system["MARS"], PlanGoal.Depart), braked }, Earliest = 12053.0, Window = 700.0 };
+        PlanSolution engine = PlanSolver.Solve(system, home), byAir = PlanSolver.Solve(system, home.With(1, braked with { ByAir = true }));
+        check(engine.Ok && byAir.Ok && byAir.Dv < engine.Dv - 300.0, $"aerocapture: {byAir.Dv:F0} m/s, {engine.Dv:F0} by the engine, {byAir.Failure}");
+        if (byAir.Ok)
+        {
+            double vinf = byAir.Legs[^1].Arriving!.Value.Length;
+            FlownStop pass = PlanFlight.Of(system, byAir, "TEST").Stops[^1];
+            Aerocapture air = Aerocapture.Of(earth, braked with { ByAir = true }, vinf)!.Value;
+            check(air.Ok && pass.AirAp == earth.Radius + 20000.0 && Math.Abs(pass.Pe - earth.Radius - air.Pe) < 0.1 && air.Pe > air.PeLow && air.Pe < air.PeHigh, $"the air pass aims at {pass.Pe - earth.Radius:F1} km, window {air.PeLow:F1}-{air.PeHigh:F1}");
+            double error = EntryWindow.PeError(earth, Ship, vinf, pass.Pe, pass.AirAp);
+            check(error > 0.4 && pass.Pe + error < earth.Radius + air.PeHigh && pass.Pe - error > earth.Radius + air.PeLow, $"an error of {error:F1} km stays in the window");
+            if (verbose)
+                Console.WriteLine($"  aerocapture {byAir.Dv:F0} m/s, {engine.Dv:F0} by the engine, Pe {air.Pe:F1} km of {air.PeLow:F1}-{air.PeHigh:F1}, error {error:F1} km, trim {air.TrimDv:F0} m/s");
+        }
+        // The burns between drag passes, from the orbit that a capture by air leaves.
+        foreach ((double pe, double ap, NextKind kind, double want) in new[] { (72.0, 20000.0, NextKind.PassTrim, braked.Dip), (72.0, 390.0, NextKind.PassRaise, 390.0), (braked.Dip, 9000.0, NextKind.None, 0.0) })
+        {
+            double ra = earth.Radius + ap, rp = earth.Radius + pe, v = Math.Sqrt(2.0 * earth.Mu * (1.0 / ra - 1.0 / (ra + rp)));
+            PlanFlight flight = PlanFlight.Of(system, byAir, "TEST");
+            NextBurn next = PlanNext.Find(system, flight, new CraftState("EARTH", new V3(ra, 0.0, 0.0), new V3(0.0, v, 0.0), byAir.Stops[^1].T + 1.0), new CraftLimits(0.3, 0.002, 0.01));
+            if (verbose)
+                Console.WriteLine($"  {pe:F0} x {ap:F0} km: {next.Kind} {next.Dv:F1} m/s, Pe {next.PeRadius - earth.Radius:F1} {next.Why}");
+            check(next.Kind == kind && (kind == NextKind.None ? next.AirPassAp == earth.Radius + 400.0 : next.Ready && Math.Abs(next.PeRadius - earth.Radius - want) < 1.0), $"{pe:F0} x {ap:F0} km: {next.Kind}, Pe {next.PeRadius - earth.Radius:F1}, {next.Why}");
+        }
         if (verbose)
             Console.WriteLine($"  entries {clock.ElapsedMilliseconds} ms");
     }

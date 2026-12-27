@@ -145,7 +145,7 @@ public sealed class PlanScene
             }
             else if (arriving is { } v)
             {
-                double pe = e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe;
+                double pe = PlanCosts.ArrivalPe(b, e, v.Length);
                 V3 n = PlanCosts.PlaneThrough(v, e.Inc);
                 V3 toPe = scene.Hyperbola(b, v, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true);
                 scene.Captured(b, e, toPe, n, pe);
@@ -210,7 +210,7 @@ public sealed class PlanScene
         Ellipse(b, toPe, normal, pe, ap, SceneInk.Orbit);
         if (e.Goal == PlanGoal.Aerobrake)
             Ellipse(b, toPe, normal, Math.Min(e.Pe, e.FinalAp), e.FinalAp, SceneInk.Target);
-        Marks.Add(new SceneMark(toPe * (b.Radius + pe), "CAPTURE BURN", SceneInk.Burn));
+        Marks.Add(new SceneMark(toPe * (b.Radius + pe), e.Goal == PlanGoal.Aerobrake && e.ByAir ? "AIR PASS" : "CAPTURE BURN", SceneInk.Burn));
         Extent = Math.Clamp(b.Radius + 0.55 * ap, 2.4 * b.Radius, 7.0 * b.Radius);
         Eye = Side(normal);
     }

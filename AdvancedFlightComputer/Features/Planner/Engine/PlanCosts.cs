@@ -166,6 +166,29 @@ public readonly record struct EntryUse(double From, double To, double Glide, boo
     }
 }
 
+/// <summary>A capture by one pass through the air.</summary>
+/// <param name="Speed">At the top of the air, km/s.</param>
+/// <param name="Angles">The window, deg below the horizon.</param>
+/// <param name="Pe">The periapsis altitude to aim at, km: the middle of the window.</param>
+/// <param name="TrimDv">The burn at the apoapsis that brings the periapsis to the height of the drag passes, m/s.</param>
+public readonly record struct Aerocapture(double Speed, EntryAngles Angles, double Pe, double PeLow, double PeHigh, double TrimDv)
+{
+    public bool Ok => Angles.Ok;
+
+    /// <summary>Null when the event does not capture by air.</summary>
+    public static Aerocapture? Of(PlanBody b, PlanEvent e, double vinf)
+    {
+        if (e.Goal != PlanGoal.Aerobrake || !e.ByAir || b.Air == null || e.Ship is not { } ship)
+            return null;
+        EntryWindow w = b.Air.For(ship);
+        double speed = Math.Sqrt(vinf * vinf + PlanCosts.EscapeSq(b, b.Radius + b.EntryAlt)), ra = b.Radius + e.Ap;
+        EntryAngles a = w.ForOrbit(speed, ra);
+        double high = w.PeOf(speed, a.Shallow) - b.Radius, low = w.PeOf(speed, a.Steep) - b.Radius, pe = a.Ok ? 0.5 * (low + high) : high;
+        double At(double alt) => Math.Sqrt(2.0 * b.Mu * Math.Max(0.0, 1.0 / ra - 1.0 / (ra + b.Radius + alt)));
+        return new Aerocapture(speed, a, pe, low, high, 1000.0 * Math.Abs(At(Math.Min(e.Dip, e.Ap)) - At(pe)));
+    }
+}
+
 public readonly record struct EntryConic(double Impact, double E, double P, double Nu, double Inbound, double Speed)
 {
     /// <summary>The way over the ground from the top of the air to the landing, deg.</summary>
@@ -515,6 +538,8 @@ public static class PlanCosts
             days += 2.0 * Math.PI * Math.Sqrt(Math.Pow((p + b.Radius + a) / 2.0, 3.0) / b.Mu) / DayS;
             a *= k;
         }
+        if (e.Ap <= 1.001 * e.FinalAp)
+            days = 0.0;
         double r = b.Radius + e.FinalAp;
         return (days, 1000.0 * (Math.Sqrt(b.Mu / r) - Math.Sqrt(2.0 * b.Mu * (1.0 / r - 1.0 / (r + p)))));
     }
@@ -664,12 +689,18 @@ public static class PlanCosts
                 return new ArrivalCost { Dv = BurnFromOrbit(b, arrive.Length, e.Pe, e.Ap) };
             case PlanGoal.Aerobrake:
                 (double days, double raise) = Braking(b, e);
+                if (Aerocapture.Of(b, e, arrive.Length) is { } air)
+                    return new ArrivalCost { Dv = air.TrimDv + raise, Penalty = air.Ok ? 0.0 : 9000.0, RaiseDv = air.TrimDv + raise, BrakeDays = days, Braked = true };
                 double capture = BurnFromOrbit(b, arrive.Length, e.Dip, e.Ap);
                 return new ArrivalCost { Dv = capture + raise, CaptureDv = capture, RaiseDv = raise, BrakeDays = days, Braked = true };
             default:
                 return default;
         }
     }
+
+    /// <summary>The periapsis altitude an arrival aims at.</summary>
+    public static double ArrivalPe(PlanBody b, PlanEvent e, double vinf)
+        => e.Goal != PlanGoal.Aerobrake ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
 
     /// <summary>The normal of the plane through a velocity with the inclination asked for, or the lowest one. Body frame.</summary>
     public static V3 PlaneThrough(V3 v, double? incDeg)
@@ -686,7 +717,7 @@ public static class PlanCosts
     {
         PlanBody b = system[e.Body];
         (double after, double ap) = OrbitAfter(system, e);
-        return OrbitOfArrival(b, arrive, t, PlaneThrough(b.ToBody(arrive), e.Inc), e.Goal == PlanGoal.Aerobrake ? e.Dip : e.Pe, after, ap);
+        return OrbitOfArrival(b, arrive, t, PlaneThrough(b.ToBody(arrive), e.Inc), ArrivalPe(b, e, arrive.Length), after, ap);
     }
 
     /// <param name="n">The normal of the orbit, in the body frame.</param>

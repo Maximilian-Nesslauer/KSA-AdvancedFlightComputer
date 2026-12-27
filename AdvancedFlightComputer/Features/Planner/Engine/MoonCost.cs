@@ -93,7 +93,7 @@ internal sealed class MoonCost
     private double AtMoon(double speed) => _next.Goal switch
     {
         PlanGoal.Flyby => 0.0,
-        PlanGoal.Aerobrake => BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
+        PlanGoal.Aerobrake => Aerocapture.Of(_moon, _next, speed) is { } air ? air.TrimDv + (air.Ok ? 0.0 : 9000.0) : BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
         _ => BurnFromOrbit(_moon, speed, _next.Pe, _next.Ap),
     };
 

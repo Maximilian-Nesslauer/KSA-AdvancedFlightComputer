@@ -25,6 +25,15 @@ public static partial class GuidanceWindow
                 DrawOrbitalEntryLiveRows(st);
         }
 
+        using (new ImGuiDisabledScope(OrbitalEntryLive))
+        {
+            bool pass = _s.AeroPass;
+            GaugeRowCheck(Specs.AeroPass, ref _s.AeroPass);
+            if (pass != _s.AeroPass)
+                ConsoleUi.ShapeChanged = true;
+            if (pass)
+                GaugeRow(Specs.AeroPassApKm, ref _s.AeroPassApKm);
+        }
         // The plan's limits: the player's, read at each re-plan.
         GaugeRow(Specs.OrbitalEntryQMaxKPa, ref _s.OrbitalEntryQMaxKPa);
         GaugeRow(Specs.OrbitalEntryGMax, ref _s.OrbitalEntryGMax);

@@ -647,7 +647,9 @@ public static partial class GuidanceWindow
         if (parent != null)
         {
             // An entry burn aimed at the site needs the site, as a landing does.
-            if ((!entryBurnOnly || _s.OrbitalEntryAimDeorbit) && NoSitePicked(parent))
+            if (mode == GuidanceModeId.OrbitalEntry && _s.AeroPass)
+                noSite = "";
+            else if ((!entryBurnOnly || _s.OrbitalEntryAimDeorbit) && NoSitePicked(parent))
                 noSite = PageText.NoSiteAnswer(SituationVerbs.VerbName(mode), _s.SiteLatDeg, _s.SiteLonDeg);
             else if (mode is GuidanceModeId.SixDofHere or GuidanceModeId.GfoldHere)
             {

@@ -449,6 +449,13 @@ internal static class PlannerView
             return ReferenceEquals(source, Program.ControlledVehicle) && !BurnModeInput.StockAutoOnNode(source) ? PageKit.FlyNextNode(source, "BURN CREATED") : CommitSpec.StatusOnly("BURN PLANNED");
         if (PlannerBurns.Next is not { } burn)
             return PlannerBurns.Holds(source) ? CommitSpec.StatusOnly("WORKING OUT BURN", true) with { Secondary = again } : null;
+        if (burn.AirPassAp > 0.0 && System.Find(burn.Target) is { } body)
+            return new CommitSpec(PlannerText.AeroPassVerb, FlownBy.Nobody, "", "EXIT AP " + Fmt.Km(burn.AirPassAp - body.Radius), Tooltip: PlannerText.AeroPassTip, Secondary: again, Act: () =>
+            {
+                GuidanceWindow.SetAeroPass(source, burn.AirPassAp - body.Radius);
+                PlannerMap.Close();
+                AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
+            });
         if (!burn.Ready)
             return CommitSpec.StatusOnly(burn.Why) with { Secondary = again };
         return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
@@ -577,10 +584,23 @@ internal static class PlannerView
                     Field(i, "AP ALT", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
                 break;
             case PlanGoal.Aerobrake:
+                bool airWay = b.Air != null && !PlanEdit.IsReturn(System, Plan, i);
+                if (airWay)
+                {
+                    int by = ConsoleUi.ChoiceRow("CAPTURE BY", "AfcPlannerCaptureBy", PlannerText.CapturesBy, e.ByAir ? 1 : 0, default, PlannerText.CaptureCards);
+                    if (by >= 0 && by == 1 != e.ByAir)
+                    {
+                        PlannerSession.SetEvent(i, e with { ByAir = by == 1 });
+                        ConsoleUi.ShapeChanged = true;
+                        return;
+                    }
+                }
                 Field(i, "CAPTURE AP", "##AfcPlannerAp"u8, e.Ap, (x, v) => x with { Ap = v }, 100.0, 0.0, 1e9, "km");
                 Field(i, "PASS PE", "##AfcPlannerDip"u8, e.Dip, (x, v) => x with { Dip = v }, 1.0, 0.0, 1e6, "km");
                 Field(i, "FINAL AP", "##AfcPlannerFinal"u8, e.FinalAp, (x, v) => x with { FinalAp = v }, 10.0, 0.0, 1e9, "km");
                 Field(i, "PASSES", "##AfcPlannerBrakes"u8, e.BrakePasses, (x, v) => x with { BrakePasses = (int)v }, 1.0, 1.0, 5000.0, "");
+                if (airWay && e.ByAir)
+                    DrawEntryInputs(i, e, b);
                 break;
             case PlanGoal.Rendezvous:
                 Field(i, "NO LATER THAN", "##AfcPlannerRdvMax"u8, e.RdvMax, (x, v) => x with { RdvMax = v }, 6.0, 1.0, 5000.0, "h", "Hours from capture to rendezvous.");
@@ -696,7 +716,7 @@ internal static class PlannerView
                 return;
             }
         }
-        if (e.SetAngles || e.Ship is not { } ship)
+        if (e.Ship is not { } ship || (e.SetAngles && e.Goal == PlanGoal.Land))
         {
             if (!e.FromOrbit)
                 Field(i, "FPA", "##AfcPlannerFpa"u8, e.Fpa, (x, v) => x with { Fpa = v }, 0.5, 0.5, 80.0, "deg", "Flight path angle at the top of the air.");
@@ -907,6 +927,14 @@ internal static class PlannerView
         }
         if (at.CaptureDv is { } capture)
         {
+            if (into.Arriving is { } fast && Aerocapture.Of(b, e, fast.Length) is { } air)
+            {
+                Row("ENTRY SPEED", PlannerText.SpeedKm(air.Speed));
+                if (!air.Ok)
+                    ConsoleUi.WarningWrapped(PlannerText.NoWindow(air.Speed, e.Ship?.MaxG ?? 0.0));
+                Row("PE OF PASS", Fmt.Km(air.Pe));
+                Row("PE OF WINDOW", PlannerText.Window(air.PeLow, air.PeHigh, "km"));
+            }
             Row("CAPTURE DV", Fmt.DvWhole(capture));
             Row("PE RAISE DV", Fmt.DvWhole(at.RaiseDv ?? 0.0));
             Row("BRAKING TIME", Fmt.Time((at.BrakeDays ?? 0.0) * DayS));

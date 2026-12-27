@@ -120,6 +120,8 @@ public sealed record PlanFlight
                 V3 vb = b.ToBody(v);
                 EntryConic c = PlanCosts.Entry(b, v.Length, site.Fpa);
                 return stop with { Pe = c.P / (1.0 + c.E), Normal = b.FromBody(V3.Cross(-vb.Unit(), site.P).Unit()), Entry = b.EntryAlt > 0.0 };
+            case PlanGoal.Aerobrake when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
+                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
             case PlanGoal.Aerobrake:
                 return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(e.Inc), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
             default:

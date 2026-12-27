@@ -113,6 +113,14 @@ internal static class PlannerText
     public static string OutOfReach(double neededFpa, double maxFpa)
         => neededFpa > 0.0 ? string.Create(Fmt.Inv, $"LATITUDE OUT OF REACH. NEEDS FPA {neededFpa:F1} DEG, MAX {maxFpa:F1}.") : "LATITUDE OUT OF REACH AT ANY FPA.";
 
+    public const string AeroPassVerb = "SET AEROPASS";
+    public const string AeroPassTip = "Sets AEROPASS and its exit apoapsis on LAND, and opens LAND > ENTRY/BRAKING.";
+    public static readonly string[] CapturesBy = { "ENGINE", "AIR" };
+    public static readonly string[] CaptureCards =
+    {
+        "A burn at the periapsis takes the craft to CAPTURE AP. The drag passes come after it.",
+        "One pass through the air takes the craft to CAPTURE AP. AEROPASS on LAND flies it. The periapsis comes from the lift and the load limit of the craft.",
+    };
     public static readonly string[] EntryAngles = { "FROM CRAFT", "SET" };
     public static readonly string[] EntryAngleCards =
     {

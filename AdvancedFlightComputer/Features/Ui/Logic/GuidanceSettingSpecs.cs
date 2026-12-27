@@ -385,6 +385,10 @@ internal static class GuidanceSettingSpecs
         "How far ahead the aimed entry burn is searched for.");
     public static readonly BoolSpec BellyflopFollowsTouchdown = new("BellyflopFollowsTouchdown", "FOLLOW TOUCHDOWN", P, true,
         "Once touchdown guidance has a plan for the flip, bellyflop moves its aim toward where that plan lights the engines, at most 100 m from the site; a catch's stays on the tower's side. Off, it keeps BELLYFLOP AIM SHORT (a catch, 50 m out on the tower's side).");
+    public static readonly BoolSpec AeroPass = new("AeroPass", "AEROPASS", P, false,
+        "Flies through the air and out again instead of to the site. An arrival comes out at EXIT AP in one pass. From an orbit it takes the drag of one pass, and holds the craft up only when it would come out under EXIT AP. The entry's limits on heating and load count here too.");
+    public static readonly SettingSpec AeroPassApKm = new("AeroPassApKm", "EXIT AP", "km", P, 1000.0, 10.0, 1000000.0, "%.0f",
+        "The apoapsis AEROPASS comes out of the air with. The periapsis is still in the air then, so raise it at the apoapsis.");
     public static readonly BoolSpec OrbitalEntryAimDeorbit = new("OrbitalEntryAimDeorbit", "AIM AT SITE", P, true,
         "The deorbit burn before an orbital entry is timed so the site sits at AIM IN CORRIDOR of the entry's corridor when the craft reaches the air. Off, it burns at the next chance.");
     /// <summary>The GLIDE row of LAND NOW: FLIP LANDING (bellyflop, then touchdown guidance for the flip and the burn) or RETRO BURN (the engine-first glide and landing burn, then touchdown guidance).</summary>
@@ -395,7 +399,7 @@ internal static class GuidanceSettingSpecs
         "How the craft falls to its landing burn after an orbital entry: FLIP LANDING (the default) falls belly first with bellyflop and flips under power in touchdown guidance's plan; RETRO BURN turns engine first at the hand-over and glides to the landing burn. Touchdown guidance flies the end of either.");
 
     /// <summary>The limits of the orbital entry plan, on LAND > ENTRY > ORBITAL ENTRY.</summary>
-    public static readonly SettingSpec[] LandOrbitalEntryPlayer = { OrbitalEntryQMaxKPa, OrbitalEntryGMax, OrbitalEntryHeatMaxKWm2 };
+    public static readonly SettingSpec[] LandOrbitalEntryPlayer = { AeroPassApKm, OrbitalEntryQMaxKPa, OrbitalEntryGMax, OrbitalEntryHeatMaxKWm2 };
     /// <summary>The HAND-OVERS of orbital entry: where it ends, and bellyflop after it.</summary>
     public static readonly SettingSpec[] LandOrbitalHandOvers = { OrbitalEntryHandoverAltKm, OrbitalEntryHandoverMach, OrbitalEntryBellyflopArmMach, OrbitalEntryBellyflopAimUprangeM, OrbitalEntryBellyflopTouchdownS };
     /// <summary>The GNC fold of ORBITAL ENTRY: the attitude it flies and the bank it may use.</summary>
@@ -553,7 +557,7 @@ internal static class GuidanceSettingSpecs
         ThreeDofBurnCeiling, ThreeDofTrackKp, ThreeDofTrackKd, ThreeDofTrackTiltDeg, ThreeDofRcsDeadbandDeg,
         TermTouchdownRate, TermConstAltM, TermQuadK, TermMaxDescRate, TermMaxTiltDeg, TermNudgeStep,
         TermKpV, TermKiV, TermKdV, TermKpL, TermKiL, TermKdL,
-        OrbitalEntryQMaxKPa, OrbitalEntryGMax, OrbitalEntryHeatMaxKWm2, OrbitalEntryNoseRadiusM, OrbitalEntryHandoverAltKm, OrbitalEntryHandoverMach, OrbitalEntryBellyflopArmMach, OrbitalEntryBellyflopAimUprangeM, OrbitalEntryRetroAimShortKm, OrbitalEntryBellyflopTouchdownS, OrbitalEntryBellyflopAngleMaxDeg, OrbitalEntryBellyflopPitchUpDeg, OrbitalEntryBellyflopBankMaxDeg, OrbitalEntryBellyflopResolveS,
+        AeroPassApKm, OrbitalEntryQMaxKPa, OrbitalEntryGMax, OrbitalEntryHeatMaxKWm2, OrbitalEntryNoseRadiusM, OrbitalEntryHandoverAltKm, OrbitalEntryHandoverMach, OrbitalEntryBellyflopArmMach, OrbitalEntryBellyflopAimUprangeM, OrbitalEntryRetroAimShortKm, OrbitalEntryBellyflopTouchdownS, OrbitalEntryBellyflopAngleMaxDeg, OrbitalEntryBellyflopPitchUpDeg, OrbitalEntryBellyflopBankMaxDeg, OrbitalEntryBellyflopResolveS,
         OrbitalEntryAoaDeg, OrbitalEntryAoaMinDeg, OrbitalEntryAoaMaxDeg, OrbitalEntryBellyAxis,
         OrbitalEntryBankMinDeg, OrbitalEntryCrossMargin, OrbitalEntryBankMaxDeg, OrbitalEntryOverbankDeg, OrbitalEntryReversalBandDeg, OrbitalEntryRollRateDegS, OrbitalEntryTrackRollRateDegS,
         OrbitalEntryStartDragMs2, OrbitalEntryResolveS, OrbitalEntryRcsDeadbandDeg, OrbitalEntryTrackOmega, OrbitalEntryGainDragFloor, OrbitalEntryMeasureSmoothS, OrbitalEntryCorridorWeight, OrbitalEntrySmoothS, OrbitalEntryAimFraction, OrbitalEntryAimCrossMargin, OrbitalEntryAimHorizonH,
@@ -565,7 +569,7 @@ internal static class GuidanceSettingSpecs
         FlyConvexAscent, ConvexOptimiseTiming, ShowConvexPlan, ForceRoll, AscentOwnAttitude, AscentAeroControl, LaunchDescending, Engage, AutoStage, DeorbitArrivalAngleEnabled, LandingGimbalSteers,
         VehicleHeightAuto, LegsAutoDeploy, ParkIdleEngines, SixDofFloorAuto, SixDofGfoldSeed, SixDofFixedTime, SixDofVzEnabled, SixDofNodeGates,
         SixDofThreaded, SixDofSpreadCold, SixDofBiasEnabled, SixDofTrack, ScvxClarabel, CutSupervisorOn, ThreeDofNewAttitude,
-        OrbitalEntryTrimAoa, OrbitalEntryEngageInAir, OrbitalEntryAimDeorbit, OrbitalEntryOwnAttitude, OrbitalEntryUseRcs, LandFlip, EntryFlip,
+        OrbitalEntryTrimAoa, OrbitalEntryEngageInAir, AeroPass, OrbitalEntryAimDeorbit, OrbitalEntryOwnAttitude, OrbitalEntryUseRcs, LandFlip, EntryFlip,
         BellyflopFollowsTouchdown,
     };
 

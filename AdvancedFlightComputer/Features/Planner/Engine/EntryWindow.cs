@@ -180,12 +180,12 @@ public sealed class EntryWindow
         // All the lift down keeps it in, or keeps the apoapsis low enough.
         double shallow = First(Least, Most, g => Fly(speed, g, 180.0).Apoapsis <= orbit);
         double steep = First(Least, Most, g => Fly(speed, g, 0.0).MostG > Craft.MaxG);
-        // To land the craft also has to stay in, with a roll that takes time.
-        if (orbit <= 0.0 && steep > shallow)
-            steep = First(shallow, steep, g => !Bears(speed, g));
         // All the lift up still has to come out again.
         if (orbit > 0.0)
             steep = Math.Min(steep, First(Least, Most, g => Fly(speed, g, 0.0).Apoapsis < orbit));
+        // The craft also has to stay in until it is slow enough, with a roll that takes time.
+        if (steep > shallow)
+            steep = First(shallow, steep, g => !Bears(speed, g));
         double glide = 0.0;
         if (steep > shallow && orbit <= 0.0)
         {
@@ -205,13 +205,13 @@ public sealed class EntryWindow
     }
 
     /// <summary>The error of the periapsis that an entry can bear, km: a quarter of the window of the craft, less close to an edge of it, or 3 km without one.</summary>
-    internal static double PeError(PlanBody b, EntryCraft? ship, double vinf, double pe)
+    internal static double PeError(PlanBody b, EntryCraft? ship, double vinf, double pe, double apoapsis = 0.0)
     {
         if (b.Air == null || ship is not { } craft)
             return 3.0;
         EntryWindow w = b.Air.For(craft);
         double speed = Math.Sqrt(vinf * vinf + PlanCosts.EscapeSq(b, b.Radius + b.EntryAlt));
-        EntryAngles a = w.At(speed);
+        EntryAngles a = w.Between(speed, apoapsis);
         if (!a.Ok)
             return 1.0;
         double high = w.PeOf(speed, a.Shallow), low = w.PeOf(speed, a.Steep);

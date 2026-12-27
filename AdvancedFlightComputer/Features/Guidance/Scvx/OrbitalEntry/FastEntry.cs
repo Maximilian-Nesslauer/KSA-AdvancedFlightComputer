@@ -15,7 +15,7 @@ public enum FastGoal
 /// This is a numerical predictor-corrector. It flies the rest of the pass many times on the model, in inertial axes with the air turning with the body, and takes the best of a small family of bank profiles:
 ///  BEFORE THE PULL-OUT one bank, <see cref="Command.EntryBankDeg"/>, which sets how deep the craft dips and so the load.
 ///  AFTER IT, to land: the bank that holds a flight path angle, <see cref="Command.PathDeg"/>, near level. Lift down above orbital speed, lift up below it. A path that climbs a little stretches the range.
-///  AFTER IT, to an orbit: one bank, <see cref="Command.ExitBankDeg"/>. More lift down stays longer and comes out slower.
+///  AFTER IT, to an orbit: the height held down to a speed, <see cref="Command.HoldMs"/>, and then one bank, <see cref="Command.ExitBankDeg"/>. A longer hold or more lift down comes out slower.
 /// First the craft has to stay in (or come out captured), then keep its load and heating limits, then end where it is asked. The side of the bank is not predicted: reversals keep the track on the site, and their turns cancel.
 ///
 /// <see cref="Solve"/> is pure, so it can run on a worker. <see cref="Step"/> flies the last command, once per guidance step.
@@ -64,6 +64,8 @@ public sealed class FastEntry
         public double SinkMs { get; init; }
         public double PathDeg { get; init; }
         public double ExitBankDeg { get; init; } = 90.0;
+        /// <summary>To an orbit: the speed against the stars down to which the craft holds its height before it rolls to <see cref="ExitBankDeg"/>, m/s. Infinite without a hold.</summary>
+        public double HoldMs { get; init; } = double.PositiveInfinity;
         public Ending End { get; init; }
         public double Seconds { get; init; }
         public double MostG { get; init; }
@@ -94,6 +96,9 @@ public sealed class FastEntry
     public int Side { get; private set; }
     /// <summary>The craft has passed the bottom of its first dip.</summary>
     public bool PulledOut { get; private set; }
+    /// <summary>The craft has been in the air, and is out of it on the way up. A pass through very thin air never counts as pulled out.</summary>
+    public bool Left { get; private set; }
+    bool _entered;
     public bool Reversing { get; private set; }
     public double TargetDeg { get; private set; }
 
@@ -108,7 +113,9 @@ public sealed class FastEntry
             return BankDeg;
         var air = Air.Of(model, now);
         PulledOut |= Pulled(cfg, air, command.SinkMs);
-        double size = Bank(aim, command.EntryBankDeg, aim.Goal == FastGoal.Land ? command.PathDeg : command.ExitBankDeg, PulledOut, air);
+        _entered |= air.H < model.AtmosphereTop;
+        Left = _entered && air.H >= model.AtmosphereTop && air.Climb > 0.0;
+        double size = Bank(aim, command.EntryBankDeg, aim.Goal == FastGoal.Land ? command.PathDeg : command.ExitBankDeg, PulledOut, air, command.HoldMs);
         double band = Math.Min(BandDeg, cfg.ReversalBandDeg) * Math.PI / 180.0;
         int before = Side;
         if (Side == 0)
@@ -141,6 +148,9 @@ public sealed class FastEntry
     /// <summary>The craft against the air.</summary>
     readonly record struct Air(double R, double H, double Climb, double Va, double SinPath, double CosPath, double Drag, double Lift, double Level, double Gravity)
     {
+        /// <summary>The speed against the stars.</summary>
+        public double Speed => Math.Sqrt(Math.Max(0.0, Level * R + Climb * Climb));
+
         public static Air Of(EntryModel m, in State s)
         {
             double r = s.R, climb = s.SinkRate, h = r - m.BodyRadius;
@@ -154,12 +164,16 @@ public sealed class FastEntry
     // Near level flight at the bottom of a dip counts only where the air can turn the path.
     static bool Pulled(EntryConfig cfg, in Air a, double sink) => a.Climb >= -sink && a.Drag > cfg.PlanStartDrag;
 
-    static double Bank(in Aim aim, double entryBank, double after, bool pulled, in Air a, double most = 1.0)
+    static double Bank(in Aim aim, double entryBank, double after, bool pulled, in Air a, double hold, double most = 1.0)
     {
         if (!pulled)
             return entryBank;
         if (aim.Goal == FastGoal.Orbit)
-            return after;
+        {
+            if (a.Speed <= hold)
+                return after;
+            after = 0.0;
+        }
         // The time the climb is brought to what the path asks for, s.
         const double Settle = 12.0;
         double up = (a.Va * Math.Sin(after * Math.PI / 180.0) - a.Climb) / Settle + a.Gravity - a.Level + a.Drag * a.SinPath;
@@ -212,7 +226,7 @@ public sealed class FastEntry
         return (s.Speed * s.Speed + 2.0 * m.Mu * (1.0 / at - 1.0 / r)) * at / m.Mu;
     }
 
-    static Flown Fly(EntryModel m, EntryConfig cfg, in Aim aim, State s, double bank, int side, bool pulled, double entryBank, double sink, double after)
+    static Flown Fly(EntryModel m, EntryConfig cfg, in Aim aim, State s, double bank, int side, bool pulled, double entryBank, double sink, double after, double hold)
     {
         const double Longest = 6000.0;
         double t = 0.0, g = 0.0, heat = 0.0, least = double.PositiveInfinity, top = m.BodyRadius + m.AtmosphereTop, bankNow = bank;
@@ -237,7 +251,7 @@ public sealed class FastEntry
             if (pulled)
                 least = Math.Min(least, a.Drag);
             double dt = a.H > m.AtmosphereTop ? 5.0 : a.Drag < 0.1 ? 2.0 : 1.0;
-            bankNow = Turned(bankNow, side * Bank(aim, entryBank, after, pulled, a, DownShare), cfg.RollRateDegS * dt);
+            bankNow = Turned(bankNow, side * Bank(aim, entryBank, after, pulled, a, hold, DownShare), cfg.RollRateDegS * dt);
             s = Advance(m, s, bankNow, dt);
             t += dt;
         }
@@ -277,6 +291,16 @@ public sealed class FastEntry
         if (side == 0)
             side = bankDeg < 0.0 ? -1 : 1;
 
+        // On the way to an orbit one number sets how much speed the air takes. Up to ExitDeg it is the bank after the dip. Above it the craft holds its height down to a lower and lower speed, and then rolls to ExitDeg, which leaves it bank both ways to correct with.
+        const double ExitDeg = 60.0;
+        double floor = Math.Sqrt(LeaveRatio * model.Mu / (r0 + 0.6 * model.AtmosphereTop)), fastest = Math.Max(now.Speed, 1.05 * floor);
+        // One of many passes needs no hold, and after the hold only the bank is left.
+        bool holding = aim.Goal == FastGoal.Orbit && !aim.Pass && !(pulled && last != null && now.Speed <= last.HoldMs);
+        (double Bank, double Hold) Out(double after)
+            => !holding || after <= ExitDeg ? (after, double.PositiveInfinity) : (ExitDeg, fastest - (after - ExitDeg) / (180.0 - ExitDeg) * (fastest - floor));
+        double lastAfter = last == null ? 90.0 : aim.Goal == FastGoal.Land ? last.PathDeg
+            : holding && double.IsFinite(last.HoldMs) ? Math.Clamp(ExitDeg + (180.0 - ExitDeg) * (fastest - last.HoldMs) / (fastest - floor), ExitDeg, 180.0) : last.ExitBankDeg;
+
         // How far a pass that skips out is from staying: the less energy it leaves with, the better.
         double Energy(in Flown f) => 1e3 * (1.0 + (0.5 * f.At.Speed * f.At.Speed - model.Mu / f.At.R) * r0 / model.Mu);
 
@@ -307,14 +331,15 @@ public sealed class FastEntry
                 cost += aim.Pass && off > 0.0 ? Math.Abs(after - 90.0) / 90.0 : 100.0 * Math.Abs(off);
             }
             if (last != null)
-                cost += 0.05 * (pulled ? 0.0 : Math.Abs(entry - last.EntryBankDeg) / 90.0) + 0.05 * (aim.Goal == FastGoal.Land ? Math.Abs(after - last.PathDeg) : Math.Abs(after - last.ExitBankDeg) / 90.0);
+                cost += 0.05 * (pulled ? 0.0 : Math.Abs(entry - last.EntryBankDeg) / 90.0) + 0.05 * (aim.Goal == FastGoal.Land ? Math.Abs(after - lastAfter) : Math.Abs(after - lastAfter) / 90.0);
             return cost;
         }
 
         void Try(double entry, double sink, double after)
         {
             stop.ThrowIfCancellationRequested();
-            Flown f = Fly(model, cfg, aim, now, bankDeg, side, pulled, entry, sink, after);
+            (double exit, double hold) = Out(after);
+            Flown f = Fly(model, cfg, aim, now, bankDeg, side, pulled, entry, sink, exit, hold);
             double cost = Cost(entry, after, f);
             if (cost < best.Cost)
                 best = (cost, entry, sink, after, f);
@@ -326,8 +351,12 @@ public sealed class FastEntry
             bool land = aim.Goal == FastGoal.Land;
             double low = land ? -1.5 : 0.0, high = land ? 1.5 : 180.0, stepA = 20.0, stepB = land ? 0.5 : 20.0, stepC = 80.0;
             if (last != null)
-                Try(last.EntryBankDeg, last.SinkMs, land ? last.PathDeg : last.ExitBankDeg);
-            for (double a = pulled ? 180.0 : 0.0; a <= 180.0; a += stepA)
+                Try(last.EntryBankDeg, last.SinkMs, lastAfter);
+            // An orbit has one best way out: with a flight that comes close to it, near it is enough. The way through the air is long, and all of the grid would take a second.
+            bool near = !land && best.F.End == Ending.Exit && best.Cost < 30.0;
+            if (near)
+                (stepA, stepB, stepC) = (10.0, 10.0, 40.0);
+            for (double a = pulled ? 180.0 : 0.0; a <= 180.0 && !near; a += stepA)
                 for (double b = low; b <= high + 1e-9; b += stepB)
                     for (double c = 0.0; c <= (pulled ? 0.0 : 2.0 * stepC); c += stepC)
                         Try(a, c, b);
@@ -363,7 +392,7 @@ public sealed class FastEntry
         bool reverse = false;
         if (pulled && holds)
         {
-            Flown other = Fly(model, cfg, aim, now, bankDeg, -side, true, best.Entry, best.Sink, best.After);
+            Flown other = Fly(model, cfg, aim, now, bankDeg, -side, true, best.Entry, best.Sink, Out(best.After).Bank, Out(best.After).Hold);
             // For the planner the craft has to be back on its path when it slows below an orbit.
             bool settled = aim.Goal == FastGoal.Orbit || Math.Abs(other.At.SinkRate / other.At.Speed - end.At.SinkRate / end.At.Speed) < 0.004;
             reverse = settled && other.End == end.End && other.MostG <= Math.Max(0.97 * loadLimit, 1.01 * end.MostG) && other.MostHeat <= Math.Max(heatLimit, 1.01 * end.MostHeat);
@@ -374,7 +403,8 @@ public sealed class FastEntry
             EntryBankDeg = best.Entry,
             SinkMs = best.Sink,
             PathDeg = aim.Goal == FastGoal.Land ? best.After : 0.0,
-            ExitBankDeg = aim.Goal == FastGoal.Orbit ? best.After : 90.0,
+            ExitBankDeg = aim.Goal == FastGoal.Orbit ? Out(best.After).Bank : 90.0,
+            HoldMs = Out(best.After).Hold,
             End = end.End, Seconds = end.Seconds, MostG = end.MostG, MostHeat = end.MostHeat, RangeM = end.Range * r0, NearM = reach.Near, FarM = reach.Far, ApoapsisM = end.Apoapsis,
             E = end.Energy, X = end.End == Ending.Landing ? Longitudinal(model, end) : [], At = end.At,
             Holds = holds, Ok = holds && end.MostG <= loadLimit && end.MostHeat <= heatLimit, SolveMs = clock.Elapsed.TotalMilliseconds,
