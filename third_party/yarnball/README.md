@@ -1,7 +1,7 @@
 # Yarnball
 
 Trajectory search engine: Lambert transfers, porkchop grids, a search over flyby sequences, and refinement with one deep-space burn per leg.
-AFC uses it for the ROUTES view of the TRANSFER page.
+AFC uses it for the route search of the mission planner (**MODE > SEARCH**).
 
 - Source: [cairn5/ksa-yarnball](https://github.com/cairn5/ksa-yarnball), commit `be77cd2909900c86aea710e818ad295ec8e1a50b`, the `engine/` crate. The web app in `web/` is not included.
 - Licence: MIT, see `LICENSE`. Copyright (c) 2026 Oliver Cairns.

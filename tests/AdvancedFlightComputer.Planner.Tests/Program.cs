@@ -37,6 +37,7 @@ internal static class Program
         Resolves(system, args.Contains("-v"));
         Starts(system);
         MoonToMoon(system);
+        PastACraft(system);
         MoonPaths(system, args.Contains("-v"));
         Console.WriteLine(_failures == 0 ? $"PASS {_checks} planner checks" : $"FAIL {_failures} of {_checks} planner checks");
         return _failures == 0 ? 0 : 1;
@@ -593,6 +594,19 @@ internal static class Program
         Check(refined.Ok && PlanSolver.Cost(refined) <= PlanSolver.Cost(quick) + 1.0, $"refined Titan {refined.Dv:F0} against {quick.Dv:F0}");
         if (verbose)
             Console.WriteLine(string.Join("\n", lines) + $"\nby Callisto to Saturn {middle.Dv:F0}\nTitan refined {quick.Dv:F0} to {refined.Dv:F0}");
+    }
+
+    // A craft has no gravity to turn the path with, so a flyby of one costs the whole change of velocity.
+    private static void PastACraft(PlanSystem system)
+    {
+        // As the game gives it: no mass at all.
+        PlanBody craft = new() { Name = "PROBE", Craft = true, Orbit = system.All.First(b => b is { Craft: true, Parent: null }).Orbit };
+        system = new PlanSystem(system.Star, system.Mu, system.All.Append(craft).ToList());
+        MissionPlan plan = new() { Events = new[] { PlanEdit.Make(system["EARTH"], PlanGoal.Depart), PlanEdit.Make(craft, PlanGoal.Flyby), PlanEdit.Make(system["MARS"], PlanGoal.Capture) }, Earliest = 12053.0, Window = 500.0 };
+        PlanSolution s = PlanSolver.Solve(system, plan);
+        Check(s.Ok && double.IsFinite(s.Dv), "past a craft: " + s.Failure);
+        if (s.Ok)
+            Near(s.Stops[1].Dv, 1000.0 * (s.Legs[1].Leaving!.Value - s.Legs[0].Arriving!.Value).Length, 1e-6, "flyby of a craft");
     }
 
     private static readonly object Together = new();

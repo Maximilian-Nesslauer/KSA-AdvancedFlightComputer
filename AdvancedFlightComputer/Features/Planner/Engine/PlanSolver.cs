@@ -540,6 +540,12 @@ public static partial class PlanSolver
                         if (!next.Flies[d] || next.Cost[d] >= x)
                             continue;
                         V3 leaving = next.Leaving[d];
+                        if (!(b.Mu > 0.0))
+                        {
+                            if (next.Cost[d] + 1000.0 * (leaving - arriving).Length is var z && z < x)
+                                (x, pick) = (z, d);
+                            continue;
+                        }
                         double c2 = V3.Dot(leaving, leaving), cc = Math.Sqrt(c2), s = Math.Sqrt(Math.Max(1e-12, (1.0 - V3.Dot(arriving, leaving) / a / cc) / 2.0)), v = (a2 + c2) / 2.0;
                         double rp = b.Mu / v * (1.0 / s - 1.0), miss = 0.0;
                         if (rp < least)

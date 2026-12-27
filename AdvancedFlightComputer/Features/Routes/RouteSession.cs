@@ -234,6 +234,9 @@ internal static class RouteSession
         int at = _routes.FindIndex(route => ReferenceEquals(route, old));
         if (at < 0)
             return;
+        // The refinement counts as far as the planet of a moon, so the way on can cost more than it saves.
+        if (Score(now) > Score(old))
+            now = old;
         _routes[at] = now;
         _refined.Add(now);
         // Stable, so equal routes keep their order.

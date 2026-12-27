@@ -160,6 +160,9 @@ public static class PlanCosts
 
     public static FlybyCost Flyby(PlanBody b, V3 arrive, V3 leave, double minAlt)
     {
+        // Nothing turns the path at a craft.
+        if (!(b.Mu > 0.0))
+            return new FlybyCost(1000.0 * (leave - arrive).Length, 0.0, 0.0, 0.0);
         double a = arrive.Length, c = leave.Length, cos = Math.Clamp(V3.Dot(arrive, leave) / a / c, -1.0, 1.0);
         double s = Math.Max(1e-6, Math.Sqrt((1.0 - cos) / 2.0)), v = (a * a + c * c) / 2.0, least = b.Radius + minAlt;
         double rp = b.Mu / v * (1.0 / s - 1.0), shortDv = 0.0;
