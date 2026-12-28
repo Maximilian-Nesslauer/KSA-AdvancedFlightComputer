@@ -48,20 +48,23 @@ A `PlanEvent` names a body and describes what happens there with three values:
 - `Then`: what it leads to, as an `Outcome`. The start of the plan, a pass on to the next body, an orbit, the ground, or a craft in orbit.
 - `Lowers`: drag passes lower the orbit after the capture.
 
-The choices on the page (`GoalChoice`) are presets of these. `PlanEdit.Make` puts them together with limits that suit the body.
+The page has a row **EVENT** for the result (`EventKind`) and other rows for how it is done. `GoalChoice` has the forms with defaults of their own, and `PlanEdit.Make` puts them together with limits that suit the body.
 
-| Choice | Means | Then | Lowers |
+| Rows on the page | Means | Then | Lowers |
 | --- | --- | --- | --- |
-| **FLYBY**, **PASS BY > GRAVITY** | Gravity | Pass on | no |
-| **FLYBY**, **PASS BY > AIR** | Air | Pass on | no |
-| **CAPTURE** | Engine | Orbit | no |
-| **AEROBRAKE**, **CAPTURE BY > ENGINE** | Engine | Orbit | yes |
-| **AEROBRAKE**, **CAPTURE BY > AIR** | Air | Orbit | yes |
-| **LAND** | Air | Ground | no |
-| **CAPTURE TO LAND** | Engine | Ground | no |
+| **FLYBY**, **BY > GRAVITY** | Gravity | Pass on | no |
+| **FLYBY**, **BY > AIR** | Air | Pass on | no |
+| **ORBIT**, **BY > ENGINE** | Engine | Orbit | no |
+| **ORBIT**, **BY > AIR** | Air | Orbit | no |
+| **ORBIT**, **BY > ENGINE**, **DRAG PASSES > ON** | Engine | Orbit | yes |
+| **ORBIT**, **BY > AIR**, **DRAG PASSES > ON** | Air | Orbit | yes |
+| **LAND**, **VIA > DIRECT** | Air | Ground | no |
+| **LAND**, **VIA > ORBIT** | Engine | Ground | no |
 | **RENDEZVOUS** | Engine | Craft | no |
 
-**LAND** is not offered at a moon, at a body that turns slowly, or without an atmosphere. A landing there goes through an orbit.
+**SOI ENTRY** and **SOI EXIT** are an orbit about a planet with a `MoonPath`, which the craft may fly past. `PlanEvent.Dips` is true for an orbit that starts with its periapsis in the air: by air, or with drag passes.
+
+**VIA > DIRECT** is grey for a landing at a moon, at a body that turns slowly, or without an atmosphere. A landing there goes through an orbit.
 
 `PlanEvent.Modelled` lists the combinations that have a price. These are the ones in the table and the start of the plan. A plan with any other one fails with `NOT MODELLED`. The page cannot make one.
 
@@ -264,11 +267,13 @@ After the plain solve, **REFINING** runs a second search on the same legs (`Plan
 
 ### What a member holds
 
-A member holds the free dates, as days from its starting plan, and four numbers for each leg about the star: a **share** $s$ and a **kick** $\mathbf k$ with three components. The leg is then built like this:
+A member holds the free dates, as days from its starting plan, and four numbers for each leg: a **share** $s$ and a **kick** $\mathbf k$ with three components. The leg is then built like this:
 
 1. Solve Lambert for the two dates. This gives the departure velocity $\mathbf v_L$ of the leg without a burn.
 2. Leave with $\mathbf v_L + \mathbf k$ and coast for the share $s$ of the flight time.
 3. Solve Lambert from there to the end body. The burn is the velocity change between the two arcs.
+
+The burn has to lie outside 1.2 times the spheres of influence of both bodies. Inside one, the leg is not where the plan has it.
 
 With $\mathbf k = \mathbf 0$ the craft is still on the first arc, so the burn is zero. **A leg without a deep-space burn is therefore one point in the search space, and every plan of the grid is a member with all kicks at zero.**
 
@@ -325,9 +330,15 @@ A tour is the list of coasts inside one block, such as orbit to moon, moon to mo
 
 - the **wait** before it, in days, or in turns of the orbit if that is an ellipse
 - the **flight time**
-- the **raised periapsis** to leave from (**TOUR PE ALT**), for a coast that starts in an elliptical orbit about the planet
+- the **raised periapsis** to leave from (**TOUR PE ALT**), for a coast that starts in an elliptical orbit about the planet, or the **full turns** on the way, for a coast from one body to another
 
 A **beam search** goes through the coasts in order. It tries many waits and flight times from the states it holds, then keeps up to 90 of the best results, which must differ in arrival time by over 3 % of the period of the moon. After the last coast it keeps ten, and polishes the best nine with Nelder-Mead over the whole tour. A day costs 0.3 m/s here, or 20 m/s with **MINIMISE > TIME**, so of two similar tours the shorter one wins.
+
+The search runs twice, without turns and with up to **MAX TURNS** of them (8 when it is on **AUTO**), and the best nine of each are polished. A tour with turns replaces one without only if it saves more than 1 m/s for each day it takes longer. Lambert has two arcs for each number of turns, a fast and a slow one, and the sign of the third number picks between them. The arcs go round the pole of the orbit of the moon, because the moons of a tilted planet do not go round the pole of the star.
+
+A tour also gets what a transfer about the star has: a chart of its dates (**PORKCHOP**), burns on the way from the same evolution as [below](#refining-a-plan-with-deep-space-burns), and the plan before an edit as a starting point.
+
+**Craft at moons.** A craft in orbit about a moon is one system further down: star, planet, moon. A part of the plan that starts and ends at such a craft is solved about the moon, and the rest of the plan goes on from the moon.
 
 From an elliptical orbit, the craft can change its orbit at periapsis so that it comes back when the moon is right, turn the plane and raise periapsis at apoapsis, and leave at periapsis.
 
@@ -335,7 +346,7 @@ If a tour takes longer than the stay at the planet, the stay is extended and the
 
 ### From the arrival to the first moon
 
-The arrival at a planet and the flight to its first moon depend on each other. A long capture ellipse is cheap to enter, and the direction of the arrival decides how much the plane has to turn. On the event at the planet, the row **TO** with the name of the moon sets how the solver treats this (`MoonPath`):
+The arrival at a planet and the flight to its first moon depend on each other. A long capture ellipse is cheap to enter, and the direction of the arrival decides how much the plane has to turn. On the event at the planet, the row **VIA** (**AP** when the event is an **ORBIT**) sets how the solver treats this (`MoonPath`):
 
 | Choice | What the solver does |
 | --- | --- |
@@ -346,7 +357,7 @@ The arrival at a planet and the flight to its first moon depend on each other. A
 
 The choice exists for a **CAPTURE** at a planet between a moon and another planet, on the way in or out. The capture at the moon can be by engine or by [air](#capture-in-the-air-of-a-moon). The moon can also be a flyby, see [below](#past-a-moon-on-the-way-in-or-out).
 
-An event at the planet that the planner put in itself has the mark `Auto` and shows as **ON THE WAY**. It asks for nothing, and it goes when the moon goes.
+An event at the planet that the planner put in itself has the mark `Auto` and shows as **SOI ENTRY** or **SOI EXIT**. It asks for nothing, and it goes when the moon goes.
 
 With **ORBIT**, the capture plane can roll about the arrival asymptote at no cost, because the craft can pass the planet on any side. The roll is free unless **INC** is set.
 
@@ -383,7 +394,7 @@ One pass of Titan by gravity helps less than it sounds, because a capture deep a
 
 ### Through the air on the way
 
-**PASS BY > AIR** on a **FLYBY** goes through the air and on to the next body (`PlanAir`). The air takes speed off and turns the path. `EntryWindow.Through` flies the craft for pairs of speeds in and out. It gives the entry angles that work, and the turn that comes with each. What the air cannot do is a burn after the pass. The periapsis follows from the window and cannot be limited.
+**BY > AIR** on a **FLYBY** goes through the air and on to the next body (`PlanAir`). The air takes speed off and turns the path. `EntryWindow.Through` flies the craft for pairs of speeds in and out. It gives the entry angles that work, and the turn that comes with each. What the air cannot do is a burn after the pass. The periapsis follows from the window and cannot be limited.
 
 From the planner tests, with the model of Titan's air and a craft of 207 kg/m², L/D 0.35 and 2.5 g:
 
@@ -486,6 +497,9 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it. A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
 - `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture or a trim of a drag pass.
 - A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
+- When no burn can pick the side of a body for a fair price, the departure aims at the body itself, and the first correction picks the side.
+- A departure to another body looks along its way out for a moon of the body it leaves. If the way goes through the sphere of influence of one, the burn waits some orbits, up to three days.
+- A flyby that a later burn or another moon counts on keeps its date. Other arrivals at moons may move a little where that is cheaper.
 - A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
 - Before a pass by air there is only the correction to the middle of the window. **SET AEROPASS** then hands the speed, the direction and the plane of the way out to [AEROPASS](../guidance/orbital-entry.md#aeropass). What the pass leaves of the error is taken out by the next correction.

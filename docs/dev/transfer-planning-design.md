@@ -97,7 +97,9 @@ The choices on the page are presets (`GoalChoice`), which `PlanEdit.Make` turns 
 | **RENDEZVOUS** | Engine | Craft |
 | **FLYBY**, by air | Air | Pass on |
 
-`PlanEvent.Modelled` lists the combinations with a price, and a plan with another one fails with `NOT MODELLED`. Air and orbit without `Lowers` has none, so a capture by air needs `Lowers` for now.
+`PlanEvent.Modelled` lists the combinations with a price, and a plan with another one fails with `NOT MODELLED`.
+
+The page has other names since: **FLYBY**, **ORBIT**, **LAND** and **RENDEZVOUS** say the result, and rows **BY**, **VIA** and **DRAG PASSES** say how. Air and orbit without `Lowers` has a price now. [Transfer planning](transfer-planning.md#events) has the table.
 
 There is no "leaves for" field: the next event says where the craft goes. In the end these are all plain sequences:
 
