@@ -51,18 +51,22 @@ internal static class PlanHyperbola
         return null;
     }
 
-    /// <summary>The way in to a moon, drawn from well outside its orbit.</summary>
+    // From a place on the way out to the edge of the sphere of influence, or well outside the moon where a planet has none.
+    private static double ToSphere(PlanBody planet, V3 r, V3 v)
+        => planet.Sphere > r.Length && PlanNext.TimeTo(r, v, planet.Mu, planet.Sphere, outward: true) is var days && !double.IsNaN(days) ? days : 2.5 * r.Length / v.Length / DayS;
+
+    /// <summary>The way in to a moon, from the edge of the sphere of influence.</summary>
     public static PlanLeg In(PlanBody planet, double t, V3 r, V3 v, V3 moonV)
     {
-        double days = 2.5 * r.Length / v.Length / DayS;
+        double days = ToSphere(planet, r, -v);
         (V3 from, V3 back) = Coast(r, -v, days, planet.Mu);
         return new PlanLeg { Depart = t - days, Arrive = t, From = from, Velocity = -back, To = r, Arriving = v - moonV, Centre = planet, Mu = planet.Mu };
     }
 
-    /// <summary>The way out from a moon, drawn to well outside its orbit.</summary>
+    /// <summary>The way out from a moon, to the edge of the sphere of influence.</summary>
     public static PlanLeg Out(PlanBody planet, double t, V3 r, V3 v, V3 moonV)
     {
-        double days = 2.5 * r.Length / v.Length / DayS;
+        double days = ToSphere(planet, r, v);
         return new PlanLeg { Depart = t, Arrive = t + days, From = r, Velocity = v, To = Coast(r, v, days, planet.Mu).R, Leaving = v - moonV, Normal = V3.Cross(r, v).Unit(), Centre = planet, Mu = planet.Mu };
     }
 }

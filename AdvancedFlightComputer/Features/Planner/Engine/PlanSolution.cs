@@ -62,6 +62,26 @@ internal readonly record struct PlanArc(V3 From, V3 Velocity, V3 To, double Mu, 
     }
 }
 
+/// <summary>A part of an orbit about the centre before a transfer, from one apsis to another.</summary>
+/// <param name="From">Days on the clock of the plan, as <paramref name="To"/>.</param>
+/// <param name="ToPeriapsis">A unit vector, as <paramref name="Normal"/>.</param>
+/// <param name="Start">The true anomaly it begins at, rad. It goes on to <paramref name="End"/>, with the full turns left out.</param>
+public sealed record PlanLead(double From, double To, V3 ToPeriapsis, V3 Normal, double Pe, double Ap, double Start, double End)
+{
+    public V3[] Path(double mu, int steps)
+    {
+        double e = (Ap - Pe) / (Ap + Pe), p = Pe * (1.0 + e);
+        V3 along = V3.Cross(Normal, ToPeriapsis);
+        var path = new V3[steps + 1];
+        for (int i = 0; i <= steps; i++)
+        {
+            double nu = Start + (End - Start) * i / steps;
+            path[i] = (ToPeriapsis * Math.Cos(nu) + along * Math.Sin(nu)) * (p / (1.0 + e * Math.Cos(nu)));
+        }
+        return path;
+    }
+}
+
 /// <summary>A coast between two events, with at most one burn on the way. Vectors are in the common frame about <see cref="Centre"/>, or about the star when it is null.</summary>
 public sealed class PlanLeg
 {
@@ -72,6 +92,10 @@ public sealed class PlanLeg
     public PlanBody? Centre;
     public double Mu;
     public PlanBurn? Burn;
+    /// <summary>Full turns about the centre between two bodies, as <see cref="PlanMath.Lambert"/> counts them.</summary>
+    public int Turns;
+    /// <summary>The orbits from the capture up to the burn at <see cref="Depart"/>, when the leg starts from an orbit about the centre.</summary>
+    public IReadOnlyList<PlanLead> Lead = Array.Empty<PlanLead>();
 
     // A return from a moon to an orbit about the parent
     internal V3 ToPeriapsis, Normal;
@@ -80,8 +104,10 @@ public sealed class PlanLeg
     internal ReturnEntry? Entry;
 
     public double Days => Arrive - Depart;
+    /// <summary>When the craft starts on this leg: at the capture before it, or at its burn.</summary>
+    public double Begins => Lead.Count > 0 ? Lead[0].From : Depart;
 
-    private PlanArc First => Burn is { } burn ? new PlanArc(From, Velocity, burn.Position, Mu, burn.T - Depart) : new PlanArc(From, Velocity, To, Mu);
+    private PlanArc First => Burn is { } burn ? new PlanArc(From, Velocity, burn.Position, Mu, burn.T - Depart) : new PlanArc(From, Velocity, To, Mu, Turns != 0 ? Days : 0.0);
     private PlanArc? Second => Burn is { } burn ? new PlanArc(burn.Position, burn.After, To, Mu, Arrive - burn.T) : null;
 
     /// <summary>The angle flown about the centre, deg, and the lowest radius on the way, km.</summary>
@@ -112,6 +138,18 @@ public sealed class PlanLeg
         a.CopyTo(path, 0);
         Array.Copy(b, 1, path, a.Length, b.Length - 1);
         return path;
+    }
+
+    /// <summary>The whole way from the capture before the leg: the points of <see cref="Lead"/>, and then those of the coast.</summary>
+    public V3[] Whole(int steps)
+    {
+        if (Lead.Count == 0)
+            return Path(steps);
+        var points = new List<V3>();
+        foreach (PlanLead lead in Lead)
+            points.AddRange(lead.Path(Mu, steps));
+        points.AddRange(Path(steps));
+        return points.ToArray();
     }
 
     /// <summary>A point about halfway, on the longer side of a burn.</summary>
@@ -183,7 +221,7 @@ public sealed class PlanStop
     internal PlanStop Copy() => (PlanStop)MemberwiseClone();
 }
 
-/// <summary>Total delta-v by departure and first arrival date, for the picture. Empty for a plan that starts to a moon.</summary>
+/// <summary>Total delta-v by departure and first arrival date, for the picture. Null for a plan that goes from a moon to the star.</summary>
 public sealed record PlanChart(double DepartFrom, double DepartTo, double ArriveFrom, double ArriveTo, int Rows, int Columns, float[] Dv)
 {
     /// <summary>The value of a cell without a transfer.</summary>
@@ -192,6 +230,13 @@ public sealed record PlanChart(double DepartFrom, double DepartTo, double Arrive
 
 public sealed class PlanSolution
 {
+    /// <summary>When the craft is on a leg. Where it crosses the sphere of influence of a planet, one leg ends and the next begins there, though the first aims at the planet itself.</summary>
+    public (double From, double To) Span(int leg)
+    {
+        double from = Stops[leg].Direct ? Stops[leg].T : Legs[leg].Begins, to = Stops[leg + 1].Direct ? Stops[leg + 1].T : Legs[leg].Arrive;
+        return (from, Math.Max(from, to));
+    }
+
     public string Failure { get; init; } = "";
     public bool Ok => Failure.Length == 0;
     public required MissionPlan Plan { get; init; }
@@ -201,6 +246,8 @@ public sealed class PlanSolution
     public double Dv { get; init; }
     public double Penalty { get; init; }
     public PlanChart? Chart { get; init; }
+    /// <summary>The coasts about planets, for a solve that starts from this one.</summary>
+    public IReadOnlyList<TourWay> Tours { get; init; } = Array.Empty<TourWay>();
 
     /// <summary>What <see cref="PlanCheck"/> found outside the limits. The answer is the nearest plan then, and not one to fly.</summary>
     public IReadOnlyList<PlanReading> Broken { get; internal set; } = Array.Empty<PlanReading>();
@@ -208,7 +255,7 @@ public sealed class PlanSolution
     public bool Holds => Ok && Broken.Count == 0;
 
     /// <summary>The same solution as the answer to another plan.</summary>
-    internal PlanSolution For(MissionPlan plan) => new() { Failure = Failure, Plan = plan, Legs = Legs, Stops = Stops, Dv = Dv, Penalty = Penalty, Chart = Chart, Broken = Broken };
+    internal PlanSolution For(MissionPlan plan) => new() { Failure = Failure, Plan = plan, Legs = Legs, Stops = Stops, Dv = Dv, Penalty = Penalty, Chart = Chart, Tours = Tours, Broken = Broken };
 
     public static PlanSolution Fail(MissionPlan plan, string why) => new() { Plan = plan, Failure = why };
 }

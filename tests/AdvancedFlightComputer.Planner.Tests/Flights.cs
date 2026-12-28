@@ -139,6 +139,10 @@ internal static class Flights
             ("EARTH TITAN AIR SATURN", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("SATURN", GoalChoice.Capture) }),
             ("EARTH TITAN AIR HIGH SATURN", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("SATURN", GoalChoice.Capture, e => e with { Pe = 100000.0 }) }),
             ("EARTH MARS AIR EARTH", new[] { From("EARTH"), AirPasses.Air(system, "MARS"), E("EARTH", GoalChoice.Capture) }),
+            // One pass through the air, and no more after it.
+            ("EARTH MARS ORBIT BY AIR", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship }) }),
+            // More than one turn on the way.
+            ("EUROPA GANYMEDE PASS CALLISTO", new[] { From("EUROPA"), E("GANYMEDE", GoalChoice.Flyby), E("CALLISTO", GoalChoice.Capture) }),
             // The craft leaves again, from the ellipse it was caught in.
             ("EARTH MARS EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }),
             ("EARTH MARS POLAR VENUS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Inc, Bound.At(90.0)) }), E("VENUS", GoalChoice.Capture) }),

@@ -62,6 +62,9 @@ public static class PlanNext
         if (system.Find(leg.To) is not { } to || now.Centre != leg.Centre || to.Name == leg.Centre || to.Craft)
             return false;
         double mu = Mu(system, now.Centre), span = Turn(now, mu) is { } turn ? turn : 2.0 * (leg.Arrive - leg.Depart);
+        // With turns on the way the target is there at the end of them, and not before.
+        if (leg.Turns > 0 && leg.Arrive > now.T)
+            return Nearest(to, now, mu, Math.Max(0.0, leg.Arrive - now.T - 0.5 * span), span).Distance < Math.Max(3.0 * to.Sphere, 0.02 * to.Orbit.SemiMajor);
         return Nearest(to, now, mu, 0.0, span).Distance < Math.Max(3.0 * to.Sphere, leg.Centre.Length > 0 ? 0.02 * to.Orbit.SemiMajor : 0.0);
     }
 
@@ -119,6 +122,12 @@ public static class PlanNext
     private static bool Coasting(PlanSystem system, FlownLeg leg, PlanBody target, in CraftState now) => target.Name != leg.Centre && Meets(system, leg, now);
 
     #region Coasts
+
+    // Where the search for the nearest approach begins: with turns on the way, half a turn before the arrival.
+    private static double From(FlownLeg leg, in CraftState now, double span) => leg.Turns > 0 ? Math.Max(0.0, leg.Arrive - now.T - 0.5 * span) : 0.0;
+
+    // The transfer of a leg from a place. With turns on the way it is the one that starts most like a velocity.
+    private static (V3 V1, V3 V2)? Transfer(FlownLeg leg, V3 r, V3 to, double days, double mu, V3 like) => PlanSolver.Nearest(r, to, days, mu, like, leg.Pole != V3.Zero ? leg.Pole : null, leg.Turns);
 
     /// <summary>Days for one turn of the orbit, or null when it is open.</summary>
     private static double? Turn(in CraftState s, double mu) => 2.0 / s.R.Length - V3.Dot(s.V, s.V) / mu is var alpha && alpha > 0.0 ? 2.0 * Math.PI / (Math.Sqrt(mu * alpha) * alpha) / DayS : null;
@@ -473,7 +482,7 @@ public static class PlanNext
         if (!inside && target.Name != leg.Centre)
         {
             double span = leg.Centre.Length > 0 && Turn(now, mu) is { } turn ? turn : Math.Max(2.0 * (to.T - now.T), 0.3 * (leg.Arrive - leg.Depart));
-            near = now.T + Nearest(target, now, mu, 0.0, span).T;
+            near = now.T + Nearest(target, now, mu, From(leg, now, span), span).T;
         }
         Miss First() => inside ? Within(target, to, now.R, now.V, now.T) : Arrive(system, leg, to, target, now.R, now.V, now.T, near, mu);
         Miss miss = First();
@@ -557,7 +566,7 @@ public static class PlanNext
         if (system.Find(leg.To) is not { } goal || !(body.Sphere > 0.0))
             return null;
         PlanBody? centre = system.Find(way.Centre);
-        double mu = Mu(system, way.Centre), span = centre != null ? Turn(now, mu) ?? 400.0 : Math.Max(2.0 * (past.T - now.T), 0.3 * (way.Arrive - way.Depart)), near = now.T + Nearest(body, now, mu, 0.0, span).T;
+        double mu = Mu(system, way.Centre), span = centre != null ? Turn(now, mu) ?? 400.0 : Math.Max(2.0 * (past.T - now.T), 0.3 * (way.Arrive - way.Depart)), near = now.T + Nearest(body, now, mu, From(way, now, span), span).T;
         double least = Math.Min(past.Pe, body.Radius + PlanLimits.SafeAlt(body)) - 0.01 * body.Radius, enough = Math.Max(1e-3, 2.0 * limits.CutoffMs / 1000.0), last = near - 2.0 * limits.LeadDays - 1.3 * body.Sphere / RelativeSpeed(body, now, near, mu) / DayS;
         NextBurn? none = null, best = null;
         foreach (double share in new[] { 0.0, 0.5, 0.85, 0.97 })
@@ -664,7 +673,7 @@ public static class PlanNext
     private static V3? Sight(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, Func<V3, CraftState?> fly, V3 guess, double mu, bool dearer = false)
     {
         (V3 P, double T) aim = First(leg, target);
-        if (Reach(dv => fly(dv) is { } s && s.T < aim.T ? Coast(s.R, s.V, aim.T - s.T, mu).R : null, aim.P, guess) is not { } found)
+        if (Reach(dv => fly(dv) is { } s && s.T < aim.T ? Coast(s.R, s.V, aim.T - s.T, mu).R : null, aim.P, guess, leg.Turns > 0 ? 0.03 : 0.5) is not { } found)
             return null;
         if (leg.BurnAt != null || target.Craft || !(target.Sphere > 0.0) || !(to.Pe > 0.0))
             return found.Left < 1000.0 ? found.Change : null;
@@ -705,7 +714,7 @@ public static class PlanNext
                 best = (change, moved, cost);
         }
         Try(leg.Arrive);
-        if (leg.Centre.Length > 0 && leg.BurnAt == null && to.Through.Length == 0)
+        if (leg.Centre.Length > 0 && leg.BurnAt == null && to.Through.Length == 0 && !to.Dated)
         {
             double days = leg.Arrive - leg.Depart, middle = leg.Arrive;
             foreach (double width in new[] { 0.02, 0.004 })
@@ -718,19 +727,25 @@ public static class PlanNext
         }
         if (best == null)
             Try(leg.Arrive, dearer: true);
+        // Where the side costs much, or can't be had at all, the burn aims at the body itself, and a correction on the way picks the side.
+        if (leg.BurnAt == null && !target.Craft && target.Sphere > 0.0 && guess(leg) is var plain && (best == null || best.Value.Change.Length > plain.Length + 0.1)
+            && Reach(dv => fly(dv) is { } s && s.T < leg.Arrive ? Coast(s.R, s.V, leg.Arrive - s.T, mu).R : null, target.Orbit.At(leg.Arrive).R, plain, leg.Turns > 0 ? 0.03 : 0.5) is { } straight
+            && straight.Left < 0.5 * target.Sphere && (best == null || straight.Change.Length < best.Value.Change.Length - 0.1))
+            return (straight.Change, leg);
         return best is { } found ? (found.Change, found.Leg) : null;
     }
 
-    private static V3 Unbent(V3 r, V3 want, double days, double mu, V3 fallback) => Lambert(r, want, days, mu)?.V1 ?? fallback;
+    private static V3 Unbent(FlownLeg leg, V3 r, V3 want, double days, double mu, V3 fallback) => Transfer(leg, r, want, days, mu, fallback)?.V1 ?? fallback;
 
     /// <summary>The change of velocity that brings a coast to a place at a time, by Newton steps on the coast itself.</summary>
-    private static (V3 Change, double Left)? Reach(Func<V3, V3?> fly, V3 want, V3 guess)
+    /// <param name="most">The longest step, km/s. After turns on the way many velocities reach the place, and short steps keep to the one nearest the guess.</param>
+    private static (V3 Change, double Left)? Reach(Func<V3, V3?> fly, V3 want, V3 guess, double most = 0.5)
     {
         V3 dv = guess;
         if (fly(dv) is not { } p)
             return null;
         V3 off = p - want;
-        for (int i = 0; i < 15 && off.Length > 1.0; i++)
+        for (int i = 0; i < (most < 0.5 ? 40 : 15) && off.Length > 1.0; i++)
         {
             var j = new double[3, 3];
             for (int k = 0; k < 3; k++)
@@ -743,7 +758,7 @@ public static class PlanNext
             }
             if (Least(j, new[] { off.X, off.Y, off.Z }, 3) is not { } change)
                 return null;
-            double share = Math.Min(1.0, 0.5 / Math.Max(1e-9, change.Length));
+            double share = Math.Min(1.0, most / Math.Max(1e-9, change.Length));
             bool better = false;
             for (int q = 0; q < 10; q++, share *= 0.5)
             {
@@ -776,7 +791,7 @@ public static class PlanNext
             if (!(aim.T - t > 1e-3))
                 return 1e9;
             (V3 r, V3 v) = Coast(now.R, now.V, t - now.T, mu);
-            if (Lambert(r, aim.P, aim.T - t, mu) is not { } arc)
+            if (Transfer(leg, r, aim.P, aim.T - t, mu, v) is not { } arc)
                 return 1e9;
             // A start inward may not go through the body.
             if (leg.Centre.Length > 0 && V3.Dot(r, arc.V1) < 0.0 && Shape(r, arc.V1, mu).Pe < system[leg.Centre].Radius + system[leg.Centre].EntryAlt)
@@ -787,7 +802,7 @@ public static class PlanNext
         if (!(Cost(at) < 1e8))
             return NextBurn.No("NO TRANSFER FROM THIS ORBIT", target.Name);
         (V3 R, V3 V) s = Coast(now.R, now.V, at - now.T, mu);
-        V3 Guess(FlownLeg l) => First(l, target) is var p ? Unbent(s.R, p.P, p.T - at, mu, s.V) - s.V : V3.Zero;
+        V3 Guess(FlownLeg l) => First(l, target) is var p ? Unbent(l, s.R, p.P, p.T - at, mu, s.V) - s.V : V3.Zero;
         if (Freed(system, leg, to, target, dv => new CraftState(now.Centre, s.R, s.V + dv, at), Guess, mu) is not { } sent)
             return NextBurn.No("NO TRANSFER FROM THIS ORBIT", target.Name);
         V3 change = sent.Change;
@@ -855,7 +870,7 @@ public static class PlanNext
         (V3 V1, double Moon)? Arc(double rq, double t, double d)
         {
             (V3 r, V3 v) = target.Orbit.At(t + d);
-            return Lambert(toPe * rq, r, d, mu) is { } arc && Shape(toPe * rq, arc.V1, mu).Pe > 0.98 * pe ? (arc.V1, AtMoon((arc.V2 - v).Length)) : null;
+            return Transfer(leg, toPe * rq, r, d, mu, now.V) is { } arc && Shape(toPe * rq, arc.V1, mu).Pe > 0.98 * pe ? (arc.V1, AtMoon((arc.V2 - v).Length)) : null;
         }
         // The transfer next.
         V3 along = V3.Cross(normal, toPe) * Speed(pe, ap);
@@ -1018,7 +1033,8 @@ public static class PlanNext
         if (!(burn > from + 10.0 * limits.LeadDays) || leg.BurnPlace.Length == 0.0)
             return null;
         V3 aim = target.Orbit.At(leg.Arrive).R;
-        if (Lambert(leg.BurnPlace, aim, leg.Arrive - burn, mu) is not { } planned || Lambert(there, aim, leg.Arrive - burn, mu) is not { } then)
+        V3 after = Coast(now.R, now.V, burn - now.T, mu).V + leg.BurnChange;
+        if (Transfer(leg, leg.BurnPlace, aim, leg.Arrive - burn, mu, after) is not { } planned || Transfer(leg, there, aim, leg.Arrive - burn, mu, after) is not { } then)
             return null;
         (V3 r, V3 v) = Coast(now.R, now.V, from - now.T, mu);
         if (Reach(dv => Coast(r, v + dv, burn - from, mu).R, leg.BurnPlace, V3.Zero) is not { } way || way.Left > 1000.0)
@@ -1053,7 +1069,7 @@ public static class PlanNext
                 return wanted;
             (V3 rb, V3 vb) = here.Orbit.At(t);
             (V3 p, double at) = First(other ?? leg, target);
-            return at - t > 1e-3 && Lambert(rb, p, at - t, outer) is { } arc ? arc.V1 - vb : wanted;
+            return at - t > 1e-3 && Transfer(leg, rb, p, at - t, outer, vb + wanted) is { } arc ? arc.V1 - vb : wanted;
         }
         double best = fixedAt ?? 0.0;
         if (fixedAt == null)
@@ -1085,6 +1101,19 @@ public static class PlanNext
             best = Best(Cost, first, first + period, stop);
             if (!(Cost(best) < 1e8))
                 return NextBurn.No("NO WAY OUT FROM THIS ORBIT", target.Name);
+            // A moon in the way bends the path or stops it. It moves on in a day or two, which is little on the way to another body.
+            if (!home && leg.Centre != now.Centre)
+            {
+                for (int k = 0; k * period < 3.0 && k < 60; k++)
+                {
+                    (V3 r, V3 v0) = Coast(now.R, now.V, best + k * period - now.T, mu);
+                    if (Cost(best + k * period) < Cost(best) + 0.05 && !MoonInTheWay(system, here, r, Outbound(r, v, mu), best + k * period))
+                    {
+                        best += k * period;
+                        break;
+                    }
+                }
+            }
         }
         (V3 R, V3 V) s = Coast(now.R, now.V, best - now.T, mu);
         V3 guess = Outbound(s.R, Needs(best), mu) - s.V, change = guess;
@@ -1113,7 +1142,7 @@ public static class PlanNext
                 if (Leave(here, s.R, s.V + dv, best) is not { } o || o.T >= later)
                     return 1e6;
                 (V3 r, V3 v) = Coast(o.R, o.V, later - o.T, outer);
-                return Lambert(r, target.Orbit.At(leg.Arrive).R, leg.Arrive - later, outer) is { } arc ? dv.Length + (arc.V1 - v).Length : 1e6;
+                return Transfer(leg, r, target.Orbit.At(leg.Arrive).R, leg.Arrive - later, outer, v + leg.BurnChange) is { } arc ? dv.Length + (arc.V1 - v).Length : 1e6;
             }
             double[] least = { 0.0, 0.0, 0.0 };
             foreach (double size in new[] { 0.05, 0.02, 0.005, 0.001 })
@@ -1129,6 +1158,28 @@ public static class PlanNext
             return NextBurn.No("NO WAY OUT FROM THIS ORBIT", target.Name);
         change = sent.Change;
         return Sent(system, sent.Leg, to, target, out2, change, now.Centre, best, limits, fixedAt == null ? NextKind.Departure : NextKind.Flyby);
+    }
+
+    /// <summary>Whether a way out of the sphere of a body goes through the sphere of one of its moons.</summary>
+    internal static bool MoonInTheWay(PlanSystem system, PlanBody b, V3 r, V3 v, double t)
+    {
+        PlanBody[] moons = system.All.Where(m => !m.Craft && m.Parent == b && m.Sphere > 0.0).ToArray();
+        double days = moons.Length > 0 ? TimeTo(r, v, b.Mu, b.Sphere, outward: true) : double.NaN;
+        if (double.IsNaN(days))
+            return false;
+        double speed = Math.Sqrt(Math.Max(0.01, V3.Dot(v, v) - 2.0 * b.Mu / r.Length + 2.0 * b.Mu / b.Sphere));
+        foreach (PlanBody moon in moons)
+        {
+            // Steps that no sphere fits between.
+            int steps = (int)Math.Clamp(4.0 * days * DayS * speed / moon.Sphere, 40.0, 2000.0);
+            for (int i = 1; i <= steps; i++)
+            {
+                double at = days * i / steps;
+                if ((Coast(r, v, at, b.Mu).R - moon.Orbit.At(t + at).R).Length < 1.1 * moon.Sphere)
+                    return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>The velocity at a place that leaves the body with a velocity far away.</summary>
@@ -1252,7 +1303,7 @@ public static class PlanNext
     private static NextBurn? Passes(PlanBody b, FlownStop to, CraftState now, double pe, double ap, CraftLimits limits)
     {
         double air = b.Radius + b.EntryAlt;
-        bool low = ap <= to.FinalAp * (1.0 + 1e-3) + 5.0;
+        bool low = to.RaiseTo > 0.0 || ap <= to.FinalAp * (1.0 + 1e-3) + 5.0;
         if (low && pe > air)
             return null;
         double period = 2.0 * Math.PI * Math.Sqrt(Math.Pow(0.5 * (pe + ap), 3.0) / b.Mu) / DayS, toPe = TimeTo(now.R, now.V, b.Mu, pe * (1.0 + 1e-12), outward: true), at = now.T + toPe + 0.5 * period;
@@ -1261,7 +1312,7 @@ public static class PlanNext
         while (at < now.T + limits.LeadDays)
             at += period;
         if (low)
-            return Slow(b, now, at, Math.Max(to.FinalAp, air + 10.0), NextKind.PassRaise);
+            return Slow(b, now, at, Math.Max(to.RaiseTo > 0.0 ? to.RaiseTo : to.FinalAp, air + 10.0), NextKind.PassRaise);
         // A few km of the height decide how deep the air is.
         double allowed = Math.Max(0.5, 0.02 * b.EntryAlt);
         if (Math.Abs(pe - to.Dip) <= allowed)

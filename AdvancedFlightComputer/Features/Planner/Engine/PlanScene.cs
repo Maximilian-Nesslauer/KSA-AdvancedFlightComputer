@@ -69,12 +69,15 @@ public sealed class PlanScene
             {
                 if (solution.Legs[i].Centre != centre)
                     continue;
-                V3[] path = solution.Legs[i].Path(Steps * 4);
+                V3[] path = solution.Legs[i].Whole(Steps * 4);
                 scene.Lines.Add(new SceneLine(path, leg < 0 || i == leg ? SceneInk.PathNow : SceneInk.Path, Leg: i));
                 if (solution.Legs[i].Burn is { } burn)
                     scene.Marks.Add(new SceneMark(burn.Position, "BURN LEG " + (i + 1), SceneInk.Burn, Leg: i));
-                far = Math.Max(far, path.Max(p => p.Length));
+                // The way from a capture out to its apoapsis can be many times as wide as the moons, so it fills the picture only on its own page.
+                far = Math.Max(far, (i == leg ? path : solution.Legs[i].Path(Steps)).Max(p => p.Length));
             }
+            if (centre != null)
+                scene.Passing(system, solution, centre, leg);
             for (int i = 0; i < plan.Events.Count; i++)
             {
                 PlanBody body = system[plan.Events[i].Body];
@@ -89,6 +92,53 @@ public sealed class PlanScene
         }
         scene.Extent = 1.08 * far;
         return scene;
+    }
+
+    // The ways in to the body of the map and out of it, out to its sphere of influence, with the orbit between them.
+    private void Passing(PlanSystem system, PlanSolution s, PlanBody b, int leg)
+    {
+        for (int i = 0; i < s.Stops.Count; i++)
+        {
+            PlanEvent e = s.Plan.Events[i];
+            PlanStop at = s.Stops[i];
+            if (system[e.Body] != b || at.Direct)
+                continue;
+            PlanLeg? into = i > 0 && s.Legs[i - 1].Centre != b ? s.Legs[i - 1] : null, away = i < s.Legs.Count && s.Legs[i].Centre != b ? s.Legs[i] : null;
+            V3? comes = into?.Arriving, goes = away?.Leaving;
+            V3 normal = at.Orbit is { HasPlane: true } held ? held.Normal : at.PassNormal != V3.Zero ? b.FromBody(at.PassNormal)
+                : comes is { } x && goes is { } y && e.Then == Outcome.PassOn && V3.Cross(x, y).Length > 1e-9 * x.Length * y.Length ? V3.Cross(x, y).Unit()
+                : (comes ?? goes) is { } v ? b.FromBody(PlanLimits.Plane(b.ToBody(v), e).Normal) : V3.Zero;
+            if (normal == V3.Zero)
+                continue;
+            double rp = at.PeRadius > 0.0 ? at.PeRadius : b.Radius + (comes is { } fast && e.Then == Outcome.Orbit ? at.Orbit is { } o && !e.Dips ? o.Pe : PlanCosts.ArrivalPe(b, e, fast.Length) : e.Then == Outcome.PassOn ? e.MinAlt : e.Pe);
+            (_into, _away) = (i - 1, i);
+            foreach ((V3? way, bool inbound) in new[] { (comes, true), (goes, false) })
+            {
+                if (way is not { } far || !(far.Length > 0.0))
+                    continue;
+                // A leg of its own page is bright, and the rest of the plan stays in its colour.
+                V3 toPe = Side(b, inbound ? far : (far - normal * V3.Dot(far, normal)).Unit() * far.Length, normal, rp, inbound, leg < 0 || leg == (inbound ? i - 1 : i) ? SceneInk.PathNow : SceneInk.Path);
+                if (inbound && e.Then == Outcome.Orbit && at.Orbit is { } ring && !(i < s.Legs.Count && s.Legs[i].Lead.Count > 0))
+                    Ellipse(b, toPe, normal, ring.Pe, Math.Max(ring.Pe, ring.Ap), SceneInk.Orbit);
+            }
+        }
+        Passes.Clear();
+    }
+
+    // Half of a hyperbola, from its periapsis to the edge of the sphere of influence.
+    private V3 Side(PlanBody b, V3 v, V3 normal, double rp, bool inbound, SceneInk ink)
+    {
+        double e = 1.0 + rp * V3.Dot(v, v) / b.Mu, p = rp * (1.0 + e), ni = Math.Acos(-1.0 / e), edge = b.Sphere > rp ? b.Sphere : 60.0 * b.Radius, end = Math.Min(ni * 0.99999, Acos((p / edge - 1.0) / e));
+        V3 far = inbound ? -v.Unit() : v.Unit(), side = V3.Cross(normal, far), toPe = far * Math.Cos(ni) + side * (inbound ? Math.Sin(ni) : -Math.Sin(ni)), along = V3.Cross(normal, toPe);
+        var points = new V3[2 * Steps + 1];
+        for (int i = 0; i <= 2 * Steps; i++)
+        {
+            // Even steps of the angle near the body, and of the distance far out.
+            double nu = i <= Steps ? 0.8 * end * i / Steps : Acos((p / (p / (1.0 + e * Math.Cos(0.8 * end)) * Math.Pow(edge / (p / (1.0 + e * Math.Cos(0.8 * end))), (i - Steps) / (double)Steps)) - 1.0) / e);
+            points[inbound ? 2 * Steps - i : i] = Conic(toPe, along, e, p, inbound ? -nu : nu);
+        }
+        Lines.Add(new SceneLine(points, ink, Leg: inbound ? _into : _away));
+        return toPe;
     }
 
     private static V3[] Ring(PlanEllipse orbit)
@@ -147,8 +197,8 @@ public sealed class PlanScene
             else if (arriving is { } to && at.Orbit is { } picked)
             {
                 V3 n = b.ToBody(picked.Normal);
-                double pe = e.Lowers ? PlanCosts.ArrivalPe(b, e, to.Length) : picked.Pe;
-                scene.Captured(b, e.Lowers ? e : e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true), n, pe);
+                double pe = e.Dips ? PlanCosts.ArrivalPe(b, e, to.Length) : picked.Pe;
+                scene.Captured(b, e.Dips ? e : e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true), n, pe);
             }
             else if (arriving is { } v)
             {
@@ -159,7 +209,7 @@ public sealed class PlanScene
             }
             else if (at.Orbit is { } held)
             {
-                scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Lowers ? e.Dip : e.Pe);
+                scene.Captured(b, e, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), e.Dips ? e.Dip : e.Pe);
                 if (into != null)
                     scene.FromMoon(b, into);
             }
@@ -217,6 +267,8 @@ public sealed class PlanScene
         Ellipse(b, toPe, normal, pe, ap, SceneInk.Orbit);
         if (e.Lowers)
             Ellipse(b, toPe, normal, Math.Min(e.Pe, e.FinalAp), e.FinalAp, SceneInk.Target);
+        else if (e.Dips)
+            Ellipse(b, toPe, normal, Math.Min(e.Pe, e.Ap), ap, SceneInk.Target);
         Marks.Add(new SceneMark(toPe * (b.Radius + pe), e.Means == Means.Air ? "AIR PASS" : "CAPTURE BURN", SceneInk.Burn));
         Extent = Math.Clamp(b.Radius + 0.55 * ap, 2.4 * b.Radius, 7.0 * b.Radius);
         Eye = Side(normal);
@@ -353,12 +405,10 @@ public sealed class PlanScene
         Lines.Add(new SceneLine(points.ToArray(), SceneInk.Path, Dashed: true, Leg: _into));
     }
 
-    /// <summary>The part of a coast from or to a moon that lies near the body.</summary>
+    /// <summary>A coast from or to a moon, the whole way.</summary>
     private void Near(PlanBody b, PlanLeg leg, int index)
     {
-        V3[] near = leg.Path(Steps * 8).Where(p => p.Length < 14.0 * b.Radius).Select(b.ToBody).ToArray();
-        if (near.Length > 1)
-            Lines.Add(new SceneLine(near, SceneInk.PathNow, Leg: index));
+        Lines.Add(new SceneLine(leg.Whole(Steps * 8).Select(b.ToBody).ToArray(), SceneInk.PathNow, Leg: index));
     }
 
     /// <summary>The way in from a moon, and on past periapsis: without the capture burn the craft climbs back out as far as the moon.</summary>

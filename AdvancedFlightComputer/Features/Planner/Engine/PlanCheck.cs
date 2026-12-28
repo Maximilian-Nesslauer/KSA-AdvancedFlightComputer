@@ -69,7 +69,7 @@ public static class PlanCheck
         return middle + Wrap(value - middle, 360.0);
     }
 
-    private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Lowers: false } && !v.Stop.Direct && !v.Body.Craft;
+    private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Dips: false } && !v.Stop.Direct && !v.Body.Craft;
 
     // The solver picks the apoapsis on the way to a moon, unless the event sets it.
     private static bool PicksAp(PlanVisit v) => v.Event.Moon != MoonPath.Set && PlanEdit.WayIn(v.System, v.Solution.Plan, v.Index);

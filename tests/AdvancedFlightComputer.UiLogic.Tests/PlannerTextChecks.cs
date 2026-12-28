@@ -12,7 +12,7 @@ internal static partial class Program
         Check("the strip starts with the plan", PlannerText.Page(0, "") == "PLAN");
         Check("events and legs take turns in the strip", PlannerText.Page(1, "Earth") == "E1 EARTH" && PlannerText.Page(2, "") == "LEG 1" && PlannerText.Page(3, "Mars") == "E2 MARS", PlannerText.Page(3, "Mars"));
         Check("a solar time has hours and minutes", PlannerText.Hour(9.5) == "09:30" && PlannerText.Hour(23.9999) == "00:00", PlannerText.Hour(23.9999));
-        Check("a capture of a craft is a rendezvous", PlannerText.Goal("CAPTURE", craft: true) == "RENDEZVOUS" && PlannerText.Goal("CAPTURE", craft: false) == "CAPTURE");
+        Check("the event bar says how: by air, and by an orbit before a landing", PlannerText.Kind("ORBIT", air: true, viaOrbit: false) == "ORBIT BY AIR" && PlannerText.Kind("LAND", air: false, viaOrbit: true) == "LAND VIA ORBIT" && PlannerText.Kind("LAND", air: true, viaOrbit: false) == "LAND" && PlannerText.Kind("FLYBY", air: false, viaOrbit: false) == "FLYBY");
         Check("a change shows its sign", PlannerText.Signed(3.0, "F0", " m/s") == "+3 m/s" && PlannerText.Signed(-3.0, "F0", " m/s") == "-3 m/s");
         Check("a broken limit gives the value and the limit", PlannerText.OffLimit("PE ALT", 212.5, 300.0, "km") == "PE ALT 212.5 KM. LIMIT 300." && PlannerText.OffDate("ARRIVE", 3.24) == "ARRIVE 3.2 D AFTER THE LIMIT."
             && PlannerText.OffDate("DEPART", -2.0) == "DEPART 2 D BEFORE THE LIMIT.", PlannerText.OffLimit("PE ALT", 212.5, 300.0, "km"));

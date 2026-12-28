@@ -24,6 +24,9 @@ public sealed record FlownLeg
     public V3 BurnChange { get; init; }
     /// <summary>The velocity against the body left, or zero from an orbit about the centre.</summary>
     public V3 Leaving { get; init; }
+    /// <summary>The most full turns about the centre on the way, and the pole that the transfer goes round. +Z when it is zero.</summary>
+    public int Turns { get; init; }
+    public V3 Pole { get; init; }
 }
 
 /// <summary>What the craft aims at and does at a body of a plan that is flown. Radii in km, the normal in the common frame.</summary>
@@ -59,6 +62,10 @@ public sealed record FlownStop
     /// <summary>The orbit after drag passes, as a radius, and the lowest radius of the passes, km. 0 without passes.</summary>
     public double FinalAp { get; init; }
     public double Dip { get; init; }
+    /// <summary>A pass that has to keep its date, because the leg after it burns on its way or goes to another body about the same centre.</summary>
+    public bool Dated { get; init; }
+    /// <summary>The periapsis to lift to at once after the first pass, as a radius, or 0 while drag passes follow it.</summary>
+    public double RaiseTo { get; init; }
     /// <summary>The apoapsis after the capture can move to make the moon after it stand right.</summary>
     public bool FreeAp { get; init; }
     /// <summary>The moon the craft goes past this body to, or empty. The arrival has to keep its time then.</summary>
@@ -87,13 +94,22 @@ public sealed record PlanFlight
             PlanLeg leg = s.Legs[i - 1];
             legs.Add(new FlownLeg
             {
-                From = plan.Events[i - 1].Body, To = plan.Events[i].Body, Centre = leg.Centre?.Name ?? "", Depart = leg.Depart, Arrive = leg.Arrive,
+                From = Left(system, system[plan.Events[i - 1].Body], leg.Centre).Name, To = plan.Events[i].Body, Centre = leg.Centre?.Name ?? "", Depart = leg.Depart, Arrive = leg.Arrive,
                 BurnAt = leg.Burn?.T, BurnPlace = leg.Burn?.Position ?? V3.Zero, BurnChange = leg.Burn?.Change ?? V3.Zero, Leaving = leg.Leaving ?? V3.Zero,
+                Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
-            stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive });
+            stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
             stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]);
         }
         return new PlanFlight { Craft = craft, Legs = legs, Stops = stops };
+    }
+
+    // The body that a leg leaves: one about its centre, so a craft at a moon stands for its moon.
+    private static PlanBody Left(PlanSystem system, PlanBody from, PlanBody? centre)
+    {
+        while (from != centre && from.Parent is { } parent && parent != centre)
+            from = parent;
+        return from;
     }
 
     // The sphere of a very small moon ends lower than the orbits a plan asks for.
@@ -140,9 +156,9 @@ public sealed record PlanFlight
                 EntryConic c = PlanCosts.Entry(b, v.Length, site.Fpa);
                 return stop with { Pe = c.P / (1.0 + c.E), Normal = b.FromBody(V3.Cross(-vb.Unit(), site.P).Unit()), Entry = b.EntryAlt > 0.0 };
             case Outcome.Orbit when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
-                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
-            case Outcome.Orbit when e.Lowers:
-                return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp };
+                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp, RaiseTo = e.Lowers ? 0.0 : b.Radius + e.Pe };
+            case Outcome.Orbit when e.Dips:
+                return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp, RaiseTo = e.Lowers ? 0.0 : b.Radius + e.Pe };
             default:
                 double pe = s.Orbit?.Pe ?? e.Pe, ap = s.Orbit?.Ap ?? e.Ap;
                 return stop with { Pe = b.Radius + pe, Ap = b.Radius + Math.Max(pe, ap), Normal = s.Orbit is { HasPlane: true } held ? held.Normal : Plane(), FreeAp = s.Orbit is { Round: false } && away?.Centre == b && into.Centre != b };
@@ -159,10 +175,10 @@ public sealed record PlanFlight
             FlownStop stop = f.Stops[f.Leg + 1];
             bool left = now.Centre == next.Centre && now.Centre != leg.Centre && now.Centre != leg.To;
             // From one body to the next about the same centre: the date of the stop is over, and the craft moves away from the body.
-            if (now.Centre == next.Centre && now.Centre == leg.Centre && leg.To != leg.Centre && now.T > leg.Arrive - 0.1 * (leg.Arrive - leg.Depart) && system.Find(leg.To) is { } b)
+            if (now.Centre == next.Centre && now.Centre == leg.Centre && leg.To != leg.Centre && now.T > leg.Arrive - (leg.Turns > 0 ? 0.1 : 0.5) * (leg.Arrive - leg.Depart) && system.Find(leg.To) is { } b)
             {
                 (V3 r, V3 v) = b.Orbit.At(now.T);
-                left |= V3.Dot(now.R - r, now.V - v) > 0.0 && (now.T > stop.T || (now.R - r).Length < 3.0 * b.Sphere);
+                left |= V3.Dot(now.R - r, now.V - v) > 0.0 && (now.T > stop.T || (now.R - r).Length < (now.T > leg.Arrive - 0.1 * (leg.Arrive - leg.Depart) ? 3.0 : 1.2) * b.Sphere);
             }
             // About the planet of the next moon: the way straight on, or an orbit that already meets the moon.
             left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Then == Outcome.PassOn || PlanNext.Meets(system, next, now));

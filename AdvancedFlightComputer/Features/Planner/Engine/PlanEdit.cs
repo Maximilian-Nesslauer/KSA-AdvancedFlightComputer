@@ -100,12 +100,15 @@ public static class PlanEdit
             PlanBody body = system[e.Body];
             if (i > 0 && e.Then == Outcome.Ground && (i < events.Count - 1 || body.Giant || body.Craft))
                 e = Again(system, e, GoalChoice.Capture);
-            if (e.Lowers && !(body.EntryAlt > 0.0))
+            if (e.Dips && !(body.EntryAlt > 0.0))
                 e = Again(system, e, GoalChoice.Capture);
+            if (e is { Then: Outcome.PassOn, Means: Means.Air } && !(body.EntryAlt > 0.0))
+                e = e with { Means = Means.Gravity };
             if (result.Count > 0)
             {
                 PlanEvent last = result[^1];
-                PlanBody at = system[last.Body];
+                // A craft at a moon stands for its moon.
+                PlanBody at = system[last.Body] is { Craft: true, Parent: { IsMoon: true } moon } && body != moon ? moon : system[last.Body];
                 if (body.Parent is { } parent)
                 {
                     if (at == parent)
@@ -126,6 +129,9 @@ public static class PlanEdit
                         result.Add(Make(from, GoalChoice.Capture) with { Auto = true });
                     else if (e.Then == Outcome.PassOn)
                         e = Again(system, e, GoalChoice.Capture);
+                    // The air has a price only for an arrival from outside the sphere of influence.
+                    else if (e is { Then: Outcome.Orbit, Means: Means.Air })
+                        e = e with { Means = Means.Engine };
                 }
                 else if (at == body && last.InOrbit && e.Auto)
                     continue;
@@ -142,7 +148,7 @@ public static class PlanEdit
 
     /// <summary>A craft is a body to fly to from its own primary, and a rendezvous at the primary from elsewhere.</summary>
     public static PlanEvent ForCraft(PlanSystem system, PlanBody craft, PlanEvent? before, GoalChoice goal)
-        => craft.Parent is not { } parent || (before != null && parent.Parent == null && before.Body == parent.Name)
+        => craft.Parent is not { } parent || (before != null && before.Body == parent.Name && (parent.Parent == null || before.Then == Outcome.Start))
             ? Make(craft, goal == GoalChoice.Flyby ? GoalChoice.Flyby : GoalChoice.Capture)
             : Make(parent, GoalChoice.Rendezvous, craft: craft.Name);
 
@@ -152,13 +158,8 @@ public static class PlanEdit
         PlanBody body = system[name];
         at = Math.Clamp(at, 1, plan.Events.Count);
         PlanEvent before = plan.Events[at - 1];
-        if (body is { Craft: true, Parent: { } parent } && goal != GoalChoice.Flyby && before.Body == parent.Name && (at > 1 || parent.IsMoon))
+        if (body is { Craft: true, Parent: { } parent } && goal != GoalChoice.Flyby && before.Body == parent.Name && at > 1)
         {
-            if (at < 2)
-            {
-                answer = "NOT MODELLED: RENDEZVOUS WITHOUT LEAVING A MOON";
-                return null;
-            }
             if (before.Then == Outcome.Ground)
             {
                 answer = "E" + at + " ENDS ON THE SURFACE";
@@ -189,7 +190,7 @@ public static class PlanEdit
             for (int i = 0; i < plan.Events.Count; i++)
             {
                 PlanBody there = system[plan.Events[i].Body];
-                if (there == parent || there.Parent == parent)
+                if (there == parent || there.Parent == parent || (there.Parent != null && there.Parent.Parent == parent))
                     k = i;
             }
             if (k >= 0)
@@ -199,8 +200,144 @@ public static class PlanEdit
         }
         if (at > 1 && plan.Events[at - 1].Then == Outcome.Ground)
             plan = plan.With(at - 1, Again(system, plan.Events[at - 1], GoalChoice.Flyby));
-        return Insert(system, plan, at, name, body is { IsMoon: true, Craft: false } ? GoalChoice.Flyby : GoalChoice.Capture, out answer);
+        return Insert(system, plan, at, name, GoalChoice.Capture, out answer);
     }
+
+    #region Kinds of event
+
+    /// <summary>What an event is on the page. SOI ENTRY and SOI EXIT are planets that the craft only crosses on the way to a moon or from one.</summary>
+    public static EventKind KindOf(PlanSystem system, MissionPlan plan, int index)
+    {
+        PlanEvent e = plan.Events[index];
+        if (e.Auto)
+            return IsReturn(system, plan, index) ? EventKind.Exit : EventKind.Entry;
+        if (e.Moon is MoonPath.Best or MoonPath.Direct && WayIn(system, plan, index))
+            return EventKind.Entry;
+        if (e.Moon == MoonPath.Direct && WayOut(system, plan, index))
+            return EventKind.Exit;
+        return e.Then switch { Outcome.PassOn => EventKind.Flyby, Outcome.Ground => EventKind.Land, Outcome.Craft => EventKind.Rendezvous, _ => system[e.Body].Craft ? EventKind.Rendezvous : EventKind.Orbit };
+    }
+
+    private static EventKind Kind(PlanBody body, GoalChoice goal) => goal switch
+    {
+        GoalChoice.Flyby => EventKind.Flyby,
+        GoalChoice.LandDirect or GoalChoice.CaptureToLand => EventKind.Land,
+        GoalChoice.Rendezvous => EventKind.Rendezvous,
+        _ => body.Craft ? EventKind.Rendezvous : EventKind.Orbit,
+    };
+
+    /// <summary>The kinds a new event can have.</summary>
+    public static List<EventKind> Kinds(PlanSystem system, PlanBody body, bool last) => Goals(system, body, last).Select(g => Kind(body, g)).Distinct().ToList();
+
+    public static List<EventKind> KindsAt(PlanSystem system, MissionPlan plan, int index)
+    {
+        List<EventKind> kinds = GoalsAt(system, plan, index).Select(g => Kind(system[plan.Events[index].Body], g)).Distinct().ToList();
+        EventKind now = KindOf(system, plan, index);
+        if (now is EventKind.Entry or EventKind.Exit)
+            kinds.Insert(0, now);
+        else if (PicksMoonPath(system, plan, index))
+            kinds.Insert(0, WayIn(system, plan, index) ? EventKind.Entry : EventKind.Exit);
+        return kinds;
+    }
+
+    /// <summary>The usual form of a kind of event at a body.</summary>
+    public static GoalChoice Usual(PlanBody body, EventKind kind) => kind switch
+    {
+        EventKind.Flyby => GoalChoice.Flyby,
+        EventKind.Land => body.LandsFromOrbit ? GoalChoice.CaptureToLand : GoalChoice.LandDirect,
+        EventKind.Rendezvous when !body.Craft => GoalChoice.Rendezvous,
+        _ => GoalChoice.Capture,
+    };
+
+    public static MissionPlan SetKind(PlanSystem system, MissionPlan plan, int index, EventKind kind)
+    {
+        PlanEvent e = plan.Events[index];
+        if (kind is EventKind.Entry or EventKind.Exit)
+            return Fix(system, plan.With(index, Again(system, e, GoalChoice.Capture) with { Pe = e.Pe, Moon = MoonPath.Best, Auto = true }));
+        // The craft stops in an orbit asked for, also when it goes on to a moon.
+        if (kind == EventKind.Orbit && e.Then == Outcome.Orbit)
+            return Fix(system, plan.With(index, e with { Auto = false, Moon = WayIn(system, plan, index) ? MoonPath.Orbit : MoonPath.Set }));
+        return SetGoal(system, plan, index, Usual(system[e.Body], kind));
+    }
+
+    /// <summary>Why the craft can't use the air here, or empty.</summary>
+    public static string NoAir(PlanSystem system, MissionPlan plan, int index)
+    {
+        PlanEvent e = plan.Events[index];
+        PlanBody body = system[e.Body];
+        return !(body.EntryAlt > 0.0) ? "NO AIR AT " + body.Name.ToUpperInvariant() + "."
+            : e.Then == Outcome.PassOn && index == plan.Last ? "NEEDS AN EVENT AFTER THIS FLYBY."
+            : IsReturn(system, plan, index) ? "ONLY FOR AN ARRIVAL FROM OUTSIDE THE SOI. THIS ONE COMES FROM " + plan.Events[index - 1].Body.ToUpperInvariant() + "." : "";
+    }
+
+    #endregion
+
+    #region Moons of a planet with an orbit
+
+    /// <summary>The moon whose pass slows the craft before this orbit about its planet, or empty.</summary>
+    public static string AssistOf(PlanSystem system, MissionPlan plan, int index)
+        => index > 2 && plan.Events[index] is { Then: Outcome.Orbit, Auto: false } e && plan.Events[index - 1] is { Then: Outcome.PassOn } pass && system[pass.Body].Parent?.Name == e.Body
+            && plan.Events[index - 2].Body == e.Body && KindOf(system, plan, index - 2) == EventKind.Entry ? pass.Body : "";
+
+    /// <summary>The craft comes to this orbit from outside the sphere of influence, so a moon can slow it on the way in.</summary>
+    public static bool TakesAssist(PlanSystem system, MissionPlan plan, int index)
+        => index > 0 && plan.Events[index] is { Then: Outcome.Orbit, Auto: false } e && system[e.Body] is { IsMoon: false, Craft: false } && Assists(system, e.Body).Any()
+            && (AssistOf(system, plan, index).Length > 0 || (Centre(system, plan, index - 1) != e.Body && KindOf(system, plan, index) == EventKind.Orbit));
+
+    public static IEnumerable<PlanBody> Assists(PlanSystem system, string planet) => system.All.Where(b => !b.Craft && b.Parent?.Name == planet);
+
+    /// <summary>Puts a pass of a moon before an orbit about its planet, or takes it out when the moon is empty. The pass goes through the air where the moon has some.</summary>
+    /// <param name="air">Through the air, or null for wherever there is some.</param>
+    public static MissionPlan SetAssist(PlanSystem system, MissionPlan plan, int index, string moon, out int now, bool? air = null)
+    {
+        List<PlanEvent> events = plan.Events.ToList();
+        now = index;
+        if (AssistOf(system, plan, index).Length > 0)
+        {
+            events.RemoveRange(index - 2, 2);
+            now -= 2;
+        }
+        if (moon.Length > 0)
+        {
+            PlanBody body = system[moon];
+            PlanEvent pass = Make(body, GoalChoice.Flyby);
+            events.Insert(now, body.EntryAlt > 0.0 && air != false ? pass with { Means = Means.Air } : pass);
+            events.Insert(now, Make(body.Parent!, GoalChoice.Capture) with { Auto = true });
+            now += 2;
+        }
+        return Fix(system, plan.With(events));
+    }
+
+    /// <summary>The orbit about its planet that a moon can go before or after, or -1 when there is no choice.</summary>
+    public static int OrbitOfMoon(PlanSystem system, MissionPlan plan, string name)
+    {
+        if (!system.Has(name) || system[name] is not { Craft: false, Parent: { IsMoon: false } planet })
+            return -1;
+        for (int i = plan.Last; i > 0; i--)
+        {
+            PlanEvent e = plan.Events[i];
+            if (e.Body == planet.Name && e is { Then: Outcome.Orbit, Auto: false } && (Centre(system, plan, i - 1) != e.Body || AssistOf(system, plan, i).Length > 0) && (i == plan.Last || system[plan.Events[i + 1].Body].Parent != planet))
+                return i;
+        }
+        return -1;
+    }
+
+    /// <summary>Adds a moon before the orbit about its planet, after it, or in its place.</summary>
+    public static MissionPlan? PutMoon(PlanSystem system, MissionPlan plan, int orbit, string moon, MoonPlace place, out string answer)
+    {
+        string planet = plan.Events[orbit].Body;
+        if (place == MoonPlace.Before)
+        {
+            MissionPlan assisted = SetAssist(system, plan, orbit, moon, out int now);
+            answer = moon.ToUpperInvariant() + " SLOWS THE CRAFT BEFORE E" + (now + 1) + " " + planet.ToUpperInvariant();
+            return assisted;
+        }
+        if (Insert(system, plan, orbit + 1, moon, GoalChoice.Capture, out answer) is not { } next)
+            return null;
+        return SetKind(system, next, orbit, place == MoonPlace.After ? EventKind.Orbit : EventKind.Entry);
+    }
+
+    #endregion
 
     public static MissionPlan Remove(PlanSystem system, MissionPlan plan, int index)
         => Fix(system, plan.With(plan.Events.Where((_, i) => i != index)));
@@ -285,12 +422,12 @@ public static class PlanEdit
 
     /// <summary>The craft arrives from elsewhere and goes on to a moon of this body.</summary>
     public static bool WayIn(PlanSystem system, MissionPlan plan, int index)
-        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Lowers: false } && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
+        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Dips: false } && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
             && Centre(system, plan, index - 1) != plan.Events[index].Body;
 
     /// <summary>The craft comes from a moon of this body and leaves for elsewhere.</summary>
     public static bool WayOut(PlanSystem system, MissionPlan plan, int index)
-        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Lowers: false } && IsReturn(system, plan, index) && system[plan.Events[index - 1].Body].Parent?.Name == plan.Events[index].Body
+        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Dips: false } && IsReturn(system, plan, index) && system[plan.Events[index - 1].Body].Parent?.Name == plan.Events[index].Body
             && Centre(system, plan, index + 1) != plan.Events[index].Body;
 
     /// <summary>The craft only needs this planet to reach a moon or to leave one, so the way there is a choice.</summary>

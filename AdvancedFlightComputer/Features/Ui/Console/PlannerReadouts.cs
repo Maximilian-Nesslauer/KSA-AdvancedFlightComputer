@@ -51,9 +51,11 @@ internal static class PlannerReadouts
     {
         PlanLeg leg = s.Legs[index];
         (double angle, double lowest) = leg.Sweep();
-        text.TopLeft.Add(("DEPART", PlannerView.When(leg.Depart)));
-        text.TopLeft.Add(("ARRIVE", PlannerView.When(leg.Arrive)));
-        text.TopLeft.Add(("FLIGHT TIME", Fmt.Time(leg.Days * PlannerFrame.DayS)));
+        if (leg.Lead.Count > 0)
+            text.TopLeft.Add(("FROM", PlannerView.When(leg.Begins)));
+        text.TopLeft.Add((leg.Lead.Count > 0 ? "TRANSFER BURN" : "DEPART", PlannerView.When(leg.Depart)));
+        text.TopLeft.Add((s.Stops[index + 1].Direct ? "SOI BOUNDARY" : "ARRIVE", PlannerView.When(s.Span(index).To)));
+        text.TopLeft.Add(("FLIGHT TIME", PlannerView.Time(s, index)));
         if (leg.Leaving is { } leaving)
             text.TopRight.Add(("V INF OUT", Speed(leaving.Length)));
         if (leg.Arriving is { } arriving)
@@ -78,7 +80,7 @@ internal static class PlannerReadouts
         PlanBody b = system[e.Body];
         PlanStop at = s.Stops[index];
         PlanLeg? into = index > 0 ? s.Legs[index - 1] : null, away = index < s.Plan.Last ? s.Legs[index] : null;
-        text.TopLeft.Add((PlannerText.Page(2 * index + 1, PlannerView.NameOf(e)), PlannerView.GoalOf(e)));
+        text.TopLeft.Add((PlannerText.Page(2 * index + 1, PlannerView.NameOf(e)), PlannerView.KindOf(s.Plan, index)));
         text.TopLeft.Add((index == 0 ? "DEPARTURE" : "ARRIVAL", PlannerView.When(at.T)));
         if (index > 0 && at.DepartAt is { } leaves)
             text.TopLeft.Add(("DEPARTURE", PlannerView.When(leaves)));
@@ -182,7 +184,7 @@ internal static class PlannerReadouts
     {
         PlanEvent e = s.Plan.Events[index];
         PlanStop at = s.Stops[index];
-        var lines = new List<string> { PlannerView.GoalOf(e), PlannerView.When(at.T) };
+        var lines = new List<string> { PlannerView.KindOf(s.Plan, index), PlannerView.When(at.T) };
         if (at.Dv >= 1.0)
             lines.Add("DV " + Fmt.DvWhole(at.Dv));
         if (index > 0 && s.Legs[index - 1].Arriving is { } into)

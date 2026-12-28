@@ -132,7 +132,7 @@ internal sealed class MoonCost
     private double AtMoon(double speed) => _next.Then switch
     {
         Outcome.PassOn => 0.0,
-        Outcome.Orbit when _next.Lowers => Aerocapture.Of(_moon, _next, speed) is { } air ? air.TrimDv + air.Penalty : BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
+        Outcome.Orbit when _next.Dips => Aerocapture.Of(_moon, _next, speed) is { } air ? air.TrimDv + air.Penalty : BurnFromOrbit(_moon, speed, _next.Dip, _next.Ap),
         _ => BurnFromOrbit(_moon, speed, _next.Pe, _next.Ap),
     };
 

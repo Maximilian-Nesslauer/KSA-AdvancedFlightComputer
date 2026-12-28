@@ -8,18 +8,43 @@ internal static class PlannerText
     public static readonly string[] Sequences = { "SEQUENCE", "SEARCH" };
     public static readonly string[] SequenceCards = { "Events picked by hand.", "Searches the order of flybys to one destination. A click on a route puts it in the plan." };
 
-    /// <summary>In the order of MoonPath of the planner engine, which this layer does not see.</summary>
-    public static readonly string[] MoonPaths = { "SET", "ORBIT", "DIRECT", "BEST" };
-    public static readonly string[] MoonPathCards =
+    /// <summary>In the order of EventKind of the planner engine, which this layer does not see.</summary>
+    public static readonly string[] Kinds = { "FLYBY", "ORBIT", "LAND", "RENDEZVOUS", "SOI ENTRY", "SOI EXIT" };
+    /// <summary>How the craft crosses the sphere of influence of a planet to a moon or from one.</summary>
+    public static readonly string[] Vias = { "BEST", "DIRECT", "ORBIT" };
+    public static readonly string[] ViaCards =
     {
-        "Capture orbit as entered.",
-        "Capture orbit first. The solver picks its apoapsis and plane.",
-        "Past the planet. No burn there.",
-        "The cheaper of ORBIT and DIRECT.",
+        "The cheaper of DIRECT and ORBIT.",
+        "Straight to the next event. No burn here.",
+        "A burn into an orbit here first. The solver picks its apoapsis and plane.",
     };
+    public static readonly string[] LandVias = { "DIRECT", "ORBIT" };
+    public static readonly string[] LandViaCards = { "Straight into the air from the approach.", "A burn into an orbit first, then a deorbit burn on a pass over the site." };
+    public static readonly string[] Aps = { "SOLVED", "SET" };
+    public static readonly string[] ApCards = { "The solver picks the apoapsis and the plane for the way on.", "The orbit as entered." };
+    public static readonly string[] OffOn = { "OFF", "ON" };
+    public static readonly string[] DragCards = { "The orbit stays as it is after the arrival.", "Passes through the air lower the orbit to FINAL AP." };
+    public const string AssistTip = "A pass of a moon on the way in takes speed off, so the capture burn is smaller. It goes through the air of a moon that has some.";
+    public const string None = "NONE";
+    public static readonly string[] AssistHeads = { "ASSIST", "TOTAL DV", "SAVES" };
+    public const string AssistTableTip = "The whole plan with each moon passed before the orbit. A pick puts it in the plan.";
+    public static readonly string[] PlaceVerbs = { "BEFORE ORBIT", "AFTER ORBIT", "NO ORBIT" };
+    public static readonly string[] PlaceTips =
+    {
+        "A pass of the moon slows the craft first, and the orbit about the planet comes after it.",
+        "The orbit about the planet first, then on to the moon.",
+        "On to the moon. The craft stops at the planet only where that is cheaper.",
+    };
+    public const string Turns = "MAX TURNS";
+    public const string TurnsTip = "Full turns allowed on the way. More take longer, and can cost less. AUTO: 8 about a planet, 0 about the star.";
 
-    /// <summary>In the order of GoalChoice of the planner engine, which this layer does not see.</summary>
-    public static readonly string[] Goals = { "FLYBY", "CAPTURE", "AEROBRAKE", "LAND", "CAPTURE TO LAND", "RENDEZVOUS" };
+    /// <summary>The kind of an event with how it is done, for the event bar.</summary>
+    public static string Kind(string kind, bool air, bool viaOrbit) => kind switch
+    {
+        "LAND" when viaOrbit => "LAND VIA ORBIT",
+        "FLYBY" or "ORBIT" when air => kind + " BY AIR",
+        _ => kind,
+    };
     public static readonly string[] Aims = { "DV", "TIME" };
     public static readonly string[] AimCards = { "Lowest DV.", "Each day costs 4 m/s about the star, and 20 m/s about a planet." };
     public static readonly string[] Starts = { "ORBIT", "SITE" };
@@ -108,8 +133,6 @@ internal static class PlannerText
 
     public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" ? " AT " : " TO ") + target.ToUpperInvariant();
 
-    public static string Goal(string goal, bool craft) => craft && goal == "CAPTURE" ? "RENDEZVOUS" : goal;
-
     /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
     public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);
 
@@ -145,17 +168,17 @@ internal static class PlannerText
 
     public const string AeroPassVerb = "SET AEROPASS";
     public const string AeroPassTip = "Sets AEROPASS on LAND with the exit and the plane of the plan, and opens LAND > ENTRY/BRAKING.";
-    public static readonly string[] PassesBy = { "GRAVITY", "AIR" };
+    public static readonly string[] FlybysBy = { "GRAVITY", "AIR" };
     public static readonly string[] PassCards =
     {
         "Passes above the air. A burn at the periapsis does what the turn does not.",
         "Passes through the air, which takes speed off. AEROPASS on LAND flies it. The periapsis comes from the lift and the load limit of the craft.",
     };
-    public static readonly string[] CapturesBy = { "ENGINE", "AIR" };
-    public static readonly string[] CaptureCards =
+    public static readonly string[] OrbitsBy = { "ENGINE", "AIR" };
+    public static readonly string[] OrbitCards =
     {
-        "A burn at the periapsis takes the craft to CAPTURE AP. The drag passes come after it.",
-        "One pass through the air takes the craft to CAPTURE AP. AEROPASS on LAND flies it. The periapsis comes from the lift and the load limit of the craft.",
+        "A burn at the periapsis.",
+        "One pass through the air takes the craft to the apoapsis, and a burn there lifts the periapsis. AEROPASS on LAND flies it. The periapsis comes from the lift and the load limit of the craft.",
     };
     public static readonly string[] EntryAngles = { "FROM CRAFT", "SET" };
     public static readonly string[] EntryAngleCards =

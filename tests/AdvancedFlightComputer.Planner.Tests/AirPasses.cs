@@ -8,6 +8,10 @@ namespace AdvancedFlightComputer.Planner.Tests;
 internal static class AirPasses
 {
     /// <summary>A plan with a pass through the air, on a system with air and spheres of influence.</summary>
+    /// <summary>Gives the events by air a craft, as the page does.</summary>
+    public static MissionPlan Fill(PlanSystem system, MissionPlan plan)
+        => PlanEdit.Fix(system, plan.With(plan.Events.Select(e => e.Means == Means.Air ? e with { Ship = Entries.Ship } : e)));
+
     public static PlanEvent Air(PlanSystem system, string body) => PlanEdit.Make(system[body], GoalChoice.Flyby) with { Means = Means.Air, Ship = Entries.Ship };
 
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose)

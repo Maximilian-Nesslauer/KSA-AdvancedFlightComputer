@@ -49,6 +49,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} moon checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("tours"))
+        {
+            Tours.Run(system, Check, true);
+            Console.WriteLine($"{_failures} of {_checks} tour checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("limits"))
         {
             Limits.Run(system, Check, true);
@@ -69,6 +75,7 @@ internal static class Program
         {
             Entries.Run(system, Check, verbose);
             Limits.Run(system, Check, verbose);
+            Tours.Run(system, Check, verbose);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
             AirPasses.Run(system, Check, verbose);
@@ -379,7 +386,7 @@ internal static class Program
         Is(Add(plan, "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
         Is(Add(plan, "EARTH STATION", GoalChoice.Capture), "EARTH:Depart EARTH STATION:Capture");
         Is(Add(Add(plan, "MARS", GoalChoice.Capture), "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
-        Is(PlanEdit.Append(system, moon, "MOON", out _)!, "EARTH:Depart MOON:Capture MOON:Flyby");
+        Is(PlanEdit.Append(system, moon, "MOON", out _)!, "EARTH:Depart MOON:Capture MOON:Capture");
         Is(PlanEdit.Move(system, Add(mars, "VENUS", GoalChoice.Flyby), 2, -1), "EARTH:Depart VENUS:Flyby MARS:Capture");
         Is(PlanEdit.Remove(system, Add(moon, "MARS", GoalChoice.Capture), 1), "EARTH:Depart EARTH:Capture MARS:Capture".Replace("EARTH:Capture ", ""));
         Check(PlanEdit.GoalsAt(system, moon, 1).Contains(GoalChoice.Rendezvous), "a station offers a rendezvous");
@@ -519,7 +526,7 @@ internal static class Program
                     Near(s.Stops[i].T, hold, 1e-9, name + " held while refined");
                 Check(plan.Events[i].NoLaterThan is not { } limit || s.Stops[i].T <= limit + 0.1, name + " refined past its latest arrival");
             }
-            Check(s.Legs.All(l => l.Burn == null || (l.Centre == null && l.Burn.T > l.Depart && l.Burn.T < l.Arrive)), name + ": burns on the legs about the star");
+            Check(s.Legs.All(l => l.Burn == null || (l.Burn.T > l.Depart && l.Burn.T < l.Arrive)), name + ": burns during their legs");
             FlyBurns(s, name + " refined");
             Scenes(system, s, plan, name + " refined");
         }

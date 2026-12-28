@@ -56,10 +56,16 @@ public static class PlanMath
     /// <summary>The time of half an ellipse between two radii, days.</summary>
     public static double Hohmann(double mu, double r1, double r2) => Math.PI * Math.Sqrt(Math.Pow((r1 + r2) / 2.0, 3.0) / mu) / DayS;
 
-    /// <summary>Single-revolution transfer, prograde about +Z. Null when there is none.</summary>
-    public static (V3 V1, V3 V2)? Lambert(V3 p, V3 q, double tofDays, double mu)
+    /// <summary>The most full turns that a transfer of this time can make on the way.</summary>
+    public static int MostTurns(V3 p, V3 q, double tofDays, double mu)
+        => (int)Math.Min(1000.0, tofDays * DayS / (2.0 * Math.PI * Math.Sqrt(Math.Pow((p.Length + q.Length + (p - q).Length) / 4.0, 3.0) / mu)));
+
+    /// <summary>The transfer between two places in a time, prograde about a pole. Null when there is none.</summary>
+    /// <param name="pole">+Z when it is null.</param>
+    /// <param name="turns">Full turns on the way. There are two such transfers: the faster ellipse for a positive number and the slower one for a negative number.</param>
+    public static (V3 V1, V3 V2)? Lambert(V3 p, V3 q, double tofDays, double mu, V3? pole = null, int turns = 0)
     {
-        double r1 = p.Length, r2 = q.Length, h = p.X * q.Y - p.Y * q.X;
+        double r1 = p.Length, r2 = q.Length, h = pole is { } up ? V3.Dot(V3.Cross(p, q), up) : p.X * q.Y - p.Y * q.X;
         double angle = Acos(V3.Dot(p, q) / r1 / r2);
         if (h < 0.0)
             angle = 2.0 * Math.PI - angle;
@@ -68,6 +74,47 @@ public static class PlanMath
             return null;
         double target = tofDays * DayS * Math.Sqrt(mu);
         double lo = -60.0, hi = 4.0 * Math.PI * Math.PI - 1e-6, z = 0.0, y = 0.0;
+        bool falls = false;
+        if (turns != 0)
+        {
+            int n = Math.Abs(turns);
+            if (n > MostTurns(p, q, tofDays, mu))
+                return null;
+            double Time(double u)
+            {
+                (double c, double s) = Stumpff(u);
+                double w = r1 + r2 + a * (u * s - 1.0) / Math.Sqrt(c), x = Math.Sqrt(Math.Max(0.0, w) / c);
+                return x * x * x * s + a * Math.Sqrt(Math.Max(0.0, w));
+            }
+            // The time has one lowest value between two full turns, and a transfer on each side of it.
+            const double K = 0.6180339887498949;
+            (lo, hi) = (4.0 * Math.PI * Math.PI * n * n * (1.0 + 1e-9), 4.0 * Math.PI * Math.PI * (n + 1.0) * (n + 1.0) * (1.0 - 1e-9));
+            double from = lo, to = hi, m1 = to - K * (to - from), m2 = from + K * (to - from), t1 = Time(m1), t2 = Time(m2);
+            for (int k = 0; k < 40 && Math.Min(t1, t2) > target * (1.0 - 1e-9) || k < 24; k++)
+            {
+                if (t1 < t2)
+                {
+                    (to, m2, t2) = (m2, m1, t1);
+                    m1 = to - K * (to - from);
+                    t1 = Time(m1);
+                }
+                else
+                {
+                    (from, m1, t1) = (m1, m2, t2);
+                    m2 = from + K * (to - from);
+                    t2 = Time(m2);
+                }
+            }
+            if (Math.Min(t1, t2) > target)
+                return null;
+            double middle = t1 < t2 ? m1 : m2;
+            falls = turns > 0;
+            if (falls)
+                hi = middle;
+            else
+                lo = middle;
+            z = (lo + hi) / 2.0;
+        }
         for (int k = 0; k < 48; k++)
         {
             (double c, double s) = Stumpff(z);
@@ -79,7 +126,7 @@ public static class PlanMath
                 double x = Math.Sqrt(y / c), miss = x * x * x * s + a * Math.Sqrt(y) - target;
                 if (Math.Abs(miss) < 1e-7 * target)
                     break;
-                if (miss < 0.0)
+                if (miss < 0.0 != falls)
                     lo = z;
                 else
                     hi = z;

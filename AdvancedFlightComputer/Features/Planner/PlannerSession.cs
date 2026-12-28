@@ -10,7 +10,14 @@ using KSA;
 namespace AdvancedFlightComputer.Features.Planner;
 
 /// <summary>Another way to land, with what it costs. The solution is null while it is still worked out.</summary>
-internal sealed record PlannerTrade(string Name, bool FromOrbit, LightLimit Light, PlanSolution? Solution);
+internal sealed record PlannerTrade(string Name, bool FromOrbit, LightLimit Light, PlanSolution? Solution)
+{
+    /// <summary>The whole plan with a moon before the orbit of an event, or null for another way to land.</summary>
+    public MissionPlan? Plan { get; init; }
+    public int Event { get; init; }
+    public string Moon { get; init; } = "";
+    public bool Air { get; init; }
+}
 
 /// <summary>
 /// The mission plan of TRANSFER. Every edit solves the plan again on one worker, and the page takes the result while it draws. It only reads the game: <see cref="PlannerBurns"/> makes the burns.
@@ -319,9 +326,6 @@ internal static class PlannerSession
         main = Task.Run(() => Solve(null), token);
         refined = main.ContinueWith(first =>
         {
-            // Coasts about a planet to its moons have no burn on the way.
-            if (first.Result.Solution.Legs.All(leg => leg.Centre != null))
-                return first.Result;
             try
             {
                 return Solve(refine);
@@ -345,6 +349,9 @@ internal static class PlannerSession
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         Task<PlannerTrade[]> others = clash.ContinueWith(_ => trades.Select(t =>
         {
+            // A search for burns on every one of these takes too long, and the first solve ranks them.
+            if (t.Plan is { } other)
+                return t with { Solution = PlanSolver.Solve(system, other, token) };
             PlanEvent landing = plan.Events[plan.Last] with { Means = t.FromOrbit ? Means.Engine : Means.Air, Light = t.Light };
             return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near) };
         }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
@@ -358,6 +365,20 @@ internal static class PlannerSession
     private static PlannerTrade[] Variants(PlanSystem system, MissionPlan plan)
     {
         PlanEvent last = plan.Events[plan.Last];
+        if (Enumerable.Range(1, plan.Last).Where(i => PlanEdit.TakesAssist(system, plan, i)).ToArray() is { Length: > 0 } orbits)
+        {
+            int at = orbits[^1];
+            PlannerTrade With(string name, string moon, bool air)
+                => new(name, false, LightLimit.Off, null) { Plan = PlannerEntry.Fill(system, PlanEdit.SetAssist(system, plan, at, moon, out _, air)), Event = at, Moon = moon, Air = air };
+            var ways = new List<PlannerTrade> { With("NONE", "", false) };
+            foreach (PlanBody moon in PlanEdit.Assists(system, plan.Events[at].Body).OrderByDescending(m => m.Mu).Take(4))
+            {
+                ways.Add(With(moon.Name.ToUpperInvariant() + ", GRAVITY", moon.Name, false));
+                if (moon.Air != null)
+                    ways.Add(With(moon.Name.ToUpperInvariant() + ", AIR", moon.Name, true));
+            }
+            return ways.ToArray();
+        }
         if (last.Then != Outcome.Ground)
             return Array.Empty<PlannerTrade>();
         var trades = new List<PlannerTrade>();

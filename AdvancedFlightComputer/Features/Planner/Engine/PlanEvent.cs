@@ -69,6 +69,9 @@ public sealed record PlanEvent
     /// <summary>The planner put this event in to make the plan flyable.</summary>
     public bool Auto { get; init; }
 
+    /// <summary>The most full turns on the way to this event, or null for the usual: none about the star, and a few about a planet.</summary>
+    public int? MostTurns { get; init; }
+
     // Departure
     public int Passes { get; init; } = 1;
     public bool FromSite { get; init; }
@@ -136,15 +139,24 @@ public sealed record PlanEvent
     /// <summary>The craft can go on from here: it holds an orbit.</summary>
     public bool InOrbit => Then is not Outcome.PassOn and not Outcome.Ground;
 
+    /// <summary>The craft comes to its orbit through the air: it arrives in it, and lifts its periapsis out of it at the end.</summary>
+    public bool Dips => Then == Outcome.Orbit && (Lowers || Means == Means.Air);
+
     /// <summary>The craft can fly in the air of the body, where it has some.</summary>
     public bool MeetsAir => Then == Outcome.Ground || Lowers || Means == Means.Air;
 
     /// <summary>The solver has a price for this kind of event.</summary>
-    public bool Modelled => (Means, Then, Lowers) is (Means.Gravity, Outcome.PassOn, false) or (Means.Engine, Outcome.Start or Outcome.Craft, false) or (Means.Engine, Outcome.Orbit, _) or (Means.Air, Outcome.Orbit, true) or (Means.Air, Outcome.PassOn, false)
+    public bool Modelled => (Means, Then, Lowers) is (Means.Gravity, Outcome.PassOn, false) or (Means.Engine, Outcome.Start or Outcome.Craft, false) or (Means.Engine, Outcome.Orbit, _) or (Means.Air, Outcome.Orbit, _) or (Means.Air, Outcome.PassOn, false)
         or (Means.Engine or Means.Air, Outcome.Ground, false);
 }
 
-/// <summary>The kinds of event the page offers. Each is a means, an outcome and defaults, which <see cref="PlanEdit.Make"/> puts together.</summary>
+/// <summary>What an event is, apart from how it is done.</summary>
+public enum EventKind { Flyby, Orbit, Land, Rendezvous, Entry, Exit }
+
+/// <summary>Where a moon goes when the plan already has an orbit about its planet.</summary>
+public enum MoonPlace { Before, After, Instead }
+
+/// <summary>The forms of event with defaults of their own. Each is a means, an outcome and defaults, which <see cref="PlanEdit.Make"/> puts together.</summary>
 public enum GoalChoice { Flyby, Capture, Aerobrake, LandDirect, CaptureToLand, Rendezvous }
 
 /// <summary>The events of a mission and the search limits.</summary>

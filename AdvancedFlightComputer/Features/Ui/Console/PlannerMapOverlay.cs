@@ -195,7 +195,7 @@ internal static class PlannerMapOverlay
             PlanLeg coast = s.Legs[i];
             if (coast.Centre != centre || !lens.See(coast.Middle(), out float2 middle))
                 continue;
-            Label(dl, middle, PlannerText.Page(2 * i + 2, "") + "  " + Fmt.Time(coast.Days * PlannerFrame.DayS), i == leg || leg < 0 ? Palette.Leg(i) : Palette.Dim, Array.Empty<string>());
+            Label(dl, middle, PlannerText.Page(2 * i + 2, "") + "  " + PlannerView.Time(s, i), i == leg || leg < 0 ? Palette.Leg(i) : Palette.Dim, Array.Empty<string>());
         }
         if (page >= 0)
             PlannerView.Open(page);

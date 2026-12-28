@@ -580,6 +580,12 @@ public static class PlanCosts
     /// <summary>The time and the last burn of braking down from the capture orbit in the air.</summary>
     public static (double Days, double RaiseDv) Braking(PlanBody b, PlanEvent e)
     {
+        // One pass, and the burn at the apoapsis after it.
+        if (!e.Lowers)
+        {
+            double low = b.Radius + e.Dip, high = b.Radius + e.Ap, up = b.Radius + Math.Min(e.Pe, e.Ap);
+            return (0.5 * PeriodOf(b, e.Dip, e.Ap), 1000.0 * Math.Abs(Math.Sqrt(2.0 * b.Mu * (1.0 / high - 1.0 / (high + up))) - Math.Sqrt(2.0 * b.Mu * (1.0 / high - 1.0 / (high + low)))));
+        }
         double p = b.Radius + e.Dip, a = e.Ap, days = 0.0, k = Math.Pow(Math.Max(1.0, e.FinalAp) / e.Ap, 1.0 / e.BrakePasses);
         for (int i = 0; i < e.BrakePasses; i++)
         {
@@ -744,7 +750,7 @@ public static class PlanCosts
             case Outcome.Ground:
                 Landing land = Land(b, e, t, arrive, fromStar);
                 return new ArrivalCost { Dv = land.Dv, Penalty = land.Penalty, Land = land };
-            case Outcome.Orbit when !e.Lowers:
+            case Outcome.Orbit when !e.Dips:
                 return new ArrivalCost { Dv = BurnFromOrbit(b, arrive.Length, e.Pe, e.Ap) };
             case Outcome.Orbit:
                 (double days, double raise) = Braking(b, e);
@@ -759,7 +765,7 @@ public static class PlanCosts
 
     /// <summary>The periapsis altitude an arrival aims at.</summary>
     public static double ArrivalPe(PlanBody b, PlanEvent e, double vinf)
-        => !e.Lowers ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
+        => !e.Dips ? e.Pe : Aerocapture.Of(b, e, vinf)?.Pe ?? e.Dip;
 
     /// <summary>The orbit about the parent of a tour after an arrival from outside.</summary>
     public static HeldOrbit OrbitOfArrival(PlanSystem system, PlanEvent e, V3 arrive, double t)
