@@ -296,16 +296,16 @@ internal static class PlannerView
         foreach (PlanBody planet in System.All.Where(b => b is { IsMoon: false, Craft: false, Small: false }))
         {
             Add(planet, planet.Name);
-            foreach (PlanBody moon in System.All.Where(b => b.Parent == planet && !b.Craft))
+            foreach (PlanBody moon in System.All.Where(b => b.Parent == planet && (!b.Craft || (b.Rock && !start))))
                 Add(moon, planet.Name + " / " + moon.Name);
         }
         foreach (PlanBody small in System.All.Where(b => b is { IsMoon: false, Craft: false, Small: true }))
         {
             Add(small, small.Name);
-            foreach (PlanBody moon in System.All.Where(b => b.Parent == small && !b.Craft))
+            foreach (PlanBody moon in System.All.Where(b => b.Parent == small && (!b.Craft || (b.Rock && !start))))
                 Add(moon, small.Name + " / " + moon.Name);
         }
-        foreach (PlanBody craft in System.All.Where(b => b.Craft && (start ? b.Parent == null : b.Name != Plan.Events[0].Body)))
+        foreach (PlanBody craft in System.All.Where(b => b.Craft && !b.Rock && (start ? b.Parent == null : b.Name != Plan.Events[0].Body)))
             Add(craft, "CRAFT / " + craft.Name + (craft.Parent != null ? " (" + craft.Parent.Name + ")" : ""));
         return (names, labels);
     }
@@ -351,7 +351,7 @@ internal static class PlannerView
         double earliest = PlannerSession.EarliestS, window = Plan.Window;
         if (ConsoleUi.TimeRow("EARLIEST DEPARTURE", "AfcPlannerFrom", ref earliest, RouteText.WindowTip))
             PlannerSession.SetEarliest(earliest);
-        if (Number("WINDOW", "##AfcPlannerWindow"u8, ref window, 10.0, 1.0, 20000.0, "days", "Departure dates searched. A plan that starts to a moon searches at most 40 days."))
+        if (Number("WINDOW", "##AfcPlannerWindow"u8, ref window, 10.0, 1.0, 20000.0, "days", "Departure dates searched. A plan that starts to a moon searches at most 40 days, or three turns of the slowest moon."))
             PlannerSession.Set(Plan with { Window = window }, field: "WINDOW");
         int aim = ConsoleUi.ChoiceRow("MINIMISE", "AfcPlannerAim", PlannerText.Aims, (int)Plan.Aim, default, PlannerText.AimCards);
         if (aim >= 0)
@@ -433,6 +433,8 @@ internal static class PlannerView
                 Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
                 if (burn.TrimLater)
                     ConsoleUi.MutedWrapped(PlannerText.TrimLater);
+                if (burn.Dv > PlannerText.LargeCorrection)
+                    ConsoleUi.MutedWrapped(PlannerText.CorrectionLarge);
             }
         }
         else if (PlannerBurns.Next is { } none)
@@ -498,8 +500,8 @@ internal static class PlannerView
     // Turns only make sense from one body to another about the same centre.
     private static void TurnsRow(int leg)
     {
-        PlanBody from = System[Plan.Events[leg].Body], to = System[Plan.Events[leg + 1].Body];
-        if (from.Parent != to.Parent)
+        PlanBody from = PlanEdit.Place(System, Plan.Events[leg].Body), to = PlanEdit.Place(System, Plan.Events[leg + 1].Body);
+        if (from.Parent != to.Parent || from == to)
             return;
         PlanEvent e = Plan.Events[leg + 1];
         Optional(leg + 1, PlannerText.Turns, "AfcPlannerTurnsOn", "##AfcPlannerTurns"u8, e.MostTurns, 1.0, (x, v) => x with { MostTurns = v is { } n ? (int)Math.Round(n) : null }, 1.0, 0.0, 20.0, "", PlannerText.TurnsTip);
@@ -514,7 +516,11 @@ internal static class PlannerView
         Row("CENTRE", leg.Centre?.Name ?? System.Star);
         if (leg.Lead.Count > 0)
             Row("FROM", When(leg.Begins));
-        Row(leg.Lead.Count > 0 ? "TRANSFER BURN" : "DEPART", When(leg.Depart));
+        // The leg after a pass straight to the star begins at the edge of the sphere, long after it is nearest to the planet.
+        if (s.Stops[index].Direct)
+            Row("SOI BOUNDARY", When(s.Span(index).From));
+        else
+            Row(leg.Lead.Count > 0 ? "TRANSFER BURN" : "DEPART", When(leg.Depart));
         Row(s.Stops[index + 1].Direct ? "SOI BOUNDARY" : "ARRIVE", When(s.Span(index).To));
         Row("FLIGHT TIME", Time(s, index));
         if (leg.Lead.Count > 0)
@@ -577,7 +583,8 @@ internal static class PlannerView
         int body = ConsoleUi.ComboRow("BODY".AsSpan(), "AfcPlannerBody".AsSpan(), names.IndexOf(NameOf(e)), labels);
         if (body >= 0 && names[body] != NameOf(e))
         {
-            Edit(PlanEdit.SetBody(System, Plan, i, names[body]));
+            // A planet put in before its moon moves the event on.
+            EditAndOpen(PlanEdit.SetBody(System, Plan, i, names[body], out int at), at);
             return;
         }
         List<EventKind> kinds = PlanEdit.KindsAt(System, Plan, i);
@@ -623,7 +630,8 @@ internal static class PlannerView
                     int drag = ConsoleUi.ChoiceRow("DRAG PASSES", "AfcPlannerDrag", PlannerText.OffOn, e.Lowers ? 1 : 0, default, PlannerText.DragCards);
                     if (drag >= 0 && drag == 1 != e.Lowers)
                     {
-                        Change(e with { Lowers = drag == 1, Moon = MoonPath.Set });
+                        // The way on stays as it was, but an orbit with drag passes is one to stop in.
+                        Change(e with { Lowers = drag == 1, Moon = e.Moon == MoonPath.Best ? MoonPath.Orbit : e.Moon });
                         return;
                     }
                 }
@@ -666,16 +674,23 @@ internal static class PlannerView
         DrawLimits(i, solved);
 
         ConsoleUi.Gap();
-        using (new ImGuiDisabledScope(i < 2))
+        // The solver puts this planet back as long as the moon is there.
+        if (PlanEdit.NeededFor(System, Plan, i) is { Length: > 0 } moon)
         {
-            if (ConsoleUi.ButtonRow("ORDER", "EARLIER", "AfcPlannerEarlier"))
-                EditAndOpen(PlanEdit.Move(System, Plan, i, -1), i - 1);
+            ConsoleUi.MutedWrapped(PlannerText.Needed(moon));
+            return;
         }
-        using (new ImGuiDisabledScope(last))
+        MissionPlan before = Plan;
+        foreach ((int by, string name) in new[] { (-1, "EARLIER"), (1, "LATER") })
         {
-            if (ConsoleUi.ButtonRow(" ", "LATER", "AfcPlannerLater") && i < Plan.Last)
-                EditAndOpen(PlanEdit.Move(System, Plan, i, 1), i + 1);
+            using (new ImGuiDisabledScope(PlanEdit.MoveTo(before, i, by) < 0))
+            {
+                if (ConsoleUi.ButtonRow(by < 0 ? "ORDER" : " ", name, "AfcPlannerMove" + name) && ReferenceEquals(before, Plan))
+                    EditAndOpen(PlanEdit.Move(System, Plan, i, by, out int to), to);
+            }
         }
+        if (!ReferenceEquals(before, Plan))
+            return;
         if (ConsoleUi.ButtonRow("E" + (i + 1), "DELETE", "AfcPlannerDelete", "UNDO on PLAN brings it back.") && i <= Plan.Last)
         {
             PlannerSession.Set(PlanEdit.Remove(System, Plan, i));
@@ -897,7 +912,23 @@ internal static class PlannerView
         DrawLimits(0, solved);
         if (b.Craft)
             return;
-        Field(0, "PARK ALT", "##AfcPlannerPark"u8, e.Pe, (x, v) => x with { Pe = v, Ap = v }, 10.0, 0.0, 1e8, "km", "The round orbit the plan leaves from.");
+        if (!e.FromSite && PlannerSession.StartsAtCraft)
+        {
+            int plane = ConsoleUi.ChoiceRow("ORBIT", "AfcPlannerPlane", PlannerText.Planes, e.Parked != null ? 0 : 1, default, PlannerText.PlaneCards);
+            if (plane >= 0 && plane == 0 != (e.Parked != null))
+            {
+                PlannerSession.SetCraftPlane(plane == 0);
+                ConsoleUi.ShapeChanged = true;
+                return;
+            }
+        }
+        if (e.Parked is { } parked)
+        {
+            Row("ALT", Fmt.Orbit(parked.Pe, parked.Ap));
+            Row("INC", Fmt.Deg(PlanEdit.InclinationOf(b, parked.Normal)));
+        }
+        else
+            Field(0, "PARK ALT", "##AfcPlannerPark"u8, e.Pe, (x, v) => x with { Pe = v, Ap = v }, 10.0, 0.0, 1e8, "km", "The round orbit the plan leaves from.");
         Field(0, "PASSES", "##AfcPlannerPasses"u8, e.Passes, (x, v) => x with { Passes = (int)v }, 1.0, 1.0, 20.0, "", "Burns at periapsis the departure is split in.");
         int start = ConsoleUi.ChoiceRow("START", "AfcPlannerStart", PlannerText.Starts, e.FromSite ? 1 : 0);
         if (start >= 0 && start == 1 != e.FromSite)
@@ -906,6 +937,8 @@ internal static class PlannerView
             ConsoleUi.ShapeChanged = true;
             return;
         }
+        if (!e.FromSite && e.Parked != null)
+            return;
         if (!e.FromSite)
         {
             Optional(0, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 30.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", "The inclination of the parking orbit. Off: the lowest one that holds the departure direction.");
@@ -1000,7 +1033,8 @@ internal static class PlannerView
         int via = ConsoleUi.ChoiceRow("VIA", "AfcPlannerLandVia", PlannerText.LandVias, e.FromOrbit ? 1 : 0, new[] { b.LandsFromOrbit ? "NO AIR TO SLOW DOWN IN AT " + b.Name.ToUpperInvariant() + "." : "" }, PlannerText.LandViaCards);
         if (via >= 0 && via == 1 != e.FromOrbit)
         {
-            Edit(PlanEdit.SetGoal(System, Plan, i, via == 1 ? GoalChoice.CaptureToLand : GoalChoice.LandDirect));
+            // The site, the light and the entry limits stay.
+            Edit(PlanEdit.Fix(System, Plan.With(i, e with { Means = via == 1 ? Means.Engine : Means.Air })));
             return;
         }
         ConsoleUi.SectionHead("SITE");
@@ -1117,9 +1151,8 @@ internal static class PlannerView
                 ConsoleUi.WarningWrapped(PlannerText.StayShort("BRAKING", at.BrakeDays.Value));
         }
         DrawReasons(s, i);
-        if (_porkchop || i != 0)
-            return;
-        ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
+        if (i == 0 && !_porkchop && !PlannerSession.StartsAtCraft)
+            ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
     }
 
     private static void DrawDepartureResults(PlanSolution s, PlanEvent e, PlanBody b, PlanStop at, PlanLeg away)
@@ -1136,8 +1169,13 @@ internal static class PlannerView
                 if (!e.FromSite && e.Inc is { } inc && least > Math.Min(inc, 180.0 - inc) + 0.05)
                     ConsoleUi.WarningWrapped(PlannerText.LowInc(least));
             }
+            if (e.Parked is { } own)
+            {
+                Row("OFF ORBIT PLANE", Fmt.Deg(Math.Abs(PlanMath.Asin(V3.Dot(leaving.Unit(), own.Normal))) / PlanMath.Deg));
+                Row("PLANE DV", Fmt.DvWhole(Math.Max(0.0, at.Dv - PlanCosts.BurnFromOrbit(b, leaving.Length, own.Pe, own.Ap))));
+            }
             // The delta-v takes a burn in the plane of the orbit, so an orbit out of that plane costs more.
-            if (!e.FromSite && !b.Craft && PlannerSession.StartsAtCraft && PlannerSession.Source?.Orbit is { } orbit)
+            else if (!e.FromSite && !b.Craft && PlannerSession.StartsAtCraft && PlannerSession.Source?.Orbit is { } orbit)
             {
                 V3 to = b.ToBody(leaving);
                 var r = orbit.StateVectors.PositionCci;
@@ -1328,13 +1366,16 @@ internal static class PlannerView
                 Row("ARRIVAL MOVED", PlannerText.Signed(land.Shift * 24.0, "F1", " h, ") + Fmt.Dv(land.ShiftDv));
         }
 
-        IReadOnlyList<PlannerTrade> trades = PlannerSession.Trades.Where(t => t.Plan == null).ToArray();
+        List<PlannerTrade> trades = PlannerSession.Trades.Where(t => t.Plan == null).ToList();
         if (trades.Count == 0)
             return;
+        // Light that is only preferred has no row of its own, so the plan as it is stands first.
+        if (e.Light == LightLimit.Prefer)
+            trades.Insert(0, new PlannerTrade((e.FromOrbit ? "VIA ORBIT" : "DIRECT") + ", LIGHT PREF", e.FromOrbit, LightLimit.Prefer, Shown));
         ConsoleUi.SectionHead("OTHER WAYS", "WHOLE PLAN");
         static bool Works(PlannerTrade t) => t.Solution is { Holds: true } s && s.Stops[^1].Land is { Ok: true, TooFast: false } l && (l.Lit || t.Light != LightLimit.Require);
         string[][] rows = trades.Select(t => new[] { t.Name, t.Solution == null ? "..." : Works(t) ? Fmt.DvWhole(t.Solution.Dv) : "NO GO", Works(t) ? PlannerText.Hour(t.Solution!.Stops[^1].Land!.Site!.Lst) : "" }).ToArray();
-        int now = trades.ToList().FindIndex(t => t.FromOrbit == e.FromOrbit && t.Light == e.Light);
+        int now = trades.FindIndex(t => t.FromOrbit == e.FromOrbit && t.Light == e.Light);
         int trade = ConsoleUi.ChoiceTable("AfcPlannerTrades", PlannerText.TradeHeads, rows, now, dim: trades.Select(t => !Works(t)).ToArray(), radio: true);
         if (trade >= 0 && trade != now && Works(trades[trade]))
         {
@@ -1420,8 +1461,9 @@ internal static class PlannerView
     private static List<string> Centres()
     {
         var centres = new List<string> { System.Star };
-        centres.AddRange(Plan.Events.Select(x => System[x.Body]).Select((b, i) => PlanEdit.IsRoot(System, Plan, i) ? b : b.Parent).Where(b => b != null).Select(b => b!.Name).Distinct());
-        return centres;
+        // A planet of the plan with moons is one too, so its moons can be clicked before the plan has one.
+        centres.AddRange(Plan.Events.Select(x => System[x.Body]).SelectMany(b => new[] { b.Parent, System.All.Any(m => m.Parent == b && !m.Craft) ? b : null }).Where(b => b != null).Select(b => b!.Name).Distinct());
+        return centres.Distinct().ToList();
     }
 
     /// <summary>The body a map of the plan or of a leg is drawn about, or null for the star.</summary>
@@ -1549,7 +1591,8 @@ internal static class PlannerView
         bool star = frame.Centre == System.Star;
         var legs = route.Legs.Select(leg =>
         {
-            string from = frame.Name(leg.From), to = frame.Name(leg.To);
+            // The first leg starts at the craft, which the plan names by the body it orbits.
+            string from = ReferenceEquals(leg, route.Legs[0]) && frame.AtStart ? plan.Events[0].Body : frame.Name(leg.From), to = frame.Name(leg.To);
             Vector v = frame.Common(leg.DepartVelocity) * 1e-3;
             return new PlanNear.Leg(from, to, At(leg.Depart), At(leg.Arrive),
                 leg.Burn.Length < LeastBurn ? null : PlanSeed.Of(System, from, to, At(leg.Depart), At(leg.Arrive), At(leg.BurnTime), new V3(v.X, v.Y, v.Z)));

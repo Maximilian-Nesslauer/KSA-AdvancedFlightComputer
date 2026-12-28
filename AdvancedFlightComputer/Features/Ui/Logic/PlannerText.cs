@@ -46,7 +46,7 @@ internal static class PlannerText
         _ => kind,
     };
     public static readonly string[] Aims = { "DV", "TIME" };
-    public static readonly string[] AimCards = { "Lowest DV.", "Each day costs 4 m/s about the star, and 20 m/s about a planet." };
+    public static readonly string[] AimCards = { "Lowest DV. About a planet, a day still counts 0.3 m/s, so the shorter of two equal ways wins.", "Each day costs 4 m/s about the star, and 20 m/s about a planet." };
     public static readonly string[] Starts = { "ORBIT", "SITE" };
     public static readonly string[] LiftOffs = { "NOW", "TIME", "BEST" };
     public static readonly string[] LiftOffCards = { "Lift-off at the start of the search window.", "Lift-off at the time below.", "The lift-off with the lowest loss in the day before the departure." };
@@ -77,6 +77,9 @@ internal static class PlannerText
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
     public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON.";
+    public static readonly string[] Planes = { "CRAFT", "FREE" };
+    public static readonly string[] PlaneCards = { "Leaves from the orbit the craft is in. A turn to the plane of the transfer is in the DV.", "Leaves from a round parking orbit in the plane that costs least. For a craft that is not there yet." };
+    public static string Needed(string moon) => "STAYS IN THE PLAN FOR " + moon.ToUpperInvariant() + ". DELETE THAT EVENT TO REMOVE BOTH.";
     public const string MoreTip = "LAN, TOUR PE ALT, V INF, DV.";
     public const string Clashing = "LIMITS NOT HELD. LOOKING FOR THE CLASH";
     public const string Nearest = "LIMITS NOT HELD. NEAREST PLAN SHOWN.";
@@ -106,6 +109,9 @@ internal static class PlannerText
     public static string Price(double dvMs) => System.Math.Abs(dvMs) < 1.0 ? "0 m/s" : Signed(dvMs, "F0", " m/s");
     public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";
     public const string MapHint = "CLICK EVENT: OPEN. CLICK BODY: ADD. DRAG: ROTATE. WHEEL: ZOOM";
+    /// <summary>A correction this large, m/s, is dearer than most new plans.</summary>
+    public const double LargeCorrection = 500.0;
+    public const string CorrectionLarge = "FAR OFF PLAN. A NEW PLAN FROM CRAFT CAN COST LESS.";
     public const string GlobeHint = "DRAG: ROTATE. WHEEL: ZOOM";
     public const string SiteHint = "CLICK GLOBE: MOVE SITE. DRAG: ROTATE. WHEEL: ZOOM";
     public const string CraftPlane = "USE TARGET ON LAUNCH";
@@ -126,12 +132,13 @@ internal static class PlannerText
         "PassTrim" => "PE TRIM",
         "PassRaise" => "PE RAISE",
         "Phasing" => "PHASING BURN",
+        "Match" => "MATCH VELOCITY",
         _ => "BURN",
     };
 
     public static string BurnVerb(string kind) => "CREATE " + BurnWord(kind);
 
-    public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" ? " AT " : " TO ") + target.ToUpperInvariant();
+    public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" ? " AT " : kind == "Match" ? " WITH " : " TO ") + target.ToUpperInvariant();
 
     /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
     public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);

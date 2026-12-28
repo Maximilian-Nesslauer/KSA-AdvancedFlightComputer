@@ -40,7 +40,7 @@ internal static class RouteText
     public const string Departed = "PASSED";
     public const string LaunchVerb = "SET LAUNCH PLANE";
     public const string LaunchTip = "Sets INC and LAN on LAUNCH to a plane that holds the departure direction, and its launch window. Replaces TARGET and THEN. PE and AP stay as they are on LAUNCH.";
-    public const string NoRoute = "SAME PLANET. USE SEQUENCE.";
+    public const string NoRoute = "SAME PLANET, OR NO CRAFT IN ORBIT AT THE START. USE SEQUENCE.";
     public const string Pick = "CLICK A ROUTE TO SHOW IT";
     public const string NoLaunchPlane = "NO LAUNCH PLANE FROM THIS SITE";
     public const string WindowTooLate = "DEPARTURE IS BEFORE THE LAUNCH WINDOW";

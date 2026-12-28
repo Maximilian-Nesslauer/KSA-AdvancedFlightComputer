@@ -49,6 +49,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} moon checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("dates"))
+        {
+            Tours.Dates(system, Check);
+            Console.WriteLine($"{_failures} of {_checks} date checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("tours"))
         {
             Tours.Run(system, Check, true);
@@ -57,7 +63,7 @@ internal static class Program
         }
         if (args.Contains("limits"))
         {
-            Limits.Run(system, Check, true);
+            Limits.Run(system, Check, true, args.FirstOrDefault(a => a.StartsWith("part=")) is { } part ? int.Parse(part[5..]) : -1);
             Console.WriteLine($"{_failures} of {_checks} limit checks failed");
             return _failures == 0 ? 0 : 1;
         }
@@ -76,6 +82,7 @@ internal static class Program
             Entries.Run(system, Check, verbose);
             Limits.Run(system, Check, verbose);
             Tours.Run(system, Check, verbose);
+            Tours.Dates(system, Check);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
             AirPasses.Run(system, Check, verbose);
@@ -386,8 +393,8 @@ internal static class Program
         Is(Add(plan, "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
         Is(Add(plan, "EARTH STATION", GoalChoice.Capture), "EARTH:Depart EARTH STATION:Capture");
         Is(Add(Add(plan, "MARS", GoalChoice.Capture), "MARS STATION", GoalChoice.Capture), "EARTH:Depart MARS:Rendezvous");
-        Is(PlanEdit.Append(system, moon, "MOON", out _)!, "EARTH:Depart MOON:Capture MOON:Capture");
-        Is(PlanEdit.Move(system, Add(mars, "VENUS", GoalChoice.Flyby), 2, -1), "EARTH:Depart VENUS:Flyby MARS:Capture");
+        Check(PlanEdit.Append(system, moon, "MOON", out string already) == null && already == "E2 IS IN ORBIT AT MOON ALREADY", "a second click on the last body: " + already);
+        Is(PlanEdit.Move(system, Add(mars, "VENUS", GoalChoice.Flyby), 2, -1, out _), "EARTH:Depart VENUS:Flyby MARS:Capture");
         Is(PlanEdit.Remove(system, Add(moon, "MARS", GoalChoice.Capture), 1), "EARTH:Depart EARTH:Capture MARS:Capture".Replace("EARTH:Capture ", ""));
         Check(PlanEdit.GoalsAt(system, moon, 1).Contains(GoalChoice.Rendezvous), "a station offers a rendezvous");
         Check(!PlanEdit.GoalsAt(system, mars, 1).Contains(GoalChoice.Flyby) == false, "a planet offers a flyby");

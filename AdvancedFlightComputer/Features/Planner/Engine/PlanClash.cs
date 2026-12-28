@@ -21,7 +21,7 @@ public sealed record PlanClash(IReadOnlyList<LimitTrial> Clash, PlanSolution? Ne
         PlanSolution Solve(MissionPlan p)
         {
             stop.ThrowIfCancellationRequested();
-            PlanSolution s = PlanSolver.Solve(system, p, stop, near: near);
+            PlanSolution s = PlanSolver.Solve(system, p, stop, near: near, quick: true);
             if (s.Holds && As(system, s, plan) is { Holds: true } own)
             {
                 found = found == null ? own : PlanSolver.Cheaper(found, own);

@@ -53,7 +53,10 @@ public sealed class PlanScene
             if (body.Parent is { } parent)
                 used.Add(parent);
         }
-        double far = used.Where(b => b.Parent == centre).Select(b => b.Orbit.SemiMajor * (1.0 + b.Orbit.Eccentricity)).DefaultIfEmpty(centre == null ? Au : centre.Radius * 5.0).Max();
+        double far = used.Where(b => b.Parent == centre).Select(b => b.Orbit.SemiMajor * (1.0 + b.Orbit.Eccentricity)).DefaultIfEmpty(0.0).Max();
+        // About a planet without an event at its moons yet, the map goes as far as the largest of them, because that is where a click adds one.
+        if (!(far > 0.0))
+            far = centre == null ? Au : system.All.Where(b => b.Parent == centre && b is { Craft: false, Small: false }).OrderByDescending(b => b.Mu).Take(3).Select(b => 1.3 * b.Orbit.SemiMajor).DefaultIfEmpty(centre.Radius * 5.0).Max();
         foreach (PlanBody body in system.All)
         {
             // The rest of the system only gives a sense of place, so the small ones stay out.

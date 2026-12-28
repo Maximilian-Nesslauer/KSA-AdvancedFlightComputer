@@ -155,7 +155,8 @@ public static class PlanMath
             double x2 = x * x;
             return (rv * x2 * c + (1.0 - alpha * r0) * x2 * x * s + r0 * x, x2 * c + rv * x * (1.0 - alpha * x2 * s) + r0 * (1.0 - alpha * x2 * c), c, s);
         }
-        double lo = 0.0, hi = target / r0;
+        // On a hyperbola the time grows without bound within a few of these steps, and further out it has no value left.
+        double lo = 0.0, hi = alpha < 0.0 ? Math.Min(target / r0, 1.0 / Math.Sqrt(-alpha)) : target / r0;
         for (int k = 0; k < 200 && At(hi).Time < target; k++)
         {
             lo = hi;

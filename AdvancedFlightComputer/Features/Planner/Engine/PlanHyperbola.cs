@@ -9,6 +9,17 @@ internal readonly record struct TourExit(V3 Leave, double At, double Days);
 /// <summary>Open ways about a planet that pass a place: from an arrival velocity far out, or to a departure velocity.</summary>
 internal static class PlanHyperbola
 {
+    /// <summary>The velocity that a way out has far from the body, or at the edge of its sphere when it is no hyperbola.</summary>
+    public static V3 Far(V3 r, V3 v, PlanBody b)
+    {
+        double energy = V3.Dot(v, v) - 2.0 * b.Mu / r.Length;
+        if (!(energy > 1e-9))
+            return PlanNext.TimeTo(r, v, b.Mu, b.Sphere, outward: true) is var days && double.IsFinite(days) ? Coast(r, v, days, b.Mu).V : V3.Zero;
+        V3 h = V3.Cross(r, v), e = V3.Cross(v, h) * (1.0 / b.Mu) - r.Unit(), toPe = e.Unit();
+        double cos = -1.0 / e.Length;
+        return (toPe * cos + V3.Cross(h.Unit(), toPe) * System.Math.Sqrt(1.0 - cos * cos)) * System.Math.Sqrt(energy);
+    }
+
     /// <summary>The hyperbola with an arrival velocity far out that passes a point on the near or the far side of the planet: the velocity there, and the days since periapsis.</summary>
     /// <param name="side">1 or -1.</param>
     public static (V3 V, double Days)? Through(PlanBody planet, V3 r, V3 arrive, int side)

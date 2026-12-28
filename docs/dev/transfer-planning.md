@@ -230,7 +230,7 @@ Off the grid, the dates cannot leave their limits. Other limits become prices:
 | Departure before **EARLIEST DEPARTURE** | not allowed |
 | Leg about the star of 5 days or less | not allowed |
 | Set date | not varied at all |
-| **DEPART**, **ARRIVE** and **STAY** inside a bound | moved back inside. A latest arrival at a moon also limits the arrival at its planet. |
+| **DEPART**, **ARRIVE** and **STAY** inside a bound | moved back inside. A latest arrival at a moon also limits the arrival at its planet: see [below](#a-latest-arrival-at-a-moon). |
 | **INC** and **LAN** off by an angle | 2,000 m/s per degree |
 | **V INF** over its limit | 200 m/s for each m/s |
 | **DV** over its limit | 200 times the excess |
@@ -372,6 +372,16 @@ The arrival at the moon is a burn or, for a capture by air, the trim after the p
 
 The table takes the orbit of the moon as a circle, and the moon as always in the right place. With **INC** or **LAN** limited it has a third value, the roll of the capture plane about the arrival. **TOUR PE ALT** and the dates asked for at the moon count too.
 
+### A latest arrival at a moon
+
+The search about the star sees only the planet, so it does not know how long the way on to the moon takes. `PlanSolver.ByDates` handles a latest arrival at a moon in steps:
+
+1. It solves without the limit. When that plan is early enough, it is the answer.
+2. Otherwise it solves with the arrival at the planet 15, 40, 80, 150 and 280 days before the limit, side by side, and once with the limit as it is.
+3. The cheapest plan inside all limits wins, and the search for burns runs on that one.
+
+The search for clashing limits only asks whether there is a plan, so it stops at the first one.
+
 ### The real transfer
 
 The estimate picks the date about the star. Then the moon has to be there:
@@ -447,12 +457,14 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 - **Spheres of influence are points** about the star. Bodies move on fixed ellipses, and only the central body pulls on a coast. The dates and burns are a good start, not a flyable solution, so expect corrections.
 - **The first orbit is assumed to point the right way.** Turning it into the departure plane costs extra. A departure after a stop is priced from the real orbit: its plane, its long axis, and a turn at apoapsis when that is cheaper (`PlanLeave`).
 - **Launch and final descent:** the delta-v leaves out the launch, and the final descent of a landing with an atmosphere.
-- **At most one revolution** for each Lambert arc.
+- **At most one revolution** for each Lambert arc about the star.
 - **One deep-space burn** at most for each leg about the star, and none on legs about a planet.
 - **A pass at a moon without a burn is hard to fly** when it has to bend the path a lot. In the offline flights, Earth, Callisto, Jupiter and Saturn cost 900 to 1,000 m/s more in corrections than planned.
 - **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
 - **A start at a moon is solved in two steps:** first the way to the orbit about its planet, with at most 40 days to choose the departure from, then the flight about the star. The two are not optimised together.
 - **Bodies:** the planets and small bodies of one star, their moons, and craft around any of these. Orbits with an eccentricity of 0.98 or more, and unbound ones, are left out.
+- **Chained passes of moons without burns** drift from the plan, because the plan has the moons as points. What the first pass leaves off grows over the second, and the corrections can cost much more than planned.
+- **Long legs about a planet with many turns** can have a departure that costs more than planned. Two of the test flights cost 1 km/s more.
 - **No guarantee of the best plan.** The grid has a finite step and the evolution is random. A cheaper plan can exist.
 
 ## Code map
@@ -503,6 +515,11 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
 - Before a pass by air there is only the correction to the middle of the window. **SET AEROPASS** then hands the speed, the direction and the plane of the way out to [AEROPASS](../guidance/orbital-entry.md#aeropass). What the pass leaves of the error is taken out by the next correction.
+- The rest of a departure that ended early is offered while it is still cheaper than a correction outside the sphere of influence. A craft still in a bound orbit gets a new departure at a later periapsis.
+- Without a burn under 5 km/s that reaches the target, or with one over the limit for a craft far off course, the planner tries a new transfer from the orbit the craft is on, for a target that is not a pass on to somewhere else.
+- A leg with turns starts at the edge of the sphere of influence, not at the moon. A metre per second at the start moves the arrival by more than a turn of the moon, so the departure and a correction outside are minimised together.
+- A flyby burn at a small moon is planned from outside its sphere of influence, because inside there are only minutes left.
+- A target without gravity gets a **Match** burn beside it. A moon counts as such a target when its sphere of influence is under 1.5 of its radii (`PlanBody.LeastSphere`), as with Phobos and Deimos.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 
 ### When to correct

@@ -165,6 +165,18 @@ public sealed record PlanFlight
         }
     }
 
+    /// <summary>The same flight once this burn is made: another transfer has another arrival.</summary>
+    public PlanFlight With(NextBurn burn)
+    {
+        if (double.IsNaN(burn.Arrives))
+            return this;
+        FlownLeg[] legs = Legs.ToArray();
+        FlownStop[] stops = Stops.ToArray();
+        legs[Leg] = legs[Leg] with { Depart = burn.T, Arrive = burn.Arrives, BurnAt = null, BurnPlace = V3.Zero, BurnChange = V3.Zero, Turns = 0 };
+        stops[Leg + 1] = stops[Leg + 1] with { T = burn.Arrives };
+        return this with { Legs = legs, Stops = stops };
+    }
+
     /// <summary>The same flight with <see cref="Leg"/> moved on to where the craft is now. It never moves back.</summary>
     public PlanFlight At(PlanSystem system, in CraftState now)
     {
@@ -182,6 +194,7 @@ public sealed record PlanFlight
             }
             // About the planet of the next moon: the way straight on, or an orbit that already meets the moon.
             left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Then == Outcome.PassOn || PlanNext.Meets(system, next, now));
+            left |= now.Centre == next.Centre && system.Find(leg.To) is { } met && PlanNext.Beside(met, now);
             if (!left)
                 break;
             f = f with { Leg = f.Leg + 1 };

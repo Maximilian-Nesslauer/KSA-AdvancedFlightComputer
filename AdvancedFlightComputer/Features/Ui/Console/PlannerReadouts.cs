@@ -176,8 +176,8 @@ internal static class PlannerReadouts
     }
 
     /// <summary>The lines under a burn on a leg.</summary>
-    public static string[] Burn(PlanBurn burn)
-        => new[] { "DV " + Fmt.DvWhole(burn.Dv), PlannerView.When(burn.T), Km(burn.Position.Length) + " FROM " + (PlannerSession.System?.Star ?? "STAR").ToUpperInvariant() };
+    public static string[] Burn(PlanLeg leg, PlanBurn burn)
+        => new[] { "DV " + Fmt.DvWhole(burn.Dv), PlannerView.When(burn.T), Km(burn.Position.Length) + " FROM " + (leg.Centre?.Name ?? PlannerSession.System?.Star ?? "STAR").ToUpperInvariant() };
 
     /// <summary>The lines under an event on the map of the whole plan.</summary>
     public static string[] Stop(PlanSolution s, int index)

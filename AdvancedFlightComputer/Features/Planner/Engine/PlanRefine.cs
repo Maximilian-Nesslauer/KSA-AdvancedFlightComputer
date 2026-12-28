@@ -144,6 +144,9 @@ public static partial class PlanSolver
             return false;
         if (Nearest(r, leg.To, leg.Arrive - at, leg.Mu, before, pole, Math.Abs(leg.Turns)) is not { } arc)
             return false;
+        // Where both places are nearly in line the transfer of the solver need not arrive.
+        if ((Coast(r, arc.V1, leg.Arrive - at, leg.Mu).R - leg.To).Length > 1e-3 * leg.To.Length)
+            return false;
         leg.Velocity = velocity;
         leg.Leaving = velocity - fromBody;
         leg.Arriving = arc.V2 - toBody;

@@ -76,7 +76,7 @@ internal static class PlannerFrame
             if (ReferenceEquals(craft, source) && parent != star)
                 continue;
             if (Ellipse(craft.Id, orbit, parent, parent == star ? common : parent.GetCci2Cce(), now, checkSpanDays) is { } ellipse)
-                all.Add(new PlanBody { Name = craft.Id, Craft = true, Parent = around, Orbit = ellipse });
+                all.Add(PlanBody.Point(craft.Id, around, ellipse));
         }
         var system = new PlanSystem(star is Astronomical named ? named.Id : "STAR", star.Mu / 1e9, all);
         if (system.All.All(b => b.Craft))
@@ -98,6 +98,8 @@ internal static class PlannerFrame
             return null;
         double radius = body.MeanRadius / 1000.0, air = body is AtmosphericBody ? Math.Max(0.0, body.GetNearSurfaceRadius() / 1000.0 - radius) : 0.0;
         double clear = Math.Max(0.0, body.GetNearSurfaceRadius() / 1000.0 - radius), sphere = double.IsFinite(body.SphereOfInfluence) ? Math.Max(0.0, body.SphereOfInfluence / 1000.0) : 0.0;
+        if (parent != null && sphere > 0.0 && sphere <= PlanBody.LeastSphere * radius)
+            return PlanBody.Point(id, parent, ellipse, rock: true);
         // Below this air the game has none to brake in, and the highest ground stands in its place.
         bool small = parent == null && radius < SmallRadius;
         double low = Math.Ceiling(1.2 * clear / 10.0) * 10.0;
@@ -157,7 +159,30 @@ internal static class PlannerFrame
             return e with { FromSite = true, Lat = Math.Round(lla.X, 3), Lon = Math.Round(lla.Y, 3) };
         }
         double alt = Math.Round((source.Orbit.Periapsis - source.Parent.MeanRadius) / 1000.0, 1);
-        return e with { Pe = alt, Ap = alt, Inc = Math.Round(PlanMath.Acos(OrbitNormal(source).Z) / PlanMath.Deg, 2) };
+        double high = source.Orbit.Eccentricity < 1.0 ? Math.Round((source.Orbit.Apoapsis - source.Parent.MeanRadius) / 1000.0, 1) : double.NaN;
+        // On its way out of the sphere of influence it has no orbit to wait in.
+        if (!(high >= alt) || high + place.Radius > place.Hill)
+            return e with { Pe = alt, Ap = alt, Inc = Math.Round(PlanMath.Acos(OrbitNormal(source).Z) / PlanMath.Deg, 2) };
+        e = e with { Pe = alt, Ap = high, Inc = Math.Round(PlanMath.Acos(OrbitNormal(source).Z) / PlanMath.Deg, 2) };
+        return ParkedOf(source, alt, high) is { } parked ? e with { Parked = parked } : e;
+    }
+
+    // Rounded, so that the plan is the same text while the craft coasts.
+    private static HeldOrbit? ParkedOf(Vehicle source, double pe, double ap)
+    {
+        var state = source.Orbit.StateVectors;
+        doubleQuat toCommon = source.Parent.GetCci2Cce();
+        V3 r = Vector(state.PositionCci.Transform(toCommon)) * 1e-3, v = Vector(state.VelocityCci.Transform(toCommon)) * 1e-3;
+        double mu = source.Parent.Mu * 1e-9;
+        V3 h = V3.Cross(r, v), e = V3.Cross(v, h) * (1.0 / mu) - r.Unit();
+        V3 n = h.Unit(), p = e.Length > 1e-5 ? e.Unit() : r.Unit();
+        double now = Universe.GetElapsedTime().Seconds() / DayS, period = 2.0 * Math.PI * Math.Sqrt(Math.Pow(source.Parent.MeanRadius * 1e-3 + 0.5 * (pe + ap), 3.0) / mu) / DayS;
+        double to = e.Length > 1e-5 ? PlanNext.TimeTo(r, v, mu, V3.Dot(h, h) / mu / (1.0 + e.Length) * (1.0 + 1e-12), outward: true) : 0.0;
+        if (!double.IsFinite(to))
+            return null;
+        // The date is kept as a place in the turn, which does not move while the craft coasts.
+        V3 Round(V3 x) => new(Math.Round(x.X, 6), Math.Round(x.Y, 6), Math.Round(x.Z, 6));
+        return new HeldOrbit(Math.Round(now + to - period, 5), Round(p), Round(n), pe, ap);
     }
 
     private static V3 OrbitNormal(Vehicle source)

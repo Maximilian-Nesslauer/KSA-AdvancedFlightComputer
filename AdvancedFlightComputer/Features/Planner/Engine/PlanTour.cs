@@ -38,6 +38,8 @@ internal sealed class Hop
     public Phasing? Phasing;
     public ArrivalCost Arrival;
     public TourState After;
+    /// <summary>When the way out from a moon passes the planet, days.</summary>
+    public double PassesAt = double.NaN;
 }
 
 /// <summary>A tour that starts with a capture whose apoapsis altitude, km, and plane are free.</summary>
@@ -204,11 +206,44 @@ internal static class PlanTour
         return new[] { up, new PlanLead(o.T + rise, depart, o.ToPeriapsis, normal, b.Radius + pe, top, Math.PI, revs > 1 ? 4.0 * Math.PI : 2.0 * Math.PI) };
     }
 
+    /// <summary>The transfer from a round orbit in a fixed plane to a place outside of it: the burn is where the orbit and the transfer cost least together.</summary>
+    /// <param name="flat">The transfer in the plane of the place.</param>
+    private static (V3 From, V3 Velocity, V3 There, double Dv)? OutOfPlane(V3 normal, double rp, double speed, V3 r, double days, double mu, in Apse flat)
+    {
+        V3 u = r.Unit(), along = (u - normal * V3.Dot(u, normal)).Unit(), across = V3.Cross(normal, along);
+        if (along.Length < 0.5)
+            return null;
+        double angle = Acos(V3.Dot(flat.ToPeriapsis, u)), cos = Math.Cos(angle) / Math.Max(1e-9, V3.Dot(u, along));
+        if (Math.Abs(cos) < 1.0)
+        {
+            // From the periapsis of the transfer, which is the best start while the two planes are close.
+            V3 p = along * cos - across * Math.Sqrt(1.0 - cos * cos), n = V3.Cross(p, u).Unit();
+            if (V3.Dot(n, normal) > 0.9986 && Apse.Of(r, n, rp, days, mu, 1) is { } a)
+                return (a.ToPeriapsis * rp, a.PeVelocity, a.Velocity, 1000.0 * (a.PeVelocity - V3.Cross(normal, p) * speed).Length);
+        }
+        (V3 From, V3 Velocity, V3 There, double Dv)? At(double back)
+        {
+            V3 p = along * Math.Cos(back) - across * Math.Sin(back);
+            return Lambert(p * rp, r, days, mu, normal) is { } arc ? (p * rp, arc.V1, arc.V2, 1000.0 * (arc.V1 - V3.Cross(normal, p) * speed).Length) : null;
+        }
+        const int Samples = 16;
+        double from = 0.45 * Math.PI, step = 0.9 * Math.PI / Samples, best = double.PositiveInfinity, at = from;
+        for (int i = 0; i <= Samples; i++)
+        {
+            double dv = At(from + i * step)?.Dv ?? 1e9;
+            if (dv < best)
+                (best, at) = (dv, from + i * step);
+        }
+        (double x, _) = PlanNext.Golden(b => At(b)?.Dv ?? 1e9, at - step, at + step, 18);
+        // The lower side can't be under the ground.
+        return At(x) is { } way && (V3.Dot(way.From, way.Velocity) >= 0.0 || PlanNext.Shape(way.From, way.Velocity, mu).Pe > 0.995 * rp - 100.0) ? way : null;
+    }
+
     /// <summary>One coast. <paramref name="wait"/> is in days, or in turns of an orbit that is not round. <paramref name="raise"/> is the periapsis altitude to leave from, or the full turns between two moons.</summary>
     /// <param name="seed">A burn on the way, for a leg to a moon or a craft.</param>
     internal static Hop? Fly(PlanSystem system, PlanBody b, PlanEvent e, PlanEvent f, bool first, TourState state, double wait, double days, double raise, TourExit? exit = null, PlanSeed? seed = null)
     {
-        double mu = b.Mu, depart, leave, aside = 0.0;
+        double mu = b.Mu, depart, leave, aside = 0.0, passes = double.NaN;
         PlanBody from = system[e.Body], to = system[f.Body];
         PlanLeg leg;
         FlybyCost flyby = default;
@@ -229,18 +264,41 @@ internal static class PlanTour
                 depart = state.T + wait;
                 (V3 r, V3 v) = to.Orbit.At(depart + days);
                 V3 normal = Normal(to);
-                if (Apse.Of(r, normal, rp, days, mu, 1) is not { } a)
-                    return null;
                 double speed = SpeedAtPe(b, o.Pe, o.Ap);
-                leave = 1000.0 * Math.Abs(a.PeSpeed - speed);
+                V3 start, go, there;
+                if (to.Craft && r.Length < 1.0005 * rp)
+                {
+                    // Down to a craft on a lower orbit, or on one just as high, over half a turn.
+                    days = Hohmann(mu, r.Length, rp);
+                    (r, v) = to.Orbit.At(depart + days);
+                    double low = r.Length, gone = Math.Sqrt(2.0 * mu * (1.0 / rp - 1.0 / (rp + low)));
+                    start = r.Unit() * -rp;
+                    go = V3.Cross(normal, start.Unit()) * gone;
+                    there = V3.Cross(normal, r.Unit()) * (gone * rp / low);
+                    leave = 1000.0 * Math.Abs(speed - gone);
+                }
+                else
+                {
+                    if (Apse.Of(r, normal, rp, days, mu, 1) is not { } a)
+                        return null;
+                    leave = 1000.0 * Math.Abs(a.PeSpeed - speed);
+                    (start, go, there) = (a.ToPeriapsis * rp, a.PeVelocity, a.Velocity);
+                }
+                // The craft is in this plane, so it leaves from it.
+                if (first && state.Free && o.HasPlane && !to.Craft)
+                {
+                    if (Apse.Of(r, normal, rp, days, mu, 1) is not { } a || OutOfPlane(o.Normal, rp, speed, r, days, mu, a) is not { } way)
+                        return null;
+                    (start, go, there, leave) = way;
+                }
                 // Meeting a craft needs its plane. A moon is far out, where the turn costs little.
-                if (to.Craft && o.HasPlane && (!first || !state.Free))
+                if (to.Craft && o.HasPlane)
                 {
                     double plane = 2000.0 * speed * (o.Normal - normal).Length / 2.0;
                     leave += plane;
                     phasing = new Phasing(0, o.Ap, o.Pe, 0.0, plane, leave - plane);
                 }
-                leg = new PlanLeg { From = a.ToPeriapsis * rp, Velocity = a.PeVelocity, To = r, Arriving = a.Velocity - v };
+                leg = new PlanLeg { From = start, Velocity = go, To = r, Arriving = there - v };
             }
             else
             {
@@ -295,7 +353,8 @@ internal static class PlanTour
                 leg = PlanHyperbola.Out(b, depart, r, z.V, v);
                 days = leg.Days;
                 // The leg after it starts at the planet at its date. Too early or too late, the craft is off its place by as much as it flies in between.
-                aside = 1000.0 * gate.Leave.Length * Math.Abs(depart - z.Days - gate.At) / Math.Max(1.0, gate.Days);
+                passes = depart - z.Days;
+                aside = 1000.0 * gate.Leave.Length * Math.Abs(passes - gate.At) / Math.Max(1.0, gate.Days);
             }
             else if (to == b && f.Then == Outcome.Craft)
             {
@@ -351,7 +410,7 @@ internal static class PlanTour
             else
             {
                 (double pe, double ap) = OrbitAfter(system, e);
-                leave = BurnFromOrbit(from, leg.Leaving!.Value.Length, pe, ap);
+                leave = first && e.Parked is { } parked ? PlanLeave.Burn(from, parked.ToPeriapsis, parked.Normal, from.Radius + pe, from.Radius + ap, leg.Leaving!.Value) : BurnFromOrbit(from, leg.Leaving!.Value.Length, pe, ap);
             }
         }
 
@@ -413,7 +472,7 @@ internal static class PlanTour
         if (f.Limits[LimitOn.Time] is { } dates)
             arrival.Penalty += LateDv * dates.Off(t2);
         arrival.Penalty += flyby.Penalty + PlanLimits.Burnt(e, leave) + PlanLimits.Burnt(f, arrival.Dv);
-        return new Hop { Leg = leg, WayDv = leg.Burn?.Dv ?? 0.0, LeaveDv = leave, Flyby = flyby, Phasing = phasing, Arrival = arrival, After = after2 };
+        return new Hop { Leg = leg, WayDv = leg.Burn?.Dv ?? 0.0, LeaveDv = leave, Flyby = flyby, Phasing = phasing, Arrival = arrival, After = after2, PassesAt = passes };
     }
 
     public static TourResult Solve(PlanSystem system, PlanBody b, List<(int Index, PlanEvent Event)> events, TourState start, MissionPlan plan, double window, CancellationToken stop, TourEntry? entry = null, V3? leaving = null)
@@ -586,8 +645,8 @@ internal sealed class Tour
 
     /// <summary>Ways through the tour from a grid, the best first. Each holds three numbers for every hop.</summary>
     /// <param name="keep">How many ways to return.</param>
-    /// <param name="turns">Also tries legs with full turns on the way.</param>
-    public (string Failure, List<double[]> Ways) Search(TourState start, double window, TourExit? exit = null, int keep = 10, bool turns = false)
+    /// <param name="turns">The most full turns on the way that it tries.</param>
+    public (string Failure, List<double[]> Ways) Search(TourState start, double window, TourExit? exit = null, int keep = 10, int turns = 0)
     {
         PlanBody b = _b;
         if (_entry != null)
@@ -657,12 +716,13 @@ internal sealed class Tour
                         double least = free ? 0.0 : e.Stay, span = free ? window : Math.Max(2.0 * moonPeriod, 3.0);
                         if (!double.IsNaN(due))
                             (least, span) = (Math.Max(least, due - h - 0.8 * moonPeriod - state.T), Math.Max(1.6 * moonPeriod, 2.0));
-                        waits = free && e.Hold is { } at ? new[] { Math.Max(0.0, at - state.T) } : Spread(least, least + span, 120);
+                        waits = Waits(e, free, state.T, least, span, 120);
                         flights = Spread(h * 0.45, h * 0.999, 12);
                     }
                     else
                     {
-                        double period = PeriodOf(b, o.Pe, o.Ap), least = Math.Max(0.0, (state.T + e.Stay - o.T) / period);
+                        bool free = k == 0 && start.Free;
+                        double period = PeriodOf(b, o.Pe, o.Ap), least = Math.Max(0.0, (state.T + e.Stay - o.T) / period), latest = Math.Max(least, (state.T + (e.Limits[LimitOn.Stay]?.Most ?? double.PositiveInfinity) - o.T) / period);
                         int rounds = 3;
                         if (!double.IsNaN(due))
                         {
@@ -674,16 +734,26 @@ internal sealed class Tour
                             list.Add(0.0);
                         thirds = e.TourPe is { } pe ? new[] { pe } : new[] { 0.0, 0.35, 0.65, 0.85, 0.95 }.Select(x => x * (PlanTour.Radius(to, b) - b.Radius)).ToArray();
                         int m = (int)Math.Max(1.0, Math.Ceiling(least - 0.3));
+                        if (free)
+                        {
+                            // The craft can go round for as long as the window lasts. Whole turns need no other orbit to wait in.
+                            foreach (double days in Waits(e, true, o.T, 0.0, window, (int)Math.Clamp(window / period, 2.0, 60.0)))
+                                list.Add(e.Hold != null ? days / period : Math.Round(days / period));
+                            list = list.Distinct().ToList();
+                            rounds = 0;
+                        }
                         for (int q = 0; q < rounds; q++, m++)
                         {
                             double s = Math.Min(0.4 * m, 0.55 * moonPeriod / period);
                             for (int i = 0; i < 16; i++)
                             {
                                 double x = m + s * (i / 7.5 - 1.0);
-                                if (x >= least)
+                                if (x >= least && x <= latest)
                                     list.Add(x);
                             }
                         }
+                        if (double.IsFinite(latest))
+                            list.Add(latest);
                         waits = list.ToArray();
                         flights = SpreadByRatio(0.12 * h, Math.Max(1.8 * h, Math.Min(period * 1.02, 60.0)), to.Craft ? 60 : 170);
                     }
@@ -692,11 +762,14 @@ internal sealed class Tour
                 {
                     bool flyby = e.Then == Outcome.PassOn, free = k == 0 && start.Free;
                     double least = free ? 0.0 : e.Stay, span = Math.Max(1.2 * from.Period, Math.Min(1.2 * moonPeriod, 20.0));
+                    // Moons on tilted orbits have good dates far apart, so a free start looks at the whole window.
+                    if (free && window > 0.0)
+                        span = Math.Max(span, window);
                     if (!double.IsNaN(due))
                         (least, span) = (Math.Max(least, due - 0.7 * from.Period - state.T), 1.4 * from.Period);
-                    waits = flyby ? new[] { 0.0 } : free && e.Hold is { } at ? new[] { Math.Max(0.0, at - state.T) } : Spread(least, least + span, 40);
-                    if (turns)
-                        thirds = TurnsOf(k);
+                    waits = flyby ? new[] { 0.0 } : Waits(e, free, state.T, least, span, free && double.IsNaN(due) ? (int)Math.Clamp(3.0 * span, 40.0, 480.0) : 40);
+                    if (turns > 0)
+                        thirds = TurnsOf(k).Where(n => Math.Abs(n) <= turns).ToArray();
                     if (Out(k))
                         (flights, thirds) = (new[] { 1.0 }, new[] { -1.0, 1.0 });
                     else if (to == b && Straight(f))
@@ -776,6 +849,25 @@ internal sealed class Tour
         return ("", beam.Select(x => x.Path).ToList());
     }
 
+    // The waits to try before a coast, inside the dates asked for at the start or the longest stay.
+    private static double[] Waits(PlanEvent e, bool free, double at, double least, double span, int count)
+    {
+        if (free && e.Hold is { } hold)
+            return new[] { Math.Max(0.0, hold - at) };
+        Bound days = free ? e.Limits[LimitOn.Time] is { } dates ? new Bound(dates.Least - at, dates.Most - at) : default : new Bound(null, e.Limits[LimitOn.Stay]?.Most);
+        double from = Math.Max(least, days.Least ?? least), to = Math.Max(from, Math.Min(from + span, days.Most ?? double.PositiveInfinity));
+        return to > from ? Spread(from, to, count) : new[] { from };
+    }
+
+    // Too early or too late at the start, or too long at a stop, m/s.
+    private double Overstays(int k, TourState state, double depart)
+    {
+        PlanEvent e = _events[k].Event;
+        if (k == 0 && state.Free)
+            return e.Limits[LimitOn.Time] is { } dates && e.Hold == null ? PlanTour.LateDv * dates.Off(depart) : 0.0;
+        return !In(k) && e.Stops && e.Limits[LimitOn.Stay]?.Most is { } most ? PlanTour.LateDv * Math.Max(0.0, depart - state.T - most) : 0.0;
+    }
+
     private double Price(Hop hop, TourState before) => hop.LeaveOnDv + hop.LeaveDv + hop.WayDv + hop.Arrival.Dv + hop.Arrival.Penalty + _dayDv * (hop.Leg.Arrive - before.T);
 
     /// <summary>The tour with these numbers and what it costs with its penalties, or null when it can't be flown.</summary>
@@ -796,7 +888,7 @@ internal sealed class Tour
                 : k == 0 && start.Free ? 0.0 : e.Stay;
             if (wait < least - 1e-9 || Fly(k, state, wait, days, g[_o0 + 3 * k + 2], exit, burns?[k]) is not { } hop)
                 return null;
-            cost += hop.LeaveOnDv + hop.LeaveDv + hop.WayDv + hop.Arrival.Dv + hop.Arrival.Penalty;
+            cost += hop.LeaveOnDv + hop.LeaveDv + hop.WayDv + hop.Arrival.Dv + hop.Arrival.Penalty + Overstays(k, state, hop.Leg.Depart);
             hops.Add(hop);
             state = hop.After;
         }
@@ -878,8 +970,13 @@ internal sealed class Tour
         ways = ways.Take(9).ToList();
         int plain = ways.Count;
         // With turns there are so many ways that the direct ones have no room in the same search.
-        if (Enumerable.Range(0, _n).Any(k => !Out(k) && !In(k) && TurnsOf(k).Length > 1) && Search(start, window, exit, turns: true) is { Failure: "" } more)
-            (failure, ways) = ("", ways.Concat(more.Ways.Take(9)).ToList());
+        // Neither have the ones with a single turn among those with many.
+        int turns = Enumerable.Range(0, _n).Where(k => !Out(k) && !In(k)).Select(k => TurnsOf(k).Length / 2).DefaultIfEmpty(0).Max();
+        foreach (int most in new[] { 1, turns }.Where(n => n > 0 && n <= turns).Distinct())
+        {
+            if (Search(start, window, exit, turns: most) is { Failure: "" } more)
+                (failure, ways) = ("", ways.Concat(more.Ways.Take(9)).ToList());
+        }
         if (failure.Length > 0)
             return TourResult.Fail(failure);
         (List<Hop> Hops, TourState End, double Cost)? best = null;
@@ -921,7 +1018,7 @@ internal sealed class Tour
     public PlanChart? Chart(TourState start, TourWay way, double window)
     {
         const int Count = 90, MostTurns = 3;
-        if (!start.Free || _entry != null || _events[0].Event.Hold != null && _events[1].Event.Hold != null)
+        if (!start.Free || start.Orbit is { Round: false } || _entry != null || _events[0].Event.Hold != null && _events[1].Event.Hold != null)
             return null;
         PlanBody from = At(0), to = At(1), moon = to == _b ? from : to;
         double[] g = way.Numbers;

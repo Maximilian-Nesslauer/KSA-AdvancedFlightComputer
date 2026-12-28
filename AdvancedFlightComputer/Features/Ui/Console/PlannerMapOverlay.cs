@@ -178,7 +178,7 @@ internal static class PlannerMapOverlay
                 Glyphs.Diamond(dl, at, 6f * scale, full ? Palette.Leg(mark.Leg).Solid : Palette.Leg(mark.Leg).A(0.6f));
                 if (full)
                     Arrow(dl, in lens, mark.At, burn.Change, scene.Extent, at, Palette.Plan.Solid);
-                Label(dl, at, mark.Label, full ? Palette.Leg(mark.Leg) : Palette.Dim, full ? PlannerReadouts.Burn(burn) : Array.Empty<string>());
+                Label(dl, at, mark.Label, full ? Palette.Leg(mark.Leg) : Palette.Dim, full ? PlannerReadouts.Burn(s.Legs[mark.Leg], burn) : Array.Empty<string>());
                 if (click && Near(mouse, at, 14f * scale))
                     page = 2 * mark.Leg + 2;
                 continue;

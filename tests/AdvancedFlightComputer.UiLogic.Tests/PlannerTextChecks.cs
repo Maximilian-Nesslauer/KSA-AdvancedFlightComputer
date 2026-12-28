@@ -20,6 +20,7 @@ internal static partial class Program
         Check("burns on legs give their count and cost", PlannerText.Burns(2, 312.4) == "2, 312 m/s" && PlannerText.Burns(0, 0.0) == "", PlannerText.Burns(2, 312.4));
         Check("the entry angles have cards, and a window its unit", PlannerText.EntryAngles.Length == PlannerText.EntryAngleCards.Length && PlannerText.Window(4.65, 5.35) is "4.7 - 5.4 deg" or "4.6 - 5.3 deg" or "4.7 - 5.3 deg" or "4.6 - 5.4 deg");
         Check("a burn has a name and a verb", PlannerText.BurnVerb("DeepSpace") == "CREATE DEEP SPACE BURN" && PlannerText.BurnName("Capture", "Mars") == "CAPTURE AT MARS" && PlannerText.BurnName("Correction", "Mars") == "CORRECTION TO MARS");
+        Check("a burn beside a craft says what it matches", PlannerText.BurnName("Match", "Station") == "MATCH VELOCITY WITH STATION" && PlannerText.BurnVerb("Match") == "CREATE MATCH VELOCITY");
         Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("a limit has its price and a tip", PlannerText.Price(339.7) == "+340 m/s" && PlannerText.Price(0.2) == "0 m/s" && PlannerText.LimitTip("Lan").Length > 0);

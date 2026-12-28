@@ -50,14 +50,14 @@ internal static class Tours
             ("EARTH TITAN", Plan(800.0, "EARTH", E("SATURN", GoalChoice.Capture, MoonPath.Best), E("TITAN", GoalChoice.Capture)), 10477.0, true),
             ("EARTH TITAN SET", Plan(800.0, "EARTH", E("SATURN", GoalChoice.Capture, MoonPath.Set), E("TITAN", GoalChoice.Capture)), 12166.0, true),
             ("EARTH CALLISTO", Plan(800.0, "EARTH", E("JUPITER", GoalChoice.Capture, MoonPath.Best), E("CALLISTO", GoalChoice.Capture)), 9680.0, true),
-            ("EARTH PHOBOS", Plan(800.0, "EARTH", E("MARS", GoalChoice.Capture, MoonPath.Best), E("PHOBOS", GoalChoice.Capture)), 5693.0, true),
+            ("EARTH PHOBOS", Plan(800.0, "EARTH", E("MARS", GoalChoice.Capture, MoonPath.Best), E("PHOBOS", GoalChoice.Capture)), 5905.0, true),
             ("EARTH TITAN PASS SATURN", Plan(800.0, "EARTH", E("TITAN", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture)), 8701.0, true),
             ("SATURN THEN TITAN PASS", Plan(800.0, "EARTH", E("SATURN", GoalChoice.Capture), E("TITAN", GoalChoice.Flyby)), 7544.0, true),
             ("SATURN TITAN TITAN RHEA", Plan(800.0, "EARTH", E("SATURN", GoalChoice.Capture), E("TITAN", GoalChoice.Flyby), E("TITAN", GoalChoice.Flyby), E("RHEA", GoalChoice.Capture)), 11446.0, true),
             ("EARTH MOON", Plan(40.0, "EARTH", E("MOON", GoalChoice.Capture)), 3946.0, false),
             ("MOON EARTH", Plan(40.0, "MOON", E("EARTH", GoalChoice.Capture)), 1543.0, false),
             ("TITAN RHEA", Plan(40.0, "TITAN", E("RHEA", GoalChoice.Capture)), 2188.0, true),
-            ("TITAN RHEA RHEA ENCELADUS", Plan(40.0, "TITAN", E("RHEA", GoalChoice.Flyby), E("RHEA", GoalChoice.Flyby), E("ENCELADUS", GoalChoice.Capture)), 5210.0, true),
+            ("TITAN RHEA RHEA ENCELADUS", Plan(40.0, "TITAN", E("RHEA", GoalChoice.Flyby), E("RHEA", GoalChoice.Flyby), E("ENCELADUS", GoalChoice.Capture)), 5215.0, true),
             ("EUROPA GANYMEDE CALLISTO", Plan(40.0, "EUROPA", E("GANYMEDE", GoalChoice.Flyby), E("CALLISTO", GoalChoice.Capture)), 2866.0, true),
             ("MOON CRAFT", Clicked("MOON", "MOON X"), double.NaN, false),
             ("EARTH MOON CRAFT", Clicked("EARTH", "MOON X"), 4000.0, false),
@@ -103,6 +103,46 @@ internal static class Tours
         check(At("MARS BY AIR").Stops[1].BrakeDays < At("MARS BY AIR AND DRAG").Stops[1].BrakeDays, "without drag passes the craft is in its orbit after one pass");
     }
 
+    /// <summary>A latest arrival at a moon that the cheapest plan holds changes nothing, a tighter one finds a plan, and more turns or a looser date never cost much more.</summary>
+    public static void Dates(PlanSystem points, Action<bool, string> check)
+    {
+        PlanSystem system = Flights.WithSpheres(points, Entries.Air);
+        MissionPlan New(double window, params string[] bodies)
+        {
+            var plan = new MissionPlan { Events = new[] { PlanEdit.Start(system[bodies[0]]) }, Earliest = 12053.0, Window = window };
+            foreach (string b in bodies.Skip(1))
+                plan = PlanEdit.Append(system, plan, b, out string answer) ?? throw new InvalidOperationException(b + ": " + answer);
+            return plan;
+        }
+        foreach (string moon in new[] { "CALLISTO", "TITAN", "DEIMOS" })
+        {
+            MissionPlan plan = New(800.0, "EARTH", moon);
+            PlanSolution free = PlanSolver.Solve(system, plan);
+            double at = free.Stops[^1].T, days = at - free.Stops[0].T, before = free.Dv;
+            foreach (double date in new[] { at + 60.0, at + 1.0, at - 0.1 * days, at - 0.2 * days, at - 0.35 * days, at - 0.5 * days })
+            {
+                PlanSolution s = PlanSolver.Solve(system, plan.With(plan.Last, plan.Events[plan.Last] with { NoLaterThan = date }));
+                check(s.Holds && s.Stops[^1].T <= date + 1e-3, $"{moon} by {date:F0}: {s.Failure} {string.Join(", ", s.Broken.Select(b => b.Quantity.Name))}");
+                check(date < at || s.Dv < free.Dv + 25.0, $"{moon} by {date:F0}, {date - at:F0} d after the cheapest plan: {s.Dv:F0} against {free.Dv:F0}");
+                check(s.Dv > before - 150.0, $"{moon} by {date:F0}: {s.Dv:F0}, and {before:F0} with more time");
+                before = Math.Max(before, s.Dv);
+            }
+        }
+        // A longer window and more turns only add plans.
+        foreach (string[] tour in new[] { new[] { "TITAN", "RHEA" }, new[] { "TITAN", "IAPETUS" }, new[] { "EUROPA", "CALLISTO" }, new[] { "RHEA", "DIONE" } })
+        {
+            MissionPlan plan = New(40.0, tour);
+            double before = double.PositiveInfinity;
+            for (int turns = 0; turns <= 4; turns++)
+            {
+                PlanSolution s = PlanSolver.Solve(system, plan.With(plan.Last, plan.Events[plan.Last] with { MostTurns = turns }));
+                check(s.Ok, $"{string.Join(" ", tour)} with {turns} turns: {s.Failure}");
+                check(s.Dv < before + 10.0, $"{string.Join(" ", tour)} with {turns} turns: {s.Dv:F0}, and {before:F0} with one less");
+                before = Math.Min(before, s.Dv);
+            }
+        }
+    }
+
     /// <summary>The legs join up in time and place, and the map draws all of them.</summary>
     private static void Whole(PlanSystem system, PlanSolution s, string name, Action<bool, string> check)
     {
@@ -110,7 +150,7 @@ internal static class Tours
         {
             PlanLeg leg = s.Legs[i];
             check(Math.Abs(s.Span(i).To - s.Stops[i + 1].T) < 1e-6 && (i == 0 || s.Span(i).From >= s.Span(i - 1).To - 1e-6), $"{name}: leg {i + 1} ends at its event, and after the leg before it");
-            check(leg.Begins >= s.Stops[i].T - 1e-6 && leg.Begins <= leg.Depart + 1e-9, $"{name}: leg {i + 1} begins after the event before it");
+            check((s.Stops[i].Direct || leg.Begins >= s.Stops[i].T - 1e-6) && leg.Begins <= leg.Depart + 1e-9, $"{name}: leg {i + 1} begins after the event before it, {leg.Begins:F4} {leg.Depart:F4} against {s.Stops[i].T:F4}, direct {s.Stops[i].Direct}");
             V3[] path = leg.Whole(200);
             check(path.All(p => double.IsFinite(p.Length)), $"{name}: leg {i + 1} is drawn");
             check((path[^1] - leg.To).Length < 1e-3 * leg.To.Length, $"{name}: leg {i + 1} is drawn to its end");
@@ -184,6 +224,10 @@ internal static class Tours
         check(PlanEdit.OrbitOfMoon(system, before, "RHEA") == 3, "a moon after an assist");
         Is(PlanEdit.PutMoon(system, before, 3, "RHEA", MoonPlace.After, out _)!, "EARTH:Start SATURN:Entry TITAN:Flyby/Air SATURN:Orbit RHEA:Orbit", "on to a moon after an assist");
         Is(Add(Add(Add(New("TITAN"), "TITAN X"), "RHEA"), "ENCELADUS"), "TITAN:Start TITAN X:Rendezvous RHEA:Orbit ENCELADUS:Orbit", "moons after a craft at the first of them");
+        MissionPlan Without(MissionPlan p, int i) => PlanEdit.Remove(system, p, i);
+        Is(Without(before, 2), "EARTH:Start SATURN:Orbit", "the assist deleted");
+        Is(Without(Add(New("EARTH"), "TITAN"), 2), "EARTH:Start", "the only moon deleted, and the event that was only there for it");
+        check(PlanEdit.Append(system, orbit, "SATURN", out string again) == null && again.Length > 0, "the same planet twice in a row is refused with a reason: " + again);
         // Every kind on offer can be set, and stays.
         foreach (MissionPlan plan in new[] { orbit, before, Add(New("EARTH"), "TITAN"), Add(Add(New("EARTH"), "TITAN"), "EARTH"), Add(New("EARTH"), "MOON"), Add(Add(New("EARTH"), "MOON"), "EARTH"), Add(Add(New("EARTH"), "MARS"), "EARTH") })
         {

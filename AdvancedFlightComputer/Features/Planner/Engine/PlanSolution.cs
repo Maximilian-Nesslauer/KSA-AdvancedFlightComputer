@@ -226,6 +226,9 @@ public sealed record PlanChart(double DepartFrom, double DepartTo, double Arrive
 {
     /// <summary>The value of a cell without a transfer.</summary>
     public const float None = 1e8f;
+
+    /// <summary>The same chart with something added to every way through.</summary>
+    public PlanChart Plus(double dv) => this with { Dv = Dv.Select(x => x >= None ? x : x + (float)dv).ToArray() };
 }
 
 public sealed class PlanSolution

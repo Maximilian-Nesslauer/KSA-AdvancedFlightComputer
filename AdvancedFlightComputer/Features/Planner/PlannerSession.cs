@@ -123,12 +123,35 @@ internal static class PlannerSession
         New();
         if (Plan == null)
             _restore = kept;
-        if (kept == null || Plan == null || !kept.Events.All(e => System!.Has(e.Body)))
+        if (kept == null || Plan == null)
             return;
+        // Without the body it starts at, the plan waits in the save.
+        if (!System!.Has(kept.Events[0].Body))
+        {
+            _restore = kept;
+            return;
+        }
         // The window may have begun since.
         double now = PlannerFrame.Now;
         Plan = PlanEdit.Fix(System!, kept with { Earliest = Math.Max(now, kept.Earliest), Window = Math.Max(1.0, kept.Earliest + kept.Window - Math.Max(now, kept.Earliest)) });
         EarliestS = (Plan.Earliest - now) * PlannerFrame.DayS;
+        Note = Lost(kept);
+        Version++;
+    }
+
+    // The events of a plan whose body or craft is no longer there.
+    private static string Lost(MissionPlan plan)
+    {
+        string[] gone = plan.Events.Skip(1).SelectMany(e => new[] { e.Body, e.Then == Outcome.Craft ? e.Craft : "" }).Where(n => n.Length > 0 && !System!.Has(n)).Distinct().ToArray();
+        return gone.Length > 0 ? "NOT THERE ANY MORE: " + string.Join(", ", gone).ToUpperInvariant() : "";
+    }
+
+    // Puts a plan on the page. The page open may be past its end.
+    private static void Put(MissionPlan plan)
+    {
+        Plan = plan;
+        if (Page > 2 * plan.Last + 1)
+            Page = 0;
         Version++;
     }
 
@@ -183,25 +206,26 @@ internal static class PlannerSession
             Remember();
         _lastField = field;
         _lastEditMs = now;
-        Plan = plan;
-        if (Page > 2 * plan.Last + 1)
-            Page = 0;
-        Version++;
+        Put(plan);
     }
 
     public static void SetEvent(int index, PlanEvent now, string field = "") => Set(PlanEdit.Fix(System!, Plan!.With(index, now)), field: field.Length > 0 ? field + index : "");
 
     public static void Undo()
     {
-        if (_undo.Count == 0)
-            return;
-        Plan = PlanEdit.Fix(System!, _undo[^1]);
         _lastField = "";
-        _undo.RemoveAt(_undo.Count - 1);
-        Note = "";
-        if (Page > 2 * Plan.Last + 1)
-            Page = 0;
-        Version++;
+        while (_undo.Count > 0)
+        {
+            MissionPlan last = _undo[^1];
+            _undo.RemoveAt(_undo.Count - 1);
+            if (!System!.Has(last.Events[0].Body))
+                continue;
+            Note = Lost(last);
+            Put(PlanEdit.Fix(System!, last));
+            EarliestS = Math.Max(0.0, (Plan!.Earliest - PlannerFrame.Now) * PlannerFrame.DayS);
+            return;
+        }
+        Note = "NOTHING TO UNDO";
     }
 
     private static void Remember()
@@ -243,9 +267,29 @@ internal static class PlannerSession
         // The craft has left the ground since.
         if (StartsAtCraft && Plan.Events[0].FromSite && !start.FromSite)
             Plan = Plan.With(0, start);
-        Plan = PlanEdit.Fix(System!, Plan with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS });
+        // Its orbit may be another one by now.
+        else if (InCraftPlane && StartsAtCraft)
+            Plan = Plan.With(0, WithOrbitOf(Plan.Events[0], start));
+        Note = Lost(Plan);
+        Put(PlanEdit.Fix(System!, Plan with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS }));
         _reread = true;
-        Version++;
+    }
+
+    /// <summary>The plan leaves from the orbit the craft is in, and not from one in the plane that suits it.</summary>
+    public static bool InCraftPlane => Plan?.Events[0].Parked != null;
+
+    private static PlanEvent WithOrbitOf(PlanEvent e, PlanEvent start) => e with { Pe = start.Pe, Ap = start.Ap, Inc = start.Inc, Parked = start.Parked };
+
+    /// <summary>Leaves from the orbit of the craft, or from a parking orbit in any plane.</summary>
+    public static void SetCraftPlane(bool on)
+    {
+        PlanEvent e = Plan!.Events[0];
+        if (!on)
+            SetEvent(0, e with { Parked = null, Ap = e.Pe, Inc = null });
+        else if (PlannerFrame.Start(System!, Source) is { Parked: not null } start)
+            SetEvent(0, WithOrbitOf(e, start));
+        else
+            Note = "CRAFT IS NOT IN ORBIT";
     }
 
     public static void Open(int page)
@@ -347,14 +391,27 @@ internal static class PlannerSession
                 instead = PlanClash.As(system, nearest, plan);
             return new Clashed(found, instead != null ? new Answer(instead, Lift(instead)) : null);
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        Task<PlannerTrade[]> others = clash.ContinueWith(_ => trades.Select(t =>
+        PlanSolution Other(PlannerTrade t)
         {
-            // A search for burns on every one of these takes too long, and the first solve ranks them.
             if (t.Plan is { } other)
-                return t with { Solution = PlanSolver.Solve(system, other, token) };
+            {
+                // The plan on the page has its solution already.
+                if (other.Key() == key)
+                    return Best();
+                // With the same search for burns as the plan on the page, so the two can be compared.
+                PlanSolution first = PlanSolver.Solve(system, other, token);
+                return first.Ok && PlanSolver.Solve(system, other, token, refine, PlanNear.Of(first)) is var better && Better(better, first) ? better : first;
+            }
             PlanEvent landing = plan.Events[plan.Last] with { Means = t.FromOrbit ? Means.Engine : Means.Air, Light = t.Light };
-            return t with { Solution = PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near) };
-        }).ToArray(), token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+            return PlanSolver.Solve(system, plan.With(plan.Last, landing), token, refine, near);
+        }
+        // Each row of the table shows as soon as it is done.
+        Task<PlannerTrade[]> others = clash.ContinueWith(_ =>
+        {
+            for (int i = 0; i < trades.Length; i++)
+                trades[i] = trades[i] with { Solution = Other(trades[i]) };
+            return trades;
+        }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         Task<LimitTrial[]> prices = others.ContinueWith(_ => Best() is { Holds: true } best ? PlanClash.Prices(system, plan, PlanNear.Of(best), refine, token).ToArray() : Array.Empty<LimitTrial>(),
             token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
         _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Clash = clash, Trades = others, Prices = prices };
@@ -387,8 +444,8 @@ internal static class PlannerSession
             trades.Add(new("DIRECT, LIGHT OFF", false, LightLimit.Off, null));
             trades.Add(new("DIRECT, LIGHT REQ", false, LightLimit.Require, null));
         }
-        trades.Add(new("CAPTURE, LIGHT OFF", true, LightLimit.Off, null));
-        trades.Add(new("CAPTURE, LIGHT REQ", true, LightLimit.Require, null));
+        trades.Add(new("VIA ORBIT, LIGHT OFF", true, LightLimit.Off, null));
+        trades.Add(new("VIA ORBIT, LIGHT REQ", true, LightLimit.Require, null));
         return trades.ToArray();
     }
 

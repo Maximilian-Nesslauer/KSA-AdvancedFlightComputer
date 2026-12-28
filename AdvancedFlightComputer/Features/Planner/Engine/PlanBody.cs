@@ -70,6 +70,14 @@ public sealed class PlanBody
     public V3 AxisZ { get; init; } = V3.UnitZ;
     /// <summary>A craft: a point to meet, without gravity.</summary>
     public bool Craft { get; init; }
+    /// <summary>A sphere of influence of fewer radii than this has no room for an orbit.</summary>
+    public const double LeastSphere = 1.5;
+    /// <summary>A moon whose sphere of influence is under its ground or hardly above it, as at Phobos and Deimos. Nothing can orbit it, so it is met like a craft.</summary>
+    public bool Rock { get; init; }
+
+    /// <summary>A point to meet, a craft or a moon that nothing can orbit. The costs divide by a radius, so it has one of ten metres and next to no gravity.</summary>
+    public static PlanBody Point(string name, PlanBody? parent, PlanEllipse orbit, bool rock = false)
+        => new() { Name = name, Parent = parent, Orbit = orbit, Craft = true, Rock = rock, Mu = 1e-9, Radius = 0.01 };
 
     /// <summary>What the craft can fly in the air here, or null while its aerodynamics are not known.</summary>
     public EntryAir? Air { get; init; }

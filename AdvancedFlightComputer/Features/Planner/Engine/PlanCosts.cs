@@ -12,6 +12,13 @@ public readonly record struct HeldOrbit(double T, V3 ToPeriapsis, V3 Normal, dou
 
     /// <summary>Near enough to a circle to leave from any point.</summary>
     public bool Round => Ap - Pe < 0.05 * (Pe + 1000.0);
+
+    /// <summary>The same orbit, with the first time at periapsis from a time on.</summary>
+    public HeldOrbit From(PlanBody b, double t)
+    {
+        double period = PlanCosts.PeriodOf(b, Pe, Ap);
+        return this with { T = T + period * Math.Ceiling((t - T) / period - 1e-9) };
+    }
 }
 
 /// <summary>A conic seen from the body, for the picture: u to the far end, w the normal, and the true anomalies of the far and the near end, rad.</summary>

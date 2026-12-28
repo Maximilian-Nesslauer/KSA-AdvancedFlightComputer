@@ -195,6 +195,7 @@ internal static class PlannerBurns
         Burn burn = Burn.Create(patch.Orbit.GetPointAt(at), at.Seconds(), refined, patch, craft);
         burn.IsGizmoActive = false;
         InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = craft.FlightComputer, AddBurn = true });
+        flight = flight.With(next);
         _held[craft.Id] = flight;
         // The same flight object, so the answer on the page stays.
         if (_done is { } done)

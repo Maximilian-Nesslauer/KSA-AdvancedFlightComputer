@@ -198,7 +198,7 @@ internal static class TransferPage
         }
     }
 
-    private static TransferObject DefaultDestination(Vehicle source, IReadOnlyList<TransferObject> destinations)
+    internal static TransferObject DefaultDestination(Vehicle source, IReadOnlyList<TransferObject> destinations)
     {
         string? mission = VehicleMissionTransfer.FindDestinationId(source);
         string? target = (source.Target as Astronomical)?.Id;

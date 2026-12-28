@@ -77,6 +77,8 @@ public sealed record PlanEvent
     public bool FromSite { get; init; }
     public LiftOff LiftOff { get; init; } = LiftOff.Best;
     public double? LiftOffAt { get; init; }
+    /// <summary>The orbit the craft is in, in the common frame. Null when the plan picks the plane of a parking orbit.</summary>
+    public HeldOrbit? Parked { get; init; }
     public double AzMin { get; init; }
     public double AzMax { get; init; } = 180.0;
 
