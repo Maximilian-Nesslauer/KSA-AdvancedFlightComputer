@@ -44,7 +44,9 @@ internal static class PlannerSession
         public required Task<Clashed?> Clash;
         public required Task<PlannerTrade[]> Trades;
         /// <summary>What each limit costs. The last of the job.</summary>
-        public required Task<LimitTrial[]> Prices;
+        public required Task Prices;
+        /// <summary>The ones done so far.</summary>
+        public required System.Collections.Concurrent.ConcurrentQueue<LimitTrial> Priced;
     }
 
     /// <summary>A number field edits on every key, so the solver waits this long, and edits closer than the other count as one for UNDO, ms.</summary>
@@ -80,6 +82,8 @@ internal static class PlannerSession
     public static IReadOnlyList<LimitTrial> Prices { get; private set; } = Array.Empty<LimitTrial>();
     /// <summary>The plan breaks a limit, and a worker looks for the ones in the way.</summary>
     public static bool Clashing => !Running && Solution is { Holds: false } && Clash == null && _job is { TookClash: false } job && job.Key == Key;
+    /// <summary>A worker still finds what the limits cost.</summary>
+    public static bool Pricing => !Running && Solution is { Holds: true } && _job is { Prices.IsCompleted: false } job && job.Key == Key;
     public static IReadOnlyList<PlannerTrade> Trades { get; private set; } = Array.Empty<PlannerTrade>();
     public static string Failure { get; private set; } = "";
     /// <summary>What the last edit did beyond what was asked.</summary>
@@ -258,6 +262,12 @@ internal static class PlannerSession
     {
         if (!Read())
             return;
+        // On its way, the craft has no orbit to start another plan from, and the one it flies goes on.
+        if (Plan is { Last: > 0 } && PlannerBurns.OnTheWay(Source, System!) is { Length: > 0 } to)
+        {
+            Note = "ON THE WAY TO " + to.ToUpperInvariant() + ". PLAN KEPT.";
+            return;
+        }
         if (Plan == null || !System!.Has(Plan.Events[0].Body))
         {
             New();
@@ -273,6 +283,31 @@ internal static class PlannerSession
         Note = Lost(Plan);
         Put(PlanEdit.Fix(System!, Plan with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS }));
         _reread = true;
+    }
+
+    /// <summary>The craft is in orbit at another body than the plan starts at.</summary>
+    public static bool CraftElsewhere => Plan is { Last: > 0 } && System is { } system && !StartsAtCraft && PlannerFrame.PlaceOf(Source) is { Length: > 0 } place && system.Has(place)
+        && Source!.Parent is IOrbiter && Source.Orbit.Eccentricity < 1.0;
+
+    /// <summary>Starts the plan where the craft is now, without the events it has behind it.</summary>
+    public static void FromCraft()
+    {
+        if (!Read() || Plan == null)
+            return;
+        string place = PlannerFrame.PlaceOf(Source);
+        // The last event at this body or one of its moons, or those the flight has done.
+        int done = Math.Min(PlannerBurns.Behind(Source), Plan.Last - 1);
+        for (int i = 1; i < Plan.Last; i++)
+        {
+            if (Plan.Events[i].Body == place && Plan.Events[i].Then != Outcome.Ground)
+            {
+                done = Math.Max(done, i);
+                break;
+            }
+        }
+        EarliestS = 0.0;
+        MissionPlan rest = Plan.With(Plan.Events.Skip(done + 1).Prepend(PlannerFrame.Start(System!, Source)).ToArray());
+        Set(PlanEdit.Fix(System!, rest with { Earliest = PlannerFrame.Now }), "PLAN STARTS AT " + place.ToUpperInvariant());
     }
 
     /// <summary>The plan leaves from the orbit the craft is in, and not from one in the plane that suits it.</summary>
@@ -412,9 +447,15 @@ internal static class PlannerSession
                 trades[i] = trades[i] with { Solution = Other(trades[i]) };
             return trades;
         }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        Task<LimitTrial[]> prices = others.ContinueWith(_ => Best() is { Holds: true } best ? PlanClash.Prices(system, plan, PlanNear.Of(best), refine, token).ToArray() : Array.Empty<LimitTrial>(),
-            token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
-        _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Clash = clash, Trades = others, Prices = prices };
+        var priced = new System.Collections.Concurrent.ConcurrentQueue<LimitTrial>();
+        Task prices = others.ContinueWith(_ =>
+        {
+            if (Best() is not { Holds: true } best)
+                return;
+            foreach (LimitTrial trial in PlanClash.Prices(system, plan, PlanNear.Of(best), refine, token))
+                priced.Enqueue(trial);
+        }, token, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
+        _job = new Job { Key = key, Stop = stop, Main = main, Refined = refined, Clash = clash, Trades = others, Prices = prices, Priced = priced };
     }
 
     private static string Shape(MissionPlan plan) => string.Join('|', plan.Events.Select(e => e.Body));
@@ -488,8 +529,8 @@ internal static class PlannerSession
             job.TookTrades = true;
             Trades = job.Trades.Result;
         }
-        if (job.Prices.IsCompletedSuccessfully)
-            Prices = job.Prices.Result;
+        if (job.Priced.Count != Prices.Count)
+            Prices = job.Priced.ToArray();
         foreach ((string what, Task task) in new (string, Task)[] { ("clash of the limits", job.Clash), ("landing trades", job.Trades), ("prices of the limits", job.Prices) })
             if (task.IsFaulted)
                 LogHelper.WarnOnce("planner:" + what, $"[AFC] The {what} of the mission planner failed: {task.Exception}");

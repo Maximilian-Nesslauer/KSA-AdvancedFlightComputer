@@ -56,7 +56,37 @@ public static class PlanEdit
 
     /// <summary>The same place and times with another goal.</summary>
     private static PlanEvent Again(PlanSystem system, PlanEvent e, GoalChoice goal)
-        => Make(system[e.Body], goal) with { Hold = e.Hold, NoLaterThan = e.NoLaterThan };
+        => Keep(system, e, Make(system[e.Body], goal));
+
+    /// <summary>The limits typed at an event, on another form of it, as far as that form has them.</summary>
+    private static PlanEvent Keep(PlanSystem system, PlanEvent old, PlanEvent now, bool speed = true)
+    {
+        LimitSet usual = Make(system[old.Body], ChoiceOf(old), old.Craft).Limits, kept = now.Limits;
+        void Take(LimitOn on, bool has)
+        {
+            if (has && old.Limits[on] is { } bound && bound != usual[on])
+                kept = kept.With(on, bound);
+        }
+        bool craft = system[now.Body].Craft, plane = !craft && now.Then is Outcome.PassOn or Outcome.Orbit;
+        Take(LimitOn.Time, true);
+        Take(LimitOn.Burn, true);
+        Take(LimitOn.Speed, speed && !craft);
+        Take(LimitOn.Stay, now.InOrbit);
+        Take(LimitOn.Inc, plane);
+        Take(LimitOn.Lan, plane);
+        return now with { Limits = kept };
+    }
+
+    /// <summary>The limits that an event had and does not have any more, as a note for the page, or empty.</summary>
+    public static string Dropped(PlanSystem system, MissionPlan was, int index, MissionPlan now, int at)
+    {
+        if (index < 1 || index > was.Last || at < 1 || at > now.Last)
+            return "";
+        LimitSet old = was.Events[index].Limits, own = now.Events[at].Limits;
+        LimitSet usual = Make(system[was.Events[index].Body], ChoiceOf(was.Events[index]), was.Events[index].Craft).Limits;
+        string[] gone = PlanLimits.Rows(system, was, index).Where(r => old[r.On] is { } bound && bound != usual[r.On] && own[r.On] != bound).Select(r => r.Name).ToArray();
+        return gone.Length == 0 ? "" : (gone.Length == 1 ? "LIMIT DROPPED: " : "LIMITS DROPPED: ") + string.Join(", ", gone);
+    }
 
     /// <summary>Drops what the system no longer has, keeps landings at the end, and puts in the orbits about a planet that a moon before or after them needs.</summary>
     public static MissionPlan Fix(PlanSystem system, MissionPlan plan)
@@ -85,6 +115,9 @@ public static class PlanEdit
             bool Of(int k) => k < events.Count && Place(system, events[k].Body).Parent?.Name == events[i].Body;
             if (events[i].Auto && ((!Of(i - 1) && !Of(i + 1)) || (events[i - 1].Body == events[i].Body && events[i - 1].InOrbit && i > 1)))
                 events.RemoveAt(i);
+            // A flyby that became a stop for the sake of a moon is one again without it.
+            else if (events[i].WasFlyby && !Of(i - 1) && !Of(i + 1))
+                events[i] = Again(system, events[i], GoalChoice.Flyby);
         }
 
         for (int i = 1; i < events.Count; i++)
@@ -121,12 +154,15 @@ public static class PlanEdit
             {
                 PlanEvent last = result[^1];
                 PlanBody at = Place(system, last.Body);
+                // The craft is there already.
+                if (last.Body == e.Body && last.Then is Outcome.Start or Outcome.Orbit && e is { Then: Outcome.Orbit, Dips: false })
+                    continue;
                 if (body.Parent is { } parent)
                 {
                     if (at == parent)
                     {
                         if (!last.InOrbit)
-                            result[^1] = Again(system, last, GoalChoice.Capture);
+                            result[^1] = Again(system, last, GoalChoice.Capture) with { WasFlyby = last.Then == Outcome.PassOn };
                     }
                     else if (at.Parent != parent)
                     {
@@ -187,14 +223,24 @@ public static class PlanEdit
                 return null;
             }
             answer = "E" + at + " CHANGED TO RENDEZVOUS, " + name;
-            return Fix(system, plan.With(at - 1, Make(parent, GoalChoice.Rendezvous, craft: name) with { Hold = before.Hold }));
+            return Fix(system, plan.With(at - 1, Keep(system, before, Make(parent, GoalChoice.Rendezvous, craft: name))));
         }
         List<PlanEvent> events = plan.Events.ToList();
         events.Insert(at, body.Craft ? ForCraft(system, body, before, goal) : Make(body, goal));
         int count = events.Count;
         MissionPlan now = Fix(system, plan.With(events));
         string[] put = now.Events.Where(e => e.Auto && !plan.Events.Any(x => x.Auto && x.Body == e.Body)).Select(e => e.Body.ToUpperInvariant()).Distinct().ToArray();
-        answer = name.ToUpperInvariant() + " ADDED" + (now.Events.Count > count && put.Length > 0 ? ", WITH THE SOI OF " + string.Join(" AND ", put) : "");
+        if (now.Events.SequenceEqual(plan.Events))
+        {
+            answer = "E" + at + " IS IN ORBIT AT " + name.ToUpperInvariant() + " ALREADY";
+            return null;
+        }
+        answer = name.ToUpperInvariant() + " ADDED";
+        if (at < plan.Events.Count && !plan.Events[at].Auto)
+            answer += " BEFORE " + (plan.Events[at].Then == Outcome.Craft ? plan.Events[at].Craft : plan.Events[at].Body).ToUpperInvariant();
+        answer += now.Events.Count > count && put.Length > 0 ? ", WITH THE SOI OF " + string.Join(" AND ", put) : "";
+        if (before.Then == Outcome.Ground)
+            answer += ". E" + at + " " + before.Body.ToUpperInvariant() + " LANDING CHANGED TO ORBIT";
         return now;
     }
 
@@ -216,16 +262,24 @@ public static class PlanEdit
             }
             if (k >= 0)
                 at = k + 1;
-            if (k > 0 && IsReturn(system, plan, k))
+            // An orbit asked for at the end stays before a moon that comes later.
+            if (k > 0 && IsReturn(system, plan, k) && !(k == plan.Last && plan.Events[k] is { Then: Outcome.Orbit, Auto: false }))
                 at = k;
         }
-        if (plan.Events[at - 1] is { InOrbit: true, Auto: false } there2 && there2.Body == name)
+        bool There(int i) => plan.Events[i] is { InOrbit: true, Auto: false } e && (e.Craft.Length > 0 ? e.Craft == name : e.Body == name);
+        // The craft has left there since, so this is another visit.
+        if (There(at - 1) && at < plan.Events.Count)
+            at = plan.Events.Count;
+        if (plan.Events[at - 1] is { Then: Outcome.Ground } ground && ground.Body == name)
+        {
+            answer = "E" + at + " LANDS AT " + name.ToUpperInvariant() + " ALREADY";
+            return null;
+        }
+        if (There(at - 1))
         {
             answer = at == 1 ? "THE PLAN STARTS AT " + name.ToUpperInvariant() : "E" + at + " IS IN ORBIT AT " + name.ToUpperInvariant() + " ALREADY";
             return null;
         }
-        if (at > 1 && plan.Events[at - 1].Then == Outcome.Ground)
-            plan = plan.With(at - 1, Again(system, plan.Events[at - 1], GoalChoice.Flyby));
         return Insert(system, plan, at, name, GoalChoice.Capture, out answer);
     }
 
@@ -279,13 +333,13 @@ public static class PlanEdit
     {
         PlanEvent e = plan.Events[index];
         if (kind is EventKind.Entry or EventKind.Exit)
-            return Fix(system, plan.With(index, Again(system, e, GoalChoice.Capture) with { Pe = e.Pe, Moon = MoonPath.Best, Auto = true }));
+            return Fix(system, plan.With(index, Make(system[e.Body], GoalChoice.Capture) with { Hold = e.Hold, NoLaterThan = e.NoLaterThan, Pe = e.Pe, Moon = MoonPath.Best, Auto = true }));
         // The craft stops in an orbit asked for, also when it goes on to a moon.
         if (kind == EventKind.Orbit && e.Then == Outcome.Orbit)
         {
             // An orbit typed in stays. The solver picks only one that nobody asked for.
             bool typed = !e.Auto && e.Ap != Make(system[e.Body], GoalChoice.Capture).Ap;
-            return Fix(system, plan.With(index, e with { Auto = false, Moon = WayIn(system, plan, index) && !typed ? MoonPath.Orbit : MoonPath.Set }));
+            return Fix(system, plan.With(index, e with { Auto = false, WasFlyby = false, Moon = WayIn(system, plan, index) && !typed ? MoonPath.Orbit : MoonPath.Set }));
         }
         return SetGoal(system, plan, index, Usual(system[e.Body], kind));
     }
@@ -394,7 +448,7 @@ public static class PlanEdit
         int to = MoveTo(plan, index, by);
         if (to < 0)
             return plan;
-        PlanEvent[] events = plan.Events.Select(e => e with { Hold = null }).ToArray();
+        PlanEvent[] events = plan.Events.Select((e, i) => i == 0 ? e : e with { Limits = e.Limits.With(LimitOn.Time, null) }).ToArray();
         (events[index], events[to]) = (events[to], events[index]);
         MissionPlan moved = Fix(system, plan.With(events));
         now = Near(moved, plan.Events[index], to);
@@ -437,7 +491,7 @@ public static class PlanEdit
         PlanEvent old = plan.Events[index];
         PlanBody body = system[old.Body];
         string craft = goal == GoalChoice.Rendezvous && !body.Craft ? CraftAt(system, body).First().Name : "";
-        return Fix(system, plan.With(index, Make(body, goal, craft) with { Hold = old.Hold, NoLaterThan = old.NoLaterThan }));
+        return Fix(system, plan.With(index, Keep(system, old, Make(body, goal, craft), !IsReturn(system, plan, index))));
     }
 
     public static IEnumerable<PlanBody> CraftAt(PlanSystem system, PlanBody body) => system.All.Where(b => b.Craft && b.Parent == body);

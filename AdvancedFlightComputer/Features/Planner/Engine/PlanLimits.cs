@@ -205,7 +205,10 @@ public static class PlanLimits
             if (!e.FromOrbit)
                 found.Add(new ActiveLimit(i, "ENTRY SPEED", x => x with { EntryVMax = 1000.0 }));
             if (e.Light == LightLimit.Require)
-                found.Add(new ActiveLimit(i, "SUN ELEVATION", x => x with { Light = LightLimit.Off }));
+            {
+                found.Add(new ActiveLimit(i, "SOLAR TIME", x => x with { LstFrom = 0.0, LstTo = 24.0 }));
+                found.Add(new ActiveLimit(i, "SUN ELEVATION", x => x with { SunElMin = -90.0 }));
+            }
         }
         return found;
     }

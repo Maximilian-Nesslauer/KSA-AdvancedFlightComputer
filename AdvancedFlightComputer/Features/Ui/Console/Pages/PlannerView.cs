@@ -200,6 +200,8 @@ internal static class PlannerView
             }
             PlanEvent e = Plan.Events[k / 2];
             (PlanVerdict tone, string word) = s != null ? PlanStatus.Of(System, s, k / 2, PlannerSession.Launch, PlannerSession.Breaches) : (PlanVerdict.None, "--");
+            if (tone == PlanVerdict.Good && PlannerEntry.Assumed(e))
+                (tone, word) = (PlanVerdict.Warn, PlannerText.AssumedWord);
             double dv = s?.Stops[k / 2].Dv ?? 0.0;
             stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), KindOf(Plan, k / 2) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : e.Limits.All.Any(x => PlanLimits.Rows(System, Plan, k / 2).Any(r => r.On == x.Key && r.StateOf(x.Value) != LimitState.Free)) ? "LIMIT" : "",
                 Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
@@ -310,6 +312,15 @@ internal static class PlannerView
         return (names, labels);
     }
 
+    // The largest moon of the body the plan starts at, or the next body about the same centre.
+    private static string FirstBody(List<string> names)
+    {
+        PlanBody start = System[Plan.Events[0].Body];
+        IEnumerable<PlanBody> known = names.Select(n => System[n]).Where(b => !b.Craft && !b.Small && b != start);
+        return (known.Where(b => b.Parent == start).OrderByDescending(b => b.Mu).FirstOrDefault()
+            ?? known.Where(b => b.Parent == start.Parent).OrderBy(b => Math.Abs(Math.Log(b.Orbit.SemiMajor / start.Orbit.SemiMajor))).FirstOrDefault())?.Name ?? names[0];
+    }
+
     private static void DrawPlanInputs()
     {
         ConsoleUi.SectionHead("INSERT EVENT");
@@ -317,7 +328,7 @@ internal static class PlannerView
         if (names.Count == 0)
             return;
         if (!names.Contains(_addBody))
-            _addBody = names.FirstOrDefault(n => n != Plan.Events[0].Body && System[n].Parent == System[Plan.Events[0].Body].Parent) ?? names[0];
+            _addBody = FirstBody(names);
         int body = ConsoleUi.ComboRow("BODY".AsSpan(), "AfcPlannerAddBody".AsSpan(), names.IndexOf(_addBody), labels);
         if (body >= 0)
             _addBody = names[body];
@@ -388,11 +399,15 @@ internal static class PlannerView
             Row("TOTAL DV", Fmt.DvWhole(s!.Dv));
             if (LegBurns(s) is { Length: > 0 } burns)
                 Row(PlannerText.LegBurns, burns);
-            double onBoard = source != null && PlannerSession.StartsAtCraft ? BurnBudget.OnBoard(BurnBars.StagesOf(source)) : 0.0;
+            bool flown = PlannerBurns.HoldsShown(source, s);
+            double need = flown ? PlannerBurns.Left(source!, s) : s.Dv;
+            if (flown)
+                Row("DV LEFT", Fmt.DvWhole(need));
+            double onBoard = source != null && (flown || (PlannerSession.StartsAtCraft && !PlannerBurns.Holds(source))) ? BurnBudget.OnBoard(BurnBars.StagesOf(source)) : 0.0;
             if (onBoard > 0.0)
             {
                 Row("ON BOARD", Fmt.DvWhole(onBoard));
-                Row("MARGIN", PlannerText.Signed(onBoard - s.Dv, "F0", " m/s"), BurnBudget.IsShort(onBoard, s.Dv) ? PlanVerdict.Warn : PlanVerdict.None);
+                Row("MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
         }
@@ -406,7 +421,9 @@ internal static class PlannerView
         bool held = PlannerBurns.Holds(source);
         if (source == null || (!held && PlannerBurns.Next == null))
         {
-            if (Plan.Last > 0)
+            if (PlannerSession.CraftElsewhere)
+                DrawFromCraft(source!);
+            else if (Plan.Last > 0)
                 ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
             return;
         }
@@ -419,6 +436,12 @@ internal static class PlannerView
             Row("BURN", PlannerText.BurnName(burn.Kind.ToString(), burn.Target));
             Row("IN", When(burn.T));
             Row("DV", Fmt.Dv(burn.Dv));
+            if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
+                ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv));
+            if (double.IsFinite(burn.Due))
+                Row("ARRIVE", PlannerText.Arrival(When(burn.Due), flight != null ? (burn.Due - flight.Stops[Math.Min(flight.Leg + 1, flight.Stops.Count - 1)].T) * DayS : 0.0));
+            if (burn.Kind == NextKind.Phasing)
+                ConsoleUi.MutedWrapped(PlannerText.TrimLater);
             Row("CUTOFF ERROR", "+-" + Fmt.Dv(PlannerBurns.CutoffMs));
             if (System.Find(burn.Target) is { Craft: false } target)
             {
@@ -439,16 +462,31 @@ internal static class PlannerView
         }
         else if (PlannerBurns.Next is { } none)
         {
-            ConsoleUi.MutedWrapped(none.Why);
+            ConsoleUi.MutedWrapped(double.IsFinite(none.Until) ? PlannerText.Wait(none.Why, When(none.Until)) : none.Why);
             if (double.IsFinite(none.MissBefore))
                 Row("MISS NOW", PlannerText.Far(none.MissBefore));
             if (double.IsFinite(none.PeRadius) && System.Find(none.Target) is { Craft: false } target)
+            {
                 Row("PE AT " + none.Target.ToUpperInvariant(), PlannerText.Far(none.PeRadius - target.Radius));
+                if (double.IsFinite(none.ApRadius))
+                    Row("AP", PlannerText.Far(none.ApRadius - target.Radius));
+            }
         }
+        if (PlannerSession.CraftElsewhere && held && PlannerBurns.OnTheWay(source, System).Length == 0)
+            DrawFromCraft(source);
         if (PlannerBurns.CanTakeShown(source) && ConsoleUi.ButtonRow("PLAN SHOWN", PlannerText.TakeShown, "AfcPlannerTakeShown", PlannerText.TakeShownTip))
             PlannerBurns.TakeShown(source);
         if (held && ConsoleUi.ButtonRow("PLAN FLOWN", PlannerText.DropHeld, "AfcPlannerDropHeld", PlannerText.DropHeldTip))
             PlannerBurns.Drop(source);
+    }
+
+    private static void DrawFromCraft(Vehicle source)
+    {
+        ConsoleUi.MutedWrapped(PlannerText.StartsElsewhere(Plan.Events[0].Body, PlannerFrame.PlaceOf(source)));
+        if (!ConsoleUi.ButtonRow("CRAFT", PlannerText.FromCraft, "AfcPlannerFromCraft", PlannerText.FromCraftTip))
+            return;
+        PlannerSession.FromCraft();
+        ConsoleUi.ShapeChanged = true;
     }
 
     private static double3 Game(V3 v) => new(v.X, v.Y, v.Z);
@@ -474,8 +512,18 @@ internal static class PlannerView
                 PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
             });
+        if (!burn.Ready && burn.Site is { } site)
+        {
+            bool entry = PlannerBurns.Flight is { } f && f.Stops[^1].Entry;
+            return new CommitSpec(PlannerText.SiteVerb, FlownBy.Nobody, "", string.Create(Fmt.Inv, $"LAT {site.Lat:0.##}, LON {site.Lon:0.##}"), Tooltip: PlannerText.SiteTip, Secondary: again, Act: () =>
+            {
+                GuidanceWindow.SetLandingSite(source, site.Lat, site.Lon);
+                PlannerMap.Close();
+                AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(entry ? LandWay.Entry : LandWay.FromOrbit)));
+            });
+        }
         if (!burn.Ready)
-            return CommitSpec.StatusOnly(burn.Why) with { Secondary = again };
+            return CommitSpec.StatusOnly(double.IsFinite(burn.Until) ? PlannerText.Wait(burn.Why, When(burn.Until)) : burn.Why) with { Secondary = again };
         return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
             Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true);
     }
@@ -571,6 +619,8 @@ internal static class PlannerView
         PlanSolution? s = Shown;
         double solved = s is { Ok: true } ? s.Stops[i].T : Math.Max(PlannerFrame.Now, Plan.Earliest);
         ConsoleUi.SectionHead("E" + (i + 1) + " " + NameOf(e).ToUpperInvariant(), KindOf(Plan, i));
+        if (PlannerBurns.Holds(PlannerSession.Source) && s is { Ok: true } && !PlannerSession.Running && !PlannerBurns.HoldsShown(PlannerSession.Source, s))
+            ConsoleUi.MutedWrapped(PlannerText.HeldNote);
         if (i == 0)
         {
             StartRow("BODY", "AfcPlannerStartBody");
@@ -584,7 +634,8 @@ internal static class PlannerView
         if (body >= 0 && names[body] != NameOf(e))
         {
             // A planet put in before its moon moves the event on.
-            EditAndOpen(PlanEdit.SetBody(System, Plan, i, names[body], out int at), at);
+            MissionPlan other = PlanEdit.SetBody(System, Plan, i, names[body], out int at);
+            EditAndOpen(other, at, PlanEdit.Dropped(System, Plan, i, other, at));
             return;
         }
         List<EventKind> kinds = PlanEdit.KindsAt(System, Plan, i);
@@ -592,7 +643,8 @@ internal static class PlannerView
         int picked = ConsoleUi.ComboRow("EVENT".AsSpan(), "AfcPlannerGoal".AsSpan(), kinds.IndexOf(kind), kinds.Select(g => PlannerText.Kinds[(int)g]).ToArray());
         if (picked >= 0 && kinds[picked] != kind)
         {
-            Edit(PlanEdit.SetKind(System, Plan, i, kinds[picked]));
+            MissionPlan other = PlanEdit.SetKind(System, Plan, i, kinds[picked]);
+            Edit(other, PlanEdit.Dropped(System, Plan, i, other, i));
             return;
         }
         bool last = i == Plan.Last;
@@ -686,7 +738,10 @@ internal static class PlannerView
             using (new ImGuiDisabledScope(PlanEdit.MoveTo(before, i, by) < 0))
             {
                 if (ConsoleUi.ButtonRow(by < 0 ? "ORDER" : " ", name, "AfcPlannerMove" + name) && ReferenceEquals(before, Plan))
-                    EditAndOpen(PlanEdit.Move(System, Plan, i, by, out int to), to);
+                {
+                    MissionPlan moved = PlanEdit.Move(System, Plan, i, by, out int to);
+                    EditAndOpen(moved, to, PlanEdit.Dropped(System, Plan, i, moved, to));
+                }
             }
         }
         if (!ReferenceEquals(before, Plan))
@@ -855,12 +910,28 @@ internal static class PlannerView
     private static void DrawReasons(PlanSolution s, int i)
     {
         var rows = new List<string[]>();
+        // Blank for a quantity without a limit, dots while its price is worked out, and two dashes when the plan without the limit was not found.
+        string Cost(string name)
+        {
+            LimitTrial? price = PlannerSession.Prices.FirstOrDefault(t => t.Limit.Event == i && t.Limit.Quantity == name);
+            if (price != null)
+                return price.Solution.Holds ? PlannerText.Price(s.Dv - price.Solution.Dv) : "--";
+            return PlannerSession.Pricing && PlanLimits.Active(System, Plan).Any(l => l.Event == i && l.Quantity == name) ? PlannerText.Working : "";
+        }
         foreach (LimitRow row in PlanLimits.Rows(System, Plan, i))
         {
             if (Readings().FirstOrDefault(r => r.Event == i && r.Quantity.Name == row.Name) is not { } reading || !double.IsFinite(reading.Value))
                 continue;
-            LimitTrial? price = PlannerSession.Prices.FirstOrDefault(t => t.Limit.Event == i && t.Limit.Quantity == row.Name && t.Solution.Holds);
-            rows.Add(new[] { row.Name, Value(row.On == LimitOn.Lan ? (reading.Value % 360.0 + 360.0) % 360.0 : reading.Value, row.Unit), row.Why(s.Plan.Events[i].Limits[row.On], reading), price == null ? "" : PlannerText.Price(s.Dv - price.Solution.Dv) });
+            rows.Add(new[] { row.Name, Value(row.On == LimitOn.Lan ? (reading.Value % 360.0 + 360.0) % 360.0 : reading.Value, row.Unit), row.Why(s.Plan.Events[i].Limits[row.On], reading), Cost(row.Name) });
+        }
+        // The limits of a landing have fields of their own above.
+        foreach (string name in new[] { "ENTRY SPEED", "SOLAR TIME", "SUN ELEVATION" })
+        {
+            if (Readings().FirstOrDefault(r => r.Event == i && r.Quantity.Name == name) is not { } reading || !double.IsFinite(reading.Value) || PlanLimits.Active(System, Plan).All(l => l.Event != i || l.Quantity != name))
+                continue;
+            double near = 1e-3 * Math.Max(1.0, Math.Abs(reading.Value));
+            string state = reading.Least is { } least && reading.Value < least + near ? "AT MIN" : reading.Most is { } most && reading.Value > most - near ? "AT MAX" : "INSIDE";
+            rows.Add(new[] { name, name == "SOLAR TIME" ? PlannerText.Hour((reading.Value % 24.0 + 24.0) % 24.0) : Value(reading.Value, reading.Quantity.Unit), state, Cost(name) });
         }
         if (rows.Count == 0)
             return;
@@ -881,29 +952,34 @@ internal static class PlannerView
         }
         if (s.Ok)
             ConsoleUi.WarningWrapped(PlannerText.Nearest);
+        if (Plan.Events[0].Hold == null && Plan.Events.Any(e => e.Limits[LimitOn.Time]?.Least is { } least && least > Plan.Earliest + Plan.Window))
+            ConsoleUi.MutedWrapped(PlannerText.RaiseWindow);
         if (clash.Clash.Count == 0)
             return;
         ConsoleUi.SectionHead("LIMITS CLASH", "CLICK: FREE");
+        string Names(LimitTrial t) => string.Join(" + ", t.Also.Prepend(t.Limit).Select(l => "E" + (l.Event + 1) + " " + l.Quantity));
+        if (clash.Clash.Any(t => t.Also.Count > 0))
+            ConsoleUi.MutedWrapped(PlannerText.MoreThanOne);
         int picked = ConsoleUi.ChoiceTable("AfcPlannerClash", PlannerText.ClashHeads, clash.Clash.Select(t => new[]
         {
-            "E" + (t.Limit.Event + 1) + " " + t.Limit.Quantity, t.Value is { } v && double.IsFinite(v.Value) ? Value(v.Value, v.Quantity.Unit) : "--", Fmt.DvWhole(t.Solution.Dv),
+            Names(t), t.Value is { } v && double.IsFinite(v.Value) ? Value(v.Value, v.Quantity.Unit) : "--", Fmt.DvWhole(t.Solution.Dv),
         }).ToArray(), -1, headTip: PlannerText.ClashTip);
         if (picked < 0)
             return;
-        ActiveLimit free = clash.Clash[picked].Limit;
-        PlannerSession.Set(PlanEdit.Fix(System, free.Drop(Plan)), "E" + (free.Event + 1) + " " + free.Quantity + " FREED");
+        LimitTrial free = clash.Clash[picked];
+        PlannerSession.Set(PlanEdit.Fix(System, free.Drop(Plan)), Names(free) + " FREED");
         ConsoleUi.ShapeChanged = true;
     }
 
-    private static void Edit(MissionPlan plan)
+    private static void Edit(MissionPlan plan, string note = "")
     {
-        PlannerSession.Set(plan);
+        PlannerSession.Set(plan, note);
         ConsoleUi.ShapeChanged = true;
     }
 
-    private static void EditAndOpen(MissionPlan plan, int index)
+    private static void EditAndOpen(MissionPlan plan, int index, string note = "")
     {
-        Edit(plan);
+        Edit(plan, note);
         PlannerSession.OpenEvent(Math.Clamp(index, 0, Plan.Last));
     }
 
@@ -1001,6 +1077,8 @@ internal static class PlannerView
             Field(i, "MAX FPA", "##AfcPlannerFpaMax"u8, e.FpaMax, (x, v) => x with { FpaMax = v }, 0.5, 0.5, 80.0, "deg");
             return;
         }
+        if (PlannerEntry.Assumed(e))
+            ConsoleUi.WarningWrapped(PlannerText.AssumedNote);
         double ld = ship.LiftToDrag, mass = ship.Ballistic, load = ship.MaxG;
         if (Number("L/D", "##AfcPlannerShipLd"u8, ref ld, 0.05, 0.0, 5.0, "", "Lift over drag in the entry attitude, at high speed.")
             | Number("MASS / DRAG AREA", "##AfcPlannerShipB"u8, ref mass, 10.0, 1.0, 100000.0, "kg/m2")
@@ -1135,7 +1213,7 @@ internal static class PlannerView
         {
             ConsoleUi.SectionHead("DEPARTURE", When(leaves));
             Row("DV", Fmt.DvWhole(at.DepartDv ?? 0.0));
-            Row("STAY", Fmt.Time((leaves - at.T) * DayS));
+            Row(at.BrakeDays is > 0.0 ? "STAY WITH BRAKING" : "STAY", Fmt.Time((leaves - at.T) * DayS));
             if (at.Revs is { } revs)
             {
                 Row("PHASING", revs + " REV");
@@ -1400,7 +1478,12 @@ internal static class PlannerView
                 DrawPorkchop(in ctx, map, s);
             }
             else if (e < 0 && leg < 0)
+            {
                 CentreRow(s);
+                ConsoleUi.MutedWrapped(PlannerText.MapClick);
+            }
+            else if (e >= 0 && s != null && Plan.Events[e].Then == Outcome.Ground)
+                ConsoleUi.MutedWrapped(PlannerText.GroundClick);
             return;
         }
         if (e >= 0 && s == null)
@@ -1471,10 +1554,13 @@ internal static class PlannerView
     {
         if (leg >= 0 && s != null)
             return s.Legs[leg].Centre;
-        // A plan that never leaves its planet starts there.
-        if (!Centres().Contains(_centre))
-            _centre = s != null && s.Legs.All(l => l.Centre != null) ? s.Legs[0].Centre!.Name : System.Star;
-        return _centre == System.Star ? null : System[_centre];
+        if (Centres().Contains(_centre))
+            return _centre == System.Star ? null : System[_centre];
+        // Until one is picked, a plan that never leaves its planet is drawn there.
+        if (s is { Legs.Count: > 0 })
+            return s.Legs.All(l => l.Centre != null) ? s.Legs[0].Centre : null;
+        PlanBody[] planets = Plan.Events.Select(e => System[e.Body]).Select(b => b.Parent ?? b).Distinct().ToArray();
+        return Plan.Last > 0 && planets.Length == 1 && !planets[0].Craft ? planets[0] : null;
     }
 
     private static void CentreRow(PlanSolution? s)

@@ -29,6 +29,9 @@ public sealed record FlownLeg
     public V3 Pole { get; init; }
 }
 
+/// <summary>A place on the ground of a body, deg.</summary>
+public readonly record struct GroundSite(double Lat, double Lon);
+
 /// <summary>What the craft aims at and does at a body of a plan that is flown. Radii in km, the normal in the common frame.</summary>
 public sealed record FlownStop
 {
@@ -72,6 +75,10 @@ public sealed record FlownStop
     public string Through { get; init; } = "";
     /// <summary>The velocity far from this body, when the craft goes from its moon straight to the star. There is no other aim here then. Zero otherwise.</summary>
     public V3 Away { get; init; }
+    /// <summary>What the plan has for the departure from here, m/s, or 0.</summary>
+    public double LeaveDv { get; init; }
+    /// <summary>The place of a landing, deg, or null.</summary>
+    public GroundSite? Site { get; init; }
 }
 
 /// <summary>A solved plan as the craft flies it: the legs and stops with their aims, and how far the craft is.</summary>
@@ -88,7 +95,7 @@ public sealed record PlanFlight
     {
         MissionPlan plan = s.Plan;
         var legs = new List<FlownLeg>();
-        var stops = new List<FlownStop> { new() { Body = plan.Events[0].Body, Then = Outcome.Start, T = s.Stops[0].T } };
+        var stops = new List<FlownStop> { new() { Body = plan.Events[0].Body, Then = Outcome.Start, T = s.Stops[0].T, LeaveDv = s.Stops[0].Dv } };
         for (int i = 1; i < plan.Events.Count; i++)
         {
             PlanLeg leg = s.Legs[i - 1];
@@ -99,7 +106,7 @@ public sealed record PlanFlight
                 Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
-            stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]);
+            stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]) with { LeaveDv = s.Stops[i].DepartDv ?? 0.0, Site = plan.Events[i].Then == Outcome.Ground ? new GroundSite(plan.Events[i].Lat, plan.Events[i].Lon) : null };
         }
         return new PlanFlight { Craft = craft, Legs = legs, Stops = stops };
     }
@@ -168,9 +175,15 @@ public sealed record PlanFlight
     /// <summary>The same flight once this burn is made: another transfer has another arrival.</summary>
     public PlanFlight With(NextBurn burn)
     {
+        FlownLeg[] legs = Legs.ToArray();
+        // The steps from a long orbit are another way than the one with the planned burn.
+        if (burn.Kind == NextKind.Phasing && Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var next && legs[next].BurnAt is { } at)
+        {
+            legs[next] = legs[next] with { Depart = Math.Max(legs[next].Depart, at), BurnAt = null, BurnPlace = V3.Zero, BurnChange = V3.Zero };
+            return this with { Legs = legs };
+        }
         if (double.IsNaN(burn.Arrives))
             return this;
-        FlownLeg[] legs = Legs.ToArray();
         FlownStop[] stops = Stops.ToArray();
         legs[Leg] = legs[Leg] with { Depart = burn.T, Arrive = burn.Arrives, BurnAt = null, BurnPlace = V3.Zero, BurnChange = V3.Zero, Turns = 0 };
         stops[Leg + 1] = stops[Leg + 1] with { T = burn.Arrives };

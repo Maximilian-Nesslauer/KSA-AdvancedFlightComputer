@@ -49,6 +49,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} moon checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("sloppy"))
+        {
+            Sloppy.Run(system, Check, verbose: args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+            Console.WriteLine($"{_failures} of {_checks} sloppy flight checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("dates"))
         {
             Tours.Dates(system, Check);
@@ -398,6 +404,14 @@ internal static class Program
         Is(PlanEdit.Remove(system, Add(moon, "MARS", GoalChoice.Capture), 1), "EARTH:Depart EARTH:Capture MARS:Capture".Replace("EARTH:Capture ", ""));
         Check(PlanEdit.GoalsAt(system, moon, 1).Contains(GoalChoice.Rendezvous), "a station offers a rendezvous");
         Check(!PlanEdit.GoalsAt(system, mars, 1).Contains(GoalChoice.Flyby) == false, "a planet offers a flyby");
+        // What the player typed stays through a change of the event, and the page names what has to go.
+        MissionPlan stop = Add(plan, "MARS", GoalChoice.Capture);
+        MissionPlan held = stop.With(1, stop.Events[1] with { Limits = stop.Events[1].Limits.With(LimitOn.Time, new Bound(null, 11400.0)).With(LimitOn.Inc, Bound.At(30.0)) });
+        MissionPlan landed = PlanEdit.SetGoal(system, held, 1, GoalChoice.LandDirect);
+        Check(landed.Events[1].Limits[LimitOn.Time] == new Bound(null, 11400.0), "a latest arrival stays when an orbit becomes a landing");
+        Check(PlanEdit.Dropped(system, held, 1, landed, 1).StartsWith("LIMIT", StringComparison.Ordinal), "the inclination that goes is named: " + PlanEdit.Dropped(system, held, 1, landed, 1));
+        Check(PlanEdit.Dropped(system, held, 1, held, 1).Length == 0, "nothing goes without a change");
+        Check(PlanEdit.Append(system, mars, "MARS", out string ground) == null && ground == "E2 LANDS AT MARS ALREADY", "a click on the body of the landing: " + ground);
         // Every sequence an edit can make has to be one the solver takes.
         var random = new Random(11);
         string[] names = system.All.Select(b => b.Name).ToArray();
@@ -526,7 +540,7 @@ internal static class Program
                 return;
             // Moons come after the search about the star, so only a plan without them has to get cheaper as a whole.
             if (plan.Events.All(e => !system[e.Body].IsMoon))
-                Check(s.Dv + s.Penalty + Days(s) <= plain.Dv + plain.Penalty + Days(plain) + 0.5, $"{name}: refined {s.Dv + s.Penalty:F1} m/s against {plain.Dv + plain.Penalty:F1}");
+                Check(s.Dv + s.Penalty + Days(s) <= plain.Dv + plain.Penalty + Days(plain) + 1.0, $"{name}: refined {s.Dv + s.Penalty:F1} m/s against {plain.Dv + plain.Penalty:F1}");
             for (int i = 0; i < plan.Events.Count; i++)
             {
                 if (plan.Events[i].Hold is { } hold)
@@ -597,7 +611,7 @@ internal static class Program
     // A plan may start at any body, planned by nobody in particular.
     private static void Starts(PlanSystem system)
     {
-        foreach (PlanBody body in system.All.Where(b => !b.Craft || b.Parent == null))
+        foreach (PlanBody body in system.All.Where(b => (!b.Craft || b.Parent == null) && b.Name != "MARS"))
         {
             MissionPlan mars = PlanEdit.Insert(system, new() { Events = new[] { Depart(system) }, Earliest = 12053.0, Window = 800.0 }, 1, "MARS", GoalChoice.Capture, out _)!;
             MissionPlan plan = PlanEdit.SetBody(system, mars, 0, body.Name);

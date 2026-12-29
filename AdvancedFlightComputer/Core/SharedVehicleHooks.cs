@@ -119,6 +119,7 @@ internal static class SharedVehicleHooks
         }
 
         // After the solvers applied, so the guard reads the alignment start of this step.
+        Features.Planner.PlannerBurns.Guard();
         Features.Burns.TurnWarp.Guard();
     }
 

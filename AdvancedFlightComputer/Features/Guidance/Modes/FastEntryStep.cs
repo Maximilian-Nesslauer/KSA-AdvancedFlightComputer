@@ -32,6 +32,16 @@ public static partial class GuidanceWindow
             s.AeroPassApKm = Math.Round(apoapsisKm);
     }
 
+    /// <summary>Sets the landing site that the planner has for a craft.</summary>
+    internal static void SetLandingSite(Vehicle vehicle, double latDeg, double lonDeg)
+    {
+        VehicleAutopilotState s = VehicleAutopilotState.For(vehicle);
+        if (ReferenceEquals(s, _s))
+            RetargetVehicleSite(latDeg, lonDeg);
+        else
+            (s.SiteLatDeg, s.SiteLonDeg) = (latDeg, lonDeg);
+    }
+
     /// <summary>AEROPASS off, with the exit and the plane that the planner gave it.</summary>
     private static void DropAeroPass()
     {

@@ -436,7 +436,16 @@ public static class PlanCosts
         V3 axis = arrive.Unit(), a0 = -axis;
         double Anomaly(double q) => TrueAnomaly(ec, Turn(q * rate, 2.0 * Math.PI));
         double from = e.PassMin / 24.0, to = Math.Max(from + 0.02, e.PassMax / 24.0);
-        int n = (int)Math.Min(1800.0, Math.Ceiling((to - from) / period * (inbound != null ? 160.0 : 24.0)) + 12.0);
+        // Even steps in the eccentric anomaly, because a long orbit is past its periapsis within minutes.
+        double Eccentric(double q)
+        {
+            double mean = q * rate, x = mean + ec * Math.Sin(mean);
+            for (int i = 0; i < 30; i++)
+                x -= Math.Clamp((x - ec * Math.Sin(x) - mean) / (1.0 - ec * Math.Cos(x)), -1.0, 1.0);
+            return x;
+        }
+        double fromE = Eccentric(from), toE = Eccentric(to);
+        int n = (int)Math.Min(1800.0, Math.Ceiling((toE - fromE) / (2.0 * Math.PI) * (inbound != null ? 160.0 : 40.0)) + 12.0);
         double SiteLon(double q) => b.Spin(t + q) + e.Lon;
         static double Half(double x) => x - 2.0 * Math.PI * Math.Round(x / (2.0 * Math.PI));
         var times = new double[n + 1];
@@ -444,7 +453,8 @@ public static class PlanCosts
         var lons = new double[n + 1];
         for (int i = 0; i <= n; i++)
         {
-            times[i] = from + (to - from) * i / n;
+            double x = fromE + (toE - fromE) * i / n;
+            times[i] = i == 0 ? from : i == n ? to : (x - ec * Math.Sin(x)) / rate;
             anomalies[i] = Anomaly(times[i]);
             lons[i] = SiteLon(times[i]);
         }

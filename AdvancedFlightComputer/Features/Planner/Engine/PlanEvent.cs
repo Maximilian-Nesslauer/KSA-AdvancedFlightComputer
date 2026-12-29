@@ -69,6 +69,9 @@ public sealed record PlanEvent
     /// <summary>The planner put this event in to make the plan flyable.</summary>
     public bool Auto { get; init; }
 
+    /// <summary>A flyby until a moon next to it needed an orbit here.</summary>
+    public bool WasFlyby { get; init; }
+
     /// <summary>The most full turns on the way to this event, or null for the usual: none about the star, and a few about a planet.</summary>
     public int? MostTurns { get; init; }
 
@@ -165,9 +168,9 @@ public enum GoalChoice { Flyby, Capture, Aerobrake, LandDirect, CaptureToLand, R
 public sealed record MissionPlan
 {
     public required IReadOnlyList<PlanEvent> Events { get; init; }
-    /// <summary>The earliest departure and the days after it to search.</summary>
+    /// <summary>The earliest departure and the days after it to search. The usual ones hold a whole turn of Mars past the Earth, 780 days.</summary>
     public double Earliest { get; init; }
-    public double Window { get; init; } = 500.0;
+    public double Window { get; init; } = 900.0;
     public PlanAim Aim { get; init; }
 
     public int Last => Events.Count - 1;

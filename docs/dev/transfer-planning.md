@@ -507,7 +507,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 A mission takes months, and no burn ends exactly where it should. So the planner never puts a whole plan into the flight computer. `PlannerBurns` creates one burn, waits until it has flown, and works out the next one from the orbit the craft is really on.
 
 - `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it. A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
-- `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture or a trim of a drag pass.
+- `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture, a trim of a drag pass or a trim of the orbit after a capture.
 - A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
 - When no burn can pick the side of a body for a fair price, the departure aims at the body itself, and the first correction picks the side.
 - A departure to another body looks along its way out for a moon of the body it leaves. If the way goes through the sphere of influence of one, the burn waits some orbits, up to three days.
@@ -520,7 +520,12 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A leg with turns starts at the edge of the sphere of influence, not at the moon. A metre per second at the start moves the arrival by more than a turn of the moon, so the departure and a correction outside are minimised together.
 - A flyby burn at a small moon is planned from outside its sphere of influence, because inside there are only minutes left.
 - A target without gravity gets a **Match** burn beside it. A moon counts as such a target when its sphere of influence is under 1.5 of its radii (`PlanBody.LeastSphere`), as with Phobos and Deimos.
+- About a planet, a correction over 50 m/s competes with a new transfer from the orbit the craft is on. Each further burn counts 10 m/s, so the planner prefers fewer burns.
+- A phasing burn clears the planned date of the departure after it. The date is worked out again from the new orbit.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
+- `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The list of these burns is not in the save.
+
+The offline test `sloppy` flies plans with each burn a share too long or too short, and checks that the craft still arrives.
 
 ### When to correct
 

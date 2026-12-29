@@ -102,8 +102,10 @@ public static class PlanCheck
     {
         new("DEPART", "date", v => v.Index == 0 ? v.Time : null, v => Of(v, LimitOn.Time) is { } at ? (at.Least, at.Most) : (v.Solution.Plan.Earliest, v.Solution.Plan.Earliest + v.Solution.Plan.Window), Always(Minute)),
         new("ARRIVE", "date", v => v.Index > 0 ? v.Time : null, v => Asked(v, LimitOn.Time), Always(Minute)),
-        new("STAY", "d", v => v.Index > 0 && v.Event.Stops && !v.Stop.Direct && v.Away is { } away ? away.Depart - v.Time : null, v => Of(v, LimitOn.Stay) is { } stay ? (stay.Least + (v.Stop.BrakeDays ?? 0.0), stay.Most + (v.Stop.BrakeDays ?? 0.0)) : (null, null), Always(Minute)),
+        // From the end of the drag passes on, as the solver counts it.
+        new("STAY", "d", v => v.Index > 0 && v.Event.Stops && !v.Stop.Direct && v.Away is { } away ? away.Depart - v.Time - (v.Stop.BrakeDays ?? 0.0) : null, v => Asked(v, LimitOn.Stay), Always(Minute)),
         new("TIME AFTER BRAKING", "d", v => v.Away is { } away && v.Stop.BrakeDays is { } days ? away.Depart - v.Time - days : null, _ => (0.0, null), Always(Minute)),
+        new("FULL TURNS", "", v => v.Into is { } leg && v.Event.MostTurns != null ? Math.Abs(leg.Turns) : null, v => (null, v.Event.MostTurns), Always(0.0)),
         // The search has bodies as points, so a share of the sphere of influence is near enough.
         new("MISS", "km", v => v.Meets && v.End is { } end ? (end.R - v.Body.Orbit.At(v.Time).R).Length : null, _ => (null, 0.0),
             v => Math.Max(v.Body.Sphere > 0.0 ? 0.01 * v.Body.Sphere : 10.0, 1e-5 * v.Into!.To.Length)),

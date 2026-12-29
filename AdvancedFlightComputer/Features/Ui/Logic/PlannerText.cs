@@ -70,6 +70,30 @@ internal static class PlannerText
     public const string TrimLater = "TRIM EXPECTED AFTER THIS BURN";
     public const string TakeShown = "FLY THIS PLAN";
     public const string TakeShownTip = "The craft drops the plan it flies and takes the solution shown.";
+    public const string HeldNote = "CRAFT FLIES THE HELD PLAN. CHANGES HERE ARE NOT FLOWN.";
+    public const string FromCraft = "PLAN FROM CRAFT";
+    public const string FromCraftTip = "Starts the plan at the orbit the craft is in now, with the events still ahead. UNDO brings the plan back.";
+    public const string AssumedWord = "ASSUMED CRAFT";
+    public const string AssumedNote = "L/D, DRAG AREA AND LOAD ARE ASSUMED. MEASURE FIRST.";
+    public const string MapClick = "CLICK BODY IN MAP: ADD";
+    public const string GroundClick = "CLICK GROUND IN MAP: MOVE SITE";
+    public const string SiteVerb = "SET LANDING SITE";
+    public const string SiteTip = "Sets the site of the plan on LAND, and opens the way to land there.";
+    public const string MoreThanOne = "MORE THAN ONE LIMIT HAS TO GO";
+    public const string Working = "...";
+    public const string RaiseWindow = "OR RAISE WINDOW ON PLAN: IT ENDS BEFORE AN ARRIVE MIN.";
+
+    public static string StartsElsewhere(string start, string craft) => "PLAN STARTS AT " + start.ToUpperInvariant() + ". CRAFT IS AT " + craft.ToUpperInvariant() + ".";
+
+    /// <summary>The departure costs clearly more than the plan had for it, m/s.</summary>
+    public static bool Missed(double dv, double planned) => planned > 0.0 && dv > 1.1 * planned && dv > planned + 100.0;
+
+    public static string MissedDeparture(double planned) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + ". RE-SOLVE.";
+
+    /// <summary>An arrival with how far it is off the date of the plan, s.</summary>
+    public static string Arrival(string when, double lateS) => System.Math.Abs(lateS) < 21600.0 ? when : when + ", " + Fmt.Time(System.Math.Abs(lateS)) + (lateS > 0.0 ? " LATE" : " EARLY");
+
+    public static string Wait(string why, string when) => when.StartsWith("IN ", System.StringComparison.Ordinal) ? why + ". WARP, " + when : why;
     public const string DropHeld = "DROP";
     public const string DropHeldTip = "The craft flies no plan any more. Burns already in the flight plan stay.";
     public const string BurnTip = "Adds this one burn to the flight plan. The next one is worked out after it has flown, from the orbit it leaves.";
@@ -96,7 +120,7 @@ internal static class PlannerText
     public static string LimitTip(string on) => on switch
     {
         "Time" => "Free: the solver picks the date.",
-        "Stay" => "Time between the arrival and the departure.",
+        "Stay" => "Time between the arrival and the departure. With drag passes it counts from the end of them.",
         "Pe" => "Altitude of the closest pass. Free: above the lowest safe altitude.",
         "Inc" => "Inclination of the orbit or the pass. Free: the lowest one, or the one the next leg needs.",
         "Lan" => "Longitude of the ascending node, body equator. FROM to TO runs up through 360.",
@@ -131,6 +155,7 @@ internal static class PlannerText
         "Flyby" => "FLYBY BURN",
         "PassTrim" => "PE TRIM",
         "PassRaise" => "PE RAISE",
+        "Trim" => "ORBIT TRIM",
         "Phasing" => "PHASING BURN",
         "Match" => "MATCH VELOCITY",
         _ => "BURN",
@@ -138,7 +163,7 @@ internal static class PlannerText
 
     public static string BurnVerb(string kind) => "CREATE " + BurnWord(kind);
 
-    public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" ? " AT " : kind == "Match" ? " WITH " : " TO ") + target.ToUpperInvariant();
+    public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" or "Trim" ? " AT " : kind == "Match" ? " WITH " : " TO ") + target.ToUpperInvariant();
 
     /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
     public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);

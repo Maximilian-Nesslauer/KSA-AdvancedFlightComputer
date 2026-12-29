@@ -1067,6 +1067,12 @@ internal sealed class Tour
     {
         if (known.Numbers.Length != _o0 + 3 * _n || !known.Bodies.SequenceEqual(_events.Select(e => e.Event.Body)))
             return null;
+        // Fewer turns can be allowed by now.
+        for (int k = 0; k < _n; k++)
+        {
+            if (Between(k) && Math.Abs(known.Numbers[_o0 + 3 * k + 2]) > PlanTour.Turns(_events[k + 1].Event, false))
+                return null;
+        }
         var g = (double[])known.Numbers.Clone();
         // The wait counts from the start, which has moved.
         if (start.Free && _o0 == 0)

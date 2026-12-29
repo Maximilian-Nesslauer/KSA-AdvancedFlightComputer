@@ -2,12 +2,20 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
 /// <summary>What the plan does with one limit away.</summary>
 /// <param name="Value">Where the quantity goes then, or null when nothing reads it.</param>
-public sealed record LimitTrial(ActiveLimit Limit, PlanSolution Solution, PlanReading? Value);
+public sealed record LimitTrial(ActiveLimit Limit, PlanSolution Solution, PlanReading? Value)
+{
+    /// <summary>The other limits that have to go with it.</summary>
+    public IReadOnlyList<ActiveLimit> Also { get; init; } = Array.Empty<ActiveLimit>();
+
+    /// <summary>The plan with all of them off.</summary>
+    public MissionPlan Drop(MissionPlan plan) => Also.Aggregate(Limit.Drop(plan), (p, l) => l.Drop(p));
+}
 
 /// <summary>Limits that no plan was found to hold together. With any one of them away the rest holds.</summary>
 /// <param name="Clash">Empty when the craft, the body or the site is in the way whatever is asked.</param>
@@ -18,19 +26,28 @@ public sealed record PlanClash(IReadOnlyList<LimitTrial> Clash, PlanSolution? Ne
     public static PlanClash Find(PlanSystem system, MissionPlan plan, CancellationToken stop = default, PlanNear? near = null)
     {
         PlanSolution? found = null;
+        var gate = new object();
+        // Side by side, in their order.
+        LimitTrial[] Trials(IReadOnlyList<ActiveLimit> limits, MissionPlan from)
+        {
+            var trials = new LimitTrial[limits.Count];
+            Parallel.For(0, limits.Count, new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = stop }, i => trials[i] = Trial(system, limits[i], Solve(limits[i].Drop(from))));
+            return trials;
+        }
         PlanSolution Solve(MissionPlan p)
         {
             stop.ThrowIfCancellationRequested();
             PlanSolution s = PlanSolver.Solve(system, p, stop, near: near, quick: true);
             if (s.Holds && As(system, s, plan) is { Holds: true } own)
             {
-                found = found == null ? own : PlanSolver.Cheaper(found, own);
+                lock (gate)
+                    found = found == null ? own : PlanSolver.Cheaper(found, own);
             }
             return s;
         }
         // Without each of them alone.
         IReadOnlyList<ActiveLimit> active = PlanLimits.Active(system, plan);
-        List<LimitTrial> clash = active.Select(l => Trial(system, l, Solve(l.Drop(plan)))).Where(t => t.Solution.Holds).ToList();
+        List<LimitTrial> clash = Trials(active, plan).Where(t => t.Solution.Holds).ToList();
         PlanSolution? all = null;
         if (clash.Count == 0 && active.Count > 1)
         {
@@ -38,14 +55,27 @@ public sealed record PlanClash(IReadOnlyList<LimitTrial> Clash, PlanSolution? Ne
             MissionPlan now = plan;
             all = Solve(active.Aggregate(plan, (p, l) => l.Drop(p)));
             var left = new List<ActiveLimit>();
+            var gone = new List<ActiveLimit>();
             foreach (ActiveLimit l in all.Holds ? active : Array.Empty<ActiveLimit>())
             {
                 if (Solve(l.Drop(now)).Holds)
                     left.Add(l);
                 else
+                {
                     now = l.Drop(now);
+                    gone.Add(l);
+                }
             }
-            clash = left.Select(l => Trial(system, l, Solve(l.Drop(now)))).Where(t => t.Solution.Holds).ToList();
+            // One that went early may be in nobody's way.
+            foreach (ActiveLimit l in left.Count > 0 ? gone.ToArray() : Array.Empty<ActiveLimit>())
+            {
+                MissionPlan without = gone.Where(g => g != l).Aggregate(plan, (p, g) => g.Drop(p));
+                if (!Solve(left[0].Drop(without)).Holds)
+                    continue;
+                gone.Remove(l);
+                now = without;
+            }
+            clash = Trials(left, now).Where(t => t.Solution.Holds).Select(t => t with { Also = gone }).ToList();
         }
         return new PlanClash(clash, clash.Select(t => t.Solution).OrderBy(PlanSolver.Cost).FirstOrDefault() ?? (all is { Ok: true } ? all : null), found);
     }

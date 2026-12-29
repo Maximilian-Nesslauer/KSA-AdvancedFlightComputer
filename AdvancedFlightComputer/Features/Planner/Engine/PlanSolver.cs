@@ -70,21 +70,25 @@ public static partial class PlanSolver
         PlanSolution first = SolveWays(system, open, stop, refine, near);
         if (first.Ok && PlanClash.As(system, first, plan) is var early && early.Broken.All(r => r.Quantity.Name != "ARRIVE"))
             return early;
+        PlanSolution? whole = null;
         if (quick)
         {
             PlanSolution s = SolveWays(system, plan, stop, null, near);
             // Another share of the time only helps against dates.
             if (s.Holds || s.Ok && s.Broken.All(r => r.Quantity.Name != "ARRIVE"))
                 return s;
+            whole = s;
         }
         Bound own = at.Limits[LimitOn.Time] ?? default;
-        var tries = new List<MissionPlan> { plan };
-        foreach (double days in new[] { 15.0, 40.0, 80.0, 150.0, 280.0 })
+        var tries = quick ? new List<MissionPlan>() : new List<MissionPlan> { plan };
+        foreach (double days in quick ? new[] { 40.0, 150.0 } : new[] { 15.0, 40.0, 80.0, 150.0, 280.0 })
         {
             double cap = most - days;
             if (cap > start && !(own.Most <= cap) && !(own.Least >= cap))
                 tries.Add(plan.With(planet, at with { Limits = at.Limits.With(LimitOn.Time, own with { Most = cap }) }));
         }
+        if (tries.Count == 0)
+            return whole!;
         var found = new PlanSolution[tries.Count];
         try
         {
@@ -105,6 +109,8 @@ public static partial class PlanSolver
             if (found[i].Ok && (!found[best].Ok || ReferenceEquals(Cheaper(found[best], found[i]), found[i])))
                 best = i;
         }
+        if (whole is { Ok: true } && (!found[best].Ok || ReferenceEquals(Cheaper(found[best], whole), whole)))
+            return whole;
         if (refine == null || !found[best].Ok)
             return found[best];
         PlanSolution better = SolveWays(system, tries[best], stop, refine, PlanNear.Of(found[best]));
@@ -517,6 +523,11 @@ public static partial class PlanSolver
             }
             if (first.Count < 2)
                 chart = star.Chart;
+            // The grid knows the first moon of a planet only. The ways between moons after it hardly change with its dates.
+            double beyond = 0.0;
+            foreach (int i in blocks.SelectMany(b => b.Skip(1)).Where(i => PlanEdit.Place(system, events[i].Body).IsMoon && PlanEdit.Place(system, events[i - 1].Body).IsMoon))
+                beyond += (stops[i - 1].DepartDv ?? 0.0) + (legs[i - 1].Burn?.Dv ?? 0.0) + (stops[i].ArriveDv ?? stops[i].Dv) + stops[i].Penalty;
+            chart = chart?.Plus(beyond);
         }
 
         for (int i = 1; i < stops.Length; i++)

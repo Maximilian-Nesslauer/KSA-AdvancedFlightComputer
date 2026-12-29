@@ -17,6 +17,9 @@ internal static class PlannerEntry
     private static KsaAeroSweep.Job? _job;
     private static Vehicle? _craft;
 
+    /// <summary>The numbers of the craft are made up, because nobody measured or typed them.</summary>
+    public static bool Assumed(PlanEvent e) => e.MeetsAir && !e.SetAngles && e.Ship == Usual && _known == null;
+
     public static string Status { get; private set; } = "";
     public static bool Running => _job != null;
 

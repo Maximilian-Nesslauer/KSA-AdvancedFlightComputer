@@ -9,7 +9,7 @@ namespace AdvancedFlightComputer.Planner.Tests;
 internal static class Flights
 {
     /// <summary>The way of the craft: patched conics in short steps, apart from the code under test.</summary>
-    private sealed class Sim(PlanSystem system, CraftState state)
+    internal sealed class Sim(PlanSystem system, CraftState state)
     {
         public CraftState S = state;
         public List<string> Log = new();

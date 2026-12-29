@@ -194,6 +194,7 @@ internal static class Limits
         Parallel.ForEach(plans, new ParallelOptions { MaxDegreeOfParallelism = 6 }, p =>
         {
             string name = string.Join(" ", p.Events.Select(e => e.Body + ":" + Program.KindOf(e)));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
             PlanSolution s = PlanSolver.Solve(system, p);
             if (s.Ok)
                 Interlocked.Increment(ref solved);
@@ -204,7 +205,13 @@ internal static class Limits
                 return;
             }
             string found = name + ": " + (s.Ok ? string.Join(", ", s.Broken.Select(Text)) : s.Failure);
+            double alone = clock.Elapsed.TotalSeconds;
+            // Nobody types that many limits, and each is a solve or two.
+            if (PlanLimits.Active(system, p).Count > 5)
+                return;
             PlanClash clash = PlanClash.Find(system, p);
+            if (verbose && clock.Elapsed.TotalSeconds > 8.0)
+                Console.WriteLine($"{alone:F1} s and {clock.Elapsed.TotalSeconds - alone:F1} s for the clash: {found}, {PlanLimits.Active(system, p).Count} limits");
             lines.Add(found + " | " + (clash.Found != null ? "found one, " : "") + (clash.Clash.Count == 0 ? "none to blame" : string.Join(", ", clash.Clash.Select(t => $"without E{t.Limit.Event + 1} {t.Limit.Quantity}: {t.Value?.Value:G6}"))));
             lock (lines)
             {

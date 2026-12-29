@@ -24,6 +24,10 @@ internal static partial class Program
         Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("a limit has its price and a tip", PlannerText.Price(339.7) == "+340 m/s" && PlannerText.Price(0.2) == "0 m/s" && PlannerText.LimitTip("Lan").Length > 0);
+        Check("a trim is named at its body", PlannerText.BurnName("Trim", "Mars") == "ORBIT TRIM AT MARS", PlannerText.BurnName("Trim", "Mars"));
+        Check("a departure is missed only when it costs clearly more", PlannerText.Missed(4600.0, 4000.0) && !PlannerText.Missed(4300.0, 4000.0) && !PlannerText.Missed(90.0, 10.0) && !PlannerText.Missed(500.0, 0.0));
+        Check("an arrival says how late it is", PlannerText.Arrival("X", 3600.0) == "X" && PlannerText.Arrival("X", 864000.0).EndsWith(" LATE", StringComparison.Ordinal) && PlannerText.Arrival("X", -864000.0).EndsWith(" EARLY", StringComparison.Ordinal), PlannerText.Arrival("X", 864000.0));
+        Check("a wait says how long to warp", PlannerText.Wait("COAST", "IN 3 d") == "COAST. WARP, IN 3 d" && PlannerText.Wait("COAST", "NOW") == "COAST");
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);
     }

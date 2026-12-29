@@ -189,9 +189,23 @@ public static partial class PlanSolver
         double[][] pool = (near is { } first ? new[] { first.Times } : Array.Empty<double[]>()).Concat(found.Select(f => f.Times)).ToArray();
         int count = Math.Max(1, how.Islands), n = star.Chain.Count - 1;
         // The known plan, or else the best departure, gets every other island.
-        var starts = Enumerable.Range(0, count).Select(k => pool[k % 2 == 0 ? 0 : Math.Min((k + 1) / 2, pool.Length - 1)]).ToArray();
-        (double[] x, PlanSeed?[] burns, double cost, int island) = Evolved(starts.Select(t => star.Problem(t, n, seeds)).ToArray(), stop);
-        return cost < known.Cost ? (star.Move(starts[island], x), burns) : (known.Times, known.Burns);
+        IEnumerable<double[]> Shared(double[][] from) => Enumerable.Range(0, count).Select(k => from[k % 2 == 0 ? 0 : Math.Min((k + 1) / 2, from.Length - 1)]);
+        var starts = Shared(pool).Select(t => (Times: t, Seeds: seeds)).ToList();
+        var none = new PlanSeed?[n];
+        // A plan that a limit pushed aside is no good place to start from once the limit is gone.
+        if (near != null)
+            starts.AddRange(Shared(pool[1..]).Select(t => (t, none)));
+        // A longest stay parts the departures into ways that no search crosses between.
+        if (star.Chain.Skip(1).Any(c => c.Event.Limits[LimitOn.Stay]?.Most != null))
+            starts.AddRange(found.Select(f => f.Times).Where(t => starts.All(s => s.Times != t)).Select(t => (t, none)).ToArray());
+        for (int from = 0; from < starts.Count; from += count)
+        {
+            var round = starts.Skip(from).Take(count).ToArray();
+            (double[] x, PlanSeed?[] burns, double cost, int island) = Evolved(round.Select(s => star.Problem(s.Times, n, s.Seeds)).ToArray(), stop);
+            if (cost < known.Cost)
+                known = (star.Move(round[island].Times, x), burns, cost);
+        }
+        return (known.Times, known.Burns);
     }
 
     /// <summary>A search for burns on legs: how many numbers are free beside the burns, how many legs can have one, what a member costs, and the burns known before. A free number counts from the start and is about a day in size.</summary>

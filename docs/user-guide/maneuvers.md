@@ -62,8 +62,13 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 - The first event starts from your orbit, or from the ground under you. With **START > SITE** it lists lift-off times with azimuth, inclination and loss, and **SET LAUNCH PLANE** hands the plane to **LAUNCH**, which picks its own launch window for it.
 - A landing takes a site from the list or a latitude and longitude, or a click on the globe. **LIGHT AT THE SITE** limits the solar time and the sun elevation. **VIA > ORBIT** also takes the hours after capture in which the orbit has to pass over the site. **OTHER WAYS** compares the plan with direct and orbital landings, with and without light.
 - A capture also shows the rest of the pass as a faint dashed line: the way in from the sphere of influence, and where the craft goes without the capture burn.
-- **NEXT BURN** on **PLAN** shows the next burn from the orbit your craft is on: what it is for, when, its delta-v, and the miss before and after it. **CREATE** in the footer puts that one burn in the flight plan. After you fly it, the planner works out the next. A correction waits until a small cutoff error no longer spoils it, and is left out when the miss is small enough. The plan you fly stays held while you try others. **PLAN FLOWN** drops it.
-- **ENTRY** on a landing, or on an event **BY > AIR**, has the craft: **L/D**, **MASS / DRAG AREA** and **MAX LOAD**. **MEASURE** reads them from your craft. The planner aims into the window of entry angles that this craft can fly, and says so when there is none. **ANGLE > SET** uses angles you type.
+- **NEXT BURN** on **PLAN** shows the next burn from the orbit your craft is on: what it is for, when, its delta-v, and the miss before and after it. **CREATE** in the footer puts that one burn in the flight plan. After you fly it, the planner works out the next. A correction waits until a small cutoff error no longer spoils it, and is left out when the miss is small enough. The plan you fly stays held while you try others. **PLAN FLOWN** drops it. Changes you make on the pages are not flown while a plan is held.
+- **A burn you created keeps its place in the orbit.** Small thruster firings shift the orbit over a long wait, so AFC moves the burn along with it until 30 seconds before ignition. A burn you change yourself is left alone, and so is one from before a load.
+- **PLAN FROM CRAFT** starts the plan at the orbit your craft is in now, with the events still ahead. **UNDO** brings the old plan back.
+- **DEPARTURE MISSED** means that the departure now costs clearly more than planned. **RE-SOLVE** finds a new one.
+- **ORBIT TRIM** is a small burn after a capture that puts the orbit where the plan has it.
+- **ENTRY** on a landing, or on an event **BY > AIR**, has the craft: **L/D**, **MASS / DRAG AREA** and **MAX LOAD**. **MEASURE** reads them from your craft. The planner aims into the window of entry angles that this craft can fly, and says so when there is none. **ANGLE > SET** uses angles you type. **ASSUMED CRAFT** on an event means that these numbers are not from your craft yet.
+- **SET LANDING SITE** in the footer hands the site of the plan to **LAND**.
 - **BY** on an **ORBIT** at a body with air picks what stops the craft. **ENGINE** burns at the periapsis. **AIR** goes through the air once and comes out at **AP ALT**, and a small burn there lifts the periapsis. **DRAG PASSES > ON** then lowers the orbit to **FINAL AP** by more passes, after either of them. When the pass by air is next, **SET AEROPASS** in the footer sets it up on **LAND**. Then engage **LAND > ENTRY/BRAKING**. The planner creates the burns between the passes, and at the end the one that lifts the periapsis out of the air. A return from a moon captures by engine only.
 - **A moon with an atmosphere**, such as Titan, can also capture the craft by air: **ORBIT** at the moon with **BY > AIR**. It works with every **VIA** at the planet. By air the straight way can be much cheaper, because the arrival speed costs little.
 - **BY** on a **FLYBY** at a body with air picks **GRAVITY** or **AIR**. **AIR** takes speed off, for example at Titan on the way into an orbit about Saturn, and needs **L/D**, **MASS / DRAG AREA** and **MAX LOAD** as above. When the pass is next, **SET AEROPASS** hands its exit to **LAND**. Then engage **LAND > ENTRY/BRAKING**. Not flown in the game yet.
@@ -91,10 +96,10 @@ The planner already looks for a slower arrival when there is no window. **NO WIN
 
 What to do about **OFF LIMIT** depends on the limit:
 
-- **ARRIVE**, **STAY** and others: the table of clashing limits shows which one to loosen, and what that saves.
+- **ARRIVE**, **STAY** and others: the table of clashing limits shows which one to loosen, and what that saves. **MORE THAN ONE LIMIT HAS TO GO** means that no single one is enough.
 - **INC**: the arrival cannot reach this inclination, and the plan shown uses the nearest one. Pick one in reach or other dates.
 - **PE ALT** or **AP ALT** at a small moon: its sphere of influence ends below the orbit you asked for, and the planner lowers the orbit. Ask for a lower one.
-- **BRAKING EXCEEDS THE STAY**: the drag passes take longer than the craft stays. Raise the least **STAY** to the number shown, or lower **PASSES**.
+- **BRAKING EXCEEDS THE STAY**: the drag passes take longer than the craft stays. **STAY** counts from the end of the passes. Raise the least **STAY** to the number shown, or lower **PASSES**.
 
 ### Routes past other bodies
 
