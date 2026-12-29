@@ -1698,12 +1698,14 @@ public static class PlanNext
             // A trim after the periapsis helps no arrival. A capture that left the apoapsis past the edge of the sphere ends right there.
             if (trim.Ready && trim.T < at)
                 return trim;
-            if ((to.Entry || to.ByAir) && !trim.Why.StartsWith("ON COURSE", StringComparison.Ordinal))
+            // Too late for a trim, guidance is what is left to make up for the error, as long as the path meets the air.
+            bool tooLate = trim.Why.StartsWith("TOO LATE", StringComparison.Ordinal) && pe > b.Radius && pe < b.Radius + b.EntryAlt;
+            if ((to.Entry || to.ByAir) && !tooLate && !trim.Why.StartsWith("ON COURSE", StringComparison.Ordinal))
                 return trim;
             if (to.Entry)
-                return NextBurn.No("ON COURSE FOR THE ENTRY. ENTRY GUIDANCE IS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, Site = to.Site };
+                return NextBurn.No(tooLate ? "TOO LATE TO CORRECT. ENTRY GUIDANCE IS ON LAND" : "ON COURSE FOR THE ENTRY. ENTRY GUIDANCE IS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, Site = to.Site };
             if (to.ByAir)
-                return NextBurn.No("ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp, AirPassOut = to.AirOut, AirPassNormal = to.Normal };
+                return NextBurn.No(tooLate ? "TOO LATE TO CORRECT. ENGAGE AEROPASS ON LAND" : "ON COURSE FOR THE AIR PASS. ENGAGE AEROPASS ON LAND", b.Name) with { MissBefore = trim.MissBefore, Bearable = trim.Bearable, PeRadius = pe, AirPassAp = to.AirAp, AirPassOut = to.AirOut, AirPassNormal = to.Normal };
             if (to.Then == Outcome.PassOn)
             {
                 // The burn at the periapsis can end seconds before it.

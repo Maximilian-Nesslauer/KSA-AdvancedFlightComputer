@@ -156,6 +156,19 @@ internal static class Entries
             Aerocapture a = Aerocapture.Of(titan, by, s.Legs[1].Arriving!.Value.Length)!.Value;
             FlownStop stop = PlanFlight.Of(system, s, "TEST").Stops[^1];
             check(a.Ok && stop.AirAp == titan.Radius + by.Ap && stop.Pe > titan.Radius + a.PeLow && stop.Pe < titan.Radius + a.PeHigh, $"{name}: aims at {stop.Pe - titan.Radius:F0} km, window {a.PeLow:F0}-{a.PeHigh:F0}");
+            // Minutes before the air there is no time for a trim. The page still has to ask for the pass, unless the path misses the air or hits the ground.
+            PlanFlight flight = PlanFlight.Of(system, s, "TEST");
+            double fast = s.Legs[1].Arriving!.Value.Length;
+            foreach (double off in new[] { 0.0, 8.0, -8.0, 40.0, 1500.0, -2000.0 })
+            {
+                double pe = stop.Pe + off, energy = fast * fast, e = 1.0 + pe * energy / titan.Mu, p = pe * (1.0 + e), r = titan.Radius + titan.EntryAlt + 300.0 + Math.Max(0.0, off);
+                double nu = -Math.Acos((p / r - 1.0) / e), k = Math.Sqrt(titan.Mu / p);
+                V3 x = PlanMath.Basis(stop.Normal).U, y = V3.Cross(stop.Normal, x);
+                var now = new CraftState("TITAN", (x * Math.Cos(nu) + y * Math.Sin(nu)) * r, x * (-Math.Sin(nu) * k) + y * ((e + Math.Cos(nu)) * k), stop.T - 0.002);
+                NextBurn next = PlanNext.Find(system, flight with { Leg = flight.Legs.Count - 1 }, now, new CraftLimits(0.3, 0.003, 0.02));
+                bool meets = pe > titan.Radius && pe < titan.Radius + titan.EntryAlt;
+                check((next.AirPassAp > 0.0) == meets && !next.Ready && next.Why.Contains("AEROPASS") == meets, $"{name}, {off:F0} km off with no time left: {next.Kind} {next.Why}");
+            }
         }
         if (all.All(s => s.Ok))
         {

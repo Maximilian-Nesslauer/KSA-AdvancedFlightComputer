@@ -415,7 +415,7 @@ internal static class Flights
             {
                 if (sim.S.Centre == last.Body && flight.Leg == flight.Legs.Count - 1)
                     break;
-                if (b.AirPassOut.Length > 0.0 && b.Why.StartsWith("ON COURSE"))
+                if (b.AirPassOut.Length > 0.0)
                 {
                     if (Through(system[sim.S.Centre], flight.Stops[flight.Leg + 1], b, sim.S, Bell) is not { } after)
                     {
@@ -427,7 +427,7 @@ internal static class Flights
                     aired = true;
                     continue;
                 }
-                if (b.AirPassAp > 0.0 && b.Why.StartsWith("ON COURSE"))
+                if (b.AirPassAp > 0.0)
                 {
                     sim.S = Caught(system[sim.S.Centre], b, sim.S, Bell);
                     log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d: CAUGHT BY THE AIR\n");
