@@ -287,6 +287,43 @@ public class GuidanceDeorbitPlanTest : AfcTest
                 measured.GetOrbitNormalCci(), request.Parent.MeanRadius) > 0);
     }
 }
+/// <summary>A direct braking burn is taken only when it arrives, flown ahead from orbits of several heights, over the site and beside it.</summary>
+public sealed class GuidanceBrakingFlownTest : AfcTest
+{
+    public override string Name => "afc-guidance-braking-flown";
+
+    protected override void Execute(TestContext t)
+    {
+        using DeorbitFixture? fixture = DeorbitFixture.OpenLander(t, "moon_des", "hopper");
+        if (fixture == null) return;
+        DeorbitRequest saved = fixture.Request;
+        double mu = saved.Parent.Mu;
+        foreach (double thrust in new[] { 1.0, 0.7 })
+        foreach (double alt in new[] { 15e3, 30e3, 60e3, 100e3 })
+        foreach (double tilt in new[] { 0.0, 2.0, 15.0 })
+        {
+            // The site is this far beside the orbit a quarter of a turn on.
+            double r = saved.Parent.MeanRadius + alt;
+            double3 site = saved.SiteAt(saved.Epoch).Normalized(), side = double3.Cross(new double3(0, 0, 1), site).Normalized();
+            double3 normal = GuidanceWindow.RotateAbout(double3.Cross(site, side).Normalized(), side, tilt * Math.PI / 180.0);
+            double3 at = double3.Cross(site, normal).Normalized() * r, v = double3.Cross(normal, at).Normalized() * Math.Sqrt(mu / r);
+            Orbit orbit = Orbit.CreateFromStateCci(saved.Parent, new UniverseTime(saved.Epoch), at, v, saved.Source.OrbitLineColor);
+            UpfgVehicle model = saved.ModelAt(saved.Mass);
+            foreach (UpfgStage stage in model.Stages) stage.Thrust *= thrust;
+            var request = new DeorbitRequest(orbit, saved.Epoch, saved.Mass, saved.VehicleRadius, saved.Settings, model, saved.Engines, saved.MinimumPulse, saved.ControlStep);
+            using var planner = new DeorbitPlanner(request);
+            var timer = Stopwatch.StartNew();
+            while (!planner.Complete && timer.Elapsed.TotalSeconds < 30) planner.Step(3);
+            t.Info($"thrust x{thrust:F2}, {alt / 1000:F0} km, {tilt:F0} deg beside: direct '{planner.DirectRefusal}', {planner.Status}, {planner.WorkMilliseconds:F0} ms");
+            // Far beside the site a refusal in orbit is an answer too.
+            if (tilt == 15.0)
+                t.Check($"an orbit beside the site is not braked directly, x{thrust:F2} {alt / 1000:F0} km", planner.Direct is not { Refusal.Length: 0 });
+            else
+                t.Check($"there is a way down, x{thrust:F2} {alt / 1000:F0} km {tilt:F0} deg", planner.Plan != null || planner.Direct is { Refusal.Length: 0 }, planner.Status);
+        }
+    }
+}
+
 public sealed class GuidanceHighDeorbitPlanTest : GuidanceDeorbitPlanTest
 {
     public override string Name => "afc-guidance-high-deorbit-plan";
@@ -368,6 +405,29 @@ internal sealed class DeorbitFixture : IDisposable
             (position - expectedPosition).Length() < 1 && (velocity - expectedVelocity).Length() < 0.01)) return null;
         Orbit source = Orbit.CreateFromStateCci(parent, new UniverseTime(epoch), position, velocity, new byte4(255, 255, 255, 255));
         Orbit live = Orbit.CreateFromStateCci(parent, Universe.GetElapsedTime(), position, velocity, source.OrbitLineColor);
+        return Open(t, parent, data, source, live, epoch, high ? 1.0 / 30 : 1.0 / 60);
+    }
+
+    /// <summary>A lander of a saved game, in a round orbit of Luna.</summary>
+    internal static DeorbitFixture? OpenLander(TestContext t, string saveName, string craft)
+    {
+        string path = Path.Combine(GameSaves.SaveFolderPath, saveName, "universe.xml");
+        if (!File.Exists(path) || t.System.All.Get("Luna") is not Celestial parent)
+        {
+            t.Skip($"{saveName} and the Luna body are required.");
+            return null;
+        }
+        using var reader = new StreamReader(path);
+        var save = (UniverseData)GameSaves.UniverseSerializer.Deserialize(reader)!;
+        save.OnDataLoad(KSA.Mod.Empty);
+        VehicleData data = save.CelestialSystems.SelectMany(system => system.Vehicles).Single(vehicle => vehicle.Id == craft);
+        UniverseTime now = Universe.GetElapsedTime();
+        Orbit orbit = OrbitFixtures.CircularAt(parent, 100e3, now);
+        return Open(t, parent, data, orbit, orbit, now.Seconds(), 1.0 / 20);
+    }
+
+    private static DeorbitFixture? Open(TestContext t, Celestial parent, VehicleData data, Orbit source, Orbit live, double epoch, double step)
+    {
         Vehicle craft = VehicleFixtures.SpawnFromSaveData(t.System, parent, data, "HarnessDeorbit" + Guid.NewGuid().ToString("N"), live);
         bool rails = PhysicsBubble._forceOffRails;
         try
@@ -392,7 +452,7 @@ internal sealed class DeorbitFixture : IDisposable
             { VehicleSpawner.Despawn(craft); return null; }
             var settings = new DeorbitSettings(0.253, 46.300, 11000, 515, 0, 20, 1.2);
             return new(craft, new DeorbitRequest(source, epoch, craft.TotalMass, craft.BoundingSphereRadiusBody,
-                settings, model, engines.ToArray(), pulse, high ? 1.0 / 30 : 1.0 / 60));
+                settings, model, engines.ToArray(), pulse, step));
         }
         catch
         {

@@ -394,6 +394,8 @@ internal sealed class DeorbitPlanner : IDisposable
     // Direct braking is refused when the craft sits above this slope over the gate, or when UPFG steers further below the horizon.
     private const double DirectApproachSlopeDeg = 30;
     private const double LowestBrakingPitchDeg = -30;
+    // How far from the gate a direct braking burn may end when it is flown ahead, m. Touchdown guidance takes the rest.
+    private const double FlownGateMissM = 2000;
 
     private readonly DeorbitRequest _request;
     private readonly IEnumerator<bool> _search;
@@ -507,7 +509,65 @@ internal sealed class DeorbitPlanner : IDisposable
         }
         var arc = new DeorbitArcCheck(_request, _request.Source, _request.Epoch, Direct.IgnitionTime);
         while (arc.Advance()) yield return true;
-        if (arc.Refusal.Length > 0) RefuseDirect(arc.Refusal);
+        if (arc.Refusal.Length > 0) { RefuseDirect(arc.Refusal); yield break; }
+        // Only while a transfer can still replace it: after the node there is no other way down.
+        if (_brakingOnly) yield break;
+        var flown = new Result<string>();
+        foreach (bool step in FlyBrakingSteps(_request, Direct.Position, Direct.Velocity, Direct.IgnitionTime, _request.Mass, flown)) yield return step;
+        if (flown.Value.Length > 0) RefuseDirect(flown.Value);
+    }
+
+    /// <summary>
+    /// Flies the braking burn ahead with the guidance that will fly it. One converged solve does not show a burn that dives from a high orbit and runs out of thrust, or that also has to turn the orbit over a site beside it.
+    /// </summary>
+    private static IEnumerable<bool> FlyBrakingSteps(DeorbitRequest request, double3 position, double3 velocity, double time, double mass, Result<string> result)
+    {
+        const double Step = 1.0, EndTgo = 5.0, Longest = 3000.0;
+        double mu = request.Parent.Mu;
+        var solver = new UpfgGuidance();
+        UpfgTarget Target()
+        {
+            double3 normal = double3.Normalize(double3.Cross(position, velocity));
+            return new UpfgTarget { Radius = request.GateRadius, Velocity = 0, DescentRate = request.Settings.SinkRate, Normal = normal, Rdes = request.GateAt(time, normal) };
+        }
+        for (int i = 0; i < PredictionIterations && !solver.Converged; i++)
+        {
+            solver.Step(position, velocity, mass, mu, Target(), request.ModelAt(mass), 3);
+            yield return true;
+        }
+        double dry = request.Model.Stages[0].MassDry;
+        for (double t = 0.0; t < Longest; t += Step)
+        {
+            UpfgTarget target = Target();
+            UpfgVehicle model = request.ModelAt(mass);
+            for (int i = 0; i < 3; i++)
+                solver.Step(position, velocity, mass, mu, target, model, 3);
+            yield return true;
+            if (!Finite(solver.Steering) || !double.IsFinite(solver.Tgo))
+                break;
+            double miss = (position - target.Rdes).Length(), height = position.Length() - request.GateRadius;
+            if (solver.Tgo <= EndTgo)
+            {
+                result.Value = miss <= FlownGateMissM ? ""
+                    : FormattableString.Invariant($"REFUSED: DIRECT BRAKING ENDS {miss / 1000:F1} km FROM THE GATE.");
+                yield break;
+            }
+            if (height < 0)
+            {
+                result.Value = FormattableString.Invariant($"REFUSED: DIRECT BRAKING MEETS THE GROUND {miss / 1000:F1} km FROM THE GATE AT {velocity.Length():F0} m/s.");
+                yield break;
+            }
+            double thrust = model.Stages[0].Thrust * Math.Clamp(solver.Throttle, 0.0, 1.0);
+            double next = mass - thrust / (model.Stages[0].Isp * 9.80665) * Step;
+            if (next <= dry)
+                break;
+            double r = position.Length();
+            double3 a = solver.Steering * (thrust / (0.5 * (mass + next))) - position * (mu / (r * r * r));
+            position += velocity * Step + a * (0.5 * Step * Step);
+            velocity += a * Step;
+            (mass, time) = (next, time + Step);
+        }
+        result.Value = "REFUSED: DIRECT BRAKING DOES NOT REACH THE GATE.";
     }
 
     private void RefuseDirect(string reason)
