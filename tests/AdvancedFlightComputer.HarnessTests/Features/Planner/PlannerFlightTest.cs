@@ -61,6 +61,7 @@ public sealed class PlannerFlightTest : AfcTest
         _wall.Restart();
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
+        _flown = 0.0;
         string save = TestSupport.Param("craft", "SINGLESTAGE");
         string[] to = TestSupport.Param("to", "Luna").Split(',');
         int most = TestSupport.Param("burns", 3);
@@ -96,6 +97,7 @@ public sealed class PlannerFlightTest : AfcTest
                 if (!Next(t, driver, craft, i + 1))
                     break;
             }
+            t.Info($"{_flown:F0} m/s flown, {plan.Dv:F0} planned");
             t.Check("the craft flies the plan to its end", Complete, $"at {craft.Parent.Id}, periapsis {(craft.Orbit.Periapsis - craft.Parent.MeanRadius) / 1000.0:F0} km, e {craft.Orbit.Eccentricity:F3}, day {PlannerFrame.Now:F1}");
         }
         finally
@@ -109,6 +111,9 @@ public sealed class PlannerFlightTest : AfcTest
     }
 
     private bool Complete { get; set; }
+
+    // The speed that the burns were made for, m/s.
+    private double _flown;
 
     private bool Next(TestContext t, SimDriver driver, Vehicle craft, int number)
     {
@@ -147,6 +152,7 @@ public sealed class PlannerFlightTest : AfcTest
 
         if (computer.BurnPlan.TryGetBurn(0, out Burn? made) && made is not null)
         {
+            _flown += made.DeltaVVlf.Length();
             var there = craft.Orbit.GetStateVectorsAt(made.Time);
             double3 way = made.DeltaVVlf.Transform(there.GetVlf2ParentCci().OrIdentity()).Transform(craft.Parent.GetCci2Cce()), asked = new(burn.Change.X, burn.Change.Y, burn.Change.Z);
             t.Info($"burn {number}: made {made.Time.Seconds() - burn.T * PlannerFrame.DayS:F1} s after the search, {made.DeltaVVlf.Length():F1} m/s, {Math.Acos(Math.Clamp(double3.Dot(way, asked) / way.Length() / asked.Length(), -1.0, 1.0)) * 180.0 / Math.PI:F2} deg off it, {Math.Acos(Math.Clamp(double3.Dot(way.NormalizeOrZero(), there.VelocityCci.Transform(craft.Parent.GetCci2Cce()).NormalizeOrZero()), -1.0, 1.0)) * 180.0 / Math.PI:F2} deg off prograde");
@@ -191,14 +197,7 @@ public sealed class PlannerFlightTest : AfcTest
         t.Info($"burn {number}: under way, mode {computer.BurnMode}, mass {craft.TotalMass:F0} kg, nose {Off(craft, burn):F1} deg off, gained {(craft.Orbit.StateVectors.VelocityCci - speed).Length():F0} m/s with gravity");
         // A solid stage burns out, whatever the burn asks for. With auto-stage the next engine takes over.
         int still = 0;
-        // The tanks never run dry: this is about the plan and the burn, not about the size of the craft.
-        bool Done()
-        {
-            if (craft.TotalMass < 0.7 * mass)
-                craft.Parts.RefillConsumables();
-            return Ended();
-        }
-        bool Ended() => computer.BurnPlan.BurnCount == 0 || (still = computer.BurnMode == FlightComputerBurnMode.Manual ? still + 1 : 0) > 200;
+        bool Done() => computer.BurnPlan.BurnCount == 0 || (still = computer.BurnMode == FlightComputerBurnMode.Manual ? still + 1 : 0) > 200;
         bool ended = driver.StepUntil(Done, TestSupport.Param("dt", 0.1), 6.0 * seconds + 600.0, () => $"burn mode {computer.BurnMode}, mass {craft.TotalMass:F0} kg");
         if (computer.Burn is { } rest)
         {
@@ -210,7 +209,8 @@ public sealed class PlannerFlightTest : AfcTest
         t.Check($"burn {number}: the flight computer ends it", ended, $"{mass - craft.TotalMass:F0} kg used, {seconds:F0} s expected, {_wall.Elapsed.TotalSeconds:F0} s of real time");
 
         // Full tanks for the next one: this is about the plan, not about the size of the craft.
-        craft.Parts.RefillConsumables();
+        // The call of the craft and not of its parts, which leaves the mass as it was.
+        craft.RefillConsumables();
         driver.Step(0.05);
         PlannerBurns.Clear();
         // What the planner makes of the orbit that the burn left.

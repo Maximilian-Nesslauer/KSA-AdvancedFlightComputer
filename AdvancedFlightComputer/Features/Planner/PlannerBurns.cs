@@ -63,6 +63,8 @@ internal static class PlannerBurns
         if (!ReferenceEquals(_shown.Of, s) || _shown.Craft != craft.Id)
             _shown = (s, craft.Id, PlanFlight.Of(PlannerSession.System!, s, craft.Id));
         return _shown.Flight is { } f && f.Stops.Count == held.Stops.Count && Math.Abs(f.Stops[0].LeaveDv - held.Stops[0].LeaveDv) < 0.5
+            // The plan of a craft that left long ago, solved again, is another mission.
+            && Math.Abs(f.Stops[0].T - held.Stops[0].T) < 1.0 && f.Stops.Zip(held.Stops).All(x => x.First.Normal.Length == 0.0 || x.Second.Normal.Length == 0.0 || V3.Dot(x.First.Normal.Unit(), x.Second.Normal.Unit()) > 0.9998)
             && f.Stops.Zip(held.Stops).All(x => x.First.Body == x.Second.Body && x.First.Then == x.Second.Then && x.First.Site == x.Second.Site && x.First.Ship == x.Second.Ship && Math.Abs(x.First.Pe - x.Second.Pe) < 1.0 && Math.Abs(x.First.Ap - x.Second.Ap) < 1.0);
     }
 
@@ -71,6 +73,11 @@ internal static class PlannerBurns
     {
         PlanFlight held = _held[craft.Id];
         double now = PlannerFrame.Now, sum = 0.0;
+        // In orbit at a stop the flight is still on the leg to it, so what happened there is flown.
+        bool there = Next is { } next && (next.Why == "PLAN COMPLETE" || (next.Ready && next.Target != held.Stops[held.Leg + 1].Body));
+        if (there)
+            return Rest(held.Leg + 1) + (Next!.Ready ? Math.Max(Next.Dv, Next.Kind == NextKind.Phasing ? held.Stops[held.Leg + 1].LeaveDv : 0.0) : 0.0);
+        double Rest(int leg) => Enumerable.Range(leg + 1, Math.Max(0, s.Stops.Count - leg - 1)).Sum(i => s.Stops[i].Dv) + Enumerable.Range(leg, Math.Max(0, held.Legs.Count - leg)).Sum(i => s.Legs[i].Burn?.Dv ?? 0.0);
         for (int i = held.Leg + 1; i < s.Stops.Count; i++)
             sum += s.Stops[i].Dv;
         for (int i = held.Leg; i < held.Legs.Count; i++)
@@ -93,6 +100,15 @@ internal static class PlannerBurns
     /// <summary>How many events of the plan on the page the craft has behind it.</summary>
     public static int Behind(Vehicle? craft) => craft != null && _held.TryGetValue(craft.Id, out PlanFlight? held) ? held.Leg : 0;
 
+    /// <summary>The plan leaves from an orbit in another plane than the craft is in, as after a change to another craft.</summary>
+    public static bool OtherOrbit(Vehicle? craft) => craft != null && PlannerSession.StartsAtCraft && PlannerSession.Plan is { Last: > 0 } plan && plan.Events[0].Parked is { } from && Read(craft) is { } now
+        && V3.Dot(V3.Cross(now.R, now.V).Unit(), from.Normal.Unit()) < 0.9998;
+
+    /// <summary>The held plan does not go on well from where the craft is.</summary>
+    public static bool InTrouble => Next is { } next && (next.Ready
+        ? Ui.Logic.PlannerText.Missed(next.Dv, next.PlannedDv) || (next.Kind == NextKind.Correction && next.Dv > Ui.Logic.PlannerText.LargeCorrection)
+        : next.Why.StartsWith("OFF COURSE", StringComparison.Ordinal) || next.Why.StartsWith("PLAN LEAVES FROM", StringComparison.Ordinal) || next.Why.StartsWith("CRAFT IS NOT ON THE WAY", StringComparison.Ordinal) || next.Why.StartsWith("PERIAPSIS HAS PASSED", StringComparison.Ordinal));
+
     /// <summary>The solution on the page is not the plan the craft holds, and the craft can start it.</summary>
     public static bool CanTakeShown(Vehicle? craft) => craft != null && Holds(craft) && Candidate(craft) is { } shown && !Same(shown, _held[craft.Id]);
 
@@ -101,7 +117,7 @@ internal static class PlannerBurns
     /// <summary>The plan on the page as a flight, when it is solved inside its limits and starts at the craft in its orbit.</summary>
     private static PlanFlight? Candidate(Vehicle craft)
     {
-        if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite)
+        if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite || OtherOrbit(craft))
             return null;
         if (!ReferenceEquals(_candidate.Of, s) || _candidate.Craft != craft.Id)
             _candidate = (s, craft.Id, s.Holds ? PlanFlight.Of(PlannerSession.System!, s, craft.Id) : null);
@@ -114,6 +130,9 @@ internal static class PlannerBurns
         if (craft is not { IsDisposed: false } || PlannerSession.System is not { } system || (_held.GetValueOrDefault(craft.Id) ?? Candidate(craft)) is not { } flight || Read(craft) is not { } now)
         {
             Clear();
+            // On the ground there is no coast to read.
+            if (craft is { IsDisposed: false } && craft.Situation.HasAnyContact() && _held.GetValueOrDefault(craft.Id) is { } flown && flown.Stops[^1].Then == Outcome.Ground && craft.Orbit?.Parent is IOrbiter ground && ground.Id == flown.Stops[^1].Body)
+                Next = NextBurn.No("LANDED. PLAN COMPLETE", ground.Id);
             return;
         }
         if (_craft != craft.Id)
@@ -272,20 +291,19 @@ internal static class PlannerBurns
     /// <summary>When the orbit is over a place, nearest to a time, and how far it is from there at that time, rad.</summary>
     private static (UniverseTime Time, double Off) AtPlace(Orbit orbit, double3 place, UniverseTime near)
     {
-        UniverseTime time = near;
-        double first = 0.0;
-        for (int i = 0; i < 6; i++)
-        {
-            var s = orbit.GetStateVectorsAt(time);
-            double3 h = double3.Cross(s.PositionCci, s.VelocityCci);
-            double angle = Math.Atan2(double3.Dot(double3.Cross(s.PositionCci, place), h) / h.Length(), double3.Dot(s.PositionCci, place));
-            if (i == 0)
-                first = angle;
-            if (Math.Abs(first) < PlaceOff)
-                break;
-            time += new UniverseTime(angle * s.PositionCci.LengthSquared() / h.Length());
-        }
-        return (time, first);
+        var s = orbit.GetStateVectorsAt(near);
+        double mu = orbit.Parent.Mu;
+        double3 h = double3.Cross(s.PositionCci, s.VelocityCci), r = s.PositionCci;
+        double off = Math.Atan2(double3.Dot(double3.Cross(r, place), h) / h.Length(), double3.Dot(r, place));
+        if (Math.Abs(off) < PlaceOff)
+            return (near, off);
+        // By the equation of Kepler. Steps by the speed at the place overshoot on a long ellipse.
+        double3 toPe = double3.Cross(s.VelocityCci, h) / mu - r / r.Length();
+        double e = toPe.Length(), pe = h.LengthSquared() / mu / (1.0 + e);
+        double nu = e < 1e-9 ? 0.0 : Math.Atan2(double3.Dot(double3.Cross(toPe, r), h) / h.Length(), double3.Dot(toPe, r));
+        double Since(double at) => PlanMath.TimeFromPeriapsis(e, pe, mu, Math.IEEERemainder(at, 2.0 * Math.PI)) * DayS;
+        double wait = Math.IEEERemainder(Since(nu + off) - Since(nu), orbit.Period);
+        return (near + new UniverseTime(wait), off);
     }
 
     /// <summary>

@@ -131,7 +131,12 @@ public static class PlanEdit
                 bool gone = system.Find(e.Craft)?.Parent != body;
                 // A moon after it needs an orbit that can go on in any plane, unless the craft comes from a moon.
                 if (gone || (next?.Parent == body && before?.Parent != body))
+                {
                     events[i] = Again(system, e, GoalChoice.Capture);
+                    // With another craft next, this one stays as an event of its own after the orbit.
+                    if (!gone && next is { Craft: true } && next.Name != e.Craft)
+                        events.Insert(i + 1, Make(system[e.Craft], GoalChoice.Capture));
+                }
             }
             // From anywhere but its own primary or another craft there, the way to a craft is an arrival at its primary.
             // With a moon of that primary next, the arrival is an orbit about it, and the craft stays an event of its own.
@@ -205,7 +210,7 @@ public static class PlanEdit
 
     /// <summary>A craft is a body to fly to from its own primary, and a rendezvous at the primary from elsewhere.</summary>
     public static PlanEvent ForCraft(PlanSystem system, PlanBody craft, PlanEvent? before, GoalChoice goal)
-        => craft.Parent is not { } parent || (before != null && before.Body == parent.Name && (parent.Parent == null || before.Then == Outcome.Start))
+        => craft.Parent is not { } parent || (before != null && ((before.Body == parent.Name && (parent.Parent == null || before.Then == Outcome.Start)) || (system.Find(before.Body) is { Craft: true } other && other.Parent == parent)))
             ? Make(craft, goal == GoalChoice.Flyby ? GoalChoice.Flyby : GoalChoice.Capture)
             : Make(parent, GoalChoice.Rendezvous, craft: craft.Name);
 
@@ -215,7 +220,7 @@ public static class PlanEdit
         PlanBody body = system[name];
         at = Math.Clamp(at, 1, plan.Events.Count);
         PlanEvent before = plan.Events[at - 1];
-        if (body is { Craft: true, Parent: { } parent } && goal != GoalChoice.Flyby && before.Body == parent.Name && at > 1)
+        if (body is { Craft: true, Parent: { } parent } && goal != GoalChoice.Flyby && before.Body == parent.Name && before.Then != Outcome.Craft && at > 1)
         {
             if (before.Then == Outcome.Ground)
             {
@@ -388,6 +393,8 @@ public static class PlanEdit
             events.Insert(now, body.EntryAlt > 0.0 && air != false ? pass with { Means = Means.Air } : pass);
             events.Insert(now, Make(body.Parent!, GoalChoice.Capture) with { Auto = true });
             now += 2;
+            // The date held was for an arrival without the moon.
+            events[now] = events[now] with { Hold = null };
         }
         return Fix(system, plan.With(events));
     }
@@ -413,7 +420,7 @@ public static class PlanEdit
         if (place == MoonPlace.Before)
         {
             MissionPlan assisted = SetAssist(system, plan, orbit, moon, out int now);
-            answer = moon.ToUpperInvariant() + " SLOWS THE CRAFT BEFORE E" + (now + 1) + " " + planet.ToUpperInvariant();
+            answer = moon.ToUpperInvariant() + " SLOWS THE CRAFT BEFORE E" + (now + 1) + " " + planet.ToUpperInvariant() + (plan.Events[orbit].Hold != null ? ". DATE THERE RELEASED" : "");
             return assisted;
         }
         if (Insert(system, plan, orbit + 1, moon, GoalChoice.Capture, out answer) is not { } next)

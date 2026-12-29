@@ -208,6 +208,25 @@ internal static class Flights
         }
     }
 
+    /// <summary>A capture at a giant planet and the way on to a moon cost no more in flight than in the plan, whatever the dates. Each flight has its own small errors.</summary>
+    public static void ToMoons(PlanSystem points, Action<bool, string> check, bool verbose)
+    {
+        PlanSystem system = WithSpheres(points, Entries.Air);
+        var cases = new[] { ("SATURN", "TITAN"), ("SATURN", "RHEA"), ("JUPITER", "CALLISTO"), ("JUPITER", "IO") }.SelectMany(w => new[] { 12053.0, 12500.0, 13000.0, 13600.0 }.Select(start => (w.Item1, w.Item2, Start: start))).ToArray();
+        var fails = new List<(bool, string)>[cases.Length];
+        Parallel.For(0, cases.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i =>
+        {
+            (string planet, string moon, double start) = cases[i];
+            var found = new List<(bool, string)>();
+            string log = One(system, $"TO MOON {planet} {moon} {start}", new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system[planet], GoalChoice.Capture), PlanEdit.Make(system[moon], GoalChoice.Capture) }, 7 + i, start, (ok, what) => found.Add((ok, what)), over: 30.0);
+            if (verbose || found.Any(x => !x.Item1))
+                Console.WriteLine(log);
+            fails[i] = found;
+        });
+        foreach ((bool ok, string what) in fails.SelectMany(f => f))
+            check(ok, what);
+    }
+
     /// <summary>When a correction happens: early for a course far off, late for a small error, and not at all for a good course.</summary>
     public static void Timing(PlanSystem points, Action<bool, string> check, bool verbose)
     {
@@ -308,7 +327,7 @@ internal static class Flights
         return new CraftState(s.Centre, r, v, t + 0.05);
     }
 
-    private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0)
+    private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity)
     {
         var log = new System.Text.StringBuilder("FLIGHT " + name);
         PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
@@ -400,6 +419,7 @@ internal static class Flights
             return log.ToString();
         }
         check(sim.S.Centre == last.Body, $"{name}: arrives at {last.Body}, not {sim.S.Centre}");
+        check(spent < plan + over, $"{name}: {spent:F0} m/s flown, {plan:F0} planned, at most {over:F0} more");
         if (sim.S.Centre != last.Body)
             return log.ToString();
         double high = last.Pe - target.Radius;

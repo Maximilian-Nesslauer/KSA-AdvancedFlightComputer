@@ -521,6 +521,8 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A flyby burn at a small moon is planned from outside its sphere of influence, because inside there are only minutes left.
 - A target without gravity gets a **Match** burn beside it. A moon counts as such a target when its sphere of influence is under 1.5 of its radii (`PlanBody.LeastSphere`), as with Phobos and Deimos.
 - About a planet, a correction over 50 m/s competes with a new transfer from the orbit the craft is on. Each further burn counts 10 m/s, so the planner prefers fewer burns.
+- From a long orbit about a planet to one of its moons, `PlanNext.Steps` compares three ways: a transfer from a periapsis, a small burn on the way in to a periapsis that moves the time at the moon, and burns at apoapsis and periapsis before the transfer. The second is often the cheapest once the periapsis is up at the moon's orbit. The checks `Flights.ToMoons` fly 16 of these and allow 30 m/s over the plan.
+- The plan prices burns as instant. A long departure burn costs more: 128 m/s for 529 s of burn out of a low orbit to Saturn.
 - A phasing burn clears the planned date of the departure after it. The date is worked out again from the new orbit.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 - `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The list of these burns is not in the save.

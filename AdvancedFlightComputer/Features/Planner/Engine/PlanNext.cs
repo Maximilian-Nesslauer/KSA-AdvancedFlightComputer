@@ -90,7 +90,8 @@ public static class PlanNext
     public static NextBurn Find(PlanSystem system, PlanFlight flight, in CraftState now, in CraftLimits limits, CancellationToken stop = default)
     {
         NextBurn found = Search(system, flight, now, limits, stop);
-        if (found.Kind == NextKind.Departure && flight.Legs.Count > 0 && flight.Stops[flight.Leg].LeaveDv is > 0.0 and var planned)
+        // In orbit at a stop the flight is still on the leg to it.
+        if (found.Kind == NextKind.Departure && flight.Legs.Count > 0 && flight.Stops[flight.Stops[flight.Leg + 1].Body == found.Target ? flight.Leg : flight.Leg + 1].LeaveDv is > 0.0 and var planned)
             found = found with { PlannedDv = planned };
         if (!found.Ready && flight.Legs.Count > 0)
             found = found with { Until = Until(system, flight, now, found) };
@@ -1005,7 +1006,11 @@ public static class PlanNext
         if (Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop) is not { } s)
             return FromOrbit(system, leg, to, target, now, limits, stop);
         if (s.First == null)
-            return FromOrbit(system, leg with { Depart = s.Leave, Arrive = s.Arrive, BurnAt = null }, to, target, now, limits, stop, dated: true);
+        {
+            // The burn the plan has on the way belongs to its own transfer, and not to this one.
+            NextBurn go = FromOrbit(system, leg with { Depart = s.Leave, Arrive = s.Arrive, BurnAt = null }, to, target, now, limits, stop, dated: true);
+            return go.Ready && leg.BurnAt != null ? go with { Arrives = s.Arrive } : go;
+        }
         // A departure that ended a little early is on its way already. One burn from there can be better than whole turns more.
         if (now.T > leg.Depart && to.Through.Length == 0 && to.Then != Outcome.PassOn && Anew(system, leg, to, target, now, limits, stop) is { } straight && straight.Change.Length < TooFar)
         {
@@ -1023,6 +1028,8 @@ public static class PlanNext
 
     // What a day about the planet is worth, km/s.
     private const double DayKmS = 3e-4;
+    // The starts on the way in to a periapsis that are tried, and the places of the moon for each.
+    private const int Inwards = 14, Meetings = 24;
     // What a burn more has to save, km/s. Each one is work for the pilot.
     private const double Another = 0.01;
 
@@ -1075,16 +1082,47 @@ public static class PlanNext
         for (double t = atPe; t < latest && !capture; t += turn)
         {
             double Now(double d) => Arc(pe, t, d) is { } a ? (a.V1 - along).Length + a.Moon + DayKmS * (t + d - now.T) : 1e6;
+            // With the periapsis near the moon's orbit the arc is as long as it takes to meet the moon, and not as long as the plan's. Half a turn of the moon covers that.
+            double shortest = 0.1 * days, longest = Math.Max(3.0 * days, 0.5 * target.Period);
+            int count = (int)Math.Ceiling(Math.Log(longest / shortest) / Math.Log(1.12));
             (double least, double at) = (double.MaxValue, days);
-            for (int i = 0; i <= 40; i++)
+            for (int i = 0; i <= count; i++)
             {
-                double d = days * Math.Pow(i < 20 ? 10.0 : 3.0, i / 20.0 - 1.0), c = Now(d);
+                double d = shortest * Math.Pow(longest / shortest, (double)i / count), c = Now(d);
                 if (c < least)
                     (least, at) = (c, d);
             }
             (double x, double f) = Golden(Now, at / 1.12, at * 1.12, 20);
             if (Math.Min(f, least) < 1e5)
                 Take(new Way(Math.Min(f, least), null, t, t, t + (f < least ? x : at), pe, ap));
+            // Or on the way in: a small burn there moves the time at the moon, where one at periapsis has only hours left for it.
+            double Inward(double start, double arrive)
+            {
+                if (!(start >= from && start < t && arrive - start > 0.01))
+                    return 1e6;
+                (V3 r, V3 v) = Coast(now.R, now.V, start - now.T, mu);
+                (V3 there, V3 its) = target.Orbit.At(arrive);
+                return Transfer(leg, r, there, arrive - start, mu, v) is { } arc && (V3.Dot(r, arc.V1) > 0.0 || Shape(r, arc.V1, mu).Pe > 0.98 * pe) ? (arc.V1 - v).Length + AtMoon((arc.V2 - its).Length) + DayKmS * (arrive - now.T) : 1e6;
+            }
+            double inward = Math.Min(t - from, 0.5 * turn);
+            (double Cost, double Start, double Arrive) early = (1e5, 0.0, 0.0);
+            for (int i = 0; i < Inwards; i++)
+            {
+                double start = t - inward * Math.Pow(0.75, i);
+                for (int j = 0; j <= Meetings; j++)
+                {
+                    double arrive = t + target.Period * ((double)j / Meetings - 0.5), c = Inward(start, arrive);
+                    if (c < early.Cost)
+                        early = (c, start, arrive);
+                }
+            }
+            if (early.Cost < 1e5)
+            {
+                double[] y = { early.Start, early.Arrive };
+                foreach (double share in new[] { 1.0, 0.1 })
+                    y = Minimise(y, new[] { share * 0.1 * (t - early.Start), share * target.Period / Meetings }, z => Inward(z[0], z[1]), 150, 1e-7);
+                Take(new Way(Inward(y[0], y[1]), null, y[0], y[0], y[1], pe, ap));
+            }
         }
 
         // A burn at apoapsis first. With a trim the apoapsis is another one, and the burns start at the periapsis before it.
@@ -1573,6 +1611,7 @@ public static class PlanNext
         }
         return NextBurn.No(to.Then switch
         {
+            Outcome.Ground when pe < b.Radius + b.EntryAlt => "LANDING UNDER WAY",
             Outcome.Ground => "IN ORBIT. LAND > DEORBIT FLIES THE LANDING",
             Outcome.Craft => "IN ORBIT. THE RENDEZVOUS IS NOT PLANNED HERE",
             _ => "PLAN COMPLETE",

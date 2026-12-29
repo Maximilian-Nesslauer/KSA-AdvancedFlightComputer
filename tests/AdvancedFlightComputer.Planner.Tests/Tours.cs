@@ -215,6 +215,12 @@ internal static class Tours
         MissionPlan before = PlanEdit.PutMoon(system, orbit, at, "TITAN", MoonPlace.Before, out _)!;
         Is(before, "EARTH:Start SATURN:Entry TITAN:Flyby/Air SATURN:Orbit", "a moon before the orbit");
         check(PlanEdit.AssistOf(system, before, 3) == "TITAN" && PlanEdit.TakesAssist(system, before, 3) && !PlanEdit.TakesAssist(system, before, 1), "the assist shows on the orbit");
+        MissionPlan two = PlanEdit.Append(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["MARS"]) } }, "PHOBOS", out _)!;
+        Is(PlanEdit.Append(system, two, "DEIMOS", out _)!, "MARS:Start PHOBOS:Rendezvous DEIMOS:Rendezvous", "one small moon of Mars after the other");
+        two = PlanEdit.Append(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]) } }, "PHOBOS", out _)!;
+        Is(PlanEdit.Append(system, two, "DEIMOS", out _)!, "EARTH:Start MARS:Orbit PHOBOS:Rendezvous DEIMOS:Rendezvous", "both small moons of Mars from Earth");
+        MissionPlan held = orbit.With(at, orbit.Events[at] with { Hold = 15000.0 });
+        check(PlanEdit.SetAssist(system, held, at, "TITAN", out int after).Events[after].Hold == null, "a moon before an orbit releases the date held there");
         Is(PlanEdit.PutMoon(system, orbit, at, "TITAN", MoonPlace.After, out _)!, "EARTH:Start SATURN:Orbit TITAN:Orbit", "a moon after the orbit");
         Is(PlanEdit.PutMoon(system, orbit, at, "TITAN", MoonPlace.Instead, out _)!, "EARTH:Start SATURN:Entry TITAN:Orbit", "a moon in the place of the orbit");
         Is(PlanEdit.SetAssist(system, before, 3, "RHEA", out int now), "EARTH:Start SATURN:Entry RHEA:Flyby SATURN:Orbit", "another moon");

@@ -185,8 +185,10 @@ public sealed record PlanFlight
         if (double.IsNaN(burn.Arrives))
             return this;
         FlownStop[] stops = Stops.ToArray();
-        legs[Leg] = legs[Leg] with { Depart = burn.T, Arrive = burn.Arrives, BurnAt = null, BurnPlace = V3.Zero, BurnChange = V3.Zero, Turns = 0 };
-        stops[Leg + 1] = stops[Leg + 1] with { T = burn.Arrives };
+        // In orbit at a stop the flight is still on the leg to it, and the burn is for the one after.
+        int on = Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var own ? own : Leg;
+        legs[on] = legs[on] with { Depart = burn.T, Arrive = burn.Arrives, BurnAt = null, BurnPlace = V3.Zero, BurnChange = V3.Zero, Turns = 0 };
+        stops[on + 1] = stops[on + 1] with { T = burn.Arrives };
         return this with { Legs = legs, Stops = stops };
     }
 

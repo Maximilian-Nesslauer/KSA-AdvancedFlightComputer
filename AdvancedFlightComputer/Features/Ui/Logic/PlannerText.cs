@@ -91,7 +91,18 @@ internal static class PlannerText
     /// <summary>Without an active engine the stock computer turns the craft by its control part, which can face the other way.</summary>
     public const string StageFirst = "NO ENGINE ACTIVE. STAGE BEFORE THE TURN TO THE BURN.";
 
-    public static string MissedDeparture(double planned) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + ". RE-SOLVE.";
+    /// <param name="first">The craft is where the plan starts. Later on RE-SOLVE plans another mission.</param>
+    public static string MissedDeparture(double planned, bool first) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (first ? ". RE-SOLVE." : ". USE PLAN FROM CRAFT.");
+
+    public const string OtherOrbit = "PLAN LEAVES FROM ANOTHER ORBIT THAN THIS CRAFT IS IN. RE-SOLVE.";
+
+    /// <summary>The events that lost their limit on the arrival when two of them changed places.</summary>
+    public static string ArriveDropped(string note, System.Collections.Generic.IReadOnlyCollection<string> events)
+        => events.Count == 0 ? note : note + (note.Length > 0 ? ". " : "") + "ARRIVE DROPPED: " + string.Join(", ", events);
+
+    /// <summary>What goes with a deleted event, or empty.</summary>
+    public static string AlsoDeleted(string name, System.Collections.Generic.IReadOnlyCollection<string> others)
+        => others.Count == 0 ? "" : name + " DELETED, WITH " + string.Join(", ", others);
 
     /// <summary>An arrival with how far it is off the date of the plan, s.</summary>
     public static string Arrival(string when, double lateS) => System.Math.Abs(lateS) < 21600.0 ? when : when + ", " + Fmt.Time(System.Math.Abs(lateS)) + (lateS > 0.0 ? " LATE" : " EARLY");
@@ -103,7 +114,7 @@ internal static class PlannerText
     public const string LegBurns = "BURNS ON LEGS";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
-    public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON.";
+    public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON. WINDOW SET AROUND THEM.";
     public static readonly string[] Planes = { "CRAFT", "FREE" };
     public static readonly string[] PlaneCards = { "Leaves from the orbit the craft is in. A turn to the plane of the transfer is in the DV.", "Leaves from a round parking orbit in the plane that costs least. For a craft that is not there yet." };
     public static string Needed(string moon) => "STAYS IN THE PLAN FOR " + moon.ToUpperInvariant() + ". DELETE THAT EVENT TO REMOVE BOTH.";
@@ -134,6 +145,7 @@ internal static class PlannerText
     };
 
     public static string Price(double dvMs) => System.Math.Abs(dvMs) < 1.0 ? "0 m/s" : Signed(dvMs, "F0", " m/s");
+    public const string PorkchopEstimate = "ESTIMATE. THE MOON IS NOT IN THE PRICE.";
     public const string PorkchopHint = "CLICK: HOLD DEPARTURE AND ARRIVAL";
     public const string MapHint = "CLICK EVENT: OPEN. CLICK BODY: ADD. DRAG: ROTATE. WHEEL: ZOOM";
     /// <summary>A correction this large, m/s, is dearer than most new plans.</summary>

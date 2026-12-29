@@ -77,6 +77,8 @@ internal static class Program
         bool flights = args.Contains("flights"), refined = args.Contains("refined"), rest = refined || args.Contains("rest"), verbose = args.Contains("-v");
         for (int round = args.Contains("late") ? 3 : 0; !rest && round < (!flights ? 2 : args.Contains("early") ? 3 : 6); round++)
             Flights.Run(system, Check, verbose, round, args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+        if (flights || !rest)
+            Flights.ToMoons(system, Check, verbose);
         if (flights)
         {
             Flights.Timing(system, Check, verbose);

@@ -62,6 +62,8 @@ internal static class PlannerSession
     private static bool _reread;
     private static (MissionPlan Plan, PlanNear Near)? _near;
     private static MissionPlan? _restore;
+    // The window from before a route was put in, with the bodies of that route.
+    private static (double Earliest, double Window, string Bodies)? _ownWindow;
 
     /// <summary>The craft to plan for, or null.</summary>
     public static Vehicle? Source { get; private set; }
@@ -205,6 +207,18 @@ internal static class PlannerSession
         if (plan == null || Plan == null || plan.Key() == Key)
             return;
         plan = PlannerEntry.Fill(System!, plan);
+        if (field is "WINDOW" or "EARLIEST")
+            _ownWindow = null;
+        else if (_ownWindow is { } own && Bodies(plan) != own.Bodies)
+        {
+            // The narrow window around a route is for its own bodies.
+            double from = Math.Max(PlannerFrame.Now, own.Earliest), end = Math.Max(own.Earliest + own.Window, plan.Events[0].Hold is { } held ? held + 1.0 : 0.0);
+            if (plan.Events[0].Hold is { } first)
+                from = Math.Min(from, Math.Max(PlannerFrame.Now, first - 1.0));
+            plan = plan with { Earliest = from, Window = Math.Max(1.0, end - from) };
+            EarliestS = (from - PlannerFrame.Now) * PlannerFrame.DayS;
+            _ownWindow = null;
+        }
         long now = Environment.TickCount64;
         if (!replace && (field.Length == 0 || field != _lastField || now - _lastEditMs > SameEditMs))
             Remember();
@@ -242,7 +256,7 @@ internal static class PlannerSession
     public static void SetEarliest(double seconds)
     {
         EarliestS = Math.Max(0.0, seconds);
-        Set(Plan! with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS });
+        Set(Plan! with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS }, field: "EARLIEST");
     }
 
     /// <summary>Puts a plan with held dates in place, with a window around its departure for when they are released.</summary>
@@ -252,10 +266,15 @@ internal static class PlannerSession
         const double HalfDays = 60.0;
         double now = PlannerFrame.Now, from = Math.Max(now, departDays - HalfDays);
         EarliestS = (from - now) * PlannerFrame.DayS;
+        (double Earliest, double Window) own = _ownWindow is { } kept ? (kept.Earliest, kept.Window) : (Plan!.Earliest, Plan.Window);
+        _ownWindow = null;
         plan = plan with { Earliest = from, Window = departDays + HalfDays - from };
         _near = (plan, near);
         Set(plan, note, replace: replace);
+        _ownWindow = (own.Earliest, own.Window, Bodies(plan));
     }
+
+    private static string Bodies(MissionPlan plan) => string.Join("|", plan.Events.Select(e => e.Body + "/" + e.Craft));
 
     /// <summary>Reads the bodies and the craft again, moves the window on to now, and solves.</summary>
     public static void Again()
@@ -285,9 +304,9 @@ internal static class PlannerSession
         _reread = true;
     }
 
-    /// <summary>The craft is in orbit at another body than the plan starts at.</summary>
-    public static bool CraftElsewhere => Plan is { Last: > 0 } && System is { } system && !StartsAtCraft && PlannerFrame.PlaceOf(Source) is { Length: > 0 } place && system.Has(place)
-        && Source!.Parent is IOrbiter && Source.Orbit.Eccentricity < 1.0;
+    /// <summary>The craft is in orbit at another body than the plan starts at, or about the star, with events of the plan still ahead of it.</summary>
+    public static bool CraftElsewhere => Plan is { Last: > 0 } && System is { } system && !StartsAtCraft && PlannerFrame.PlaceOf(Source) is { Length: > 0 } place && (system.Has(place) || Source!.Parent is not IOrbiter)
+        && Source!.Orbit.Eccentricity < 1.0 && Plan.Events[Plan.Last].Body != place;
 
     /// <summary>Starts the plan where the craft is now, without the events it has behind it.</summary>
     public static void FromCraft()

@@ -156,7 +156,7 @@ internal static class PlannerView
         return BuildCommit(source, s, e);
     }
 
-    private static bool RouteInPlan => _routePlan != null && ReferenceEquals(_routePlan, PlannerSession.Plan);
+    private static bool RouteInPlan => _routePlan != null && PlannerSession.Plan is { } plan && (ReferenceEquals(_routePlan, plan) || _routePlan.Key() == plan.Key());
 
     private static void StartRow(string label, string id)
     {
@@ -226,6 +226,8 @@ internal static class PlannerView
     public static void Open(int page)
     {
         PlannerSession.Open(page);
+        // A note is about the edit just made.
+        PlannerSession.Note = "";
         ConsoleUi.ShapeChanged = true;
     }
 
@@ -403,7 +405,7 @@ internal static class PlannerView
             double need = flown ? PlannerBurns.Left(source!, s) : s.Dv;
             if (flown)
                 Row("DV LEFT", Fmt.DvWhole(need));
-            double onBoard = source != null && (flown || (PlannerSession.StartsAtCraft && !PlannerBurns.Holds(source))) ? BurnBudget.OnBoard(BurnBars.StagesOf(source)) : 0.0;
+            double onBoard = source != null && (flown || (PlannerSession.StartsAtCraft && !PlannerBurns.Holds(source) && !PlannerBurns.OtherOrbit(source))) ? BurnBudget.OnBoard(BurnBars.StagesOf(source)) : 0.0;
             if (onBoard > 0.0)
             {
                 Row("ON BOARD", Fmt.DvWhole(onBoard));
@@ -423,6 +425,8 @@ internal static class PlannerView
         {
             if (PlannerSession.CraftElsewhere)
                 DrawFromCraft(source!);
+            else if (PlannerBurns.OtherOrbit(source))
+                ConsoleUi.WarningWrapped(PlannerText.OtherOrbit);
             else if (Plan.Last > 0)
                 ConsoleUi.MutedWrapped(PlannerText.PlanOnly);
             return;
@@ -437,7 +441,7 @@ internal static class PlannerView
             Row("IN", When(burn.T));
             Row("DV", Fmt.Dv(burn.Dv));
             if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
-                ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv));
+                ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft));
             if (source != null && !AutoStage.StagingHelpers.HasActiveEngineWithPropellant(source))
                 ConsoleUi.WarningWrapped(PlannerText.StageFirst);
             if (double.IsFinite(burn.Due))
@@ -474,7 +478,7 @@ internal static class PlannerView
                     Row("AP", PlannerText.Far(none.ApRadius - target.Radius));
             }
         }
-        if (PlannerSession.CraftElsewhere && held && PlannerBurns.OnTheWay(source, System).Length == 0)
+        if (PlannerSession.CraftElsewhere && held && PlannerBurns.InTrouble)
             DrawFromCraft(source);
         if (PlannerBurns.CanTakeShown(source) && ConsoleUi.ButtonRow("PLAN SHOWN", PlannerText.TakeShown, "AfcPlannerTakeShown", PlannerText.TakeShownTip))
             PlannerBurns.TakeShown(source);
@@ -742,7 +746,8 @@ internal static class PlannerView
                 if (ConsoleUi.ButtonRow(by < 0 ? "ORDER" : " ", name, "AfcPlannerMove" + name) && ReferenceEquals(before, Plan))
                 {
                     MissionPlan moved = PlanEdit.Move(System, Plan, i, by, out int to);
-                    EditAndOpen(moved, to, PlanEdit.Dropped(System, Plan, i, moved, to));
+                    string[] others = before.Events.Select((e, k) => (e, k)).Where(x => x.k > 0 && x.k != i && x.e.Limits[LimitOn.Time] != null).Select(x => "E" + (x.k + 1) + " " + NameOf(x.e).ToUpperInvariant()).ToArray();
+                    EditAndOpen(moved, to, PlannerText.ArriveDropped(PlanEdit.Dropped(System, before, i, moved, to), others));
                 }
             }
         }
@@ -750,8 +755,12 @@ internal static class PlannerView
             return;
         if (ConsoleUi.ButtonRow("E" + (i + 1), "DELETE", "AfcPlannerDelete", "UNDO on PLAN brings it back.") && i <= Plan.Last)
         {
-            PlannerSession.Set(PlanEdit.Remove(System, Plan, i));
+            MissionPlan left = PlanEdit.Remove(System, before, i);
+            List<string> gone = before.Events.Where((e, k) => k > 0 && k != i && !e.Auto).Select(e => NameOf(e).ToUpperInvariant()).ToList();
+            foreach (PlanEvent stays in left.Events.Skip(1))
+                gone.Remove(NameOf(stays).ToUpperInvariant());
             Open(0);
+            PlannerSession.Set(left, PlannerText.AlsoDeleted(NameOf(before.Events[i]).ToUpperInvariant(), gone));
         }
     }
 
@@ -783,7 +792,7 @@ internal static class PlannerView
     private static void SetAssist(int i, string moon, bool? air)
     {
         MissionPlan next = PlanEdit.SetAssist(System, Plan, i, moon, out int now, air);
-        EditAndOpen(next, now);
+        EditAndOpen(next, now, moon.Length > 0 && Plan.Events[i].Hold != null ? "DATE AT " + Plan.Events[i].Body.ToUpperInvariant() + " RELEASED" : "");
     }
 
     /// <summary>Where a moon goes that was picked while the plan has an orbit about its planet.</summary>
@@ -1088,7 +1097,7 @@ internal static class PlannerView
             PlannerEntry.Use(new EntryCraft(mass, ld, load));
         if (PlannerSession.Source is { } craft && ConsoleUi.ButtonRow("CRAFT", PlannerEntry.Running ? PlannerText.Measuring : PlannerText.Measure, "AfcPlannerMeasure", PlannerText.MeasureTip) && !PlannerEntry.Running)
             PlannerEntry.Measure(craft, b.Name);
-        if (PlannerEntry.Status.Length > 0)
+        if (PlannerEntry.Status.Length > 0 && !(PlannerEntry.Assumed(e) && PlannerEntry.Status.StartsWith("MEASURED", StringComparison.Ordinal)))
             ConsoleUi.MutedWrapped(PlannerEntry.Status);
     }
 
@@ -1539,6 +1548,8 @@ internal static class PlannerView
             events[1] = events[1] with { Hold = dates.Arrive };
             PlannerSession.Set(PlanEdit.Fix(System, Plan.With(events)), "DEPARTURE AND ARRIVAL E2 HELD");
         }
+        if (Enumerable.Range(1, Plan.Last).Any(i => PlanEdit.AssistOf(System, Plan, i).Length > 0 || (Plan.Events[i].Means == Means.Air && System[Plan.Events[i].Body].IsMoon)))
+            ConsoleUi.MutedWrapped(PlannerText.PorkchopEstimate);
         ConsoleUi.MutedWrapped(PlannerText.PorkchopHint);
     }
 
@@ -1590,6 +1601,8 @@ internal static class PlannerView
             return;
         }
         _place = "";
+        // The note and the plan show on SEQUENCE.
+        _search = false;
         MissionPlan? next = PlanEdit.Append(System, Plan, body, out string answer);
         PlannerSession.Set(next, answer);
         ConsoleUi.ShapeChanged = true;
