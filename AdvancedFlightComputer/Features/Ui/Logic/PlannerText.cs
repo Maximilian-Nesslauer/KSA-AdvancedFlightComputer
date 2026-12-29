@@ -70,7 +70,28 @@ internal static class PlannerText
     public const string TrimLater = "TRIM EXPECTED AFTER THIS BURN";
     public const string TakeShown = "FLY THIS PLAN";
     public const string TakeShownTip = "The craft drops the plan it flies and takes the solution shown.";
-    public const string HeldNote = "CRAFT FLIES THE HELD PLAN. CHANGES HERE ARE NOT FLOWN.";
+    public const string TakeChanges = "FLY CHANGES";
+    public const string TakeChangesTip = "The craft goes on with the plan as it is on the page, from where it is now. What is behind it stays as it was flown.";
+    public const string ShowFlown = "SHOW";
+    public const string ShowFlownTip = "Brings the plan that the craft flies back to the page, with its events, limits and solution. UNDO brings this one back.";
+    public const string NoEvents = "EVENTS NOT IN THIS SAVE";
+    public const string DeleteBurn = "BURN PLANNED. DELETE IT FIRST.";
+    public const string MovedOn = "CRAFT HAS MOVED ON. SOLVING AGAIN.";
+    public const string CopyPlan = "RE-SOLVE MAKES A PLAN OF ITS OWN FOR THIS CRAFT.";
+    public const string FlownKept = "PLAN IS FLOWN. KEPT AS IT IS.";
+    public const string FlownUnread = "SOLUTION OF THE FLOWN PLAN CANNOT BE READ";
+
+    /// <summary>What the plan on the page is, by the name of the state in the planner engine, which this layer does not see.</summary>
+    /// <param name="by">The craft that flies the plan on the page, or that flies another one.</param>
+    public static string Shown(string state, string by, bool complete) => state switch
+    {
+        "Flown" or "OtherCraft" => "FLOWN BY " + by.ToUpperInvariant() + (complete ? ". COMPLETE" : ""),
+        "Changed" => "CHANGED. " + by.ToUpperInvariant() + " FLIES IT WITHOUT THE CHANGES",
+        "Other" => "NOT FLOWN. " + by.ToUpperInvariant() + " FLIES ANOTHER PLAN",
+        _ => "NOT FLOWN",
+    };
+
+    public static string EventFlown(int number) => "E" + number.ToString(Fmt.Inv) + " IS FLOWN. NOT CHANGED.";
     public const string FromCraft = "PLAN FROM CRAFT";
     public const string FromCraftTip = "Starts the plan at the orbit the craft is in now, with the events still ahead. UNDO brings the plan back.";
     public const string AssumedWord = "ASSUMED CRAFT";

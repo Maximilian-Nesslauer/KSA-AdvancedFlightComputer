@@ -29,6 +29,21 @@ public sealed record FlownLeg
     public V3 Pole { get; init; }
 }
 
+/// <summary>What the plan on a page is to the craft of the page.</summary>
+public enum PlanShown
+{
+    /// <summary>The craft flies no plan, and this one is nobody's.</summary>
+    NotFlown,
+    /// <summary>The one the craft flies.</summary>
+    Flown,
+    /// <summary>The one the craft flies, with edits that it does not fly.</summary>
+    Changed,
+    /// <summary>The craft flies another one.</summary>
+    Other,
+    /// <summary>Another craft flies it.</summary>
+    OtherCraft,
+}
+
 /// <summary>A place on the ground of a body, deg.</summary>
 public readonly record struct GroundSite(double Lat, double Lon);
 
@@ -90,6 +105,43 @@ public sealed record PlanFlight
     public IReadOnlyList<FlownStop> Stops { get; init; } = Array.Empty<FlownStop>();
     /// <summary>The leg the craft flies or leaves for next.</summary>
     public int Leg { get; init; }
+    /// <summary>The events and limits it was made from, and their solution. Null in a flight from an older save.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public MissionPlan? Plan { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public KeptSolution? Solved { get; init; }
+    /// <summary>The orbit about the star that a craft left when it is the start itself. It is on another one after that.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PlanEllipse? Left { get; init; }
+
+    /// <summary>The bodies for the page of this flight: the craft as a start stays where it left.</summary>
+    public PlanSystem Seen(PlanSystem system)
+        => Left is not { } orbit ? system : new PlanSystem(system.Star, system.Mu, system.All.Where(b => b.Name != Craft).Append(PlanBody.Point(Craft, null, orbit)));
+
+    /// <summary>The same flight after a craft got another name: the one that flies it, or one that it meets.</summary>
+    public PlanFlight Renamed(string from, string to)
+    {
+        string Own(string name) => name == from ? to : name;
+        return this with
+        {
+            Craft = Own(Craft), Legs = Legs.Select(l => l with { From = Own(l.From), To = Own(l.To) }).ToArray(), Stops = Stops.Select(s => s with { Body = Own(s.Body) }).ToArray(),
+            Plan = Plan == null ? null : Renamed(Plan, from, to), Solved = Solved?.Renamed(from, to),
+        };
+    }
+
+    /// <summary>The plan is the one of this flight. After the departure its window says nothing any more.</summary>
+    public bool Flies(MissionPlan plan, bool departed)
+        => Plan is { } own && own.Aim == plan.Aim && (departed || (own.Earliest == plan.Earliest && own.Window == plan.Window)) && (ReferenceEquals(own.Events, plan.Events) || own.Events.SequenceEqual(plan.Events));
+
+    /// <param name="own">The flight that the plan is marked with, or null.</param>
+    /// <param name="departed">That flight has left its start.</param>
+    /// <param name="holds">The craft of the page flies a plan.</param>
+    public static PlanShown Shown(MissionPlan plan, PlanFlight? own, bool departed, string craft, bool holds)
+        => own != null && own.Flies(plan, departed) ? own.Craft == craft ? PlanShown.Flown : PlanShown.OtherCraft
+            : own != null && own.Craft == craft ? PlanShown.Changed : holds ? PlanShown.Other : PlanShown.NotFlown;
+
+    public static MissionPlan Renamed(MissionPlan plan, string from, string to)
+        => plan with { Flight = plan.Flight == from ? to : plan.Flight, Events = plan.Events.Select(e => e.Body == from || e.Craft == from ? e with { Body = e.Body == from ? to : e.Body, Craft = e.Craft == from ? to : e.Craft } : e).ToArray() };
 
     public static PlanFlight Of(PlanSystem system, PlanSolution s, string craft)
     {
@@ -101,18 +153,18 @@ public sealed record PlanFlight
             PlanLeg leg = s.Legs[i - 1];
             legs.Add(new FlownLeg
             {
-                From = Left(system, system[plan.Events[i - 1].Body], leg.Centre).Name, To = plan.Events[i].Body, Centre = leg.Centre?.Name ?? "", Depart = leg.Depart, Arrive = leg.Arrive,
+                From = Leaves(system, system[plan.Events[i - 1].Body], leg.Centre).Name, To = plan.Events[i].Body, Centre = leg.Centre?.Name ?? "", Depart = leg.Depart, Arrive = leg.Arrive,
                 BurnAt = leg.Burn?.T, BurnPlace = leg.Burn?.Position ?? V3.Zero, BurnChange = leg.Burn?.Change ?? V3.Zero, Leaving = leg.Leaving ?? V3.Zero,
                 Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
             stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]) with { LeaveDv = s.Stops[i].DepartDv ?? 0.0, Site = plan.Events[i].Then == Outcome.Ground ? new GroundSite(plan.Events[i].Lat, plan.Events[i].Lon) : null };
         }
-        return new PlanFlight { Craft = craft, Legs = legs, Stops = stops };
+        return new PlanFlight { Craft = craft, Legs = legs, Stops = stops, Plan = plan, Solved = new KeptSolution(system, s), Left = system[plan.Events[0].Body] is { Craft: true, Parent: null } own && own.Name == craft ? own.Orbit : null };
     }
 
     // The body that a leg leaves: one about its centre, so a craft at a moon stands for its moon.
-    private static PlanBody Left(PlanSystem system, PlanBody from, PlanBody? centre)
+    private static PlanBody Leaves(PlanSystem system, PlanBody from, PlanBody? centre)
     {
         while (from != centre && from.Parent is { } parent && parent != centre)
             from = parent;

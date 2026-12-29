@@ -355,7 +355,9 @@ internal static class Flights
     }
 
     /// <param name="flown">Takes what the flight spent and what the plan has, m/s.</param>
-    internal static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity, Action<double, double>? flown = null)
+    /// <param name="edit">Puts another flight in the place of the one flown, before each burn is looked for.</param>
+    internal static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity, Action<double, double>? flown = null,
+        Func<PlanFlight, CraftState, PlanFlight>? edit = null)
     {
         var log = new System.Text.StringBuilder("FLIGHT " + name);
         PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
@@ -388,6 +390,8 @@ internal static class Flights
         for (int step = 0; step < 60 && !captured; step++)
         {
             flight = flight.At(system, sim.S);
+            if (edit != null)
+                flight = edit(flight, sim.S);
             var clock = System.Diagnostics.Stopwatch.StartNew();
             NextBurn b = PlanNext.Find(system, flight, sim.S, limits);
             log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d leg {flight.Leg + 1} at {(sim.S.Centre.Length == 0 ? "STAR" : sim.S.Centre)}: {b.Kind} {b.Target} dv {b.Dv:F2} at {b.T:F2} miss {b.MissBefore:F0} -> {b.MissAfter:F0} (bears {b.Bearable:F0}) pe {b.PeRadius:F0} {b.Why} {clock.ElapsedMilliseconds} ms\n");

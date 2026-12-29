@@ -23,9 +23,10 @@ public static class PlanSavings
     public const double Least = 50.0;
 
     /// <summary>The plan with air at one more place, for every place that can have it and does not.</summary>
-    public static IEnumerable<(int Event, string By, MissionPlan Plan)> Ways(PlanSystem system, MissionPlan plan)
+    /// <param name="first">The first event to look at. Those before it are flown.</param>
+    public static IEnumerable<(int Event, string By, MissionPlan Plan)> Ways(PlanSystem system, MissionPlan plan, int first = 1)
     {
-        for (int i = 1; i <= plan.Last; i++)
+        for (int i = first; i <= plan.Last; i++)
         {
             PlanEvent e = plan.Events[i];
             EventKind kind = PlanEdit.KindOf(system, plan, i);
@@ -52,11 +53,11 @@ public static class PlanSavings
     /// <summary>What air saves against a solved plan, each as it is done. Nothing for one that breaks a limit.</summary>
     /// <param name="ship">Puts the craft into the events that go through air.</param>
     /// <param name="solve">Solves a plan as the one it is held against was.</param>
-    public static IEnumerable<AirSaving> Find(PlanSystem system, PlanSolution best, Func<MissionPlan, MissionPlan> ship, Func<MissionPlan, PlanSolution> solve, CancellationToken stop = default)
+    public static IEnumerable<AirSaving> Find(PlanSystem system, PlanSolution best, Func<MissionPlan, MissionPlan> ship, Func<MissionPlan, PlanSolution> solve, int first = 1, CancellationToken stop = default)
     {
         if (!best.Holds)
             yield break;
-        foreach ((int index, string by, MissionPlan way) in Ways(system, best.Plan))
+        foreach ((int index, string by, MissionPlan way) in Ways(system, best.Plan, first))
         {
             stop.ThrowIfCancellationRequested();
             MissionPlan plan = ship(way);

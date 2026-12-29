@@ -142,6 +142,20 @@ public static class PlanMath
         return ((q - p * f) * (1.0 / g), (q * gd - p) * (1.0 / g));
     }
 
+    /// <summary>
+    /// When a closed orbit is over a place, nearest to a time, and how far it is from there at that time, rad. The place is a direction, and the time is in days from the state.
+    /// </summary>
+    public static (double Days, double Off) OverPlace(V3 r, V3 v, V3 place, double days, double mu)
+    {
+        (r, v) = Coast(r, v, days, mu);
+        V3 h = V3.Cross(r, v), toPe = V3.Cross(v, h) * (1.0 / mu) - r.Unit();
+        double Angle(V3 from, V3 to) => Math.Atan2(V3.Dot(V3.Cross(from, to), h) / h.Length, V3.Dot(from, to));
+        double off = Angle(r, place), e = toPe.Length, pe = V3.Dot(h, h) / mu / (1.0 + e), nu = e < 1e-9 ? 0.0 : Angle(toPe, r), period = 2.0 * Math.PI * Math.Sqrt(Math.Pow(pe / (1.0 - e), 3.0) / mu) / DayS;
+        // By the equation of Kepler. Steps by the speed at the place overshoot on a long ellipse.
+        double Since(double at) => TimeFromPeriapsis(e, pe, mu, Math.IEEERemainder(at, 2.0 * Math.PI));
+        return (days + Math.IEEERemainder(Since(nu + off) - Since(nu), period), off);
+    }
+
     /// <summary>The state after a coast on any conic.</summary>
     public static (V3 R, V3 V) Coast(V3 r, V3 v, double days, double mu)
     {

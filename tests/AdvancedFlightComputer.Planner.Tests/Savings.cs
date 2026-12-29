@@ -52,6 +52,10 @@ internal static class Savings
         check(own is [{ By: "MARS", Event: 1, Warning: "HEAT HIGH" }] && Math.Abs(own[0].Saves - (plain.Dv - own[0].Solution.Dv)) < 1e-6 && own[0].Saves > 500.0, $"Mars: air saves {(own.Length > 0 ? own[0].Saves : 0.0):F0} m/s, {(own.Length > 0 ? own[0].Warning : "")}");
         check(Found(plain, Ship with { Ballistic = 40.0 }) is [{ Warning: "" }], "Mars with a light craft: air saves, and nothing is wrong with it");
         check(Found(plain, Ship with { MaxG = 0.5 }).Length == 0, "Mars at 0.5 g: there is no window, so air is not offered");
+        // The capture at Saturn suits Titan by air as well as by engine, so it is worth a line.
+        PlanSolution titan = Solve(Plan(E("TITAN")));
+        AirSaving[] inward = Found(titan, Ship);
+        check(inward.Any(w => w is { By: "SATURN", Event: 1, Saves: > 200.0 }) && inward.All(w => w.Solution.Plan.Events.Zip(w.Solution.Stops).All(x => x.First.Means != Means.Air || !x.Second.NoAir)), $"Titan for {titan.Dv:F0} m/s: air saves {string.Join(", ", inward.Select(w => $"{w.By} {w.Saves:F0} {w.Warning}"))}");
         PlanSolution triton = Solve(Plan(E("TRITON")));
         check(triton.Holds && Found(triton, Ship).All(x => x.By != "TRITON"), "the air of Triton is too thin, so it is not offered");
         // The limits of the plan hold for what is offered.

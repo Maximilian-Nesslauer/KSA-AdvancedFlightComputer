@@ -25,11 +25,16 @@ internal static class Program
     {
         using JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mockup.json")));
         PlanSystem system = MockupSystem.Read(file.RootElement);
-        // What the planner does not do yet. It is not part of the run without arguments.
         if (args.Contains("gaps"))
         {
             Gaps.Run(system, Check, args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
             Console.WriteLine($"{_failures} of {_checks} gap checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
+        if (args.Contains("held"))
+        {
+            Held.Run(system, Check, verbose: args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+            Console.WriteLine($"{_failures} of {_checks} held plan checks failed");
             return _failures == 0 ? 0 : 1;
         }
         if (args.Contains("entries"))
@@ -97,12 +102,16 @@ internal static class Program
         if (!rest)
         {
             Entries.Run(system, Check, verbose);
+            Heats.Run(system, Check, verbose);
             Limits.Run(system, Check, verbose);
             Tours.Run(system, Check, verbose);
             Tours.Dates(system, Check);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
             AirPasses.Run(system, Check, verbose);
+            Savings.Run(system, Check, verbose);
+            Held.Run(system, Check, verbose);
+            Gaps.Run(system, Check, null);
             MoonPaths(system, verbose);
         }
         void Part(string name, Action run)
