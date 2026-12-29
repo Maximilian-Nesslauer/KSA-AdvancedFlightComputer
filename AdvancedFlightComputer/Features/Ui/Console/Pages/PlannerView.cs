@@ -405,6 +405,10 @@ internal static class PlannerView
             double need = flown ? PlannerBurns.Left(source!, s) : s.Dv;
             if (flown)
                 Row("DV LEFT", Fmt.DvWhole(need));
+            double added = PlannerBurns.LongDeparture(source, s) is { Dv: > 1.0 } longer ? longer.Dv : 0.0;
+            if (added > 0.0)
+                Row(PlannerText.LongBurn, PlannerText.Signed(added, "F0", " m/s"));
+            need += added;
             double onBoard = source != null && (flown || (PlannerSession.StartsAtCraft && !PlannerBurns.Holds(source) && !PlannerBurns.OtherOrbit(source))) ? BurnBudget.OnBoard(BurnBars.StagesOf(source)) : 0.0;
             if (onBoard > 0.0)
             {
@@ -412,6 +416,9 @@ internal static class PlannerView
                 Row("MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
+            if (!PlannerSession.Running && !flown && PlannerSession.Earlier is { } sooner
+                && ConsoleUi.ButtonRow(PlannerText.Earlier, PlannerText.Sooner(s.Stops[0].T - sooner.Stops[0].T, sooner.Dv - s.Dv), "AfcPlannerEarlier", PlannerText.EarlierTip))
+                PlannerSession.TakeEarlier();
         }
         if (PlannerSession.Refining)
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);
@@ -683,17 +690,18 @@ internal static class PlannerView
                     return;
                 if (AirRow(i, e, PlannerText.OrbitsBy, PlannerText.OrbitCards, Means.Engine))
                     return;
+                bool wayIn = PlanEdit.WayIn(System, Plan, i);
                 if (b.EntryAlt > 0.0)
                 {
-                    int drag = ConsoleUi.ChoiceRow("DRAG PASSES", "AfcPlannerDrag", PlannerText.OffOn, e.Lowers ? 1 : 0, default, PlannerText.DragCards);
+                    // Lower than the moon, an orbit is of no use for the way on, so passes take an apoapsis of their own.
+                    string useless = wayIn && e.Moon != MoonPath.Set ? PlannerText.NoDrag(Plan.Events[i + 1].Body.ToUpperInvariant()) : "";
+                    int drag = ConsoleUi.ChoiceRow("DRAG PASSES", "AfcPlannerDrag", PlannerText.OffOn, e.Lowers ? 1 : 0, new[] { "", useless }, PlannerText.DragCards);
                     if (drag >= 0 && drag == 1 != e.Lowers)
                     {
-                        // The way on stays as it was, but an orbit with drag passes is one to stop in.
-                        Change(e with { Lowers = drag == 1, Moon = e.Moon == MoonPath.Best ? MoonPath.Orbit : e.Moon });
+                        Change(e with { Lowers = drag == 1 });
                         return;
                     }
                 }
-                bool wayIn = PlanEdit.WayIn(System, Plan, i);
                 if (wayIn)
                 {
                     int free = ConsoleUi.ChoiceRow("AP", "AfcPlannerFreeAp", PlannerText.Aps, e.Moon == MoonPath.Set ? 1 : 0, default, PlannerText.ApCards);
@@ -1248,6 +1256,12 @@ internal static class PlannerView
     {
         if (e.Passes > 1)
             Row("DV PER PASS", Fmt.DvWhole(at.Dv / e.Passes));
+        if (PlannerBurns.LongDeparture(PlannerSession.Source, s) is { } burn)
+        {
+            Row("BURN TIME", Fmt.Time(burn.Seconds));
+            if (burn.Dv > 1.0)
+                Row(PlannerText.LongBurn, PlannerText.Signed(burn.Dv, "F0", " m/s"));
+        }
         if (away.Leaving is { } leaving)
         {
             Row("V INF", PlannerText.SpeedKm(leaving.Length));
@@ -1321,7 +1335,7 @@ internal static class PlannerView
         DrawAssists(s, i);
         if (at.CaptureDv is { } capture)
         {
-            if (into.Arriving is { } fast && Aerocapture.Of(b, e, fast.Length) is { } air)
+            if (into.Arriving is { } fast && Aerocapture.Of(b, at.Flown(e), fast.Length) is { } air)
             {
                 Row("ENTRY SPEED", PlannerText.SpeedKm(air.Speed));
                 if (!air.Ok)

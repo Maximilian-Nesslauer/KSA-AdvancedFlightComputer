@@ -51,6 +51,50 @@ public sealed class EntryAir
     }
 
     public EntryWindow For(EntryCraft craft) => _windows.GetOrAdd(craft, c => new EntryWindow(this, c));
+
+    private readonly ConcurrentDictionary<(double Dip, double Ap, double FinalAp), (double Dv, double Pe)> _trims = new();
+
+    /// <summary>How far the periapsis of drag passes may be off before a burn puts it back, km. A few km decide how deep the air is.</summary>
+    internal static double Slack(double top) => Math.Max(0.5, 0.02 * top);
+
+    /// <summary>What it takes to keep the periapsis of drag passes at its height while they lower the apoapsis, m/s, and the periapsis at the end. Altitudes in km. The mass and the area of the craft only change how
+    /// many passes there are, and not where they lead.</summary>
+    public (double Dv, double Pe) Trims(double dip, double ap, double finalAp) => _trims.GetOrAdd((dip, ap, finalAp), key =>
+    {
+        const double Step = 0.02;
+        double dv = 0.0, rp = Radius + key.Dip, ra = Radius + key.Ap, end = Radius + Math.Max(key.FinalAp, key.Dip), at = rp;
+        while (ra > end * (1.0 + 1e-6) && rp < Radius + Top)
+        {
+            double was = ra, wanted = Math.Max(end, ra * (1.0 - Step));
+            (double pe, double least) = After(rp, ra);
+            // The changes of both ends keep their ratio over a small step.
+            (rp, ra) = (rp + (pe - rp) * (ra - wanted) / (ra - least), wanted);
+            if (Math.Abs(rp - at) > Slack(Top) && ra > end)
+            {
+                double Speed(double other) => Math.Sqrt(2.0 * Mu * other / (ra * (ra + other)));
+                dv += 1000.0 * Math.Abs(Speed(at) - Speed(rp));
+                rp = at;
+            }
+            if (!(ra < was))
+                break;
+        }
+        return (dv, rp - Radius);
+    });
+
+    // The periapsis and the apoapsis after a pass so weak that only the ratio of their changes counts.
+    private (double Pe, double Ap) After(double rp, double ra)
+    {
+        const int Samples = 100;
+        double e = (ra - rp) / (ra + rp), p = rp * (1.0 + e), h = Math.Sqrt(Mu * p), last = Acos((p / (Radius + Top) - 1.0) / Math.Max(e, 1e-9)), work = 0.0, turn = 0.0;
+        for (int i = 0; i < Samples; i++)
+        {
+            double nu = last * (i + 0.5) / Samples, r = p / (1.0 + e * Math.Cos(nu)), v = Math.Sqrt(Mu * (2.0 / r - (1.0 - e * e) / p)), push = Density(r - Radius) * r * r;
+            work += push * v * v * v;
+            turn += push * v;
+        }
+        double share = 1e-6 / Math.Max(turn, 1e-300), energy = -Mu / (ra + rp) - share * work, after = h * (1.0 - share * turn), semi = -0.5 * Mu / energy, ec = Math.Sqrt(Math.Max(0.0, 1.0 - after * after / (Mu * semi)));
+        return (semi * (1.0 - ec), semi * (1.0 + ec));
+    }
 }
 
 /// <summary>

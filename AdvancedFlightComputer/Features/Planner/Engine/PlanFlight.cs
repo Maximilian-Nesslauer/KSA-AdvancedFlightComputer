@@ -145,6 +145,9 @@ public sealed record PlanFlight
             double ec = (V3.Cross(away.Velocity, h) * (1.0 / b.Mu) - away.From.Unit()).Length;
             return stop with { Then = Outcome.PassOn, Pe = V3.Dot(h, h) / b.Mu / (1.0 + ec), Normal = h.Unit(), Through = next };
         }
+        // The apoapsis of a capture before a moon is free, and that of another orbit is not.
+        bool free = s.Orbit is { Round: false } && away?.Centre == b && into.Centre != b;
+        e = s.Flown(e);
         switch (e.Then)
         {
             case Outcome.PassOn when s.Air != V3.Zero:
@@ -163,12 +166,12 @@ public sealed record PlanFlight
                 EntryConic c = PlanCosts.Entry(b, v.Length, site.Fpa);
                 return stop with { Pe = c.P / (1.0 + c.E), Normal = b.FromBody(V3.Cross(-vb.Unit(), site.P).Unit()), Entry = b.EntryAlt > 0.0 };
             case Outcome.Orbit when v.Length > 0.0 && Aerocapture.Of(b, e, v.Length) is { } air:
-                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp, RaiseTo = e.Lowers ? 0.0 : b.Radius + e.Pe };
+                return stop with { Pe = b.Radius + air.Pe, AirAp = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } o2 ? o2.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp, RaiseTo = e.Lowers ? 0.0 : b.Radius + e.Pe, FreeAp = free };
             case Outcome.Orbit when e.Dips:
                 return stop with { Pe = b.Radius + e.Dip, Ap = b.Radius + e.Ap, Normal = s.Orbit is { HasPlane: true } a ? a.Normal : Plane(), Dip = b.Radius + e.Dip, FinalAp = b.Radius + e.FinalAp, RaiseTo = e.Lowers ? 0.0 : b.Radius + e.Pe };
             default:
                 double pe = s.Orbit?.Pe ?? e.Pe, ap = s.Orbit?.Ap ?? e.Ap;
-                return stop with { Pe = b.Radius + pe, Ap = b.Radius + Math.Max(pe, ap), Normal = s.Orbit is { HasPlane: true } held ? held.Normal : Plane(), FreeAp = s.Orbit is { Round: false } && away?.Centre == b && into.Centre != b };
+                return stop with { Pe = b.Radius + pe, Ap = b.Radius + Math.Max(pe, ap), Normal = s.Orbit is { HasPlane: true } held ? held.Normal : Plane(), FreeAp = free };
         }
     }
 
@@ -207,8 +210,8 @@ public sealed record PlanFlight
                 (V3 r, V3 v) = b.Orbit.At(now.T);
                 left |= V3.Dot(now.R - r, now.V - v) > 0.0 && (now.T > stop.T || (now.R - r).Length < (now.T > leg.Arrive - 0.1 * (leg.Arrive - leg.Depart) ? 3.0 : 1.2) * b.Sphere);
             }
-            // About the planet of the next moon: the way straight on, or an orbit that already meets the moon.
-            left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Then == Outcome.PassOn || PlanNext.Meets(system, next, now));
+            // About the planet of the next moon: the way straight on, or an orbit that meets the moon after the burn for it. Before that burn it is chance, at any speed.
+            left |= now.Centre == leg.To && now.Centre == next.Centre && now.Centre != leg.Centre && (stop.Then == Outcome.PassOn || (!stop.FreeAp || now.T > next.Depart - 1e-3) && PlanNext.Meets(system, next, now));
             left |= now.Centre == next.Centre && system.Find(leg.To) is { } met && PlanNext.Beside(met, now);
             if (!left)
                 break;

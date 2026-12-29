@@ -11,7 +11,7 @@ public static class PlanEdit
     public static PlanEvent Make(PlanBody body, GoalChoice goal, string craft = "") => goal switch
     {
         GoalChoice.Flyby => Make(body, Means.Gravity, Outcome.PassOn),
-        GoalChoice.Aerobrake => Make(body, Means.Engine, Outcome.Orbit) with { Lowers = true, Moon = MoonPath.Set },
+        GoalChoice.Aerobrake => Make(body, Means.Engine, Outcome.Orbit) with { Lowers = true },
         GoalChoice.LandDirect when !body.LandsFromOrbit => Make(body, Means.Air, Outcome.Ground),
         GoalChoice.LandDirect or GoalChoice.CaptureToLand => Make(body, Means.Engine, Outcome.Ground),
         GoalChoice.Rendezvous => Make(body, Means.Engine, Outcome.Craft) with { Craft = craft },
@@ -153,6 +153,9 @@ public static class PlanEdit
                 e = Again(system, e, GoalChoice.Capture);
             if (e.Dips && !(body.EntryAlt > 0.0))
                 e = Again(system, e, GoalChoice.Capture);
+            // The solver picks the best orbit to go on to the moon from, and passes that lower it only cost time.
+            if (e is { Lowers: true, Moon: not MoonPath.Set } && i > 0 && WayIn(system, plan.With(events), i))
+                e = e with { Lowers = false };
             if (e is { Then: Outcome.PassOn, Means: Means.Air } && !(body.EntryAlt > 0.0))
                 e = e with { Means = Means.Gravity };
             if (result.Count > 0)
@@ -296,7 +299,7 @@ public static class PlanEdit
         PlanEvent e = plan.Events[index];
         if (e.Auto)
             return IsReturn(system, plan, index) ? EventKind.Exit : EventKind.Entry;
-        if (e.Moon is MoonPath.Best or MoonPath.Direct && WayIn(system, plan, index))
+        if (e.Moon is MoonPath.Best or MoonPath.Direct && !e.Dips && WayIn(system, plan, index))
             return EventKind.Entry;
         if (e.Moon == MoonPath.Direct && WayOut(system, plan, index))
             return EventKind.Exit;
@@ -360,6 +363,18 @@ public static class PlanEdit
     }
 
     #endregion
+
+    /// <summary>The event whose drag passes went with an edit because the craft goes on to a moon from there, or null.</summary>
+    public static int? DragDropped(PlanSystem system, MissionPlan before, MissionPlan after)
+    {
+        for (int i = 1; i < after.Last; i++)
+        {
+            PlanEvent e = after.Events[i];
+            if (!e.Lowers && e.Moon != MoonPath.Set && WayIn(system, after, i) && before.Events.Any(x => x.Lowers && x.Body == e.Body))
+                return i;
+        }
+        return null;
+    }
 
     #region Moons of a planet with an orbit
 
@@ -550,7 +565,7 @@ public static class PlanEdit
 
     /// <summary>The craft arrives from elsewhere and goes on to a moon of this body.</summary>
     public static bool WayIn(PlanSystem system, MissionPlan plan, int index)
-        => index > 0 && index < plan.Last && plan.Events[index] is { Then: Outcome.Orbit, Dips: false } && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
+        => index > 0 && index < plan.Last && plan.Events[index].Then == Outcome.Orbit && IsRoot(system, plan, index) && !system[plan.Events[index + 1].Body].Craft
             && Centre(system, plan, index - 1) != plan.Events[index].Body;
 
     /// <summary>The craft comes from a moon of this body and leaves for elsewhere.</summary>
@@ -561,9 +576,12 @@ public static class PlanEdit
     /// <summary>The craft only needs this planet to reach a moon or to leave one, so the way there is a choice.</summary>
     public static bool PicksMoonPath(PlanSystem system, MissionPlan plan, int index) => WayIn(system, plan, index) || WayOut(system, plan, index);
 
-    /// <summary>The craft can go on without an orbit about the planet.</summary>
+    /// <summary>The solver picks the apoapsis and the plane of the capture to suit the moon after it.</summary>
+    public static bool PicksOrbit(PlanSystem system, MissionPlan plan, int index) => plan.Events[index].Moon != MoonPath.Set && WayIn(system, plan, index);
+
+    /// <summary>The craft can go on without an orbit about the planet. A pass through its air ends in one.</summary>
     public static bool DirectToMoon(PlanSystem system, MissionPlan plan, int index)
-        => PicksMoonPath(system, plan, index) && plan.Events[WayIn(system, plan, index) ? index + 1 : index - 1].Then is Outcome.Orbit or Outcome.Ground or Outcome.PassOn or Outcome.Start;
+        => !plan.Events[index].Dips && PicksMoonPath(system, plan, index) && plan.Events[WayIn(system, plan, index) ? index + 1 : index - 1].Then is Outcome.Orbit or Outcome.Ground or Outcome.PassOn or Outcome.Start;
 
     /// <summary>The craft goes on to a moon of this body.</summary>
     public static bool IsRoot(PlanSystem system, MissionPlan plan, int index)

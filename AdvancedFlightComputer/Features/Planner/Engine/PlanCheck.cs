@@ -72,7 +72,7 @@ public static class PlanCheck
     private static bool Orbits(PlanVisit v) => v.Index > 0 && v.Event is { Then: Outcome.Orbit, Dips: false } && !v.Stop.Direct && !v.Body.Craft;
 
     // The solver picks the apoapsis on the way to a moon, unless the event sets it.
-    private static bool PicksAp(PlanVisit v) => v.Event.Moon != MoonPath.Set && PlanEdit.WayIn(v.System, v.Solution.Plan, v.Index);
+    private static bool PicksAp(PlanVisit v) => PlanEdit.PicksOrbit(v.System, v.Solution.Plan, v.Index);
 
     // The craft meets the moon before the periapsis of its way in, or leaves without one.
     private static bool Never(PlanVisit v) => v.Stop.Direct && (v.Away is not { } away || away.Arrive < v.At.T || away.Centre != v.Body);
@@ -89,7 +89,7 @@ public static class PlanCheck
         return (a.Shallow, a.Steep);
     }
 
-    private static Aerocapture? Air(PlanVisit v) => v.Index > 0 && v.Far is { } far ? Aerocapture.Of(v.Body, v.Event, far) : null;
+    private static Aerocapture? Air(PlanVisit v) => v.Index > 0 && v.Far is { } far ? Aerocapture.Of(v.Body, v.Stop.Flown(v.Event), far) : null;
 
     private static (double Low, double High)? PassAir(PlanVisit v) => v.Stop.Air != V3.Zero && v.Far is { } far ? PlanAir.Window(v.Body, v.Event, far, v.Stop.Air.Length) : null;
 
@@ -119,7 +119,7 @@ public static class PlanCheck
         // Counted on from the least, because the range may pass 0.
         new("LAN", "deg", v => v.Index > 0 && v.At.Normal != V3.Zero && !v.Stop.Direct ? NearRange(PlanLimits.Lan(v.Body.ToBody(v.At.Normal)), Of(v, LimitOn.Lan)) : null,
             v => v.Event.Then is Outcome.Orbit or Outcome.PassOn && Of(v, LimitOn.Lan) is { } lan ? (lan.Least, lan.Least is { } from && lan.Most is { } to ? from + Turn(to - from, 360.0) : lan.Most) : (null, null), Always(0.05)),
-        new("TOUR PE ALT", "km", v => v.Stop.Revs is > 0 ? v.Stop.PhasePe : null, v => (v.Event.TourPe, v.Event.TourPe), Length),
+        new("TOUR PE ALT", "km", v => v.Stop.Revs != null ? v.Stop.PhasePe : null, v => (v.Event.TourPe, v.Event.TourPe), Length),
         new("V INF", "km/s", v => v.Far, v => Asked(v, LimitOn.Speed), Always(1e-3)),
         new("DV", "m/s", v => v.Stop.Dv, v => Asked(v, LimitOn.Burn), Always(1.0)),
         new("ENTRY WINDOW", "km", v => Air(v)?.WindowKm ?? (v.Stop.Air != V3.Zero ? v.Stop.WindowKm : null), _ => (0.1, null), Always(0.0)),

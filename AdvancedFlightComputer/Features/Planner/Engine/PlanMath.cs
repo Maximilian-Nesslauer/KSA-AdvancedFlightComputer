@@ -124,7 +124,8 @@ public static class PlanMath
             else
             {
                 double x = Math.Sqrt(y / c), miss = x * x * x * s + a * Math.Sqrt(y) - target;
-                if (Math.Abs(miss) < 1e-7 * target)
+                // Within a second also on a leg of years: a moon goes 20 km in that.
+                if (Math.Abs(miss) < Math.Min(1e-7 * target, Math.Sqrt(mu)))
                     break;
                 if (miss < 0.0 != falls)
                     lo = z;

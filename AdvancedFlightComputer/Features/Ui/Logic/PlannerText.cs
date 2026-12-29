@@ -36,7 +36,7 @@ internal static class PlannerText
         "On to the moon. The craft stops at the planet only where that is cheaper.",
     };
     public const string Turns = "MAX TURNS";
-    public const string TurnsTip = "Full turns allowed on the way. More take longer, and can cost less. AUTO: 8 about a planet, 0 about the star.";
+    public const string TurnsTip = "Full turns allowed on the way. More take longer, and can cost less. AUTO: 8 about a planet, 0 about the star, or 1 next to a stop at an inner planet.";
 
     /// <summary>The kind of an event with how it is done, for the event bar.</summary>
     public static string Kind(string kind, bool air, bool viaOrbit) => kind switch
@@ -112,6 +112,13 @@ internal static class PlannerText
     public const string DropHeldTip = "The craft flies no plan any more. Burns already in the flight plan stay.";
     public const string BurnTip = "Adds this one burn to the flight plan. The next one is worked out after it has flown, from the orbit it leaves.";
     public const string LegBurns = "BURNS ON LEGS";
+    public const string LongBurn = "LONG DEPARTURE BURN";
+    public const string Earlier = "EARLIER";
+    public const string EarlierTip = "The cheapest departure in the first half of the wait. A click ends WINDOW there. UNDO brings the plan back.";
+    public const string WindowCut = "WINDOW ENDS AFTER THE EARLIER DEPARTURE";
+    public static string Sooner(double days, double dv) => string.Create(Fmt.Inv, $"{days:F0} d SOONER, ") + Signed(dv, "F0", " m/s");
+    public static string NoDrag(string moon) => $"PASSES SAVE NOTHING BEFORE {moon}. SET AP FIRST.";
+    public static string DragOff(string body, string moon) => $"DRAG PASSES OFF AT {body}: THEY SAVE NOTHING BEFORE {moon}";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
     public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON. WINDOW SET AROUND THEM.";

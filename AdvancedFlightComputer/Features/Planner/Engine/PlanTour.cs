@@ -108,6 +108,24 @@ internal readonly record struct Apse(V3 Velocity, V3 ToPeriapsis, double PeSpeed
     }
 }
 
+/// <summary>One burn from a long orbit straight to a moon, on the way in to a periapsis. The plan and the flight look for it in the same places.</summary>
+internal static class InwardStart
+{
+    internal const int Starts = 14, Meetings = 24;
+
+    /// <summary>The starts ahead of a periapsis, over a span of days, and the arrivals over a turn of the moon for each.</summary>
+    public static IEnumerable<(double Start, double Arrive)> Tries(double periapsis, double span, PlanBody moon)
+    {
+        for (int i = 0; i < Starts; i++)
+            for (int j = 0; j <= Meetings; j++)
+                yield return (periapsis - span * Math.Pow(0.75, i), periapsis + moon.Period * ((double)j / Meetings - 0.5));
+    }
+
+    /// <summary>The transfer, or null. One that goes in first may not come lower than <paramref name="floor"/>, km.</summary>
+    public static (V3 V1, V3 V2)? Transfer(V3 r, V3 v, V3 to, double days, double mu, V3? pole, int turns, double floor)
+        => PlanSolver.Nearest(r, to, days, mu, v, pole, turns) is { } arc && (V3.Dot(r, arc.V1) > 0.0 || PlanNext.Shape(r, arc.V1, mu).Pe > floor) ? arc : null;
+}
+
 /// <summary>Coasts about one planet between its moons, its craft and an orbit about itself: a beam search over waits and flight times, then a downhill polish.</summary>
 internal static class PlanTour
 {
@@ -239,7 +257,10 @@ internal static class PlanTour
         return At(x) is { } way && (V3.Dot(way.From, way.Velocity) >= 0.0 || PlanNext.Shape(way.From, way.Velocity, mu).Pe > 0.995 * rp - 100.0) ? way : null;
     }
 
-    /// <summary>One coast. <paramref name="wait"/> is in days, or in turns of an orbit that is not round. <paramref name="raise"/> is the periapsis altitude to leave from, or the full turns between two moons.</summary>
+    /// <summary>The third number of a hop that leaves a long orbit with one burn, wherever the craft is on it at that time.</summary>
+    internal const double Straight = -1.0;
+
+    /// <summary>One coast. <paramref name="wait"/> is in days, or in turns of an orbit that is not round. <paramref name="raise"/> is the periapsis altitude to leave from, <see cref="Straight"/>, or the full turns between two moons.</summary>
     /// <param name="seed">A burn on the way, for a leg to a moon or a craft.</param>
     internal static Hop? Fly(PlanSystem system, PlanBody b, PlanEvent e, PlanEvent f, bool first, TourState state, double wait, double days, double raise, TourExit? exit = null, PlanSeed? seed = null)
     {
@@ -299,6 +320,22 @@ internal static class PlanTour
                     phasing = new Phasing(0, o.Ap, o.Pe, 0.0, plane, leave - plane);
                 }
                 leg = new PlanLeg { From = start, Velocity = go, To = r, Arriving = there - v };
+            }
+            else if (raise == Straight)
+            {
+                double period = PeriodOf(b, o.Pe, o.Ap), into = (wait - Math.Floor(wait)) * period;
+                depart = o.T + wait * period;
+                (V3 r1, V3 v1) = Coast(o.ToPeriapsis * rp, V3.Cross(o.Normal, o.ToPeriapsis) * SpeedAtPe(b, o.Pe, o.Ap), into, mu);
+                (V3 r, V3 v) = to.Orbit.At(depart + days);
+                if (InwardStart.Transfer(r1, v1, r, days, mu, Pole(b, from, to), 0, 0.98 * rp) is not { } arc)
+                    return null;
+                leg = new PlanLeg { Depart = depart, Arrive = depart + days, From = r1, Velocity = arc.V1, To = r, Arriving = arc.V2 - v, Mu = mu };
+                if (seed != null && !PlanSolver.Kick(leg, seed, V3.Zero, v, null, to, Pole(b, from, to)))
+                    return null;
+                leg.Leaving = null;
+                leave = 1000.0 * (leg.Velocity - v1).Length;
+                phasing = new Phasing(0, o.Ap, o.Pe, 0.0, 0.0, leave);
+                leg.Lead = new[] { new PlanLead(o.T, depart, o.ToPeriapsis, o.Normal, rp, b.Radius + o.Ap, 0.0, PlanMath.Turn(Math.Atan2(V3.Dot(o.Normal, V3.Cross(o.ToPeriapsis, r1)), V3.Dot(o.ToPeriapsis, r1)), 2.0 * Math.PI)) };
             }
             else
             {
@@ -754,6 +791,19 @@ internal sealed class Tour
                         }
                         if (double.IsFinite(latest))
                             list.Add(latest);
+                        // Or with one burn on the way in, where the periapsis stays.
+                        if (!free && e.TourPe == null && o.HasPlane && !to.Craft)
+                        {
+                            for (int turn = (int)Math.Ceiling(least + 1e-9), last = turn + Math.Max(rounds - 1, 0); turn <= last; turn++)
+                            {
+                                foreach ((double start1, double arrive) in InwardStart.Tries(o.T + turn * period, 0.5 * period, to))
+                                {
+                                    double wait = (start1 - o.T) / period, days = arrive - start1;
+                                    if (wait >= least && wait <= latest && days > 0.01 && !(f.Limits[LimitOn.Time] is { } asked && asked.Off(arrive) > 0.0) && Fly(k, state, wait, days, PlanTour.Straight, exit) is { } hop)
+                                        found.Add((hop.After, node.Cost + Price(hop, state), node.Path.Concat(new[] { wait, days, PlanTour.Straight }).ToArray()));
+                                }
+                            }
+                        }
                         waits = list.ToArray();
                         flights = SpreadByRatio(0.12 * h, Math.Max(1.8 * h, Math.Min(period * 1.02, 60.0)), to.Craft ? 60 : 170);
                     }
@@ -916,7 +966,7 @@ internal sealed class Tour
     }
 
     /// <summary>Which numbers of a way are free, with the size of a first step for each.</summary>
-    public List<(int Index, Func<double, double> Step)> Open()
+    public List<(int Index, Func<double, double> Step)> Open(double[] way)
     {
         static double Usual(double v) => Math.Max(0.002, Math.Abs(v)) * (v > 4000.0 ? 4.0 : 1.0);
         static double Turn(double v) => 10.0;
@@ -938,7 +988,7 @@ internal sealed class Tour
                 continue;
             if (_events[k + 1].Event.Hold == null)
                 open.Add((_o0 + 3 * k + 1, Usual));
-            if (At(k) == _b ? e.TourPe == null : Rolls(k))
+            if (At(k) == _b ? e.TourPe == null && way[_o0 + 3 * k + 2] != PlanTour.Straight : Rolls(k))
                 open.Add((_o0 + 3 * k + 2, At(k) == _b ? Usual : Turn));
         }
         return open;
@@ -947,7 +997,7 @@ internal sealed class Tour
     /// <summary>The numbers of a way moved downhill.</summary>
     public double[] Settle(TourState start, double[] way, TourExit? exit, IEnumerable<double> steps, PlanSeed?[]? burns = null)
     {
-        List<(int Index, Func<double, double> Step)> open = Open();
+        List<(int Index, Func<double, double> Step)> open = Open(way);
         if (open.Count == 0)
             return way;
         double[] Whole(double[] x)
@@ -1090,7 +1140,7 @@ internal sealed class Tour
             if (Burns(k, k == 0 ? from : known.Hops[k - 1].After))
                 legs.Add(k);
         }
-        List<(int Index, Func<double, double> Step)> open = Open();
+        List<(int Index, Func<double, double> Step)> open = Open(way);
         if (legs.Count == 0)
             return (known, way, burns);
         // One step of the evolution is about a day in a year of the moons.

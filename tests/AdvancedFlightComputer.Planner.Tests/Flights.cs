@@ -106,7 +106,7 @@ internal static class Flights
 
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, int round = 0, string? only = null)
     {
-        PlanSystem system = WithSpheres(points, Entries.Air);
+        PlanSystem system = WithSpheres(points, Entries.Air), game = WithSpheres(points, GameAir.Of);
         PlanEvent From(string body) => PlanEdit.Start(system[body]);
         PlanEvent E(string body, GoalChoice goal, Func<PlanEvent, PlanEvent>? with = null)
         {
@@ -179,6 +179,13 @@ internal static class Flights
             // The air of Titan turns the arrival into a transfer to an inner moon. New ones go at the end, because the errors of a flight come from its place here.
             ("EARTH TITAN AIR RHEA", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("RHEA", GoalChoice.Capture) }),
             ("EARTH TITAN AIR ENCELADUS", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("ENCELADUS", GoalChoice.Capture) }),
+            // Caught by the air of the planet, in the orbit that suits the moon.
+            ("EARTH SATURN BY AIR TITAN", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship with { MaxG = 4.0 } }), E("TITAN", GoalChoice.Capture) }),
+            ("EARTH JUPITER BY AIR CALLISTO", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship with { MaxG = 4.0 } }), E("CALLISTO", GoalChoice.Capture) }),
+            // The same without a model of the air: the plan and the flight both take the engine.
+            ("EARTH SATURN NO AIR TITAN", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship }), E("TITAN", GoalChoice.Capture) }),
+            // With a short stay the craft waits for its way back on a turn about the star.
+            ("EARTH MARS SHORT STAY EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Stay, new Bound(30.0, 60.0)) }), E("EARTH", GoalChoice.Capture) }),
         };
         if (only != null)
             cases = cases.Where(c => c.Name.Contains(only)).ToArray();
@@ -188,7 +195,7 @@ internal static class Flights
         {
             var found = new List<(bool, string)>();
             var took = System.Diagnostics.Stopwatch.StartNew();
-            lines[i] = One(system, cases[i].Name, cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)), over: cases[i].Name.StartsWith("EARTH TITAN AIR RHEA") || cases[i].Name.StartsWith("EARTH TITAN AIR ENCELADUS") ? 300.0 : double.PositiveInfinity);
+            lines[i] = One(cases[i].Name is "EARTH SATURN BY AIR TITAN" or "EARTH JUPITER BY AIR CALLISTO" ? game : system, cases[i].Name, cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)), over: cases[i].Name.StartsWith("EARTH TITAN AIR RHEA") || cases[i].Name.StartsWith("EARTH TITAN AIR ENCELADUS") ? 300.0 : double.PositiveInfinity);
             // The same with a departure cut short at another place in each round.
             if (cases[i].Name.StartsWith("OWN ORBIT") || cases[i].Name is "EARTH MARS" or "EARTH VENUS MARS" or "EARTH TITAN DIRECT" or "EARTH SATURN TITAN SET" or "GANYMEDE CALLISTO")
                 lines[i] += "\n" + One(system, cases[i].Name + " CUT", cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)), new[] { 0.35, 0.8, 0.95, 0.6, 0.88, 0.5 }[round]);
@@ -259,6 +266,13 @@ internal static class Flights
         check(Share(much) < 0.35, $"timing: a course far off is corrected early, {Share(much):P0}");
         check(Share(much) <= Share(some) && Share(some) <= Share(little), "timing: the smaller the error, the later the burn");
         check(Share(little) > 0.4, $"timing: a small error waits, {Share(little):P0}");
+        // A craft that comes late, or long after, gets an answer too.
+        foreach (double after in new[] { -0.5, 0.0, 0.5, 5.0, 60.0, 400.0 })
+        {
+            (V3 r3, V3 v3) = Coast(r, v, leg.Arrive + after - t, leg.Mu);
+            NextBurn late = PlanNext.Find(system, flight, new CraftState("", r3, v3 + new V3(0.05, 0.0, 0.0), leg.Arrive + after), limits);
+            check(late.Ready ? double.IsFinite(late.Dv) : late.Why.Length > 0, $"timing: a craft {after:F1} d after its arrival has an answer");
+        }
         // The flight is kept with a save.
         string text = System.Text.Json.JsonSerializer.Serialize(flight);
         PlanFlight back = System.Text.Json.JsonSerializer.Deserialize<PlanFlight>(text)!;
@@ -330,6 +344,16 @@ internal static class Flights
         return new CraftState(s.Centre, r, v, t + 0.05);
     }
 
+    /// <summary>The orbit after a pass that catches the craft: its periapsis is the lowest point of the pass, and AEROPASS leaves the apoapsis a few percent off.</summary>
+    private static CraftState Caught(PlanBody b, NextBurn pass, CraftState s, Func<double> bell)
+    {
+        (double pe, double e, V3 normal) = PlanNext.Shape(s.R, s.V, b.Mu);
+        V3 toPe = (V3.Cross(s.V, V3.Cross(s.R, s.V)) * (1.0 / b.Mu) - s.R.Unit()).Unit();
+        double ap = pass.AirPassAp * (1.0 + 0.02 * bell()), at = s.T + Math.Abs(TimeFromPeriapsis(e, pe, b.Mu, Math.Acos(Math.Clamp((pe * (1.0 + e) / s.R.Length - 1.0) / e, -1.0, 1.0))));
+        (V3 r, V3 v) = Coast(toPe * pe, V3.Cross(normal, toPe) * Math.Sqrt(2.0 * b.Mu * ap / (pe * (pe + ap))), 0.05, b.Mu);
+        return new CraftState(s.Centre, r, v, at + 0.05);
+    }
+
     /// <param name="flown">Takes what the flight spent and what the plan has, m/s.</param>
     internal static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity, Action<double, double>? flown = null)
     {
@@ -381,6 +405,12 @@ internal static class Flights
                     sim.S = after;
                     log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d: OUT OF THE AIR\n");
                     aired = true;
+                    continue;
+                }
+                if (b.AirPassAp > 0.0 && b.Why.StartsWith("ON COURSE"))
+                {
+                    sim.S = Caught(system[sim.S.Centre], b, sim.S, Bell);
+                    log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  {sim.S.T:F2} d: CAUGHT BY THE AIR\n");
                     continue;
                 }
                 bool waits = b.Why.StartsWith("ON COURSE") || b.Why.StartsWith("NEXT TRIM") || b.Why.StartsWith("LEAVING") || b.Why.StartsWith("NO BURN AT") || b.Why.StartsWith("TOO LATE FOR");

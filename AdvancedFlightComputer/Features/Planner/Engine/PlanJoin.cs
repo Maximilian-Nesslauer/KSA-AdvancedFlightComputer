@@ -14,7 +14,7 @@ public static partial class PlanSolver
     /// </summary>
     private static (double[] Times, PlanSeed?[] Burns, double[]?[] Ways)? Join(StarPlan star, double[] times, PlanSeed?[] burns, CancellationToken stop)
     {
-        const int Steps = 48, Tries = 6;
+        const int Steps = 48, Tries = 14;
         var ways = new double[]?[star.Chain.Count];
         for (int k = 1; k < star.Chain.Count; k++)
         {
@@ -84,7 +84,7 @@ public static partial class PlanSolver
         for (int k = 0; k < ways.Length; k++)
         {
             if (ways[k] != null)
-                numbers.AddRange(star.Chain[k].Way!.Open().Select(o => (k, o.Index, o.Step)));
+                numbers.AddRange(star.Chain[k].Way!.Open(ways[k]!).Select(o => (k, o.Index, o.Step)));
         }
         (double[] Times, PlanSeed?[] Burns, double[]?[] Ways) Read(double[] x)
         {
