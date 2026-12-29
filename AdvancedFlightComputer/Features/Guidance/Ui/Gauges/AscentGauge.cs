@@ -229,7 +229,7 @@ public static partial class GuidanceWindow
                 break;
             case LaunchWindowRow.Countdown:
                 // To IGNITION, which leads the plane crossing by LanLeadSeconds, or, once the calculated climb chose its own launch time for this window, to that.
-                GaugeRowText("WINDOW", PageText.WindowCountdown(plan.WaitSec, LaunchNodeDescending(in plan), LanLeadSeconds, ExecuteLaunchInstant() - WindowInstant()));
+                GaugeRowText("WINDOW", PageText.WindowCountdown((_s.LaunchArmed || _s.ConvexLaunchPending) && !double.IsNaN(_s.LaunchTargetTime) ? Math.Max(0.0, _s.LaunchTargetTime - SimNow()) : plan.WaitSec, LaunchNodeDescending(in plan), LanLeadSeconds, ExecuteLaunchInstant() - WindowInstant()));
                 GaugeRowCheck(Specs.AutoLaunch, ref _s.AutoLaunch);
                 DrawAutoLaunchArming();
                 break;

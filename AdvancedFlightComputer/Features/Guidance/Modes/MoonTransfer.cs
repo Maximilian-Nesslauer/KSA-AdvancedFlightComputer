@@ -87,11 +87,13 @@ public static partial class GuidanceWindow
     /// </summary>
     private static void RefreshMoonLaunchPlane(Vehicle vehicle, IParentBody parent)
     {
-        if (_s.Running || _s.LaunchArmed || _s.MoonChain != MoonChainStage.Idle)
+        if (_s.Running || _s.LaunchArmed || _s.MoonChain != MoonChainStage.Idle || (_s.ConvexLaunchPending && _s.ConvexLaunchAtWindow))
             return;
+        // Asked also with a moon picked, because that drops the plan.
+        AscentPlaneTarget route = RouteLaunchTarget(vehicle);
         Celestial moon = _s.TargetId.Length == 0 && _s.MoonTransferId.Length > 0 ? FindMoon(parent, _s.MoonTransferId) : null;
         _s.PlaneTarget = moon != null && TryMoonLaunchPlane(vehicle, moon, _s.PeKm, _s.ApKm, out AscentPlaneTarget target) ? target
-            : moon == null ? RouteLaunchTarget(vehicle) : null;
+            : moon == null ? route : null;
     }
 
     internal static bool TryMoonLaunchPlane(Vehicle vehicle, Celestial moon, double peKm, double apKm, out AscentPlaneTarget target)

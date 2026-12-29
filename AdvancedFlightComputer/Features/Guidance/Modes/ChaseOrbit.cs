@@ -38,6 +38,8 @@ public static partial class GuidanceWindow
         public double ArgPeDeg;                      // the chase orbit's, which is the target's; NaN when the target is too round to have one
         public double TargetPeKm, TargetApKm;        // the target's own, for display
         public double WaitSec;                       // to ignition for the next crossing, whichever node that is
+        public double NextWaitSec;                   // to the next crossing from now, for a launch now; WaitSec can be to a later one, at a time given
+        public bool NextDescending;                  // that one is the descending one
         public bool Descending;                      // the next crossing is the descending one (south-easterly launch)
         public bool NearestDescending;               // the crossing nearest in time, just missed or coming up, is the descending one
     }
@@ -108,10 +110,25 @@ public static partial class GuidanceWindow
             plan.ArgPeDeg = double.IsNaN(argPe) ? double.NaN : UpfgTarget.RadToDeg(argPe);
         }
 
-        if (!TryLaunchWindow(orbit.StateVectors.PositionCci, parent.GetAngularVelocity(), incT, lanT,
-                out plan.WaitSec, out plan.Descending, out plan.NearestDescending))
+        double3 site = orbit.StateVectors.PositionCci;
+        double omega = parent.GetAngularVelocity();
+        if (!TryLaunchWindow(site, omega, incT, lanT, out plan.NextWaitSec, out plan.NextDescending, out plan.NearestDescending))
             return ChaseStatus.PlaneUnreachable;
+        (plan.WaitSec, plan.Descending) = (plan.NextWaitSec, plan.NextDescending);
+        if (PlannedLiftOff is { } at)
+            (plan.WaitSec, plan.Descending) = WindowNear(site, omega, incT, lanT, at - SimNow());
         return ChaseStatus.Ok;
+    }
+
+    /// <summary>The crossing nearest to a wait asked for, of all those still ahead. Each plane passes over the site twice a turn of the body.</summary>
+    internal static (double WaitSec, bool Descending) WindowNear(double3 r, double omega, double incT, double lanT, double wantSec)
+    {
+        // Without a turn of the body the site stays where it is, and any time serves.
+        if (!TryLaunchWaits(r, omega, incT, lanT, out double ascending, out double descending, out double period) || !double.IsFinite(period))
+            return (Math.Max(0.0, wantSec), false);
+        double Near(double wait) => wait + period * Math.Max(0.0, Math.Round((wantSec - wait) / period));
+        double a = Near(ascending), d = Near(descending);
+        return Math.Abs(d - wantSec) < Math.Abs(a - wantSec) ? (d, true) : (a, false);
     }
 
     /// <summary>
@@ -126,11 +143,31 @@ public static partial class GuidanceWindow
         waitSec = double.NaN;
         descending = false;
         nearestDescending = false;
+        if (!TryLaunchWaits(r, omega, incT, lanT, out double waitAscending, out double waitDescending, out double period))
+            return false;
+        if (!double.IsFinite(period))
+            return true;
+        descending = waitDescending < waitAscending;
+        waitSec = Math.Min(waitAscending, waitDescending);
 
+        // For launching off the window: the crossing nearest in time, counting one just missed as behind by the rest of the revolution it would otherwise wait.
+        nearestDescending = Math.Min(waitDescending, period - waitDescending)
+                          < Math.Min(waitAscending, period - waitAscending);
+        return true;
+    }
+
+    // A plane this little under the latitude of the site counts as one that touches it, deg. A launch due east goes into just that plane, so rounding alone would decide.
+    private const double TouchDeg = 0.1;
+
+    /// <summary>The waits to ignition for the two crossings, s. The period is infinite on a body that does not turn.</summary>
+    private static bool TryLaunchWaits(double3 r, double omega, double incT, double lanT, out double waitAscending, out double waitDescending, out double period)
+    {
+        waitAscending = waitDescending = double.NaN;
+        period = double.PositiveInfinity;
         double lat = Math.Asin(Math.Clamp(r.Z / r.Length(), -1.0, 1.0));
         double ra = Math.Atan2(r.Y, r.X);
         double tanRatio = Math.Tan(lat) / Math.Tan(Math.Max(incT, 1e-6));
-        if (Math.Abs(tanRatio) > 1.0)
+        if (Math.Abs(tanRatio) > 1.0 && Math.Abs(lat) - Math.Min(incT, Math.PI - incT) > UpfgTarget.DegToRad(TouchDeg))
             return false;
 
         double delta = Math.Asin(Math.Clamp(tanRatio, -1.0, 1.0));
@@ -146,7 +183,7 @@ public static partial class GuidanceWindow
             return true;
 
         double raNow = ra + omega * LanLeadSeconds;
-        double period = 2.0 * Math.PI / rate;
+        double turn = period = 2.0 * Math.PI / rate;
 
         double WaitFor(bool descendingNode)
         {
@@ -157,19 +194,13 @@ public static partial class GuidanceWindow
             // AND THE WRAP IS NOT ALLOWED TO COST A WHOLE REVOLUTION.
             // Inside the lead window - the ideal ignition is behind us but the plane crossing itself is still ahead - the wrap reports the NEXT revolution's launch, so the commit armed a countdown of most of a day and looked like a dead button.
             // Going now is at most LanLeadSeconds late, which only means the crossing lands earlier in the ascent than the lead intends; waiting a revolution for that is absurd.
-            if (wait > period - LanLeadSeconds)
+            if (wait > turn - LanLeadSeconds)
                 wait = 0.0;
             return wait;
         }
 
-        double waitAscending = WaitFor(false);
-        double waitDescending = WaitFor(true);
-        descending = waitDescending < waitAscending;
-        waitSec = Math.Min(waitAscending, waitDescending);
-
-        // For launching off the window: the crossing nearest in time, counting one just missed as behind by the rest of the revolution it would otherwise wait.
-        nearestDescending = Math.Min(waitDescending, period - waitDescending)
-                          < Math.Min(waitAscending, period - waitAscending);
+        waitAscending = WaitFor(false);
+        waitDescending = WaitFor(true);
         return true;
     }
 

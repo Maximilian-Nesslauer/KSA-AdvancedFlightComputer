@@ -38,12 +38,13 @@ internal static class RouteText
     public const string Changed = "INPUTS CHANGED";
     public const string PlanOnly = "PLAN ONLY: NO BURN ADDED";
     public const string Departed = "PASSED";
-    public const string LaunchVerb = "SET LAUNCH PLANE";
-    public const string LaunchTip = "Sets INC and LAN on LAUNCH to a plane that holds the departure direction, and its launch window. Replaces TARGET and THEN. PE and AP stay as they are on LAUNCH.";
+    public const string LaunchVerb = "SET LAUNCH";
+    public const string LaunchTip = "Sends this lift-off to LAUNCH: its time, INC, LAN and PARK ALT, and the target craft of a rendezvous. LAUNCH arms for that time. Replaces TARGET and THEN.";
+    public const string DeparturePassed = "DEPARTURE PASSED. SET LAUNCH AGAIN OR CLEAR.";
+    public const string NoWindow = "NO LAUNCH WINDOW FOR THIS PLAN. SET LAUNCH AGAIN OR CLEAR.";
+    public const string LaunchTooLate = "LIFT-OFF MISSED. NEXT ONE IS AFTER THE DEPARTURE. SET LAUNCH AGAIN OR CLEAR.";
     public const string NoRoute = "SAME PLANET, OR NO CRAFT IN ORBIT AT THE START. USE SEQUENCE.";
     public const string Pick = "CLICK A ROUTE TO SHOW IT";
-    public const string NoLaunchPlane = "NO LAUNCH PLANE FROM THIS SITE";
-    public const string WindowTooLate = "DEPARTURE IS BEFORE THE LAUNCH WINDOW";
     /// <summary>An orbit this far off the departure direction costs more than the route says.</summary>
     public const double PlaneOffLimitDeg = 1.0;
     public const string PlaneOff = "ORBIT PLANE MISSES THE DEPARTURE DIRECTION. DV IS HIGHER THAN SHOWN.";

@@ -11,7 +11,7 @@ public enum PlanVerdict { None, Good, Warn, Bad }
 public static class PlanStatus
 {
     /// <summary>An orbit this far off its target plane costs a burn worth a warning, deg.</summary>
-    private const double PlaneLimitDeg = 0.5;
+    public const double PlaneLimitDeg = 0.5;
     private const double PoweredDv = 50.0;
     private const string Hot = "HEAT HIGH";
 
@@ -21,6 +21,10 @@ public static class PlanStatus
         (PlanVerdict tone, string text) = Of(system, solution, index, launch);
         return (tone == PlanVerdict.Good || text == Hot) && breaches != null && breaches.Any(b => b.Event == index) ? (PlanVerdict.Warn, "OFF LIMIT") : (tone, text);
     }
+
+    /// <summary>The climb of the lift-off picked ends after the departure.</summary>
+    public static bool LateLaunch(PlanSolution solution, LaunchPlan launch)
+        => launch.Best is { } best && solution.Plan.Events[0].LiftOff == LiftOff.Best && solution.Stops[0].T < best.T + PlanLaunch.AscentDays - 1e-6;
 
     private static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch)
     {
@@ -34,6 +38,10 @@ public static class PlanStatus
                 return (PlanVerdict.Bad, "NO LAUNCH");
             if (!best.InLimits)
                 return (PlanVerdict.Bad, "AZ LIMIT");
+            if (LateLaunch(solution, launch))
+                return (PlanVerdict.Bad, "LATE LAUNCH");
+            if (!launch.ToCraftPlane && PlanLaunch.Misses(e, best))
+                return (PlanVerdict.Warn, "INC MISSED");
             return best.OffPlaneDeg > PlaneLimitDeg ? (PlanVerdict.Warn, "OUT OF PLANE") : (PlanVerdict.Good, "GO");
         }
         if (index == 0 && !e.FromSite && e.Inc is { } inc && LeastInclination(system, solution, 0) is { } least && least > Math.Min(inc, 180.0 - inc) + 0.05)

@@ -230,7 +230,7 @@ public sealed class PlanScene
         V3 normal;
         if (leaving is { } v)
         {
-            normal = lift?.Normal ?? PlanLimits.Plane(v, e).Normal;
+            normal = lift?.Normal ?? PlanLimits.Plane(v, PlanEdit.FromLatitude(e, v)).Normal;
             V3 toPe = Hyperbola(b, v, normal, rp, inbound: false, SceneInk.PathNow);
             Marks.Add(new SceneMark(toPe * rp, "DEPARTURE BURN", SceneInk.Burn));
         }

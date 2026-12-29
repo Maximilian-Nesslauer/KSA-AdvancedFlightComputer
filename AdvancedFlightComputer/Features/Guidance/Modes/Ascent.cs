@@ -57,7 +57,7 @@ public static partial class GuidanceWindow
     /// already gone past. Seeding the plane over where the pad WILL be instead puts
     /// the ascent in the plane over the part of the flight that matters.
     /// </summary>
-    private const double LanLeadSeconds = 180.0;
+    private const double LanLeadSeconds = AdvancedFlightComputer.Planner.Engine.PlanLaunch.LeadS;
 
     /// <summary>
     /// Ceiling on how fast the COMMANDED direction may rotate, deg/s.
@@ -124,6 +124,13 @@ public static partial class GuidanceWindow
         if (!ControlAvailable(vehicle))
             return;
         bool window = HasLaunchTarget && !double.IsNaN(_s.LaunchTargetTime);
+        // A launch for a plan never goes at once: without its window it would end in another plane.
+        if (RouteLaunchHeld() is { Length: > 0 } held)
+        {
+            GuidanceLog.Info(vehicle, $"launch refused: {held}");
+            _s.WarnStatus(held);
+            return;
+        }
         _s.ConvexLaunchFailure = "";
         _s.BackupAscent = false;
         if (_s.FlyConvexAscent && !_s.Running
@@ -145,6 +152,9 @@ public static partial class GuidanceWindow
             // ARMING TAKES THE VEHICLE TOO. It is a commit - the craft is now waiting to launch and will fire itself at the window - so leaving another mode running underneath it would have that mode flying right up to the moment StepLaunchWindow claimed it out from under itself.
             ClaimVehicle(GuidanceMode.Ascent, vehicle);
             _s.LaunchArmed = true;
+            // 1X answered the offer to warp to another launch.
+            if (_warpDeclinedLabel == LaunchWindowWarpLabel)
+                _warpDeclinedLabel = "";
             return;
         }
         StartGuidance(vehicle, orbit, parent);
@@ -176,7 +186,7 @@ public static partial class GuidanceWindow
             _warpPromptActive = false;
         ApplyChaseOrbit(in plan);
         _s.LaunchDescending = plan.NearestDescending;
-        GuidanceLog.Info(vehicle, $"launching now, off the window: next {(plan.Descending ? "descending" : "ascending")} crossing in {plan.WaitSec:F0} s, "
+        GuidanceLog.Info(vehicle, $"launching now, off the window: next {(plan.NextDescending ? "descending" : "ascending")} crossing in {plan.NextWaitSec:F0} s, "
             + $"heading for the nearest, {(plan.NearestDescending ? "descending" : "ascending")}.");
         // A plan solved for the window does not fit a lift-off now, so this one is calculated first too - unless the player has already chosen the backup.
         if (_s.FlyConvexAscent && !_s.BackupAscent
@@ -238,8 +248,13 @@ public static partial class GuidanceWindow
                                          double bodyRadius)
     {
         _s.LanFollowsPad = !_s.Running && !_s.LaunchArmed && !HasLaunchTarget && KeepGravityTurnLanOverPad(orbit, parent);
-        if (_s.Running || (!HasLaunchTarget && (_s.MoonTransferId.Length == 0 || _s.MoonChain != MoonChainStage.Idle)))
+        if (_s.Running)
             return;
+        if (!HasLaunchTarget && _s.RouteLaunch == null && (_s.MoonTransferId.Length == 0 || _s.MoonChain != MoonChainStage.Idle))
+        {
+            _s.LaunchTargetTime = double.NaN;
+            return;
+        }
 
         // ARMED: the launch instant is already latched and absolute, so this needs no geometry at all - and MUST not re-derive it. Checked every step, ahead of everything else here, because a single warp step can cross the window whole.
         if (_s.LaunchArmed && !double.IsNaN(_s.LaunchTargetTime))
@@ -276,6 +291,10 @@ public static partial class GuidanceWindow
             return;
         }
 
+        // The climb is being calculated for the window the player pressed LAUNCH for, so that one stays.
+        if (_s.ConvexLaunchPending && _s.ConvexLaunchAtWindow)
+            return;
+
         // NOT ARMED: track the target's plane and the next window. Wall-clock gated like the stage model, and for the same two reasons - TryChaseOrbit searches the system for the target vehicle, which is not a per-sim-step cost, and under warp a sim-time gate would not throttle it at all.
         long now = GuidanceClock.NowMs;
         if (now - _s.LaunchWindowTick < LaunchWindowIntervalMs)
@@ -291,8 +310,7 @@ public static partial class GuidanceWindow
         if (driven)
             ApplyChaseOrbit(in plan);
 
-        if (status == ChaseStatus.Ok)
-            _s.LaunchTargetTime = SimNow() + plan.WaitSec;
+        _s.LaunchTargetTime = status == ChaseStatus.Ok ? SimNow() + plan.WaitSec : double.NaN;
     }
 
     // Per-frame ascent stepping, run for this vehicle from ApplyAutopilot (the PrepareWorker prefix) whether or not it is the one on screen.
@@ -513,16 +531,16 @@ public static partial class GuidanceWindow
             || !TryLaunchSite(orbit, parent, out double3 site))
             return true;
         bool reachesSite = status == ChaseStatus.Ok;
-        if (reachesSite && plan.WaitSec <= GravityTurnWindowToleranceS)
+        if (reachesSite && plan.NextWaitSec <= GravityTurnWindowToleranceS)
         {
-            windowDescending = plan.Descending;
+            windowDescending = plan.NextDescending;
             return true;
         }
         double3 n = UpfgTarget.OrbitNormal(UpfgTarget.DegToRad(plan.IncDeg), UpfgTarget.DegToRad(plan.LanDeg));
         double offDeg = LaunchReach.PlaneChangeDeg(n.X, n.Y, n.Z, site.X, site.Y, site.Z);
-        if ((!reachesSite || double.IsNaN(plan.WaitSec)) && offDeg < LaunchReach.PlaneChangeShownDeg)
+        if ((!reachesSite || double.IsNaN(plan.NextWaitSec)) && offDeg < LaunchReach.PlaneChangeShownDeg)
             return true;
-        refusal = PageText.WindowRefusal(offDeg, reachesSite ? plan.WaitSec : double.NaN, plan.Descending, reachesSite);
+        refusal = PageText.WindowRefusal(offDeg, reachesSite ? plan.NextWaitSec : double.NaN, plan.NextDescending, reachesSite);
         return false;
     }
 

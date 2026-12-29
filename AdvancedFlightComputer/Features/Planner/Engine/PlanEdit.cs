@@ -98,6 +98,9 @@ public static class PlanEdit
         return now;
     }
 
+    /// <summary>The parking orbit of a departure with the lowest inclination that a launch from its site reaches, where one is known and none is asked for.</summary>
+    public static PlanEvent FromLatitude(PlanEvent e, V3 away) => e.Parked == null && e.Limits[LimitOn.Inc] == null && e.Lat != 0.0 ? e with { Inc = PlanLaunch.Inclinations(e.Lat, away).Least } : e;
+
     private static MissionPlan FixOnce(PlanSystem system, MissionPlan plan)
     {
         List<PlanEvent> events = plan.Events.Where((e, i) => i == 0 || system.Has(e.Body)).ToList();

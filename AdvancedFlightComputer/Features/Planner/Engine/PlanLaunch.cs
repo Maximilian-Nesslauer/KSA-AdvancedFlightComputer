@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Engine;
@@ -7,6 +8,7 @@ namespace AdvancedFlightComputer.Planner.Engine;
 /// <summary>One lift-off: the plane it reaches, and what the site and the azimuth cost. Directions are in the body frame.</summary>
 public sealed record LiftOffOption
 {
+    /// <summary>The ignition. The site comes under the plane <see cref="PlanLaunch.LeadS"/> later, in the middle of the climb.</summary>
     public double T { get; init; }
     public V3 Site { get; init; }
     public V3 Normal { get; init; }
@@ -27,7 +29,8 @@ public sealed record LiftOffOption
 }
 
 /// <param name="Asymptote">The departure velocity in the body frame, or null when the leg goes to a moon or a craft around the body.</param>
-public sealed record LaunchPlan(LiftOffOption? Best, IReadOnlyList<LiftOffOption> Options, bool ToCraftPlane, V3? Asymptote);
+/// <param name="Aim">The direction in the body frame that the plane of the launch holds, or null for the plane of a craft.</param>
+public sealed record LaunchPlan(LiftOffOption? Best, IReadOnlyList<LiftOffOption> Options, bool ToCraftPlane, V3? Asymptote, V3? Aim);
 
 /// <summary>
 /// A launch from a site into the plane of a departure. A plane through the site and the departure asymptote exists at every time, and the time sets its azimuth and inclination. A leg to a moon
@@ -36,9 +39,36 @@ public sealed record LaunchPlan(LiftOffOption? Best, IReadOnlyList<LiftOffOption
 public static class PlanLaunch
 {
     private const double AscentArcDeg = 18.0;
-    private const double AscentDays = 520.0 / DayS;
+    internal const double AscentDays = 520.0 / DayS;
+    /// <summary>How long the ignition comes before the site is in the plane, s. The ascent of the game launches by the same number.</summary>
+    public const double LeadS = 180.0;
+    // Lift-offs this close in loss count as equal, m/s, and the later one waits less in orbit.
+    private const double EqualDv = 2.0;
+    // An inclination asked for comes before the loss, m/s per degree off it.
+    private const double IncDv = 1e4;
+    /// <summary>A lift-off this far off the inclination asked for misses it, deg.</summary>
+    public const double IncOffDeg = 0.25;
 
-    public static LaunchPlan Find(PlanSystem system, PlanEvent e, PlanEvent next, PlanLeg leg, double earliest)
+    /// <summary>The days before a departure in which one of all planes over a site comes by: a turn of the body, but no more than a day, because any time serves where the body turns slowly.</summary>
+    public static double Span(PlanBody b, PlanEvent e)
+    {
+        double r = b.Radius + e.Pe;
+        return Math.Min(b.SpinRate != 0.0 ? 360.0 / Math.Abs(b.SpinRate) : 1.0, 1.0) + AscentDays + 2.0 * Math.PI * Math.Sqrt(r * r * r / b.Mu) / DayS;
+    }
+
+    /// <summary>The inclinations a launch from a latitude reaches with a direction in its plane, deg. Every one between them comes by twice a turn.</summary>
+    public static (double Least, double Most) Inclinations(double latDeg, V3 away)
+    {
+        double least = Math.Max(Math.Abs(latDeg), Math.Abs(Asin(away.Unit().Z)) / Deg);
+        return (least, 180.0 - least);
+    }
+
+    /// <summary>No lift-off in time goes into the inclination asked for.</summary>
+    public static bool Misses(PlanEvent e, LiftOffOption? o) => o != null && e.LiftOff == LiftOff.Best && e.Inc is { } inc && Math.Abs(o.IncDeg - inc) > IncOffDeg;
+
+    /// <param name="now">The soonest lift-off, days.</param>
+    /// <param name="anchor">The first row of the list of lift-offs, or null for the one picked. It keeps the list in its place while the player picks from it.</param>
+    public static LaunchPlan Find(PlanSystem system, PlanEvent e, PlanEvent next, PlanLeg leg, double now, double? anchor = null)
     {
         PlanBody b = system[e.Body], target = system[next.Body];
         V3? craftPlane = target.Craft && target.Parent == b ? target.NormalInParent : null;
@@ -50,7 +80,7 @@ public static class PlanLaunch
 
         LiftOffOption At(double t)
         {
-            double lon = b.Spin(t) + e.Lon;
+            double lon = b.Spin(t + LeadS / DayS) + e.Lon;
             V3 p = PlanCosts.Direction(lon, e.Lat), east = new(-Math.Sin(lon * Deg), Math.Cos(lon * Deg), 0.0), n;
             double off = 0.0;
             if (craftPlane is { } plane)
@@ -81,30 +111,50 @@ public static class PlanLaunch
             return option with { BurnAt = t + AscentDays + coast, Burn = p * Math.Cos(arc) + d * Math.Sin(arc) };
         }
 
-        LiftOffOption? Best(double from, double to, int steps)
+        double Loss(LiftOffOption o) => o.RotationLoss + o.OffPlaneDv + (e.Inc is { } inc && craftPlane == null ? IncDv * Math.Abs(o.IncDeg - inc) : 0.0);
+
+        // The latest of the cheapest ones. In time for the departure burn, or at any time.
+        LiftOffOption? Best(double from, double to, bool inTime)
         {
-            LiftOffOption? best = null;
-            for (int i = 0; i <= steps; i++)
+            const int Steps = 720;
+            double h = (to - from) / Steps;
+            var good = new List<LiftOffOption>();
+            LiftOffOption? least = null;
+            void Look(double t)
             {
-                LiftOffOption o = At(from + (to - from) * i / steps);
-                if (o.InLimits && (best == null || o.RotationLoss + o.OffPlaneDv < best.RotationLoss + best.OffPlaneDv))
-                    best = o;
+                LiftOffOption o = At(t);
+                if (!o.InLimits || (inTime && !(craftPlane != null ? o.T + AscentDays <= leg.Depart : o.BurnAt <= leg.Depart + 1e-3)))
+                    return;
+                good.Add(o);
+                if (least == null || Loss(o) < Loss(least))
+                    least = o;
             }
-            return best;
+            for (int i = 0; i <= Steps; i++)
+                Look(from + i * h);
+            // The cheapest places are sharp, so each gets a closer look.
+            foreach (LiftOffOption o in good.OrderBy(Loss).Take(6).ToArray())
+                for (int k = -60; k <= 60; k++)
+                    if (o.T + k * h / 60.0 is var t && t >= from && t <= to)
+                        Look(t);
+            return least == null ? null : good.Where(o => Loss(o) <= Loss(least) + EqualDv).MaxBy(o => o.T);
         }
 
         LiftOffOption? pick;
         if (e.LiftOff == LiftOff.Best)
         {
-            double a = Math.Max(earliest, leg.Depart - 0.6 * day), h = day / 720.0;
-            pick = Best(a, a + day, 720);
-            if (pick != null)
-                pick = Best(Math.Max(a, pick.T - h), pick.T + h, 240);
+            double near = Span(b, e), early = Math.Max(now, leg.Depart - near);
+            pick = (early < leg.Depart ? Best(early, leg.Depart, true) : null)
+                // On a slow body the azimuths asked for can take a whole turn to come by.
+                ?? (day > 1.0 && now < leg.Depart ? Best(Math.Max(now, leg.Depart - day - near), leg.Depart, true) : null)
+                ?? Best(early, early + Math.Max(day, near), false);
+            // So can an inclination.
+            if (day > 1.0 && now < leg.Depart && Misses(e, pick) && Best(Math.Max(now, leg.Depart - day - near), leg.Depart, true) is { } sooner && !Misses(e, sooner))
+                pick = sooner;
         }
         else
-            pick = At(e.LiftOff == LiftOff.Now ? earliest : e.LiftOffAt ?? leg.Depart);
+            pick = At(e.LiftOff == LiftOff.Now ? now : e.LiftOffAt ?? leg.Depart);
 
-        double centre = pick?.T ?? leg.Depart;
+        double centre = anchor ?? pick?.T ?? leg.Depart;
         var options = new List<LiftOffOption>();
         if (craftPlane != null)
         {
@@ -131,8 +181,14 @@ public static class PlanLaunch
         else
         {
             for (int i = 0; i < 8; i++)
-                options.Add(At(centre + day * i / 8.0));
+                options.Add(At(centre + Math.Min(day, 1.0) * i / 8.0));
         }
-        return new LaunchPlan(pick, options, craftPlane != null, away);
+        // The one picked is always in the list.
+        if (pick != null && !options.Any(o => Math.Abs(o.T - pick.T) < 1.0 / 1440.0))
+        {
+            options.Add(pick);
+            options.Sort((x, y) => x.T.CompareTo(y.T));
+        }
+        return new LaunchPlan(pick, options, craftPlane != null, away, craftPlane != null ? null : aim);
     }
 }

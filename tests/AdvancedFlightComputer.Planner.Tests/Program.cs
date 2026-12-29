@@ -31,6 +31,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} gap checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("launches"))
+        {
+            Launches.Run(system, Check);
+            Console.WriteLine($"{_failures} of {_checks} launch checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("held"))
         {
             Held.Run(system, Check, verbose: args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);

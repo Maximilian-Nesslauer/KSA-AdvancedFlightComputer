@@ -49,7 +49,7 @@ internal static class PlannerText
     public static readonly string[] AimCards = { "Lowest DV. About a planet, a day still counts 0.3 m/s, so the shorter of two equal ways wins.", "Each day costs 4 m/s about the star, and 20 m/s about a planet." };
     public static readonly string[] Starts = { "ORBIT", "SITE" };
     public static readonly string[] LiftOffs = { "NOW", "TIME", "BEST" };
-    public static readonly string[] LiftOffCards = { "Lift-off at the start of the search window.", "Lift-off at the time below.", "The lift-off with the lowest loss in the day before the departure." };
+    public static readonly string[] LiftOffCards = { "Lift-off in 5 minutes. The departure follows it.", "Lift-off at the time below. The departure follows it.", "The lift-off with the lowest loss in the day before the departure." };
     public static readonly string[] Lights = { "OFF", "PREFER", "REQUIRE" };
     public static readonly string[] LightCards = { "No limit.", "Pays up to the DV below for light at the site.", "Only landings inside the limits." };
     public static readonly string[] SensitivityHeads = { "TIME TO GO", "1000 KM AIM", "1 H ARRIVAL" };
@@ -188,7 +188,27 @@ internal static class PlannerText
     public const string CorrectionLarge = "FAR OFF PLAN. A NEW PLAN FROM CRAFT CAN COST LESS.";
     public const string GlobeHint = "DRAG: ROTATE. WHEEL: ZOOM";
     public const string SiteHint = "CLICK GLOBE: MOVE SITE. DRAG: ROTATE. WHEEL: ZOOM";
-    public const string CraftPlane = "USE TARGET ON LAUNCH";
+    public const string LiftOffPassed = "LIFT-OFF PASSED. NEXT ONE TAKEN.";
+    public const string DepartPassed = "DEPARTURE PASSED. NEXT ONE TAKEN.";
+    public const string InOrbit = "IN ORBIT. PLAN LEAVES FROM CRAFT.";
+    public const string StillOnSite = "CRAFT IS IN ORBIT. PLAN STARTS ON THE GROUND.";
+    public const string UseOrbit = "USE CRAFT ORBIT";
+    public const string UseOrbitTip = "Starts the plan in the orbit the craft is in now. Limits and dates stay.";
+    public const string OtherSite = "CRAFT IS NOT AT THIS SITE. SET SITE TO CURRENT POSITION.";
+    public const string NotOnGround = "CRAFT IS NOT ON THE GROUND";
+    public const string LaunchFirst = "START SITE PLANS THE LAUNCH OF THIS CRAFT.";
+    public const string IncTip = "The inclination to launch into. Any one in INC RANGE holds the departure direction, and its lift-off comes by twice a turn of the body. E1 says INC MISSED when none comes in time for the departure. Off: the cheapest lift-off.";
+    public const string LaunchLate = "NO LIFT-OFF IN TIME FOR THE DEPARTURE. RELEASE OR MOVE THE DATE.";
+    public const string LaunchOffPlane = "LIFT-OFF IS OUT OF THE TARGET PLANE. PICK ONE FROM THE LIST.";
+    public const string Climbing = "NOT IN ORBIT. PLAN GOES ON FROM THE ORBIT REACHED.";
+    public const string BurnMade = "BURN CREATED";
+
+    public static string IncRange(double least, double most) => least.ToString("F1", Fmt.Inv) + " TO " + most.ToString("F1", Fmt.Inv) + " deg";
+    /// <summary>The page button's status for a lift-off.</summary>
+    public static string LaunchFact(string when, double inc, double lan) => when + ", INC " + inc.ToString("F1", Fmt.Inv) + ", LAN " + lan.ToString("F1", Fmt.Inv);
+    /// <summary>The craft gets to the place of the burn at another time than the plan leaves.</summary>
+    public static string OtherPass(string planned) => "PLAN LEAVES " + planned + ". THIS IS THE CLOSEST BURN THE CRAFT CAN MAKE.";
+    public static string ShortBy(double dv) => Fmt.DvWhole(dv).ToUpperInvariant() + " SHORT FOR THIS BURN";
     public const string NoLiftOff = "NO LIFT-OFF INSIDE AZ LIMITS";
     public const string OutOfPlane = "SITE NOT UNDER TARGET PLANE. PICK A LIFT-OFF BELOW.";
 
@@ -214,6 +234,9 @@ internal static class PlannerText
     public static string BurnVerb(string kind) => "CREATE " + BurnWord(kind);
 
     public static string BurnName(string kind, string target) => BurnWord(kind) + (kind is "Capture" or "PassTrim" or "PassRaise" or "Trim" ? " AT " : kind == "Match" ? " WITH " : " TO ") + target.ToUpperInvariant();
+
+    /// <param name="via">The craft comes back to the body it leaves, and this is where it goes after that.</param>
+    public static string BurnName(string kind, string target, string via) => via.Length == 0 ? BurnName(kind, target) : BurnName(kind, via) + " VIA " + target.ToUpperInvariant();
 
     /// <summary>The page names in the strip: the plan, then events and the legs between them.</summary>
     public static string Page(int page, string body) => page == 0 ? "PLAN" : page % 2 == 1 ? "E" + (page / 2 + 1).ToString(Fmt.Inv) + " " + body.ToUpperInvariant() : "LEG " + (page / 2).ToString(Fmt.Inv);

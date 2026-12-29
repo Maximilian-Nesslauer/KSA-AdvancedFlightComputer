@@ -120,8 +120,8 @@ internal static class PlannerSession
     public static string Failure { get; private set; } = "";
     /// <summary>What the last edit did beyond what was asked.</summary>
     public static string Note = "";
-    /// <summary>The start of the departure window, s from now, as typed. The plan keeps the date it stood for.</summary>
-    public static double EarliestS { get; private set; }
+    /// <summary>The start of the departure window, s from now. The plan keeps the date, so this counts down.</summary>
+    public static double EarliestS => Plan == null ? 0.0 : Math.Max(0.0, (Plan.Earliest - PlannerFrame.Now) * PlannerFrame.DayS);
     /// <summary>The page in the strip: 0 the plan, then event 1, leg 1, event 2 and so on.</summary>
     public static int Page { get; private set; }
     /// <summary>Grows with every change of what a picture shows.</summary>
@@ -181,21 +181,124 @@ internal static class PlannerSession
             _restore = kept;
             return;
         }
-        double now = PlannerFrame.Now;
         // The one a craft flies stays what it is. An older save does not say so, but the stops do.
         bool own = PlannerBurns.Held(kept.Flight) != null || (PlannerBurns.Held(source?.Id) is { Plan: null } old && PlanRest.IsPlanOf(System!, old, kept));
         Plan = own ? Whole(kept) : PlanEdit.Fix(System!, Fresh(kept));
-        EarliestS = Math.Max(0.0, (Plan.Earliest - now) * PlannerFrame.DayS);
         Note = Lost(kept);
         Version++;
     }
 
-    // The window may have begun since.
-    private static MissionPlan Fresh(MissionPlan plan)
+    // The time to get ready for a burn in orbit, and for a lift-off, days.
+    private const double BurnLead = 20.0 / 1440.0, LiftOffLead = 5.0 / 1440.0;
+
+    private static MissionPlan Fresh(MissionPlan plan) => Fresh(plan, out _);
+
+    /// <summary>The same plan with nothing of its start in the past. The end of the window stays.</summary>
+    private static MissionPlan Fresh(MissionPlan plan, out string passed)
     {
-        double from = Math.Max(PlannerFrame.Now, plan.Earliest);
+        passed = "";
+        double now = PlannerFrame.Now;
+        PlanEvent e = plan.Events[0];
+        // The burns of a departure are not split yet.
+        if (e.Passes != 1)
+            plan = plan.With(0, e = e with { Passes = 1 });
+        if (e.FromSite && e.LiftOff == LiftOff.Time && e.LiftOffAt < now)
+        {
+            plan = plan.With(0, e = e with { LiftOff = LiftOff.Best, LiftOffAt = null, Hold = null });
+            passed = Ui.Logic.PlannerText.LiftOffPassed;
+        }
+        else if (!(e.FromSite && e.LiftOff != LiftOff.Best) && e.Hold < now)
+        {
+            plan = plan.With(0, e = e with { Hold = null });
+            passed = Ui.Logic.PlannerText.DepartPassed;
+        }
+        // A departure from the ground needs the lift-off before it.
+        double lead = !e.FromSite ? BurnLead : e.LiftOff == LiftOff.Now ? LiftOffLead : e.LiftOff == LiftOff.Best && System?.Find(e.Body) is { } body ? LiftOffLead + PlanLaunch.Span(body, e) : 0.0;
+        // Half of it is let go by, so that not every edit moves the window.
+        if (plan.Earliest >= now + 0.5 * lead)
+            return plan;
+        double from = now + lead;
         return plan with { Earliest = from, Window = Math.Max(1.0, plan.Earliest + plan.Window - from) };
     }
+
+    private static string _launches = "";
+    private static long _clockMs, _passedMs;
+    private static double? _anchor;
+    private static (double Pe, double Ap, long SinceMs) _reached;
+
+    // The orbit of the craft clear of the air, or null.
+    private static PlanEvent? Reached => PlannerFrame.Start(System!, Source) is { Parked: not null } start && start.Pe >= System!.Find(start.Body)?.EntryAlt ? start : null;
+
+    /// <summary>Keeps the start of a plan that nobody flies yet with the craft and with the clock.</summary>
+    private static void KeepStart()
+    {
+        const long EveryMs = 1000, AgainMs = 20000;
+        const double MovedDeg = 0.01;
+        long wall = Environment.TickCount64;
+        if (Plan!.Flight != null || wall - _clockMs < EveryMs)
+            return;
+        _clockMs = wall;
+        PlanEvent e = Plan.Events[0];
+        bool here = StartsAtCraft, ground = here && PlannerFrame.OnGround(Source);
+        if (here && e.FromSite)
+        {
+            if (Guidance.GuidanceWindow.Launching(Source!))
+            {
+                _launches = Source!.Id;
+                return;
+            }
+            if (ground)
+            {
+                _launches = Source!.Id;
+                _reached = default;
+                if (e.Site == PlanEvent.CraftSite && PlannerFrame.Start(System!, Source) is { FromSite: true } at && (Math.Abs(at.Lat - e.Lat) > MovedDeg || Math.Abs(PlanMath.Wrap(at.Lon - e.Lon, 360.0)) > MovedDeg))
+                {
+                    Put(Plan.With(0, e with { Lat = at.Lat, Lon = at.Lon }));
+                    return;
+                }
+            }
+            else if (_launches == Source!.Id)
+            {
+                // It climbed from the ground for this plan. A craft flown by hand can still be burning, so the orbit has to stay the same for a while.
+                const double SameKm = 0.05;
+                const long SteadyMs = 10000;
+                if (Reached is not { } orbit)
+                    _reached = default;
+                else if (Math.Abs(orbit.Pe - _reached.Pe) > SameKm || Math.Abs(orbit.Ap - _reached.Ap) > SameKm)
+                    _reached = (orbit.Pe, orbit.Ap, wall);
+                else if (wall - _reached.SinceMs > SteadyMs)
+                    UseCraftOrbit();
+                return;
+            }
+        }
+        if (Running || Plan.Last == 0 || Solution is not { Ok: true } s || (e.FromSite ? !(Launch?.Best?.T < PlannerFrame.Now) : !(s.Stops[0].T < PlannerFrame.Now)) || wall - _passedMs < AgainMs)
+            return;
+        _passedMs = wall;
+        MissionPlan next = Fresh(Plan, out string passed);
+        if (!ReferenceEquals(next, Plan))
+            Put(PlanEdit.Fix(System!, next));
+        Note = passed.Length > 0 ? passed : e.FromSite ? Ui.Logic.PlannerText.LiftOffPassed : Ui.Logic.PlannerText.DepartPassed;
+        _reread = _follows = true;
+    }
+
+    /// <summary>The craft is in orbit where the plan still starts on the ground.</summary>
+    public static bool ClimbedAlready => Plan is { Flight: null, Last: > 0 } plan && plan.Events[0].FromSite && StartsAtCraft && Reached != null && !Guidance.GuidanceWindow.Launching(Source!);
+
+    /// <summary>Starts a plan from the ground in the orbit of the craft instead. Its limits and dates stay.</summary>
+    public static void UseCraftOrbit()
+    {
+        if (Plan == null || Reached is not { } start)
+            return;
+        _launches = "";
+        _reached = default;
+        Remember();
+        Put(PlanEdit.Fix(System!, Fresh(Plan.With(0, OffGround(Plan.Events[0], start)), out string passed)));
+        Note = Ui.Logic.PlannerText.InOrbit + (passed.Length > 0 ? " " + passed : "");
+        _reread = _follows = true;
+    }
+
+    private static PlanEvent OffGround(PlanEvent e, PlanEvent start)
+        => WithOrbitOf(e with { FromSite = false, LiftOff = LiftOff.Best, LiftOffAt = null, Hold = e.LiftOff == LiftOff.Best ? e.Hold : null, Site = "", Lat = 0.0, Lon = 0.0 }, start);
 
     // A plan of a flight, changed only where something is gone.
     private static MissionPlan Whole(MissionPlan plan) => Lost(plan).Length > 0 ? PlanEdit.Fix(System!, plan) : plan;
@@ -211,7 +314,6 @@ internal static class PlannerSession
         _lastField = "";
         _ownWindow = null;
         Note = Lost(flown);
-        EarliestS = Math.Max(0.0, (flown.Earliest - PlannerFrame.Now) * PlannerFrame.DayS);
         Put(Whole(flown with { Flight = Source.Id }));
         _reread = true;
     }
@@ -287,7 +389,6 @@ internal static class PlannerSession
             return;
         if (Plan != null)
             Remember();
-        EarliestS = 0.0;
         Plan = new MissionPlan { Events = new[] { PlannerFrame.Start(System!, Source) }, Earliest = PlannerFrame.Now };
         Note = "";
         Open(0);
@@ -322,6 +423,15 @@ internal static class PlannerSession
         if (plan == null || Plan == null || plan.Key() == Key)
             return;
         plan = PlannerEntry.Fill(System!, plan);
+        if (!(plan.Flight is { } flies && flies == Source?.Id && PlannerBurns.Departed(flies)) && Fresh(plan, out string passed) is var fresh && !ReferenceEquals(fresh, plan))
+        {
+            PlanNear? from = _near is { } known && ReferenceEquals(known.Plan, plan) ? known.Near : null;
+            plan = PlanEdit.Fix(System!, fresh);
+            if (from != null)
+                _near = (plan, from);
+            if (passed.Length > 0)
+                Note = Note.Length > 0 ? Note + " " + passed : passed;
+        }
         if (plan.Flight is { } craft)
         {
             // An edit of a plan that another craft flies, or that nobody flies any more, makes a plan of its own.
@@ -347,7 +457,6 @@ internal static class PlannerSession
             if (plan.Events[0].Hold is { } first)
                 from = Math.Min(from, Math.Max(PlannerFrame.Now, first - 1.0));
             plan = plan with { Earliest = from, Window = Math.Max(1.0, end - from) };
-            EarliestS = (from - PlannerFrame.Now) * PlannerFrame.DayS;
             _ownWindow = null;
         }
         long now = Environment.TickCount64;
@@ -373,7 +482,6 @@ internal static class PlannerSession
                 continue;
             Note = Lost(last);
             Put(PlannerBurns.Held(last.Flight) != null ? Whole(last) : PlanEdit.Fix(System!, last));
-            EarliestS = Math.Max(0.0, (Plan!.Earliest - PlannerFrame.Now) * PlannerFrame.DayS);
             return;
         }
         Note = "NOTHING TO UNDO";
@@ -388,8 +496,7 @@ internal static class PlannerSession
 
     public static void SetEarliest(double seconds)
     {
-        EarliestS = Math.Max(0.0, seconds);
-        Set(Plan! with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS }, field: "EARLIEST");
+        Set(Plan! with { Earliest = PlannerFrame.Now + Math.Max(0.0, seconds) / PlannerFrame.DayS }, field: "EARLIEST");
     }
 
     /// <summary>Puts a plan with held dates in place, with a window around its departure for when they are released.</summary>
@@ -398,7 +505,6 @@ internal static class PlannerSession
     {
         const double HalfDays = 60.0;
         double now = PlannerFrame.Now, from = Math.Max(now, departDays - HalfDays);
-        EarliestS = (from - now) * PlannerFrame.DayS;
         (double Earliest, double Window) own = _ownWindow is { } kept ? (kept.Earliest, kept.Window) : (Plan!.Earliest, Plan.Window);
         _ownWindow = null;
         plan = plan with { Earliest = from, Window = departDays + HalfDays - from, Flight = null };
@@ -456,12 +562,19 @@ internal static class PlannerSession
         PlanEvent start = PlannerFrame.Start(System!, Source);
         // The craft has left the ground since.
         if (StartsAtCraft && Plan.Events[0].FromSite && !start.FromSite)
-            Plan = Plan.With(0, start);
+        {
+            Remember();
+            Plan = Plan.With(0, start.Parked != null ? OffGround(Plan.Events[0], start) : start);
+        }
+        // It is on the ground, and not where the plan has it.
+        else if (StartsAtCraft && start.FromSite && Plan.Events[0] is { FromSite: true, Site: PlanEvent.CraftSite } site)
+            Plan = Plan.With(0, site with { Lat = start.Lat, Lon = start.Lon });
         // Its orbit may be another one by now.
         else if (InCraftPlane && StartsAtCraft)
             Plan = Plan.With(0, WithOrbitOf(Plan.Events[0], start));
-        Note = Lost(Plan);
-        Put(PlanEdit.Fix(System!, Plan with { Earliest = PlannerFrame.Now + EarliestS / PlannerFrame.DayS }));
+        MissionPlan fresh = Fresh(Plan, out string passed);
+        Note = Lost(Plan) is { Length: > 0 } lost ? lost : passed;
+        Put(PlanEdit.Fix(System!, fresh));
         _reread = _follows = true;
     }
 
@@ -488,7 +601,6 @@ internal static class PlannerSession
                 break;
             }
         }
-        EarliestS = 0.0;
         MissionPlan rest = Plan.With(Plan.Events.Skip(done + 1).Prepend(PlannerFrame.Start(System!, Source)).ToArray()) with { Flight = null };
         Set(PlanEdit.Fix(System!, rest with { Earliest = PlannerFrame.Now }), "PLAN STARTS AT " + place.ToUpperInvariant());
     }
@@ -503,7 +615,7 @@ internal static class PlannerSession
     {
         PlanEvent e = Plan!.Events[0];
         if (!on)
-            SetEvent(0, e with { Parked = null, Ap = e.Pe, Inc = null });
+            SetEvent(0, e with { Parked = null, Ap = e.Pe, Inc = null, Lat = 0.0, Lon = 0.0, Site = "" });
         else if (PlannerFrame.Start(System!, Source) is { Parked: not null } start)
             SetEvent(0, WithOrbitOf(e, start));
         else
@@ -534,6 +646,7 @@ internal static class PlannerSession
     {
         if (Plan == null || System == null)
             return;
+        KeepStart();
         string key = Key;
         if (_solvedKey == key && Environment.TickCount64 - _restMs > RestMs)
         {
@@ -652,7 +765,10 @@ internal static class PlannerSession
                 PlanHeat.Of(system, s, i);
             return new Answer(s, Lift(s));
         }
-        LaunchPlan? Lift(PlanSolution s) => s.Ok && plan.Events[0].FromSite && rest == null ? PlanLaunch.Find(system, plan.Events[0], plan.Events[1], s.Legs[0], plan.Earliest) : null;
+        PlanEvent from0 = plan.Events[0];
+        double soonest = from0.LiftOff == LiftOff.Now ? plan.Earliest : PlannerFrame.Now + LiftOffLead;
+        double? anchor = from0.LiftOff == LiftOff.Time && _anchor is { } first0 && first0 > PlannerFrame.Now && from0.LiftOffAt - first0 is >= 0.0 and < 1.0 ? first0 : null;
+        LaunchPlan? Lift(PlanSolution s) => s.Ok && from0.FromSite && rest == null ? PlanLaunch.Find(system, from0, plan.Events[1], s.Legs[0], soonest, anchor) : null;
         PlanSolution Best() => main!.Result.Solution is var plain && refined!.Result.Solution is var other && Better(other, plain) ? other : plain;
         main = Task.Run(() => Solve(null, near), token);
         refined = main.ContinueWith(first =>
@@ -793,6 +909,8 @@ internal static class PlannerSession
     {
         Solution = answer.Solution;
         Launch = answer.Launch;
+        if (answer.Launch is { Options.Count: > 0 } lift && answer.Solution.Plan.Events[0].LiftOff == LiftOff.Best)
+            _anchor = lift.Options[0].T;
         FirstBurn = answer.First;
         Ui.Canvas.Palette.LegsGrey = answer.Solution is { Ok: true, Holds: false };
         Version++;
@@ -880,7 +998,6 @@ internal static class PlannerSession
         Ui.Canvas.Palette.LegsGrey = false;
         Trades = Array.Empty<PlannerTrade>();
         Failure = Note = "";
-        EarliestS = 0.0;
         Page = 0;
         Version++;
     }

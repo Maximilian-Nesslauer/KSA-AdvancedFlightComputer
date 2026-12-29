@@ -184,6 +184,14 @@ internal static class PlannerBurns
         return _candidate.Flight;
     }
 
+    /// <summary>The burn made here is in the flight plan of the craft, and stands there until it is flown or deleted.</summary>
+    public static bool Created(Vehicle? craft) => Made(craft) != null;
+
+    private static Node? Made(Vehicle? craft) => craft != null && _nodes.TryGetValue(craft.Id, out Node? node) && craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) ? node : null;
+
+    // The search looks for a burn there is still time for, so it would show the one a turn later.
+    private static NextBurn AsMade(NextBurn burn, Node node) => burn with { T = node.Burn.Time.Seconds() / DayS, Change = Vector(node.Change) * 1e-3 };
+
     /// <summary>Takes a finished burn and starts the next search. Called by the page each frame it draws.</summary>
     public static void Poll(Vehicle? craft)
     {
@@ -198,6 +206,13 @@ internal static class PlannerBurns
         if (_craft != craft.Id)
             Clear();
         _craft = craft.Id;
+        Node? made = Made(craft);
+        if (made != null && Next is { Ready: true } shown)
+        {
+            _work?.Stop.Cancel();
+            Next = AsMade(shown, made);
+            return;
+        }
         if (_work is { Run.IsCompleted: true } ended)
         {
             _work = null;
@@ -413,13 +428,13 @@ internal static class PlannerBurns
             Burn burn = node.Burn;
             Vehicle craft = burn.Vehicle;
             // Flown, taken out, or changed by the player.
-            if (craft is not { IsDisposed: false } || burn.Time != node.Time || burn.DeltaVVlf != node.DvVlf || now > node.Time)
+            if (craft is not { IsDisposed: false } || burn.Time != node.Time || burn.DeltaVVlf != node.DvVlf || (now > node.Time && !Burning(craft, node, now)))
             {
                 _nodes.Remove(id);
                 continue;
             }
             // It is in the plan a frame after it was made.
-            if (!craft.FlightComputer.BurnPlan.TryGetBurn(burn) || craft.FlightComputer.Burn is not { } target || target.StartedAt.HasValue || (target.IgnitionTime - now).Seconds() < AloneS)
+            if (now > node.Time || !craft.FlightComputer.BurnPlan.TryGetBurn(burn) || craft.FlightComputer.Burn is not { } target || target.StartedAt.HasValue || (target.IgnitionTime - now).Seconds() < AloneS)
                 continue;
             if (craft.Orbit is not { Eccentricity: < 1.0, Parent: { } parent } orbit || (parent is IOrbiter ? parent.Id : "") != node.Centre)
                 continue;
@@ -440,6 +455,10 @@ internal static class PlannerBurns
             DefaultCategory.Log.Info($"[AFC] Mission plan of {id}: the burn moves by {(time - node.Time).Seconds():F1} s, because the craft is {first / PlanMath.Deg:F2} deg off its place.");
         }
     }
+
+    // The time of a burn lies in its middle, so the second half still belongs to it. A burn that stops short does not hold the page for longer.
+    private static bool Burning(Vehicle craft, Node node, UniverseTime now)
+        => craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) && craft.FlightComputer.Burn is { StartedAt: not null } target && (now - node.Time).Seconds() < 1.2 * (node.Time - target.IgnitionTime).Seconds() + 10.0;
 
     // After a load the burns of the flight plan are other objects, with the time and the change of velocity they were saved with.
     private static void FindLost(UniverseTime now)

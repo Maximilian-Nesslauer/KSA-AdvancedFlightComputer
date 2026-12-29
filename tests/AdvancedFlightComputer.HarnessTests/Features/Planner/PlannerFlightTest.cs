@@ -53,6 +53,7 @@ public sealed class PlannerSolveTest : AfcTest
 // Parameters: craft (a vehicle save), to (the events by comma), burns (how many to fly), alt (km), window (days), dt (s, while the engines run), wall (s of real time after which no new burn starts), coasts (how many between two burns).
 // An event is a body, with what happens there after a colon: orbit (without one), air (an orbit caught by the air), flyby, airflyby or land.
 // target=<a vehicle save> puts another craft in an orbit about the home body, talt km up, and to=PlannerTarget is the rendezvous with it.
+// start=<a body> parks the craft there instead of at the home body, for a craft that flies well through air but has not the speed to get there.
 // assist=Titan puts a pass of that moon before the last event, for by=air through its air and for by=gravity over it.
 // A pass by air goes the way of the page: MEASURE (measure=0 leaves the assumed craft), SET AEROPASS, and entry guidance engaged turn s before the air. A landing gets its site with SET LANDING SITE, and with descend=1 LAND flies it, from orbit by EXECUTE and out of an arrival by ORBITAL ENTRY.
 // Both run at pace times real time, because the guidance solves against the wall clock.
@@ -113,7 +114,14 @@ public sealed class PlannerFlightTest : AfcTest
         {
             if (target.Length > 0)
                 VehicleSpawner.SpawnFromSave(target, t.System, home, TargetId, OrbitFixtures.CircularAt(home, TestSupport.Param("talt", 800.0) * 1000.0, driver.Elapsed));
-            craft = VehicleSpawner.SpawnFromSave(save, t.System, home, "PlannerFlight", OrbitFixtures.CircularAt(home, TestSupport.Param("alt", 400.0) * 1000.0, driver.Elapsed));
+            IParentBody from = home;
+            if (TestSupport.Param("start", "") is { Length: > 0 } start)
+            {
+                if (!t.Check("the start body is there", t.System.All.AsSpan().ToArray().FirstOrDefault(a => a.Id == start) is IParentBody, start))
+                    return;
+                from = (IParentBody)t.System.All.AsSpan().ToArray().First(a => a.Id == start);
+            }
+            craft = VehicleSpawner.SpawnFromSave(save, t.System, from, "PlannerFlight", OrbitFixtures.CircularAt(from, TestSupport.Param("alt", 400.0) * 1000.0, driver.Elapsed));
             Program.ControlledVehicle = craft;
             driver.Step(0.05, 2);
             t.Info($"{save}: {craft.TotalMass:F0} kg");
@@ -194,7 +202,7 @@ public sealed class PlannerFlightTest : AfcTest
                     Complete = Guided(t, driver, craft, state => fromOrbit ? Execute(craft, state) : Engage(state), landing: true);
                 return false;
             }
-            if (PlannerBurns.Next?.Why.StartsWith("PLAN COMPLETE", StringComparison.Ordinal) == true)
+            if (PlannerBurns.Next is { } end && (end.Why.StartsWith("PLAN COMPLETE", StringComparison.Ordinal) || end.Why.StartsWith("AT ", StringComparison.Ordinal)))
             {
                 Complete = true;
                 return false;
@@ -228,6 +236,31 @@ public sealed class PlannerFlightTest : AfcTest
             t.Info($"burn {number}: made {made.Time.Seconds() - burn.T * PlannerFrame.DayS:F1} s after the search, {made.DeltaVVlf.Length():F1} m/s, {Math.Acos(Math.Clamp(double3.Dot(way, asked) / way.Length() / asked.Length(), -1.0, 1.0)) * 180.0 / Math.PI:F2} deg off it, {Math.Acos(Math.Clamp(double3.Dot(way.NormalizeOrZero(), there.VelocityCci.Transform(craft.Parent.GetCci2Cce()).NormalizeOrZero()), -1.0, 1.0)) * 180.0 / Math.PI:F2} deg off prograde");
         }
 
+        // The page shows the burn that was made and no other, also when there is no time left to make it.
+        void Shown(string when)
+        {
+            PlannerBurns.Guard();
+            PlannerBurns.Poll(craft);
+            double off = PlannerBurns.Next is { Ready: true } shown && made != null ? shown.T * PlannerFrame.DayS - made.Time.Seconds() : double.NaN;
+            t.Check($"burn {number}: the page shows the burn made, {when}", PlannerBurns.Created(craft) && Math.Abs(off) < 1.0, $"{off:F1} s off, created {PlannerBurns.Created(craft)}");
+        }
+        Shown("just after");
+        // Deleted, the search goes on, and the burn is made again.
+        if (made != null && number == 1)
+        {
+            computer.RemoveBurn(made);
+            driver.Step(0.05, 2);
+            t.Check("a deleted burn leaves the page", !PlannerBurns.Created(craft));
+            PlannerBurns.Clear();
+            PlannerFlight.Wait(() => { PlannerBurns.Poll(craft); return PlannerBurns.Next != null; }, 60.0);
+            if (!t.Check("the page offers it again", PlannerBurns.Next is { Ready: true } same && Math.Abs(same.T - burn.T) < 1e-3, $"{(PlannerBurns.Next?.T - burn.T) * PlannerFrame.DayS:F0} s off"))
+                return false;
+            PlannerBurns.Create(craft);
+            driver.Step(0.05);
+            if (!t.Check("it is made again", computer.BurnPlan.TryGetBurn(0, out made) && made is not null))
+                return false;
+        }
+
         double mass = craft.TotalMass, seconds = Duration(craft, burn.Dv), lead = 0.5 * seconds + TestSupport.Param("turn", 900.0);
         // A coast is a conic in the game too, so long steps lose nothing. The time of the game is rounded, so the last hundredth stays.
         // Only on rails, though: a flight computer that holds an attitude keeps the craft in full physics, which steps through days of coast at a fixed rate.
@@ -248,6 +281,9 @@ public sealed class PlannerFlightTest : AfcTest
         computer.AttitudeMode = held;
         t.Info($"burn {number}: {steps} steps to it");
         t.Info($"burn {number}: starts after {_wall.Elapsed.TotalSeconds:F0} s of real time, {seconds:F0} s long");
+        // Months of coast empty the batteries of a craft without solar panels.
+        craft.RefillConsumables();
+        driver.Step(0.05);
         // The button of the page from here on, with an engine on as its hint asks for.
         for (int stage = 0; stage < 6 && !StagingHelpers.HasActiveEngineWithPropellant(craft); stage++)
             AutoStageFlightSupport.IgniteFirstStage(craft, driver);
@@ -260,6 +296,7 @@ public sealed class PlannerFlightTest : AfcTest
         while (ignition - driver.Elapsed.Seconds() - 5.0 is var wait && wait > 0.05)
             driver.Step(Math.Min(wait, 0.1));
         t.Info($"burn {number}: ignition in {ignition - driver.Elapsed.Seconds():F1} s, active engine {StagingHelpers.HasActiveEngineWithPropellant(craft)}, mode {computer.BurnMode}, mass {craft.TotalMass:F0} kg");
+        Shown("at ignition");
         if (!t.Check($"burn {number}: the thrust points along the burn", Off(craft, burn) < (burn.Dv > 50.0 ? 5.0 : 30.0), $"{Off(craft, burn):F1} deg off, frame {computer.ActiveControlFrame}, attitude {computer.AttitudeMode} {computer.AttitudeTrackTarget}, rates {craft.BodyRates.Length() * 57.3:F2} deg/s"))
             return false;
         double3 speed = craft.Orbit.StateVectors.VelocityCci;
@@ -282,6 +319,7 @@ public sealed class PlannerFlightTest : AfcTest
         // The call of the craft and not of its parts, which leaves the mass as it was.
         craft.RefillConsumables();
         driver.Step(0.05);
+        t.Check($"burn {number}: a flown burn leaves the page", !PlannerBurns.Created(craft));
         PlannerBurns.Clear();
         // What the planner makes of the orbit that the burn left.
         PlannerFlight.Wait(() => { PlannerBurns.Poll(craft); return PlannerBurns.Next != null; }, 60.0);
@@ -343,6 +381,10 @@ public sealed class PlannerFlightTest : AfcTest
             t.Info($"guidance is asked for {Height() / 1000.0:F0} km up at {craft.Orbit.StateVectors.VelocityCci.Length():F0} m/s, the air is {top / 1000.0:F0} km high");
             double pace = Math.Max(TestSupport.Param("pace", 2.0), 0.05), step = TestSupport.Param("gdt", 0.02), most = TestSupport.Param("guided", 7200.0), sim = 0.0, next = 0.0, lowest = double.MaxValue;
             bool began = false;
+            // Guidance forgets them at the end of the pass.
+            double3 outAsked = state.AeroPassOut;
+            double apAsked = state.AeroPassApKm;
+            double worst = 0.0;
             var clock = Stopwatch.StartNew();
             string status = "";
             while (sim < most)
@@ -365,12 +407,14 @@ public sealed class PlannerFlightTest : AfcTest
                 if (craft.IsDisposed)
                     return t.Check("the craft holds together", false, $"after {sim:F0} s");
                 lowest = Math.Min(lowest, Height());
+                if (state.OrbitalEntry.SpeedMs > 0.0 && state.OrbitalEntry.DragMs2 > 0.5)
+                    worst = Math.Max(worst, Math.Abs(state.OrbitalEntry.AlphaFlownDeg - state.OrbitalEntry.AlphaDeg));
                 bool flies = state.OrbitalEntry.Phase != GuidanceWindow.OrbitalEntryPhase.Idle;
                 began |= flies;
                 if (sim >= next)
                 {
                     next += 30.0;
-                    t.Info($"  t {sim,7:F1}  {Height() / 1000.0,8:F1} km  {craft.Orbit.StateVectors.VelocityCci.Length(),7:F0} m/s  bank {state.OrbitalEntry.Fast?.BankDeg ?? double.NaN:F0} deg  {state.OrbitalEntry.Phase} {(landing ? state.LandingStatus : "")}");
+                    t.Info($"  t {sim,7:F1}  {Height() / 1000.0,8:F1} km  {craft.Orbit.StateVectors.VelocityCci.Length(),7:F0} m/s  bank {state.OrbitalEntry.Fast?.BankDeg ?? double.NaN:F0} deg, flown {state.OrbitalEntry.BankFlownDeg:F0}, AoA {state.OrbitalEntry.AlphaFlownDeg:F0} of {state.OrbitalEntry.AlphaDeg:F0} deg, drag {state.OrbitalEntry.DragMs2:F1} m/s2  {state.OrbitalEntry.Phase} {(landing ? state.LandingStatus : "")}");
                 }
                 if (landing && craft.Situation.HasAnyContact())
                 {
@@ -383,6 +427,13 @@ public sealed class PlannerFlightTest : AfcTest
                 if (!began && !state.OrbitalEntry.EngagePending || began && !flies)
                     break;
             }
+            t.Check("the craft holds its attitude in the air", worst < 15.0, $"{worst:F0} deg of angle of attack off at most");
+            double energy = 0.5 * craft.Orbit.StateVectors.VelocityCci.LengthSquared() - body.Mu / craft.Orbit.StateVectors.PositionCci.Length();
+            double far = energy > 0.0 ? Math.Sqrt(2.0 * energy) : 0.0, ap = craft.Orbit.IsBound() ? (craft.Orbit.Apoapsis - body.MeanRadius) / 1000.0 : double.PositiveInfinity;
+            if (outAsked.Length() > 0.0)
+                t.Check("AEROPASS leaves at the speed asked for", Math.Abs(far - outAsked.Length()) < 0.05 * outAsked.Length() + 50.0, $"{far:F0} m/s, {outAsked.Length():F0} asked");
+            else
+                t.Check("AEROPASS leaves the apoapsis asked for", Math.Abs(ap - apAsked) < 0.25 * (apAsked + body.MeanRadius / 1000.0), $"{ap:F0} km, {apAsked:F0} asked");
             return t.Check("AEROPASS comes out on the way asked for", began && status.StartsWith("AEROPASS DONE", StringComparison.Ordinal) && !status.Contains("NOT CAPTURED") && !status.Contains("TOO SLOW"),
                 $"{status} Lowest {lowest / 1000.0:F1} km, {sim:F0} s, {state.FailedSteps} failed steps, e {craft.Orbit.Eccentricity:F3}, apoapsis {(craft.Orbit.IsBound() ? (craft.Orbit.Apoapsis - body.MeanRadius) / 1000.0 : double.NaN):F0} km");
         }

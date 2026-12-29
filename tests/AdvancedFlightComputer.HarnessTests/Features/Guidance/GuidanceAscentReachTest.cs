@@ -159,6 +159,7 @@ public sealed class GuidanceAscentReachTest : AfcTest
             Plan(t, vehicle, home, driver, state, 0.0, out double massEquator);
             if (double.IsFinite(massDueEast) && double.IsFinite(massEquator))
                 t.Info($"equatorial plan carries {(massDueEast - massEquator) / 1000.0:F2} t less to orbit than the plan due east ({massEquator / 1000.0:F2} t against {massDueEast / 1000.0:F2} t)");
+            CheckPlannedLaunch(t, vehicle, home, driver, state);
         }
         finally
         {
@@ -217,6 +218,95 @@ public sealed class GuidanceAscentReachTest : AfcTest
         state.LanDeg -= 20.0;
         ReachFacts? solved = Reach(vehicle, home);
         t.Check("the calculated climb solves the node, so the station plane shows nothing there", solved is { Shows: false });
+    }
+
+    // SET LAUNCH on the planner, then LAUNCH: it arms for the lift-off of the plan, days ahead, into the plane of the plan. One whose departure has passed never launches.
+    private static void CheckPlannedLaunch(TestContext t, Vehicle vehicle, IParentBody home, SimDriver driver, VehicleAutopilotState state)
+    {
+        const double Day = 86400.0, Inc = 40.0;
+        MethodInfo commit = AccessTools.Method(typeof(GuidanceWindow), "RunCommit");
+        void Launch() => commit.Invoke(null, new object[] { vehicle, GuidanceModeId.AscentUpfg, false });
+        void WindowStep()
+        {
+            state.LaunchWindowTick = 0;
+            StepLaunchWindow.Invoke(null, new object[] { vehicle, vehicle.Orbit, home, home.MeanRadius });
+        }
+        state.FlyConvexAscent = false;
+        try
+        {
+            double now = Universe.GetElapsedSeconds();
+            // The plane over the site 3.4 days from now.
+            double lift = now + 3.4 * Day;
+            double lan = LanOver(vehicle, home, Inc, false) + home.GetAngularVelocity() * (lift - now) * 180.0 / Math.PI;
+            lan -= 360.0 * Math.Floor(lan / 360.0);
+            var aim = new RouteLaunchAim(home.Id, lift + 0.3 * Day, "plan to Mars", new LiftOffPick(Inc, lan, lift, 210.0, ""));
+            t.Check("SET LAUNCH is free", GuidanceWindow.RouteLaunchRefusal(vehicle).Length == 0, GuidanceWindow.RouteLaunchRefusal(vehicle));
+            GuidanceWindow.SetRouteLaunch(vehicle, aim);
+            WindowStep();
+            t.CheckAbs("the window is the lift-off of the plan, s", state.LaunchTargetTime - lift, 0.0, 30.0);
+            t.Check("the orbit is that of the plan", Math.Abs(state.IncDeg - Inc) < 1e-6 && Math.Abs(state.LanDeg - lan) < 1e-6 && state.PeKm == 210.0 && state.ApKm == 210.0,
+                $"INC {state.IncDeg:F3}, LAN {state.LanDeg:F3} of {lan:F3}, {state.PeKm:F0} x {state.ApKm:F0} km");
+            var saved = CraftSettings.Record(state).ToDictionary(x => x.Key, x => x.Value);
+            RouteLaunchAim? before = state.RouteLaunch;
+            state.RouteLaunch = null;
+            CraftSettings.Apply(state, saved);
+            t.Check("a save keeps the launch", before != null && state.RouteLaunch == before);
+            state.MoonTransferId = "Luna";
+            WindowStep();
+            t.Check("a moon picked on LAUNCH drops the plan", state.RouteLaunch == null);
+            state.MoonTransferId = "";
+            GuidanceWindow.SetRouteLaunch(vehicle, aim);
+            WindowStep();
+            Launch();
+            t.Check("LAUNCH arms for the lift-off and does not leave at once", state.LaunchArmed && !state.Running, $"armed {state.LaunchArmed}, running {state.Running}, status '{state.Status}'");
+            t.CheckAbs("it counts down to the lift-off of the plan, s", state.LaunchTargetTime - lift, 0.0, 30.0);
+            WindowStep();
+            t.Check("it goes on waiting", state.LaunchArmed && !state.Running, state.Status);
+            AbortAscent.Invoke(null, new object[] { vehicle });
+
+            // The same with the calculated climb: LAUNCH solves it for the lift-off of the plan and then arms.
+            state.FlyConvexAscent = true;
+            GuidanceWindow.SetRouteLaunch(vehicle, aim);
+            WindowStep();
+            Launch();
+            t.Check("LAUNCH calculates the climb first", state.ConvexLaunchPending && !state.Running, state.Status);
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (state.ConvexLaunchPending && clock.Elapsed.TotalSeconds < PlanTimeoutS)
+            {
+                Thread.Sleep(200);
+                driver.Step(0.005);
+            }
+            t.Info($"climb for the lift-off: {clock.Elapsed.TotalSeconds:F0} s, {state.AscentPlan?.Solution.Message}, failure '{state.ConvexLaunchFailure}', {vehicle.TotalMass / 1000.0:F1} t");
+            t.Check("then it arms for the lift-off of the plan", state.LaunchArmed && !state.Running && Math.Abs(state.LaunchTargetTime - lift) < 30.0, $"armed {state.LaunchArmed}, {state.LaunchTargetTime - lift:F0} s off, '{state.ConvexLaunchFailure}'");
+            t.Check("the climb goes into the plane of the plan", state.AscentPlan is { Usable: true } climb && Math.Abs(Math.IEEERemainder(climb.LanDeg - lan, 360.0)) < 2.0, $"LAN {state.AscentPlan?.LanDeg:F2} of {lan:F2}");
+            AbortAscent.Invoke(null, new object[] { vehicle });
+            state.FlyConvexAscent = false;
+
+            GuidanceWindow.SetRouteLaunch(vehicle, aim with { DepartAtS = now - 60.0 });
+            WindowStep();
+            t.Check("a plan whose departure has passed stays on LAUNCH", state.RouteLaunch != null);
+            Launch();
+            t.Check("LAUNCH refuses it", !state.LaunchArmed && !state.Running && state.Status == RouteText.DeparturePassed, state.Status);
+
+            // Lift-off just missed: the next one comes after the departure.
+            double missed = now - 1800.0;
+            double behind = LanOver(vehicle, home, Inc, false) - home.GetAngularVelocity() * 1800.0 * 180.0 / Math.PI;
+            GuidanceWindow.SetRouteLaunch(vehicle, aim with { DepartAtS = now + 1800.0, Pick = aim.Pick with { LiftOffAtS = missed, LanDeg = behind } });
+            WindowStep();
+            Launch();
+            t.Check("LAUNCH refuses a lift-off that was missed", !state.LaunchArmed && !state.Running && state.Status == RouteText.LaunchTooLate, state.Status);
+        }
+        finally
+        {
+            if (state.Running || state.LaunchArmed)
+                AbortAscent.Invoke(null, new object[] { vehicle });
+            state.RouteLaunch = null;
+            state.PlaneTarget = null;
+            state.ChaseDriven = false;
+            state.LaunchTargetTime = double.NaN;
+            state.FlyConvexAscent = true;
+            driver.Step(0.02, 2);
+        }
     }
 
     private static double LanOver(Vehicle vehicle, IParentBody home, double incDeg, bool descending)

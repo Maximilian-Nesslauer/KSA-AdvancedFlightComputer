@@ -471,7 +471,7 @@ public sealed class VehicleAutopilotState
     /// </summary>
     public AscentPlaneTarget PlaneTarget;
 
-    /// <summary>The departure of a route from TRANSFER that the launch plane has to hold. Null for none. A picked target or moon replaces it, and a save does not keep it.</summary>
+    /// <summary>The departure of a route from TRANSFER that the launch plane has to hold. Null for none. A picked target or moon replaces it. A save keeps it, not armed.</summary>
     public RouteLaunchAim RouteLaunch;
 
     /// <summary>THEN on the LAUNCH page: the moon the craft goes on to after a completed ascent, empty to stay in the parking orbit. The ascent itself does not read it: the chain starts once the ascent has handed the craft back (StepMoonTransfer), and it clears this when it ends or stops.</summary>

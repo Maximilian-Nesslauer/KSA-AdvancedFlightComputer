@@ -111,6 +111,8 @@ public sealed record PlanEvent
 
     // Landing, and the launch site of the departure
     public string Site { get; init; } = "";
+    /// <summary>The name of the site under a craft on the ground, wherever it stands.</summary>
+    public const string CraftSite = "CURRENT POSITION";
     public double Lat { get; init; }
     public double Lon { get; init; }
     /// <summary>Hours after capture in which the orbit passes over the site.</summary>

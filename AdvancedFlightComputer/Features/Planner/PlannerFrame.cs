@@ -146,6 +146,9 @@ internal static class PlannerFrame
         return ellipse;
     }
 
+    /// <summary>The craft stands on the ground of a body.</summary>
+    public static bool OnGround(Vehicle? source) => source is { IsDisposed: false, Parent: IOrbiter } && source.Situation.HasAnyContact();
+
     /// <summary>The first event: from the orbit of the craft, or from the ground under it. Without a craft that the plan can start at, from a low orbit about the home body.</summary>
     public static PlanEvent Start(PlanSystem system, Vehicle? source)
     {
@@ -156,7 +159,7 @@ internal static class PlannerFrame
         if (source.Situation.HasAnyContact() || !(source.Orbit.Periapsis > source.Parent.GetNearSurfaceRadius()))
         {
             double3 lla = source.Parent.GetLlaFromCcf(source.Orbit.StateVectors.PositionCci.Transform(source.Parent.GetCci2Ccf()));
-            return e with { FromSite = true, Lat = Math.Round(lla.X, 3), Lon = Math.Round(lla.Y, 3) };
+            return e with { FromSite = true, Site = PlanEvent.CraftSite, Lat = Math.Round(lla.X, 3), Lon = Math.Round(lla.Y, 3) };
         }
         double alt = Math.Round((source.Orbit.Periapsis - source.Parent.MeanRadius) / 1000.0, 1);
         double high = source.Orbit.Eccentricity < 1.0 ? Math.Round((source.Orbit.Apoapsis - source.Parent.MeanRadius) / 1000.0, 1) : double.NaN;

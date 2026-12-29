@@ -452,7 +452,8 @@ internal static class PlannerView
             if (onBoard > 0.0)
             {
                 Row("ON BOARD", Fmt.DvWhole(onBoard));
-                Row("MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
+                // On the ground the climb is not in the plan.
+                Row(!flown && Plan.Events[0].FromSite ? "LEFT FOR ASCENT" : "MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
             if (PlannerSession.LookingEarlier)
@@ -468,6 +469,10 @@ internal static class PlannerView
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);
     }
 
+    // A departure to a pass of the same body goes on to somewhere else.
+    private static string Via(PlanFlight? flight, NextBurn burn)
+        => burn.Kind == NextKind.Departure && burn.Target == burn.Centre && flight?.Stops.Skip(flight.Leg + 1).FirstOrDefault(s => s.Body != burn.Target) is { } on ? on.Body : "";
+
     /// <summary>The burn the footer makes, from where the craft is now.</summary>
     private static void DrawNextBurn(Vehicle? source)
     {
@@ -476,6 +481,25 @@ internal static class PlannerView
         {
             if (PlannerSession.CraftElsewhere)
                 DrawFromCraft(source!);
+            else if (PlannerSession.ClimbedAlready)
+            {
+                ConsoleUi.WarningWrapped(PlannerText.StillOnSite);
+                if (ConsoleUi.ButtonRow("START", PlannerText.UseOrbit, "AfcPlannerUseOrbit", PlannerText.UseOrbitTip))
+                    PlannerSession.UseCraftOrbit();
+            }
+            else if (Plan.Last > 0 && Plan.Events[0].FromSite && PlannerSession.StartsAtCraft && PlannerFrame.OnGround(source))
+            {
+                if (PlannerSession.Launch?.Best is { } lift)
+                {
+                    ConsoleUi.SectionHead("LAUNCH");
+                    Row("LIFT-OFF", When(lift.T));
+                    Row("AZIMUTH", Fmt.Deg(lift.AzimuthDeg));
+                    Row("INC", Fmt.Deg(lift.IncDeg));
+                    Row("LAN", Fmt.Deg(lift.LanDeg));
+                }
+            }
+            else if (Plan.Last > 0 && Plan.Events[0].FromSite && PlannerSession.StartsAtCraft)
+                ConsoleUi.MutedWrapped(PlannerText.Climbing);
             else if (PlannerBurns.OtherOrbit(source))
                 ConsoleUi.WarningWrapped(PlannerText.OtherOrbit);
             else if (Plan.Last > 0)
@@ -488,8 +512,12 @@ internal static class PlannerView
             Row("FLIES", PlannerText.Flies(held, flight.Leg + 1, flight.Legs.Count));
         if (PlannerBurns.Next is { Ready: true } burn)
         {
-            Row("BURN", PlannerText.BurnName(burn.Kind.ToString(), burn.Target));
+            Row("BURN", PlannerText.BurnName(burn.Kind.ToString(), burn.Target, Via(flight, burn)));
             Row("IN", When(burn.T));
+            if (PlannerBurns.Created(source))
+                Row("STATUS", PlannerText.BurnMade);
+            if (burn.Kind == NextKind.Departure && flight != null && Math.Abs(burn.T - flight.Legs[flight.Leg].Depart) > 0.1)
+                ConsoleUi.MutedWrapped(PlannerText.OtherPass(When(flight.Legs[flight.Leg].Depart)));
             Row("DV", Fmt.Dv(burn.Dv));
             if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
                 ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft));
@@ -550,7 +578,7 @@ internal static class PlannerView
     private static CommitSpec? BurnCommit(Vehicle source, CommitAction again)
     {
         if (CourseCorrector.BurnPlanned(source) && PlannerBurns.Holds(source))
-            return ReferenceEquals(source, Program.ControlledVehicle) && !BurnModeInput.StockAutoOnNode(source) ? PageKit.FlyNextNode(source, "BURN CREATED") : CommitSpec.StatusOnly("BURN PLANNED");
+            return ReferenceEquals(source, Program.ControlledVehicle) && !BurnModeInput.StockAutoOnNode(source) ? PageKit.FlyNextNode(source, "BURN CREATED").WithFuelFact(PlannerBurns.Next is { Ready: true } made ? ShortFor(source, made) : "") : CommitSpec.StatusOnly("BURN PLANNED");
         if (PlannerBurns.Next is not { } burn)
             return PlannerBurns.Holds(source) ? CommitSpec.StatusOnly("WORKING OUT BURN", true) with { Secondary = again } : null;
         if (burn.AirPassOut.Length > 0.0)
@@ -580,7 +608,7 @@ internal static class PlannerView
         if (!burn.Ready)
             return CommitSpec.StatusOnly(double.IsFinite(burn.Until) ? PlannerText.Wait(burn.Why, When(burn.Until)) : burn.Why) with { Secondary = again };
         return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
-            Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true);
+            Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true).WithFuelFact(ShortFor(source, burn));
     }
 
     public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Count(leg => leg.Burn != null), s.Legs.Sum(leg => leg.Burn?.Dv ?? 0.0));
@@ -1048,7 +1076,8 @@ internal static class PlannerView
         DrawLimits(0, solved);
         if (b.Craft)
             return;
-        if (!e.FromSite && PlannerSession.StartsAtCraft)
+        bool ground = PlannerSession.StartsAtCraft && PlannerFrame.OnGround(PlannerSession.Source);
+        if (!e.FromSite && PlannerSession.StartsAtCraft && !ground)
         {
             int plane = ConsoleUi.ChoiceRow("ORBIT", "AfcPlannerPlane", PlannerText.Planes, e.Parked != null ? 0 : 1, default, PlannerText.PlaneCards);
             if (plane >= 0 && plane == 0 != (e.Parked != null))
@@ -1065,11 +1094,10 @@ internal static class PlannerView
         }
         else
             Field(0, "PARK ALT", "##AfcPlannerPark"u8, e.Pe, (x, v) => x with { Pe = v, Ap = v }, 10.0, 0.0, 1e8, "km", "The round orbit the plan leaves from.");
-        Field(0, "PASSES", "##AfcPlannerPasses"u8, e.Passes, (x, v) => x with { Passes = (int)v }, 1.0, 1.0, 20.0, "", "Burns at periapsis the departure is split in.");
         int start = ConsoleUi.ChoiceRow("START", "AfcPlannerStart", PlannerText.Starts, e.FromSite ? 1 : 0);
         if (start >= 0 && start == 1 != e.FromSite)
         {
-            PlannerSession.SetEvent(0, e with { FromSite = start == 1, LiftOff = LiftOff.Best, Hold = null });
+            PlannerSession.SetEvent(0, start == 1 ? OnSite(e, b, ground) : e with { FromSite = false, LiftOff = LiftOff.Best, Hold = null });
             ConsoleUi.ShapeChanged = true;
             return;
         }
@@ -1077,6 +1105,8 @@ internal static class PlannerView
             return;
         if (!e.FromSite)
         {
+            if (ground)
+                ConsoleUi.MutedWrapped(PlannerText.LaunchFirst);
             Optional(0, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, 30.0, (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", "The inclination of the parking orbit. Off: the lowest one that holds the departure direction.");
             return;
         }
@@ -1085,7 +1115,9 @@ internal static class PlannerView
         if (lift >= 0 && lift != (int)e.LiftOff)
         {
             var way = (LiftOff)lift;
-            PlannerSession.SetEvent(0, e with { LiftOff = way, Hold = null, LiftOffAt = way == LiftOff.Time ? PlannerSession.Launch?.Best?.T ?? solved : null });
+            // NOW leaves now, whatever the window is.
+            Edit(PlanEdit.Fix(System, (way == LiftOff.Now ? Plan with { Earliest = PlannerFrame.Now, Window = Math.Max(1.0, Plan.Earliest + Plan.Window - PlannerFrame.Now) } : Plan)
+                .With(0, e with { LiftOff = way, Hold = null, LiftOffAt = way == LiftOff.Time ? PlannerSession.Launch?.Best?.T ?? solved : null })));
             ConsoleUi.ShapeChanged = true;
             return;
         }
@@ -1095,22 +1127,46 @@ internal static class PlannerView
             if (ConsoleUi.TimeRow("LIFT-OFF IN", "AfcPlannerLiftOffAt", ref seconds, RouteText.WindowTip))
                 PlannerSession.SetEvent(0, e with { LiftOffAt = PlannerFrame.Now + seconds / DayS });
         }
+        if (e.LiftOff == LiftOff.Best && !(Plan.Last > 0 && PlanEdit.Place(System, Plan.Events[1].Body).Craft))
+            Optional(0, "INC", "AfcPlannerIncOn", "##AfcPlannerInc"u8, e.Inc, Math.Ceiling(Math.Abs(e.Lat)), (x, v) => x with { Inc = v }, 1.0, 0.0, 180.0, "deg", PlannerText.IncTip);
         Field(0, "MIN AZIMUTH", "##AfcPlannerAzMin"u8, e.AzMin, (x, v) => x with { AzMin = v }, 1.0, 0.0, 360.0, "deg");
         Field(0, "MAX AZIMUTH", "##AfcPlannerAzMax"u8, e.AzMax, (x, v) => x with { AzMax = v }, 1.0, 0.0, 360.0, "deg");
     }
 
+    // Where the craft stands, else the first site known there.
+    private static PlanEvent OnSite(PlanEvent e, PlanBody b, bool ground)
+    {
+        e = e with { FromSite = true, LiftOff = LiftOff.Best, Hold = null, Parked = null, Ap = e.Pe, Inc = null };
+        if (ground)
+            return AtCraft(e);
+        return e.Site.Length == 0 && e.Lat == 0.0 && e.Lon == 0.0 && LandingSiteRegistry.On(Universe.CurrentSystem?.Get(b.Name) as IParentBody) is { Count: > 0 } sites
+            ? e with { Site = sites[0].Name, Lat = sites[0].LatDeg, Lon = sites[0].LonDeg } : e;
+    }
+
+    private static PlanEvent AtCraft(PlanEvent e) => PlannerFrame.Start(System, PlannerSession.Source) is { FromSite: true } at ? e with { Site = at.Site, Lat = at.Lat, Lon = at.Lon } : e;
+
     private static void DrawSite(int i, PlanEvent e, PlanBody b)
     {
         IReadOnlyList<LandingSite> sites = LandingSiteRegistry.On(Universe.CurrentSystem?.Get(b.Name) as IParentBody);
-        if (sites.Count > 0)
+        bool craft = i == 0 && PlannerSession.StartsAtCraft && PlannerFrame.OnGround(PlannerSession.Source);
+        if (sites.Count > 0 || craft)
         {
-            var names = new List<string> { PlannerText.Custom };
+            var names = new List<string>();
+            if (craft)
+                names.Add(PlanEvent.CraftSite);
+            names.Add(PlannerText.Custom);
+            int custom = names.Count - 1;
             names.AddRange(sites.Select(x => x.Name));
-            int picked = ConsoleUi.ComboRow("SITE".AsSpan(), "AfcPlannerSite".AsSpan(), Math.Max(0, names.IndexOf(e.Site)), names);
-            if (picked == 0 && e.Site.Length > 0)
+            int now = names.IndexOf(e.Site) is >= 0 and var known ? known : custom;
+            int picked = ConsoleUi.ComboRow("SITE".AsSpan(), "AfcPlannerSite".AsSpan(), now, names);
+            if (picked == now)
+                picked = -1;
+            if (craft && picked == 0)
+                PlannerSession.SetEvent(i, AtCraft(e));
+            else if (picked == custom)
                 PlannerSession.SetEvent(i, e with { Site = "" });
-            else if (picked > 0)
-                PlannerSession.SetEvent(i, e with { Site = names[picked], Lat = sites[picked - 1].LatDeg, Lon = sites[picked - 1].LonDeg });
+            else if (picked > custom)
+                PlannerSession.SetEvent(i, e with { Site = names[picked], Lat = sites[picked - custom - 1].LatDeg, Lon = sites[picked - custom - 1].LonDeg });
         }
         Field(i, "LATITUDE", "##AfcPlannerLat"u8, e.Lat, (x, v) => x with { Lat = v, Site = "" }, 0.1, -90.0, 90.0, "deg N");
         Field(i, "LONGITUDE", "##AfcPlannerLon"u8, e.Lon, (x, v) => x with { Lon = v, Site = "" }, 0.1, -180.0, 360.0, "deg E");
@@ -1305,8 +1361,6 @@ internal static class PlannerView
 
     private static void DrawDepartureResults(PlanSolution s, PlanEvent e, PlanBody b, PlanStop at, PlanLeg away)
     {
-        if (e.Passes > 1)
-            Row("DV PER PASS", Fmt.DvWhole(at.Dv / e.Passes));
         if (PlannerBurns.LongDeparture(PlannerSession.Source, s) is { } burn)
         {
             Row("BURN TIME", Fmt.Time(burn.Seconds));
@@ -1325,11 +1379,12 @@ internal static class PlannerView
             }
             if (e.Parked is { } own)
             {
-                Row("OFF ORBIT PLANE", Fmt.Deg(Math.Abs(PlanMath.Asin(V3.Dot(leaving.Unit(), own.Normal))) / PlanMath.Deg));
+                double tilt = Math.Abs(PlanMath.Asin(V3.Dot(leaving.Unit(), own.Normal))) / PlanMath.Deg;
+                Row("OFF ORBIT PLANE", Fmt.Deg(tilt), tilt > RouteText.PlaneOffLimitDeg ? PlanVerdict.Warn : PlanVerdict.None);
                 Row("PLANE DV", Fmt.DvWhole(Math.Max(0.0, at.Dv - PlanCosts.BurnFromOrbit(b, leaving.Length, own.Pe, own.Ap))));
             }
             // The delta-v takes a burn in the plane of the orbit, so an orbit out of that plane costs more.
-            else if (!e.FromSite && !b.Craft && PlannerSession.StartsAtCraft && PlannerSession.Source?.Orbit is { } orbit)
+            else if (!e.FromSite && !b.Craft && PlannerSession.StartsAtCraft && !PlannerFrame.OnGround(PlannerSession.Source) && PlannerSession.Source?.Orbit is { } orbit)
             {
                 V3 to = b.ToBody(leaving);
                 var r = orbit.StateVectors.PositionCci;
@@ -1355,6 +1410,11 @@ internal static class PlannerView
         {
             Row("AZIMUTH", Fmt.Deg(best.AzimuthDeg), best.InLimits ? PlanVerdict.None : PlanVerdict.Bad);
             Row("INC", Fmt.Deg(best.IncDeg));
+            if (launch.Aim is { } to)
+            {
+                (double least, double most) = PlanLaunch.Inclinations(e.Lat, to);
+                Row("INC RANGE", PlannerText.IncRange(least, most));
+            }
             Row("LAN", Fmt.Deg(best.LanDeg));
             Row("ROTATION LOSS", Fmt.DvWhole(best.RotationLoss));
             if (launch.ToCraftPlane)
@@ -1713,6 +1773,16 @@ internal static class PlannerView
 
     #endregion
 
+    // A launch from this far off the site planned goes into another plane than planned.
+    private const double MostOffSiteDeg = 0.1;
+
+    private static double OffSiteDeg(Vehicle source, PlanEvent e)
+        => PlannerFrame.Start(System, source) is { FromSite: true } at ? PlanMath.Acos(V3.Dot(PlanCosts.Direction(at.Lon, at.Lat), PlanCosts.Direction(e.Lon, e.Lat))) / PlanMath.Deg : 0.0;
+
+    // What is missing on board for the burn on the page, or empty.
+    private static string ShortFor(Vehicle source, NextBurn burn)
+        => BurnBudget.OnBoard(BurnBars.StagesOf(source)) is > 0.0 and var has && has < burn.Dv ? PlannerText.ShortBy(burn.Dv - has) : "";
+
     private static CommitSpec BuildCommit(Vehicle? source, PlanSolution? s, int e)
     {
         var again = new CommitAction(PlannerText.SolveVerb, "", PlannerText.SolveTip, PlannerSession.Again, Danger: false, Ungated: true);
@@ -1722,16 +1792,21 @@ internal static class PlannerView
             return CommitSpec.StatusOnly("SOLVING");
         if (s is not { Ok: true })
             return CommitSpec.StatusOnly(Plan.Last == 0 ? "NO DESTINATION" : s?.Failure ?? "") with { Secondary = again };
-        if (e == 0 && s.Holds && source != null && PlannerSession.StartsAtCraft && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
+        if (s.Holds && source != null && PlannerSession.StartsAtCraft && Plan.Events[0].FromSite && PlannerSession.Launch is { } launch)
         {
             PlanLeg leg = s.Legs[0];
-            V3 to = launch.Asymptote ?? System[Plan.Events[0].Body].ToBody(leg.To);
-            var aim = new RouteLaunchAim(new double3(to.X, to.Y, to.Z), Plan.Events[0].Body, leg.Depart * DayS, "plan to " + NameOf(Plan.Events[1]));
-            string no = PlannerSession.Refining ? PlannerText.Refining : launch.ToCraftPlane ? PlannerText.CraftPlane : GuidanceWindow.RouteLaunchRefusal(source);
-            if (no.Length == 0)
-                no = GuidanceWindow.RouteLaunchPlane(source, aim) is not { } found ? RouteText.NoLaunchPlane : found.WaitSec > FromNow(leg.Depart) ? RouteText.WindowTooLate : "";
-            return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
+            PlanEvent first = Plan.Events[0];
+            string no = PlannerSession.Refining ? PlannerText.Refining : !PlannerFrame.OnGround(source) ? PlannerText.NotOnGround : OffSiteDeg(source, first) > MostOffSiteDeg ? PlannerText.OtherSite
+                : launch.Best is not { InLimits: true } ? PlannerText.NoLiftOff : launch.Best.T < PlannerFrame.Now ? PlannerText.LiftOffPassed
+                : PlanStatus.LateLaunch(s, launch) ? PlannerText.LaunchLate : launch.ToCraftPlane && launch.Best.OffPlaneDeg > PlanStatus.PlaneLimitDeg ? PlannerText.LaunchOffPlane : GuidanceWindow.RouteLaunchRefusal(source);
+            RouteLaunchAim? aim = null;
+            if (launch.Best is { } best)
+                aim = new RouteLaunchAim(first.Body, Math.Max(leg.Depart, best.T + 1.0 / 24.0) * DayS, "plan to " + NameOf(Plan.Events.Skip(1).LastOrDefault(x => x.Body != first.Body) ?? Plan.Events[^1]),
+                    new LiftOffPick(best.IncDeg, best.LanDeg, best.T * DayS, first.Pe, launch.ToCraftPlane ? Plan.Events[1].Body : ""));
+            return new CommitSpec(RouteText.LaunchVerb, FlownBy.Nobody, no, launch.Best is { } at ? PlannerText.LaunchFact(When(at.T), at.IncDeg, at.LanDeg) : "", Tooltip: RouteText.LaunchTip, Secondary: again, Act: () =>
             {
+                if (aim == null)
+                    return;
                 GuidanceWindow.SetRouteLaunch(source, aim);
                 PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Launch));
@@ -1740,8 +1815,8 @@ internal static class PlannerView
         // The nearest plan is there to look at.
         if (!s.Holds)
             return CommitSpec.StatusOnly(PlannerText.NoBurns) with { Secondary = again };
-        if (source != null && BurnCommit(source, again) is { } first)
-            return first;
+        if (source != null && BurnCommit(source, again) is { } next)
+            return next;
         return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };
     }
 

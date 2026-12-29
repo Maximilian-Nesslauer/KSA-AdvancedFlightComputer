@@ -118,6 +118,7 @@ internal static class SettingAccess
                 return chased ? "Set from the target." : plane != null ? "Set for " + plane.Label + "." : "";
             case nameof(VehicleAutopilotState.PeKm):
             case nameof(VehicleAutopilotState.ApKm):
+                return chased ? "Set from the target." : plane != null && state.RouteLaunch != null ? "Set for " + plane.Label + "." : "";
             case nameof(VehicleAutopilotState.ArgPeDeg):
             case nameof(VehicleAutopilotState.ArgPeFixed):
                 return chased ? "Set from the target." : "";

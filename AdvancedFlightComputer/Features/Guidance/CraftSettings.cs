@@ -29,6 +29,7 @@ internal static class CraftSettings
     private const string MoonKey = nameof(VehicleAutopilotState.MoonTransferId);
     private const string MoonCaptureKey = nameof(VehicleAutopilotState.MoonTransferCapture);
     private const string EngineGroupsKey = "LandingEngineGroups";
+    private const string RouteLaunchKey = nameof(VehicleAutopilotState.RouteLaunch);
     // The body whose defaults the record is measured against (BodySettings). A record without one, from before per-body defaults, is measured against the defaults of every body.
     private const string BodyKey = nameof(VehicleAutopilotState.DefaultsBody);
 
@@ -167,6 +168,9 @@ internal static class CraftSettings
             if (state.MoonTransferCapture)
                 record.Add((MoonCaptureKey, "true"));
         }
+        // The craft can wait for weeks on the pad for the lift-off of its plan.
+        if (state.RouteLaunch is { } launch)
+            record.Add((RouteLaunchKey, Quote(JsonSerializer.Serialize(launch))));
         if (state.EngineGroups.Count != 0)
             record.Add((EngineGroupsKey, Quote(JsonSerializer.Serialize(state.EngineGroups))));
         return record;
@@ -214,6 +218,19 @@ internal static class CraftSettings
                 state.MoonTransferCapture = captureOn;
                 applied++;
             }
+        }
+        if (record.TryGetValue(RouteLaunchKey, out string? launchRaw) && TryUnquote(launchRaw, out string launchJson))
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<RouteLaunchAim>(launchJson) is { BodyId: not null, Label: not null, Pick: { TargetId: not null } pick } aim)
+                {
+                    state.RouteLaunch = aim;
+                    state.TargetId = pick.TargetId;
+                    applied++;
+                }
+            }
+            catch (JsonException) { }
         }
         if (record.TryGetValue(EngineGroupsKey, out string? engineRaw) && TryUnquote(engineRaw, out string engineJson))
         {
