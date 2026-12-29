@@ -169,6 +169,8 @@ public sealed class PlanStop
     public double? CaptureDv, RaiseDv, BrakeDays;
     /// <summary>See <see cref="ArrivalCost.WindowKm"/>.</summary>
     public double? WindowKm;
+    /// <summary>See <see cref="PlanHeat.Of"/>, with a nose of 1 m. NaN until somebody asks.</summary>
+    internal double Heat = double.NaN;
     public Landing? Land;
     public Meeting? Meet;
     /// <summary>The craft goes past this body straight to its moon.</summary>

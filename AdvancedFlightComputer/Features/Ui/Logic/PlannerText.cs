@@ -235,11 +235,25 @@ internal static class PlannerText
     };
     public const string Measure = "MEASURE";
     public const string Measuring = "MEASURING";
-    public const string MeasureTip = "Sweeps the craft belly first, as entry guidance does, and takes its L/D, its drag area, its mass now and the load limit set on LAND.";
+    public const string MeasureTip = "Sweeps the craft belly first, as entry guidance does, and takes its L/D, its drag area, its mass now, and the limits for load and heating set on LAND.";
 
     public static string Window(double low, double high, string unit = "deg") => low.ToString("F1", Fmt.Inv) + " - " + high.ToString("F1", Fmt.Inv) + " " + unit;
 
     public static string NoWindow(double speed, double load) => string.Create(Fmt.Inv, $"NO ENTRY AT {speed:F1} KM/S: ENOUGH DRAG TO STAY IN THE AIR EXCEEDS {load:F1} G.");
+
+    public const string MaxHeatTip = "Entry guidance holds it where it can. A pass with more gets a warning. 0: no limit.";
+
+    public static string Heat(double kWm2) => kWm2.ToString("F0", Fmt.Inv) + " kW/m2";
+
+    public static string HeatHigh(double kWm2, double most) => string.Create(Fmt.Inv, $"HEATING {kWm2:F0} KW/M2, MAX {most:F0}.");
+
+    public const string AirSaves = "AIR SAVES";
+    public static readonly string[] AirHeads = { "BY AIR", "TOTAL DV", "SAVES", "STATUS" };
+    public const string AirTip = "The whole plan with a pass through the air there. A pick puts it in the plan.";
+
+    /// <summary>Where air would save: at an event itself, or at a moon passed before it.</summary>
+    /// <param name="before">The event it goes before, as E3, or empty.</param>
+    public static string AirAt(string page, string body, string before) => before.Length > 0 ? body.ToUpperInvariant() + " BEFORE " + before : page;
 
     public static string NoAirWay(double arrives, double leaves, double load) => string.Create(Fmt.Inv, $"NO AIR PASS FROM {arrives:F1} TO {leaves:F1} KM/S V INF WITHIN {load:F1} G.");
 

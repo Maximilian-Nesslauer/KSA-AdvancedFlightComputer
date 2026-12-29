@@ -30,6 +30,8 @@ internal static partial class Program
         Check("notes name what went with an edit", PlannerText.ArriveDropped("", new[] { "E3 IO" }) == "ARRIVE DROPPED: E3 IO" && PlannerText.ArriveDropped("X", Array.Empty<string>()) == "X" && PlannerText.AlsoDeleted("MARS", new[] { "EARTH" }) == "MARS DELETED, WITH EARTH" && PlannerText.AlsoDeleted("MARS", Array.Empty<string>()) == "");
         Check("an arrival says how late it is", PlannerText.Arrival("X", 3600.0) == "X" && PlannerText.Arrival("X", 864000.0).EndsWith(" LATE", StringComparison.Ordinal) && PlannerText.Arrival("X", -864000.0).EndsWith(" EARLY", StringComparison.Ordinal), PlannerText.Arrival("X", 864000.0));
         Check("a wait says how long to warp", PlannerText.Wait("COAST", "IN 3 d") == "COAST. WARP, IN 3 d" && PlannerText.Wait("COAST", "NOW") == "COAST");
+        Check("heating has its limit beside it", PlannerText.Heat(1473.4) == "1473 kW/m2" && PlannerText.HeatHigh(1473.4, 440.0) == "HEATING 1473 KW/M2, MAX 440.", PlannerText.HeatHigh(1473.4, 440.0));
+        Check("a saving names the event, or the moon and the event after it", PlannerText.AirAt("E2 SATURN", "Saturn", "") == "E2 SATURN" && PlannerText.AirAt("E3 TITAN", "Titan", "E3") == "TITAN BEFORE E3", PlannerText.AirAt("E3 TITAN", "Titan", "E3"));
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);
     }

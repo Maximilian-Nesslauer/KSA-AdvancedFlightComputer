@@ -13,12 +13,13 @@ public static class PlanStatus
     /// <summary>An orbit this far off its target plane costs a burn worth a warning, deg.</summary>
     private const double PlaneLimitDeg = 0.5;
     private const double PoweredDv = 50.0;
+    private const string Hot = "HEAT HIGH";
 
     /// <param name="breaches">What <see cref="PlanCheck"/> found.</param>
     public static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch, IReadOnlyList<PlanReading>? breaches = null)
     {
         (PlanVerdict tone, string text) = Of(system, solution, index, launch);
-        return tone == PlanVerdict.Good && breaches != null && breaches.Any(b => b.Event == index) ? (PlanVerdict.Warn, "OFF LIMIT") : (tone, text);
+        return (tone == PlanVerdict.Good || text == Hot) && breaches != null && breaches.Any(b => b.Event == index) ? (PlanVerdict.Warn, "OFF LIMIT") : (tone, text);
     }
 
     private static (PlanVerdict Tone, string Text) Of(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch)
@@ -43,13 +44,16 @@ public static class PlanStatus
                 return (PlanVerdict.Bad, land.NoPass ? "NO PASS" : "OUT OF REACH");
             if (land.TooFast)
                 return (PlanVerdict.Bad, "ENTRY V HIGH");
-            return land.Lit ? (PlanVerdict.Good, "GO") : (e.Light == LightLimit.Require ? PlanVerdict.Bad : PlanVerdict.Warn, "LIGHT OUT");
+            if (!land.Lit)
+                return (e.Light == LightLimit.Require ? PlanVerdict.Bad : PlanVerdict.Warn, "LIGHT OUT");
         }
         if (at.WindowKm is { } window && window < Aerocapture.ThinKm)
             return window > 0.0 ? (PlanVerdict.Warn, "THIN WINDOW") : (PlanVerdict.Bad, "NO WINDOW");
+        if (PlanHeat.High(system, solution, index))
+            return (PlanVerdict.Warn, Hot);
         if (e.Then == Outcome.PassOn && at.Dv > PoweredDv)
             return (PlanVerdict.Warn, "POWERED");
-        return (PlanVerdict.Good, at.Dv < 1.0 ? "BALLISTIC" : "GO");
+        return (PlanVerdict.Good, at.Land == null && at.Dv < 1.0 ? "BALLISTIC" : "GO");
     }
 
     /// <summary>The lowest inclination of an orbit that holds the direction the craft leaves or arrives in, deg. Null when the leg is not about the star.</summary>

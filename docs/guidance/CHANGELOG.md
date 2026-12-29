@@ -16,6 +16,8 @@
 - **MISSION: limits.** Each quantity of an event is free, set, or inside a bound, and a plan holds all of them or does not count. When limits clash, the page shows the nearest plan greyed out, names the clash and makes no burns. **LIMIT COSTS** shows what each one costs.
 - **MISSION: moons on the way.** A plan can pass a moon on the way into an orbit about its planet, or out to another planet. Departures after a stop are priced from the real orbit.
 - **MISSION: through the air and on.** **BY > AIR** on a **FLYBY** goes through the air to the next body, such as Titan on the way into an orbit about Saturn. **AEROPASS** flies it to a speed, a plane and a turn. Not flown in the game yet.
+- **MISSION: heating.** **PEAK HEATING** shows how hot a pass or an entry gets, with the formula of entry guidance. Over **MAX HEATING** the event warns with **HEAT HIGH**.
+- **MISSION: AIR SAVES.** Lists where a pass through air would make the plan cheaper, and by how much. A click puts it in the plan.
 - **MISSION: moon systems work like the star's.** Flights between moons have more turns on the way, burns, a porkchop and limits. A plan can go from planet to moon to a craft there and on. Legs show the whole way from the capture on.
 - **MISSION: events by result.** **FLYBY**, **ORBIT**, **LAND** and **RENDEZVOUS** say what an event is, and **BY**, **VIA** and **DRAG PASSES** how. **SOI ENTRY** and **SOI EXIT** are planets on the way to a moon or from one. **ASSIST** on an orbit about a planet slows the craft at one of its moons first and shows what each saves.
 - **MISSION: routes to a moon** are searched with the price of the way on to it, and some that arrive from other directions stay in the list.

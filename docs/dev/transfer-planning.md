@@ -415,6 +415,10 @@ From the planner tests, with the model of Titan's air and a craft of 207 kg/m²,
 
 Both captures at Saturn cost nothing after the pass. The thin window at 5,000 km adds 233 m/s of price, which the delta-v does not show.
 
+### What air would save
+
+`PlanSavings` puts air into a solved plan at one more place at a time and solves each of those plans the way the one on the page was solved. It looks at two kinds of place: an **ORBIT** or a **FLYBY** without air at a body that has some, and a moon with air that the craft can pass on the way in, before an orbit about the planet or before another moon. It offers a plan that saves at least 50 m/s, holds every limit and has an entry window. The search runs after the plan, its refinement and the **ASSIST** table, so it delays none of them, and the list is empty from an edit until the new plan has its own answers. **ENGINE** stays the default: only a click on a row changes the plan.
+
 ### Capture in the air of a moon
 
 A moon with an atmosphere, such as Titan, can capture the craft by air. It works from an orbit about the planet and straight from the arrival there, so **ORBIT**, **DIRECT** and **BEST** all apply. The speed against the moon sets the [entry window](#the-entry-window).
@@ -481,6 +485,8 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Grid`, `Starts` | Estimate from an arrival to a moon, and transfers to start from |
 | [PlanCosts.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanCosts.cs) | `BurnFromOrbit`, `Flyby`, `Arrive` | Prices of burns, flybys, landings and rendezvous |
 | [EntryWindow.cs](../../AdvancedFlightComputer/Features/Planner/Engine/EntryWindow.cs) | `At`, `ForOrbit`, `Through` | Entry angles of a craft in the air of a body |
+| [PlanHeat.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHeat.cs) | `Of`, `High` | Peak heating of a pass or an entry |
+| [PlanSavings.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSavings.cs) | `Ways`, `Find` | Where air would save delta-v |
 | [PlanAir.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanAir.cs) | `Pass` | A pass through the air that goes on |
 | [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | | Departures from the real orbit |
 | [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
@@ -558,4 +564,5 @@ The search looks up to 30 deg first, and up to 75 deg if nothing works below tha
 - **MEASURE** takes the craft from the belly-first sweep of entry guidance, with its mass now. The angles hardly depend on the mass.
 - **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. An arrival without a window counts 9,000 m/s more in the search, and one with a window under 10 km up to 200 m/s more. The event bar says **NO WINDOW**, or **THIN WINDOW** under 4 km. A return from a moon still captures by engine.
 - [Above orbital speed](../guidance/orbital-entry.md#above-orbital-speed) explains the guidance that flies both.
+- **Heating:** `PlanHeat` flies the planned pass at the one bank that comes out as asked, and takes the peak of the Sutton-Graves formula that entry guidance has in `EntryModel.HeatingRate`. Drag passes after a capture burn count at the periapsis, with the speed of the arrival. The limit and the nose radius belong to the craft (`EntryCraft.MaxHeat`, `Nose`), and **MEASURE** reads both from the settings on **LAND**. Too much heating is only a warning, **HEAT HIGH**: it moves no window and adds no price. The planner tests fly `FastEntry` through the same air. Without its heating limit, the guidance peaks within 12 % of the planner's number, and with the limit up to 16 % lower at Earth, because it then keeps the lift up for longer.
 - The model leaves out the rotation of the body. This is the largest error of the window, about the width of the free margin at Earth.

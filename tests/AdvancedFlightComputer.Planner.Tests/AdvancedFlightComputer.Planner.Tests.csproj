@@ -8,6 +8,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../AdvancedFlightComputer/Features/Planner/Engine/*.cs" LinkBase="Engine" />
+    <!-- Entry guidance above orbital speed, which has no game reference either, to compare the heating with. -->
+    <ProjectReference Include="../../AdvancedFlightComputer/Features/Guidance/Scvx/AdvancedFlightComputer.Guidance.Scvx.csproj" />
     <None Include="mockup.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

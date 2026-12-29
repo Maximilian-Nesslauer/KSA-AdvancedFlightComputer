@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Text.Json.Serialization;
 using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Engine;
@@ -8,7 +9,10 @@ namespace AdvancedFlightComputer.Planner.Engine;
 /// <param name="Ballistic">Mass over drag area, kg/m^2.</param>
 /// <param name="LiftToDrag">Lift over drag in the entry attitude.</param>
 /// <param name="MaxG">The most load to plan with, in g.</param>
-public readonly record struct EntryCraft(double Ballistic, double LiftToDrag, double MaxG);
+/// <param name="MaxHeat">The heating that entry guidance tries to hold, kW/m^2, or 0 for none. More is a warning, and moves no window. The defaults are those of the guidance, also for a plan saved without them.</param>
+/// <param name="Nose">Nose radius, m.</param>
+[method: JsonConstructor]
+public readonly record struct EntryCraft(double Ballistic, double LiftToDrag, double MaxG, double MaxHeat = 440.0, double Nose = 1.0);
 
 /// <summary>The entry angles that work at one speed, deg below the horizon at the top of the air. The shallow one needs all the lift down to stay in, and the steep one all the lift up to keep the load.</summary>
 /// <param name="GlideDeg">The way over the ground from the top of the air to the end, deg of arc.</param>
@@ -50,7 +54,8 @@ public sealed class EntryAir
         return Math.Exp(_logDensity[i] + (x - i) * (_logDensity[i + 1] - _logDensity[i]));
     }
 
-    public EntryWindow For(EntryCraft craft) => _windows.GetOrAdd(craft, c => new EntryWindow(this, c));
+    /// <summary>The heating limit and the nose do not change a window.</summary>
+    public EntryWindow For(EntryCraft craft) => _windows.GetOrAdd(craft with { MaxHeat = 0.0, Nose = 1.0 }, c => new EntryWindow(this, c));
 }
 
 /// <summary>
@@ -77,10 +82,25 @@ public sealed class EntryWindow
     {
         /// <summary>The climb at an exit, deg.</summary>
         public double ClimbDeg { get; init; }
+        /// <summary>The peak heating with a nose of 1 m, kW/m^2.</summary>
+        public double MostHeat { get; init; }
         public bool Stays => Apoapsis == 0.0 && !Hits;
     }
 
     private double Density(double h) => _air.Density(h);
+
+    /// <summary>Heating at the stagnation point, kW/m^2, as EntryModel.HeatingRate of entry guidance has it (Sutton-Graves).</summary>
+    /// <param name="density">kg/m^3.</param>
+    /// <param name="speed">km/s.</param>
+    /// <param name="nose">m.</param>
+    public static double Heating(double density, double speed, double nose) => 1.7415e-4 * 1e6 * Math.Sqrt(density / nose) * speed * speed * speed;
+
+    /// <summary>The peak heating with a nose of 1 m, kW/m^2, on a flight at the bank that comes out as asked: with an apoapsis at this radius, at the speed that <paramref name="leaves"/> km/s far out belongs to, or not at all.</summary>
+    public double PeakHeat(double speed, double fpaDeg, double apoapsis = 0.0, double leaves = 0.0)
+    {
+        double want = leaves > 0.0 ? TopSpeed(leaves) : 0.0, bank = First(0.0, 180.0, q => Fly(speed, fpaDeg, q) is var f && (leaves > 0.0 ? Exit(f) <= want : f.Apoapsis <= apoapsis));
+        return Fly(speed, fpaDeg, bank).MostHeat;
+    }
 
     /// <summary>Flies from the top of the air. Speeds in km/s, angles in deg, the entry angle positive down.</summary>
     public Flight Fly(double speed, double fpaDeg, double bankDeg) => Fly(speed, fpaDeg, bankDeg, double.NegativeInfinity);
@@ -89,18 +109,21 @@ public sealed class EntryWindow
     private Flight Fly(double speed, double fpaDeg, double bankDeg, double sink)
     {
         bool rolls = false;
-        double r = _radius + _top, v = speed, g = -fpaDeg * Deg, range = 0.0, most = 0.0;
+        double r = _radius + _top, v = speed, g = -fpaDeg * Deg, range = 0.0, most = 0.0, hot = 0.0;
         double lift = Craft.LiftToDrag * Math.Cos(bankDeg * Deg), side = Math.Sqrt(1.0 + Craft.LiftToDrag * Craft.LiftToDrag), slow = 0.25 * Math.Sqrt(_mu / _radius);
         (double R, double V, double G, double S) Rate(double r0, double v0, double g0)
         {
             double drag = 0.5 * Density(r0 - _radius) * v0 * v0 * 1e3 / Craft.Ballistic, pull = _mu / (r0 * r0), sin = Math.Sin(g0), cos = Math.Cos(g0);
             return (v0 * sin, -drag - pull * sin, (lift * drag + (v0 * v0 / r0 - pull) * cos) / v0, v0 * cos / r0);
         }
+        // The drag has the density in it already.
+        Flight End(Flight f) => f with { MostHeat = Heating(hot * 2.0 * Craft.Ballistic / 1e3, 1.0, 1.0) };
         for (int i = 0; i < 12000; i++)
         {
             double drag = 0.5 * Density(r - _radius) * v * v * 1e3 / Craft.Ballistic;
             rolls |= v * Math.Sin(g) > -sink && drag > 1e-3 * G0;
             most = Math.Max(most, drag * side / G0);
+            hot = Math.Max(hot, drag * v * v * v * v);
             // Short steps where the drag changes fast.
             double dt = Math.Clamp(1.5 / Math.Max(0.1, Math.Abs(v * Math.Sin(g))), 0.1, 2.0);
             if (rolls)
@@ -124,16 +147,16 @@ public sealed class EntryWindow
             {
                 double energy = v * v / 2.0 - _mu / r, h = r * v * Math.Cos(g);
                 if (energy >= 0.0)
-                    return new Flight(double.PositiveInfinity, most, range / Deg, v) { ClimbDeg = g / Deg };
+                    return End(new Flight(double.PositiveInfinity, most, range / Deg, v) { ClimbDeg = g / Deg });
                 double semi = -_mu / (2.0 * energy);
-                return new Flight(semi * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - h * h / (_mu * semi)))), most, range / Deg, v) { ClimbDeg = g / Deg };
+                return End(new Flight(semi * (1.0 + Math.Sqrt(Math.Max(0.0, 1.0 - h * h / (_mu * semi)))), most, range / Deg, v) { ClimbDeg = g / Deg });
             }
             if (v < slow)
                 break;
             if (r < _radius + 0.02 * _top)
-                return new Flight(0.0, most, range / Deg, v, Hits: true);
+                return End(new Flight(0.0, most, range / Deg, v, Hits: true));
         }
-        return new Flight(0.0, most, range / Deg, v);
+        return End(new Flight(0.0, most, range / Deg, v));
     }
 
     /// <summary>The angles for a landing at a speed at the top of the air, km/s.</summary>
@@ -321,6 +344,13 @@ public sealed class EntryWindow
         double r = _radius + _top, h = r * speed * Math.Cos(fpaDeg * Deg), energy = speed * speed / 2.0 - _mu / r;
         double e = Math.Sqrt(Math.Max(0.0, 1.0 + 2.0 * energy * h * h / (_mu * _mu)));
         return h * h / _mu / (1.0 + e);
+    }
+
+    /// <summary>The angle at the top of the air of a coast to a periapsis radius, km: the other way round from <see cref="PeOf"/>.</summary>
+    public double AngleOf(double speed, double pe)
+    {
+        double r = _radius + _top;
+        return Acos(pe * Math.Sqrt(speed * speed + 2.0 * _mu * (1.0 / pe - 1.0 / r)) / (r * speed)) / Deg;
     }
 
     /// <summary>The error of the periapsis that an entry can bear, km: a quarter of the window of the craft, less close to an edge of it, or 3 km without one.</summary>

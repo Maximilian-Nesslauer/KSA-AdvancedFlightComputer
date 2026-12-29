@@ -23,10 +23,13 @@ internal static class Gaps
     #region What is asked of the planner
 
     /// <summary>B1: the peak heating of the pass or entry at an event, kW/m^2.</summary>
-    private static double? HeatOf(PlanSolution s, int index) => null;
+    private static double? HeatOf(PlanSolution s, int index) => PlanHeat.Of(_system, s, index);
 
     /// <summary>B2: what air would save, m/s, at an event by engine, or by a pass through the air of a moon before it. Null when it saves nothing.</summary>
-    private static (double Saves, string By)? AirSaves(PlanSolution s, int index) => null;
+    private static (double Saves, string By)? AirSaves(PlanSolution s, int index)
+        => PlanSavings.Find(_system, s, Crewed, p => Solve(p)).Where(x => x.Event == index).OrderByDescending(x => x.Saves).Select(x => { Say($"  {x.By} saves {x.Saves:F0} {x.Warning}: {Text(x.Solution)}"); return ((double Saves, string By)?)(x.Saves, x.By); }).ToArray().FirstOrDefault();
+
+    private static MissionPlan Crewed(MissionPlan plan) => plan.With(plan.Events.Select(e => e.MeetsAir ? e with { Ship = Ship } : e));
 
     /// <summary>A4: what the length of the departure burn adds, m/s, for a craft with this thrust, N, flow, kg/s, and mass, kg.</summary>
     private static double? LongBurn(PlanSolution s, double thrust, double flow, double mass) => null;
