@@ -175,6 +175,8 @@ public sealed class PlanStop
     internal PlanEvent Flown(PlanEvent e) => AirAp is { } ap ? e with { Ap = ap } : NoAir ? e with { Means = Means.Engine } : e;
     /// <summary>See <see cref="ArrivalCost.WindowKm"/>.</summary>
     public double? WindowKm;
+    /// <summary>See <see cref="PlanHeat.Of"/>, with a nose of 1 m. NaN until somebody asks.</summary>
+    internal double Heat = double.NaN;
     public Landing? Land;
     public Meeting? Meet;
     /// <summary>The craft goes past this body straight to its moon.</summary>

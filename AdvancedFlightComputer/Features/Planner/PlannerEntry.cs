@@ -23,22 +23,37 @@ internal static class PlannerEntry
     public static string Status { get; private set; } = "";
     public static bool Running => _job != null;
 
+    /// <summary>The craft of a plan, also when none of its events goes through air.</summary>
+    public static EntryCraft For(MissionPlan plan) => plan.Events.Select(e => e.Ship).FirstOrDefault(x => x != null) ?? _known ?? Usual;
+
     /// <summary>Gives the craft to the events that go through air and have none.</summary>
-    public static MissionPlan Fill(PlanSystem system, MissionPlan plan)
+    public static MissionPlan Fill(PlanSystem system, MissionPlan plan) => Fill(system, plan, For(plan));
+
+    /// <summary>The same with a craft read before, for a worker.</summary>
+    public static MissionPlan Fill(PlanSystem system, MissionPlan plan, EntryCraft craft)
     {
         bool Lacks(PlanEvent e) => e.Ship == null && e.MeetsAir && system.Find(e.Body) is { Air: not null };
         if (!plan.Events.Any(Lacks))
             return plan;
-        EntryCraft craft = plan.Events.Select(e => e.Ship).FirstOrDefault(x => x != null) ?? _known ?? Usual;
         return plan.With(plan.Events.Select(e => Lacks(e) ? e with { Ship = craft } : e).ToArray());
     }
 
     /// <summary>Puts a craft in all events of the plan.</summary>
     public static void Use(EntryCraft craft)
     {
+        if (PlannerSession.Plan is not { } plan || PlannerSession.System is not { } system)
+        {
+            _known = craft;
+            return;
+        }
+        EntryCraft before = For(plan);
         _known = craft;
-        if (PlannerSession.Plan is { } plan && PlannerSession.System is { } system)
-            PlannerSession.Set(plan.With(plan.Events.Select(e => e.MeetsAir && system.Find(e.Body) is { Air: not null } ? e with { Ship = craft } : e).ToArray()), field: "ship");
+        // An event that went through air before keeps its craft for when it does again.
+        MissionPlan next = plan.With(plan.Events.Select(e => e.Ship != null || (e.MeetsAir && system.Find(e.Body) is { Air: not null }) ? e with { Ship = craft } : e).ToArray());
+        PlannerSession.Set(next, field: "ship");
+        // What air would save is for the craft, also in a plan that does not name it.
+        if (before != craft && next.Key() == plan.Key())
+            PlannerSession.SolveAgain();
     }
 
     /// <summary>Starts the sweep of the craft in the air of a body.</summary>
@@ -68,14 +83,14 @@ internal static class PlannerEntry
         if (!job.TryTake(out KsaAeroSweep.Result aero, out string error))
             return;
         _job = null;
-        if (!GuidanceWindow.EntryMeasured(craft, aero, out double ballistic, out double liftToDrag, out double maxG, out string why))
+        if (!GuidanceWindow.EntryMeasured(craft, aero, out double ballistic, out double liftToDrag, out double maxG, out double maxHeat, out double nose, out string why))
         {
             Status = "NO ENTRY MODEL: " + (why.Length > 0 ? why : error.ToUpperInvariant());
             return;
         }
         Status = "MEASURED: " + craft.Id.ToUpperInvariant();
         // Rounded, so that a little propellant used does not plan everything again.
-        Use(new EntryCraft(Math.Max(1.0, Math.Round(ballistic)), Math.Round(liftToDrag, 3), Math.Round(maxG, 2)));
+        Use(new EntryCraft(Math.Max(1.0, Math.Round(ballistic)), Math.Round(liftToDrag, 3), Math.Round(maxG, 2), Math.Round(maxHeat), Math.Round(nose, 2)));
     }
 
     public static void Reset()

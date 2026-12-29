@@ -919,11 +919,11 @@ public static partial class GuidanceWindow
     internal static bool StartEntryMeasure(Vehicle vehicle, IParentBody body, out KsaAeroSweep.Job job, out string error)
         => KsaAeroSweep.TryStart(vehicle, body, SimNow(), out job, out error, bellyFirst: true, bellySide: VehicleAutopilotState.For(vehicle).BellySideWanted());
 
-    /// <summary>The craft as a point in the air at high speed, from that sweep and its entry settings: mass now over drag area, kg/m^2, L/D, and the load limit, g.</summary>
-    internal static bool EntryMeasured(Vehicle vehicle, KsaAeroSweep.Result aero, out double ballistic, out double liftToDrag, out double maxG, out string why)
+    /// <summary>The craft as a point in the air at high speed, from that sweep and its entry settings: mass now over drag area, kg/m^2, L/D, the load limit, g, the heating limit, kW/m^2, and the nose radius, m.</summary>
+    internal static bool EntryMeasured(Vehicle vehicle, KsaAeroSweep.Result aero, out double ballistic, out double liftToDrag, out double maxG, out double maxHeat, out double nose, out string why)
     {
         const double FastMach = 20.0;
-        ballistic = liftToDrag = maxG = 0.0;
+        ballistic = liftToDrag = maxG = maxHeat = nose = 0.0;
         why = "";
         if (aero?.Belly == null || !(aero.ReferenceArea > 0.0))
             return false;
@@ -937,6 +937,8 @@ public static partial class GuidanceWindow
             ballistic = vehicle.TotalMass / (trim.CdAt(FastMach) * aero.ReferenceArea);
             liftToDrag = trim.LiftToDragAt(FastMach);
             maxG = _s.OrbitalEntryGMax;
+            maxHeat = Math.Max(_s.OrbitalEntryHeatMaxKWm2, 0.0);
+            nose = Math.Max(_s.OrbitalEntryNoseRadiusM, 0.05);
             return double.IsFinite(ballistic) && ballistic > 0.0;
         }
         finally

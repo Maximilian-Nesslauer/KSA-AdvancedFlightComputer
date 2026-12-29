@@ -35,6 +35,7 @@ internal static class Program
         if (args.Contains("entries"))
         {
             Entries.Run(system, Check, true);
+            Heats.Run(system, Check, true);
             Console.WriteLine($"{_failures} of {_checks} entry checks failed");
             return _failures == 0 ? 0 : 1;
         }
@@ -47,6 +48,7 @@ internal static class Program
         if (args.Contains("air"))
         {
             AirPasses.Run(system, Check, true);
+            Savings.Run(system, Check, true);
             Console.WriteLine($"{_failures} of {_checks} air pass checks failed");
             return _failures == 0 ? 0 : 1;
         }

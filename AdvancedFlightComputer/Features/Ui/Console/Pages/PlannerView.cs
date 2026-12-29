@@ -419,6 +419,7 @@ internal static class PlannerView
             if (!PlannerSession.Running && !flown && PlannerSession.Earlier is { } sooner
                 && ConsoleUi.ButtonRow(PlannerText.Earlier, PlannerText.Sooner(s.Stops[0].T - sooner.Stops[0].T, sooner.Dv - s.Dv), "AfcPlannerEarlier", PlannerText.EarlierTip))
                 PlannerSession.TakeEarlier();
+            DrawSavings(PlannerSession.Savings);
         }
         if (PlannerSession.Refining)
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);
@@ -1098,11 +1099,12 @@ internal static class PlannerView
         }
         if (PlannerEntry.Assumed(e))
             ConsoleUi.WarningWrapped(PlannerText.AssumedNote);
-        double ld = ship.LiftToDrag, mass = ship.Ballistic, load = ship.MaxG;
+        double ld = ship.LiftToDrag, mass = ship.Ballistic, load = ship.MaxG, heat = ship.MaxHeat;
         if (Number("L/D", "##AfcPlannerShipLd"u8, ref ld, 0.05, 0.0, 5.0, "", "Lift over drag in the entry attitude, at high speed.")
             | Number("MASS / DRAG AREA", "##AfcPlannerShipB"u8, ref mass, 10.0, 1.0, 100000.0, "kg/m2")
-            | Number("MAX LOAD", "##AfcPlannerShipG"u8, ref load, 0.5, 0.5, 100.0, "g"))
-            PlannerEntry.Use(new EntryCraft(mass, ld, load));
+            | Number("MAX LOAD", "##AfcPlannerShipG"u8, ref load, 0.5, 0.5, 100.0, "g")
+            | Number("MAX HEATING", "##AfcPlannerShipHeat"u8, ref heat, 50.0, 0.0, 100000.0, "kW/m2", PlannerText.MaxHeatTip))
+            PlannerEntry.Use(ship with { Ballistic = mass, LiftToDrag = ld, MaxG = load, MaxHeat = heat });
         if (PlannerSession.Source is { } craft && ConsoleUi.ButtonRow("CRAFT", PlannerEntry.Running ? PlannerText.Measuring : PlannerText.Measure, "AfcPlannerMeasure", PlannerText.MeasureTip) && !PlannerEntry.Running)
             PlannerEntry.Measure(craft, b.Name);
         if (PlannerEntry.Status.Length > 0 && !(PlannerEntry.Assumed(e) && PlannerEntry.Status.StartsWith("MEASURED", StringComparison.Ordinal)))
@@ -1227,6 +1229,15 @@ internal static class PlannerView
         }
         else
             DrawCapture(s, i, e, b, at, into!);
+        if (PlanHeat.Of(System, s, i) is { } heat)
+        {
+            bool high = PlanHeat.High(System, s, i);
+            Row("PEAK HEATING", PlannerText.Heat(heat), high ? PlanVerdict.Warn : PlanVerdict.None);
+            if (high)
+                ConsoleUi.WarningWrapped(PlannerText.HeatHigh(heat, s.Plan.Events[i].Ship!.Value.MaxHeat));
+        }
+        // The ASSIST table has the moons already.
+        DrawSavings(PlannerSession.Savings.Where(x => x.Event == i && (x.By == e.Body || !PlanEdit.TakesAssist(System, Plan, i))).ToArray());
 
         if (i > 0 && at.DepartAt is { } leaves)
         {
@@ -1369,6 +1380,30 @@ internal static class PlannerView
         Row("INC", Fmt.Deg(inc), off ? PlanVerdict.Warn : PlanVerdict.None);
         if (off)
             ConsoleUi.WarningWrapped(PlannerText.LowInc(least));
+    }
+
+    /// <summary>What a pass through air would save, for the plan or for one event of it.</summary>
+    private static void DrawSavings(IReadOnlyList<AirSaving> savings)
+    {
+        if (savings.Count == 0)
+            return;
+        ConsoleUi.SectionHead(PlannerText.AirSaves, "WHOLE PLAN");
+        int picked = ConsoleUi.ChoiceTable("AfcPlannerSavings", PlannerText.AirHeads, savings.Select(x => new[]
+        {
+            PlannerText.AirAt(PlannerText.Page(2 * x.Event + 1, x.By), x.By, x.By == Plan.Events[x.Event].Body ? "" : "E" + (x.Event + 1)), Fmt.DvWhole(x.Solution.Dv), PlannerText.Price(x.Saves),
+            x.Plan.Events.Any(PlannerEntry.Assumed) ? PlannerText.AssumedWord : x.Warning.Length > 0 ? x.Warning : "GO",
+        }).ToArray(), -1, headTip: PlannerText.AirTip);
+        if (picked < 0)
+            return;
+        AirSaving use = savings[picked];
+        PlanEvent now = Plan.Events[use.Event];
+        bool released = now.Hold != null && !use.Plan.Events.Any(x => x.Body == now.Body && x.Hold == now.Hold);
+        int at = use.Plan.Events.ToList().FindLastIndex(x => x.Means == Means.Air && x.Body == use.By);
+        bool onEvent = PlannerSession.EventOfPage >= 0;
+        PlannerSession.SetSolved(use.Solution, released ? "DATE AT " + now.Body.ToUpperInvariant() + " RELEASED" : "");
+        ConsoleUi.ShapeChanged = true;
+        if (onEvent)
+            PlannerSession.OpenEvent(Math.Clamp(at, 0, Plan.Last));
     }
 
     // What the whole plan costs with each moon on the way in.

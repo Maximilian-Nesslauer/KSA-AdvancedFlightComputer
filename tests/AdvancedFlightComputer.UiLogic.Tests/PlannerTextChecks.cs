@@ -32,6 +32,8 @@ internal static partial class Program
         Check("a wait says how long to warp", PlannerText.Wait("COAST", "IN 3 d") == "COAST. WARP, IN 3 d" && PlannerText.Wait("COAST", "NOW") == "COAST");
         Check("an earlier departure says how much sooner and what it adds", PlannerText.Sooner(792.6, 285.4) == "793 d SOONER, +285 m/s" && PlannerText.Sooner(100.0, -3.0) == "100 d SOONER, -3 m/s", PlannerText.Sooner(792.6, 285.4));
         Check("drag passes say why they are off before a moon", PlannerText.NoDrag("TITAN").Contains("TITAN") && PlannerText.DragOff("SATURN", "TITAN") == "DRAG PASSES OFF AT SATURN: THEY SAVE NOTHING BEFORE TITAN");
+        Check("heating has its limit beside it", PlannerText.Heat(1473.4) == "1473 kW/m2" && PlannerText.HeatHigh(1473.4, 440.0) == "HEATING 1473 KW/M2, MAX 440.", PlannerText.HeatHigh(1473.4, 440.0));
+        Check("a saving names the event, or the moon and the event after it", PlannerText.AirAt("E2 SATURN", "Saturn", "") == "E2 SATURN" && PlannerText.AirAt("E3 TITAN", "Titan", "E3") == "TITAN BEFORE E3", PlannerText.AirAt("E3 TITAN", "Titan", "E3"));
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);
     }
