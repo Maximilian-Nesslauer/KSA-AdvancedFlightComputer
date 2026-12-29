@@ -33,6 +33,7 @@ internal static class Program
         }
         if (args.Contains("launches"))
         {
+            CoastTimes.Run(Check);
             Launches.Run(system, Check);
             Console.WriteLine($"{_failures} of {_checks} launch checks failed");
             return _failures == 0 ? 0 : 1;

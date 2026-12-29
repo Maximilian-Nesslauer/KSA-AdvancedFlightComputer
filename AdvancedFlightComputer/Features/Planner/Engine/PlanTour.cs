@@ -106,6 +106,34 @@ internal readonly record struct Apse(V3 Velocity, V3 ToPeriapsis, double PeSpeed
         V3 toPe = u * Math.Cos(-direction * nu) + w * Math.Sin(-direction * nu);
         return new Apse(u * (direction * mu / h * lo * Math.Sin(nu)) + w * (h / d), toPe, h / rp, V3.Cross(normal, toPe) * (h / rp));
     }
+
+    /// <summary>The way from a round orbit to a position in a plane in a given time, with a burn along the orbit: a climb from periapsis to a place outside of it, and a fall from apoapsis to one inside. The apse is the one it starts at.</summary>
+    public static Apse? From(V3 r, V3 normal, double orbit, double days, double mu)
+    {
+        double d = r.Length;
+        if (d > orbit)
+            return Of(r, normal, orbit, days, mu, 1);
+        if (!(d < orbit))
+            return null;
+        double Low(double e) => orbit * (1.0 - e) / (1.0 + e);
+        double Anomaly(double e) => Acos((Low(e) * (1.0 + e) / d - 1.0) / e);
+        // Half a turn less the part from the place to the periapsis. The rounder the fall, the longer it takes.
+        double Time(double e) => Math.PI * Math.Sqrt(Math.Pow(orbit / (1.0 + e), 3.0) / mu) / DayS - TimeFromPeriapsis(e, Low(e), mu, Anomaly(e));
+        double lo = (orbit - d) / (orbit + d) + 1e-9, hi = 0.9999;
+        if (days > Time(lo) || days < Time(hi))
+            return null;
+        for (int i = 0; i < 46; i++)
+        {
+            double m = (lo + hi) / 2.0;
+            if (Time(m) > days)
+                lo = m;
+            else
+                hi = m;
+        }
+        double nu = Anomaly(lo), h = Math.Sqrt(mu * orbit * (1.0 - lo)), turn = Math.PI - nu;
+        V3 u = r.Unit(), w = V3.Cross(normal, u), start = u * Math.Cos(turn) - w * Math.Sin(turn);
+        return new Apse(u * (-mu / h * lo * Math.Sin(nu)) + w * (h / d), start, h / orbit, V3.Cross(normal, start) * (h / orbit));
+    }
 }
 
 /// <summary>One burn from a long orbit straight to a moon, on the way in to a periapsis. The plan and the flight look for it in the same places.</summary>
@@ -224,9 +252,10 @@ internal static class PlanTour
         return new[] { up, new PlanLead(o.T + rise, depart, o.ToPeriapsis, normal, b.Radius + pe, top, Math.PI, revs > 1 ? 4.0 * Math.PI : 2.0 * Math.PI) };
     }
 
-    /// <summary>The transfer from a round orbit in a fixed plane to a place outside of it: the burn is where the orbit and the transfer cost least together.</summary>
+    /// <summary>The transfer from a round orbit in a fixed plane to a place out of that plane: the burn is where the orbit and the transfer cost least together.</summary>
+    /// <param name="low">The lowest periapsis for a transfer to a place inside of the orbit, km.</param>
     /// <param name="flat">The transfer in the plane of the place.</param>
-    private static (V3 From, V3 Velocity, V3 There, double Dv)? OutOfPlane(V3 normal, double rp, double speed, V3 r, double days, double mu, in Apse flat)
+    private static (V3 From, V3 Velocity, V3 There, double Dv)? OutOfPlane(V3 normal, double rp, double low, double speed, V3 r, double days, double mu, in Apse flat)
     {
         V3 u = r.Unit(), along = (u - normal * V3.Dot(u, normal)).Unit(), across = V3.Cross(normal, along);
         if (along.Length < 0.5)
@@ -236,7 +265,7 @@ internal static class PlanTour
         {
             // From the periapsis of the transfer, which is the best start while the two planes are close.
             V3 p = along * cos - across * Math.Sqrt(1.0 - cos * cos), n = V3.Cross(p, u).Unit();
-            if (V3.Dot(n, normal) > 0.9986 && Apse.Of(r, n, rp, days, mu, 1) is { } a)
+            if (V3.Dot(n, normal) > 0.9986 && Apse.From(r, n, rp, days, mu) is { } a)
                 return (a.ToPeriapsis * rp, a.PeVelocity, a.Velocity, 1000.0 * (a.PeVelocity - V3.Cross(normal, p) * speed).Length);
         }
         (V3 From, V3 Velocity, V3 There, double Dv)? At(double back)
@@ -254,8 +283,11 @@ internal static class PlanTour
         }
         (double x, _) = PlanNext.Golden(b => At(b)?.Dv ?? 1e9, at - step, at + step, 18);
         // The lower side can't be under the ground.
-        return At(x) is { } way && (V3.Dot(way.From, way.Velocity) >= 0.0 || PlanNext.Shape(way.From, way.Velocity, mu).Pe > 0.995 * rp - 100.0) ? way : null;
+        return At(x) is { } way && (V3.Dot(way.From, way.Velocity) >= 0.0 || PlanNext.Shape(way.From, way.Velocity, mu).Pe > (r.Length < rp ? low : 0.995 * rp - 100.0)) ? way : null;
     }
+
+    // Low down a craft is at any place of its orbit within hours. Higher up it takes days, and the transfer has to start from where the craft really is.
+    internal static bool Slow(PlanBody b, HeldOrbit o, PlanBody to) => o.HasPlane && !to.Craft && PeriodOf(b, o.Pe, o.Ap) > 0.08 * to.Period;
 
     /// <summary>The third number of a hop that leaves a long orbit with one burn, wherever the craft is on it at that time.</summary>
     internal const double Straight = -1.0;
@@ -280,7 +312,22 @@ internal static class PlanTour
         {
             HeldOrbit o = state.Orbit!.Value;
             double rp = b.Radius + o.Pe;
-            if (o.Round)
+            if (o.Round && Slow(b, o, to))
+            {
+                depart = state.T + wait;
+                (V3 r1, V3 v1) = Coast(o.ToPeriapsis * rp, V3.Cross(o.Normal, o.ToPeriapsis) * SpeedAtPe(b, o.Pe, o.Ap), depart - o.T, mu);
+                (V3 r, V3 v) = to.Orbit.At(depart + days);
+                if (Lambert(r1, r, days, mu, Pole(b, from, to)) is not { } arc)
+                    return null;
+                leg = new PlanLeg { Depart = depart, Arrive = depart + days, From = r1, Velocity = arc.V1, To = r, Arriving = arc.V2 - v, Mu = mu };
+                if (seed != null && !PlanSolver.Kick(leg, seed, V3.Zero, v, null, to, Pole(b, from, to)))
+                    return null;
+                if (leg.Sweep().Lowest < b.Radius + b.EntryAlt)
+                    return null;
+                leg.Leaving = null;
+                leave = 1000.0 * (leg.Velocity - v1).Length;
+            }
+            else if (o.Round)
             {
                 depart = state.T + wait;
                 (V3 r, V3 v) = to.Orbit.At(depart + days);
@@ -300,7 +347,10 @@ internal static class PlanTour
                 }
                 else
                 {
-                    if (Apse.Of(r, normal, rp, days, mu, 1) is not { } a)
+                    if (Apse.From(r, normal, rp, days, mu) is not { } a)
+                        return null;
+                    // A fall that goes on through the planet is no way to a moon.
+                    if (r.Length < rp && PlanNext.Shape(a.ToPeriapsis * rp, a.PeVelocity, mu).Pe < b.Radius + b.EntryAlt)
                         return null;
                     leave = 1000.0 * Math.Abs(a.PeSpeed - speed);
                     (start, go, there) = (a.ToPeriapsis * rp, a.PeVelocity, a.Velocity);
@@ -308,7 +358,7 @@ internal static class PlanTour
                 // The craft is in this plane, so it leaves from it.
                 if (first && state.Free && o.HasPlane && !to.Craft)
                 {
-                    if (Apse.Of(r, normal, rp, days, mu, 1) is not { } a || OutOfPlane(o.Normal, rp, speed, r, days, mu, a) is not { } way)
+                    if (Apse.From(r, normal, rp, days, mu) is not { } a || OutOfPlane(o.Normal, rp, b.Radius + b.EntryAlt, speed, r, days, mu, a) is not { } way)
                         return null;
                     (start, go, there, leave) = way;
                 }
@@ -753,8 +803,9 @@ internal sealed class Tour
                         double least = free ? 0.0 : e.Stay, span = free ? window : Math.Max(2.0 * moonPeriod, 3.0);
                         if (!double.IsNaN(due))
                             (least, span) = (Math.Max(least, due - h - 0.8 * moonPeriod - state.T), Math.Max(1.6 * moonPeriod, 2.0));
-                        waits = Waits(e, free, state.T, least, span, 120);
-                        flights = Spread(h * 0.45, h * 0.999, 12);
+                        bool slow = PlanTour.Slow(b, o, to);
+                        waits = Waits(e, free, state.T, least, span, slow ? (int)Math.Clamp(24.0 * span / Math.Min(PeriodOf(b, o.Pe, o.Ap), moonPeriod), 120.0, 1200.0) : 120);
+                        flights = slow ? Spread(h * 0.4, h * 1.6, 25) : Spread(h * 0.45, h * 0.999, 12);
                     }
                     else
                     {

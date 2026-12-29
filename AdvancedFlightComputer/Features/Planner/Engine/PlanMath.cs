@@ -156,9 +156,14 @@ public static class PlanMath
         return (days + Math.IEEERemainder(Since(nu + off) - Since(nu), period), off);
     }
 
-    /// <summary>The state after a coast on any conic.</summary>
+    /// <summary>The state after a coast on any conic, or before it with negative days.</summary>
     public static (V3 R, V3 V) Coast(V3 r, V3 v, double days, double mu)
     {
+        if (days < 0.0)
+        {
+            (V3 before, V3 against) = Coast(r, -v, -days, mu);
+            return (before, -against);
+        }
         double root = Math.Sqrt(mu), r0 = r.Length, rv = V3.Dot(r, v) / root, alpha = 2.0 / r0 - V3.Dot(v, v) / mu, time = days * DayS;
         if (alpha > 0.0)
             time %= 2.0 * Math.PI / (alpha * Math.Sqrt(alpha) * root);

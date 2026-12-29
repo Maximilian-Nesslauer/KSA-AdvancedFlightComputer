@@ -80,7 +80,11 @@ public static class PlanNext
         // With turns on the way the target is there at the end of them, and not before.
         if (leg.Turns > 0 && leg.Arrive > now.T)
             return Nearest(to, now, mu, Math.Max(0.0, leg.Arrive - now.T - 0.5 * span), span).Distance < Math.Max(3.0 * to.Sphere, 0.02 * to.Orbit.SemiMajor);
-        return Nearest(to, now, mu, 0.0, span).Distance < Math.Max(3.0 * to.Sphere, leg.Centre.Length > 0 ? 0.02 * to.Orbit.SemiMajor : 0.0);
+        (double pass, double distance) = Nearest(to, now, mu, 0.0, span);
+        // A round orbit that stays clear of the one of the moon is where the plan starts, however large the sphere of the moon is.
+        if (leg.From == leg.Centre && Shape(now.R, now.V, mu) is var (pe, e, _) && e < 0.05 && to.Orbit.At(now.T + pass).R.Length is var its && (its < pe - to.Sphere || its > pe * (1.0 + e) / (1.0 - e) + to.Sphere))
+            return false;
+        return distance < Math.Max(3.0 * to.Sphere, leg.Centre.Length > 0 ? 0.02 * to.Orbit.SemiMajor : 0.0);
     }
 
     /// <summary>Days until the craft leaves the sphere of influence it is in, or infinity.</summary>

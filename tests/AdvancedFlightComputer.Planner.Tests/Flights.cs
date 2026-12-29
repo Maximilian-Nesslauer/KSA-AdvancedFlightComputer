@@ -190,6 +190,10 @@ internal static class Flights
             ("EARTH JUPITER SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("SATURN", GoalChoice.Capture) }),
             ("EARTH JUPITER GANYMEDE", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("GANYMEDE", GoalChoice.Capture) }),
             ("EARTH JUPITER ORBIT CALLISTO PASS SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("CALLISTO", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
+            // Down to a moon, from an orbit higher than its own.
+            ("SATURN HIGH TITAN", new[] { In("SATURN", 3.0, 40.0, 2e6, 2e6), E("TITAN", GoalChoice.Capture) }),
+            ("SATURN HIGHER TITAN PASS RHEA", new[] { In("SATURN", 12.0, 200.0, 2.5e6, 2.5e6), E("TITAN", GoalChoice.Flyby), E("RHEA", GoalChoice.Capture) }),
+            ("EARTH HIGH MOON", new[] { In("EARTH", 20.0, 100.0, 5.5e5, 5.5e5), E("MOON", GoalChoice.Capture) }),
         };
         if (only != null)
             cases = cases.Where(c => c.Name.Contains(only)).ToArray();
@@ -380,7 +384,15 @@ internal static class Flights
         {
             HeldOrbit from = parked.From(home, t0);
             double pe0 = home.Radius + from.Pe, ap0 = home.Radius + from.Ap;
-            sim = new Sim(system, new CraftState(home.Name, from.ToPeriapsis * pe0, V3.Cross(from.Normal, from.ToPeriapsis) * Math.Sqrt(2.0 * home.Mu * ap0 / (pe0 * (pe0 + ap0))), from.T));
+            (V3 r0, V3 v0, double at0) = (from.ToPeriapsis * pe0, V3.Cross(from.Normal, from.ToPeriapsis) * Math.Sqrt(2.0 * home.Mu * ap0 / (pe0 * (pe0 + ap0))), from.T);
+            if (at0 > s.Stops[0].T - 0.5)
+            {
+                // On a high orbit the next periapsis can come weeks after the departure.
+                double turn = 2.0 * Math.PI * Math.Sqrt(Math.Pow(0.5 * (pe0 + ap0), 3.0) / home.Mu) / DayS, back = at0 - turn * Math.Ceiling((at0 - t0) / turn);
+                (r0, v0) = Coast(r0, v0, t0 - back, home.Mu);
+                at0 = t0;
+            }
+            sim = new Sim(system, new CraftState(home.Name, r0, v0, at0));
             check(s.Plan.Events[0].Parked != null, name + ": keeps the orbit of the craft");
         }
         PlanFlight flight = PlanFlight.Of(system, s, "TEST");
