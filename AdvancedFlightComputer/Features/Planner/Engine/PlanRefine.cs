@@ -186,7 +186,9 @@ public static partial class PlanSolver
     {
         PlanSeed?[] seeds = near?.Burns ?? new PlanSeed?[star.Chain.Count - 1];
         (double[] Times, PlanSeed?[] Burns, double Cost) known = near is { } same && same.Cost < found[0].Cost ? same : (found[0].Times, new PlanSeed?[star.Chain.Count - 1], found[0].Cost);
-        double[][] pool = (near is { } first ? new[] { first.Times } : Array.Empty<double[]>()).Concat(found.Select(f => f.Times)).ToArray();
+        // The plain plan of the same search is known and found at once.
+        static bool Far(double[] a, double[] b) => a.Zip(b).Any(x => Math.Abs(x.First - x.Second) > 1.0);
+        double[][] pool = (near is { } first ? found.Select(f => f.Times).Where(t => Far(first.Times, t)).Prepend(first.Times) : found.Select(f => f.Times)).ToArray();
         int count = Math.Max(1, how.Islands), n = star.Chain.Count - 1;
         // The known plan, or else the best departure, gets every other island.
         IEnumerable<double[]> Shared(double[][] from) => Enumerable.Range(0, count).Select(k => from[k % 2 == 0 ? 0 : Math.Min((k + 1) / 2, from.Length - 1)]);
@@ -194,14 +196,17 @@ public static partial class PlanSolver
         var none = new PlanSeed?[n];
         // A plan that a limit pushed aside is no good place to start from once the limit is gone.
         if (near != null)
-            starts.AddRange(Shared(pool[1..]).Select(t => (t, none)));
+            starts.AddRange(found.Select(f => f.Times).Where(t => seeds.Any(s => s != null) || starts.All(s => Far(s.Times, t))).Take(count).Select(t => (t, none)).ToArray());
         // A longest stay parts the departures into ways that no search crosses between.
         if (star.Chain.Skip(1).Any(c => c.Event.Limits[LimitOn.Stay]?.Most != null))
             starts.AddRange(found.Select(f => f.Times).Where(t => starts.All(s => s.Times != t)).Select(t => (t, none)).ToArray());
+        // With one leg a search takes a tenth of a second, and where the good burn is far from any plan without one it takes luck to find it.
+        if (n == 1)
+            starts.AddRange(starts.ToArray());
         for (int from = 0; from < starts.Count; from += count)
         {
             var round = starts.Skip(from).Take(count).ToArray();
-            (double[] x, PlanSeed?[] burns, double cost, int island) = Evolved(round.Select(s => star.Problem(s.Times, n, s.Seeds)).ToArray(), stop);
+            (double[] x, PlanSeed?[] burns, double cost, int island) = Evolved(round.Select(s => star.Problem(s.Times, n, s.Seeds)).ToArray(), stop, from);
             if (cost < known.Cost)
                 known = (star.Move(round[island].Times, x), burns, cost);
         }
@@ -214,7 +219,8 @@ public static partial class PlanSolver
     /// <summary>The best member of several searches side by side, each on its own thread.</summary>
     internal static (double[] Free, PlanSeed?[] Burns, double Cost) Evolve(BurnProblem[] problems, CancellationToken stop) => Evolved(problems, stop) is var e ? (e.Free, e.Burns, e.Cost) : default;
 
-    private static (double[] Free, PlanSeed?[] Burns, double Cost, int Island) Evolved(BurnProblem[] problems, CancellationToken stop)
+    /// <param name="first">Sets its random numbers apart from those of other searches.</param>
+    private static (double[] Free, PlanSeed?[] Burns, double Cost, int Island) Evolved(BurnProblem[] problems, CancellationToken stop, int first = 0)
     {
         int count = problems.Length;
         var ends = new (double[] X, double F)[count];
@@ -227,7 +233,7 @@ public static partial class PlanSolver
             {
                 try
                 {
-                    ends[island] = new Island(problems[island], 7 + island * 7919).Run(stop);
+                    ends[island] = new Island(problems[island], 7 + (first + island) * 7919).Run(stop);
                 }
                 catch (Exception e)
                 {
@@ -298,7 +304,8 @@ public static partial class PlanSolver
             if (index == 0)
                 return x;
             bool seeded = index % 4 == 1 && _seeds.Any(s => s != null);
-            double days = Spread(0.3, 25.0), size = Spread(0.02, 1.0);
+            // Some look further away: the best plan with burns can be months from the best one without.
+            double days = Spread(0.3, index % 3 == 0 ? 200.0 : 25.0), size = Spread(0.02, 1.0);
             for (int i = 0; i < _free; i++)
                 x[i] = (seeded ? index == 1 ? 0.0 : 0.05 : 1.0) * days * Normal();
             for (int k = 0; k < _n; k++)

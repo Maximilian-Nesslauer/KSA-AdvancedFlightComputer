@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AdvancedFlightComputer.Core;
+using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.Transfer;
 using AdvancedFlightComputer.Planner.Engine;
 using Brutal.Logging;
@@ -286,7 +287,7 @@ internal static class PlannerBurns
     /// <summary>The length of the departure burn of this craft, s, and what it adds to the plan, m/s. Null when the plan does not leave from the craft in its orbit, or has left.</summary>
     public static (double Seconds, double Dv)? LongDeparture(Vehicle? craft, PlanSolution s)
     {
-        if (craft is not { IsDisposed: false } || !PlannerSession.StartsAtCraft || OtherOrbit(craft) || (s.Plan.Flight is { } flown && Departed(flown)) || PlannerSession.System is not { } system)
+        if (craft is not { IsDisposed: false } || !PlannerSession.StartsAtCraft || OtherOrbit(craft) || (PlannerSession.Plan!.Flight is { } flown && Departed(flown)) || PlannerSession.System is not { } system)
             return null;
         int engines = FiniteBurns.PhaseSignature(craft);
         double mass = craft.TotalMass;
@@ -320,6 +321,19 @@ internal static class PlannerBurns
 
     private static PatchedConic? PatchAt(Vehicle craft, NextBurn burn)
         => craft.FlightPlan.TryFindPatch(new UniverseTime(burn.T * DayS)) is { } patch && patch.Orbit?.Parent is { } parent && (parent is IOrbiter ? parent.Id : "") == burn.Centre ? patch : null;
+
+    /// <summary>Hands the pass through air that is next to AEROPASS on LAND: the way out or the apoapsis to come out with, and the plane. False when the next step is no such pass.</summary>
+    public static bool SetAeroPass(Vehicle craft, NextBurn pass)
+    {
+        static double3 Game(V3 v) => new(v.X, v.Y, v.Z);
+        if (pass.AirPassOut.Length > 0.0)
+            GuidanceWindow.SetAeroPass(craft, 0.0, Game(pass.AirPassNormal), Game(pass.AirPassOut) * 1000.0);
+        else if (pass.AirPassAp > 0.0 && PlannerSession.System?.Find(pass.Target) is { } body)
+            GuidanceWindow.SetAeroPass(craft, pass.AirPassAp - body.Radius, Game(pass.AirPassNormal), default);
+        else
+            return false;
+        return true;
+    }
 
     /// <summary>Adds the burn on the page to the flight plan of the craft and holds the plan for it.</summary>
     public static void Create(Vehicle craft)

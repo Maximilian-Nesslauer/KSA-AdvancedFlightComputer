@@ -107,6 +107,11 @@ internal static class PlannerSession
     public static bool Clashing => !Running && Solution is { Holds: false } && Clash == null && _job is { TookClash: false } job && job.Key == Key;
     /// <summary>A worker still finds what the limits cost.</summary>
     public static bool Pricing => !Running && Solution is { Holds: true } && _job is { Prices.IsCompleted: false } job && job.Key == Key;
+    /// <summary>A worker still looks for the plan that leaves sooner.</summary>
+    public static bool LookingEarlier => Rest == null && !Clashing && !Refining && !Running && PlanSolver.MayWait(Solution) && _job is { Earlier.IsCompleted: false } job && job.Key == Key;
+    /// <summary>A worker still finds what air would save.</summary>
+    public static bool LookingForAir => !Refining && !Running && Solution is { Holds: true } && _job is { Savings.IsCompleted: false } job && job.Key == Key
+        && PlanSavings.Ways(System!, Solution.Plan, Rest?.First ?? 1).Any();
     /// <summary>A plan that leaves sooner than <see cref="Solution"/> for a little more, or null.</summary>
     public static PlanSolution? Earlier { get; private set; }
     /// <summary>Where a pass through air would make the plan shown cheaper, the most first. They come in after the solution, and none stands for a plan that has changed since.</summary>

@@ -63,7 +63,7 @@ internal static class Gaps
         foreach ((string name, Action run) in new (string, Action)[]
         {
             ("A1", AirThenMoon), ("A2", MoonsAsFlown), ("A3", TrimsOfPasses), ("A4", LongDeparture), ("B1", Heat), ("B2", Savings), ("B3", TitanInward), ("B4", IceGiants),
-            ("C1", Loaded), ("C2", BackToPage), ("C3", Edited), ("C4", KeptBurn), ("D1", Stays), ("D2", ClickOrder), ("D3", LeaveSooner),
+            ("C1", Loaded), ("C2", BackToPage), ("C3", Edited), ("C4", KeptBurn), ("D1", Stays), ("D2", ClickOrder), ("D3", LeaveSooner), ("E1", UsualCraft), ("E2", ShortWindows), ("E3", LeastTime),
         })
         {
             if (only != null && !name.StartsWith(only, StringComparison.OrdinalIgnoreCase))
@@ -517,6 +517,62 @@ internal static class Gaps
         PlanSolution? leaves = Earlier(titan);
         Say($"Titan: {Text(titan)}, and {(leaves == null ? "nothing" : Text(leaves))}");
         Check(leaves == null || leaves.Holds && leaves.Dv < 1.1 * titan.Dv && leaves.Stops[0].T < titan.Stops[0].T, $"D3: the line for Titan holds what it says");
+    }
+
+    #endregion
+
+    #region Found by players
+
+    // The craft that the page assumes before anything is measured.
+    private static readonly EntryCraft Usual = new(300.0, 0.3, 4.0);
+
+    // The air of a giant catches the craft into any orbit that its moons ask for.
+    private static void UsualCraft()
+    {
+        MissionPlan By(params string[] on) => Plan(900.0, on.Select((b, i) => i == 0 ? ByAir(b) with { Ship = Usual } : E(b)).ToArray());
+        PlanSolution[] s = All(By("SATURN"), By("SATURN", "TITAN"), By("SATURN", "RHEA"), By("SATURN", "TITAN", "RHEA"), By("JUPITER", "GANYMEDE"));
+        foreach (PlanSolution x in s)
+            Check(x.Holds && x.Stops[1].WindowKm > 0.0, $"E1: the assumed craft has a window: {Text(x)}, {x.Stops[1].WindowKm:F1} km {x.Failure}");
+    }
+
+    // In a window that misses the usual departure the good flights are the long ones, and a held arrival gives nothing cheaper.
+    private static void ShortWindows()
+    {
+        const double Window = 100.0;
+        (string Body, double From)[] cases = { ("MARS", 12486.0), ("JUPITER", 12486.0), ("SATURN", 12486.0), ("MARS", 13898.0), ("NEPTUNE", 13898.0) };
+        Parallel.ForEach(cases, c =>
+        {
+            MissionPlan plan = Plan(Window, E(c.Body)) with { Earliest = c.From };
+            PlanSolution s = Solve(plan);
+            // Held arrivals at other flight times ask the same question with less to search.
+            PlanBody to = _system[c.Body], home = _system["EARTH"];
+            double half = Math.PI * Math.Sqrt(Math.Pow(0.5 * (home.Orbit.SemiMajor + to.Orbit.SemiMajor), 3.0) / _system.Mu) / DayS;
+            PlanSolution[] others = Enumerable.Range(0, 10).Select(k => Solve(plan.With(1, plan.Events[1] with { Hold = c.From + 0.5 * Window + half * (0.5 + 0.3 * k) }))).Where(o => o.Holds).ToArray();
+            double least = others.Length > 0 ? others.Min(o => o.Dv) : double.PositiveInfinity;
+            lock (_check)
+                Check(s.Holds && s.Dv < least + 50.0, $"E2: {c.Body} in {Window:F0} d from {c.From:F0} costs {s.Dv:F0} m/s, and with the arrival held {least:F0}");
+        });
+    }
+
+    // A cell without a way on stays closed when each day has a price.
+    private static void LeastTime()
+    {
+        (string A, string B, double By)[] cases = { ("MARS", "SATURN", 2500.0), ("JUPITER", "SATURN", 2500.0), ("SATURN", "JUPITER", 2500.0), ("JUPITER", "MARS", 2500.0), ("MARS", "EARTH", 700.0), ("JUPITER", "EARTH", 3500.0) };
+        Parallel.ForEach(cases, c =>
+        {
+            MissionPlan plan = Plan(900.0, E(c.A), E(c.B)) with { Aim = PlanAim.LeastTime };
+            string threw = "";
+            try
+            {
+                PlanSolver.Solve(_system, plan.With(plan.Last, plan.Events[^1] with { NoLaterThan = Start + c.By }));
+            }
+            catch (Exception e)
+            {
+                threw = (e.InnerException ?? e).GetType().Name;
+            }
+            lock (_check)
+                Check(threw.Length == 0, $"E3: least time to {c.A} and {c.B} within {c.By:F0} d has an answer {threw}");
+        });
     }
 
     #endregion

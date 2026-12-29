@@ -186,6 +186,10 @@ internal static class Flights
             ("EARTH SATURN NO AIR TITAN", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship }), E("TITAN", GoalChoice.Capture) }),
             // With a short stay the craft waits for its way back on a turn about the star.
             ("EARTH MARS SHORT STAY EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Stay, new Bound(30.0, 60.0)) }), E("EARTH", GoalChoice.Capture) }),
+            // Out of the sphere of a giant planet it takes months, and the departure from the orbit there has to find the way all the same.
+            ("EARTH JUPITER SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("SATURN", GoalChoice.Capture) }),
+            ("EARTH JUPITER GANYMEDE", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("GANYMEDE", GoalChoice.Capture) }),
+            ("EARTH JUPITER ORBIT CALLISTO PASS SATURN", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture), E("CALLISTO", GoalChoice.Flyby), E("SATURN", GoalChoice.Capture) }),
         };
         if (only != null)
             cases = cases.Where(c => c.Name.Contains(only)).ToArray();
@@ -443,6 +447,7 @@ internal static class Flights
                 trims += b.Dv;
             if (b.Kind == NextKind.Departure && flight.Leg == 0)
                 started += b.Dv;
+            check(b.Kind != NextKind.Flyby || b.Dv < 5000.0, $"{name}: a burn of {b.Dv:F0} m/s at a pass");
             captured = (b.Kind == NextKind.Capture && b.Centre == last.Body) || (b.Kind == NextKind.Match && b.Target == last.Body);
         }
         (double pe, double ec, V3 at) = PlanNext.Shape(sim.S.R, sim.S.V, sim.S.Centre.Length == 0 ? system.Mu : system[sim.S.Centre].Mu);

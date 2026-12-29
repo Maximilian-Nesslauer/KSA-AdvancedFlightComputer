@@ -90,6 +90,9 @@ public sealed record FlownStop
     public string Through { get; init; } = "";
     /// <summary>The velocity far from this body, when the craft goes from its moon straight to the star. There is no other aim here then. Zero otherwise.</summary>
     public V3 Away { get; init; }
+    /// <summary>At the pass of a moon on the way out of its planet: that velocity of the stop after it. Only the search for a burn sets it.</summary>
+    [JsonIgnore]
+    internal V3 Beyond { get; init; }
     /// <summary>What the plan has for the departure from here, m/s, or 0.</summary>
     public double LeaveDv { get; init; }
     /// <summary>The place of a landing, deg, or null.</summary>

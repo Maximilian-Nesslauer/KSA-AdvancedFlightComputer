@@ -351,12 +351,12 @@ public sealed class EntryWindow
         return to;
     }
 
-    /// <summary>A bank into the dip and a time to roll exist that keep the craft in and its load below the limit.</summary>
-    private bool Bears(double speed, double fpaDeg)
+    /// <summary>A bank into the dip and a time to roll exist that keep the craft in, or let it out no higher than asked, and its load below the limit.</summary>
+    private bool Bears(double speed, double fpaDeg, double orbit)
     {
         for (double bank = 0.0; bank <= 180.0; bank += 30.0)
             for (double sink = 0.0; sink <= 0.32; sink += 0.04)
-                if (Fly(speed, fpaDeg, bank, sink) is { Stays: true } f && f.MostG <= Craft.MaxG)
+                if (Fly(speed, fpaDeg, bank, sink) is { Hits: false } f && f.Apoapsis <= orbit && f.MostG <= Craft.MaxG)
                     return true;
         return false;
     }
@@ -371,7 +371,7 @@ public sealed class EntryWindow
             steep = Math.Min(steep, Lowest(g => Fly(speed, g, 0.0).Apoapsis < orbit));
         // The craft also has to stay in until it is slow enough, with a roll that takes time.
         if (steep > shallow)
-            steep = First(shallow, steep, g => !Bears(speed, g));
+            steep = First(shallow, steep, g => !Bears(speed, g, orbit));
         double glide = 0.0;
         if (steep > shallow && orbit <= 0.0)
         {

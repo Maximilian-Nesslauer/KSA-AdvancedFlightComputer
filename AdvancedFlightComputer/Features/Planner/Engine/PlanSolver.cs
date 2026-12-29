@@ -49,16 +49,18 @@ public static partial class PlanSolver
         return s;
     }
 
+    /// <summary>The departure is far enough off to look for a sooner one.</summary>
+    public static bool MayWait(PlanSolution? s) => s is { Holds: true } && s.Plan.Events[0].Hold == null && s.Stops[0].T - s.Plan.Earliest >= 60.0;
+
     /// <summary>
     /// The plan again in the first half of its wait for the departure, when leaving sooner costs little more, or null. Its own window ends there, so solving it again gives the same answer.
     /// </summary>
     public static PlanSolution? Earlier(PlanSystem system, PlanSolution s, CancellationToken stop = default, PlanRefine? refine = null)
     {
-        const double LeastWait = 60.0, MostMore = 0.1;
-        double wait = s.Ok ? s.Stops[0].T - s.Plan.Earliest : 0.0;
-        if (!s.Holds || wait < LeastWait || s.Plan.Events[0].Hold != null)
+        const double MostMore = 0.1;
+        if (!MayWait(s))
             return null;
-        MissionPlan plan = s.Plan with { Window = Math.Round(0.5 * wait) };
+        MissionPlan plan = s.Plan with { Window = Math.Round(0.5 * (s.Stops[0].T - s.Plan.Earliest)) };
         PlanSolution sooner = Solve(system, plan, stop);
         if (sooner.Ok && refine != null && Solve(system, plan, stop, refine, PlanNear.Of(sooner)) is var better)
             sooner = Cheaper(sooner, better);
@@ -169,10 +171,15 @@ public static partial class PlanSolver
             if (plan.Events[i].Moon == MoonPath.Best)
                 open.Add(i);
         }
-        if (open.Count == 0)
-            return Checked(system, SolveOne(system, plan, stop, refine, near));
-        // Each way to a moon and from it at first, one place at a time, then the search for burns on the cheapest.
         PlanSolution One(MissionPlan p, PlanRefine? how, PlanNear? from) => Checked(system, SolveOne(system, p, stop, how, from));
+        if (open.Count == 0)
+        {
+            // The search for burns starts from the plan without them, and never gives a dearer one.
+            if (refine != null && near == null && One(plan, null, null) is { Ok: true } plain)
+                return Cheaper(plain, One(plan, refine, PlanNear.Of(plain)));
+            return One(plan, refine, near);
+        }
+        // Each way to a moon and from it at first, one place at a time, then the search for burns on the cheapest.
         PlanSolution best = One(open.Aggregate(plan, (p, i) => p.With(i, p.Events[i] with { Moon = MoonPath.Orbit })), null, near);
         foreach (int i in open)
             best = Cheaper(best, One(best.Plan.With(i, best.Plan.Events[i] with { Moon = MoonPath.Direct }), null, near));
@@ -509,12 +516,13 @@ public static partial class PlanSolver
                 if (chain[k].Moon != null)
                 {
                     TourResult tour = tours[k]!;
-                    if (at.ArriveDv != null)
-                        at.ArriveDv = tour.EntryDv;
-                    at.Dv = tour.EntryDv;
-                    at.Orbit = tour.Start.Orbit;
+                    HeldOrbit picked = tour.Start.Orbit!.Value;
                     double speed = star.Legs[k - 1].Arriving!.Value.Length;
-                    if (tour.Start.Orbit is { } picked && Aerocapture.Of(chain[k].Body, events[block[0]] with { Ap = picked.Ap }, speed) is { } air)
+                    at.Orbit = picked;
+                    at.Dv = chain[k].Moon!.Capture(speed, picked.Ap);
+                    if (at.ArriveDv != null)
+                        at.ArriveDv = at.Dv;
+                    if (Aerocapture.Of(chain[k].Body, events[block[0]] with { Ap = picked.Ap }, speed) is { } air)
                     {
                         // The lift from the height of the pass, and not from the middle of the air.
                         at.Dv += air.TrimDv;
@@ -851,8 +859,9 @@ public static partial class PlanSolver
     {
         if (a == b)
             return (0.35 * a.Period, 1.9 * a.Period);
-        double x = a.Orbit.SemiMajor, y = b.Orbit.SemiMajor, h = Hohmann(system.Mu, x, y);
-        return (0.3 * h, (Math.Max(x, y) > Outer ? 1.7 : 2.8) * h);
+        double h = Hohmann(system.Mu, a.Orbit.SemiMajor, b.Orbit.SemiMajor);
+        // Flights without a full turn stay cheap for longer than one would think, and a short departure window may leave only those.
+        return (0.3 * h, 3.5 * h);
     }
 
     /// <summary>The transfer about the star with the lowest speeds at its ends, among those with up to so many turns on the way.</summary>
@@ -1034,6 +1043,9 @@ public static partial class PlanSolver
                         }
                     }
                 }
+                // Without a way on the cell stays closed, whatever a day is worth.
+                if (x >= NoWay)
+                    continue;
                 if (k == 0)
                     x += DepartCost(chain[0], g.Leaving[c]) - dayDv * g.Depart[i];
                 g.Cost[c] = x;
@@ -1111,25 +1123,30 @@ public static partial class PlanSolver
             if (best.Count == 0)
                 return new StarResult("NO TRANSFER INSIDE DATE LIMITS", new(), new(), null);
         }
-        bool Differs(int[] a, int[] b)
+        bool Differs(int[] a, int[] b, bool rows)
         {
             for (int k = 0; k < n; k++)
             {
                 Grid g = grids[k];
                 int m = g.Arrive.Length;
                 double Days(int c) => g.Arrive[c % m] - g.Depart[c / m];
-                if (k == 0 && Math.Abs(a[k] / m - b[k] / m) > 3 || Math.Abs(Math.Log(Days(a[k]) / Days(b[k]))) > 0.25)
+                if (rows && k == 0 && Math.Abs(a[k] / m - b[k] / m) > 3 || Math.Abs(Math.Log(Days(a[k]) / Days(b[k]))) > 0.25)
                     return true;
             }
             return false;
         }
+        // A flight that takes another time comes before the same flight on another day: in a short window the days next to the best one would take every place.
         var seeds = new List<(double Cost, int[] Way)>();
-        foreach (var row in best.OrderBy(r => r.Cost))
+        int places = stopover ? 12 : 7;
+        foreach (bool days in new[] { false, true })
         {
-            if (seeds.All(s => Differs(s.Way, row.Way)))
-                seeds.Add(row);
-            if (seeds.Count >= (stopover ? 12 : 7))
-                break;
+            foreach (var row in best.OrderBy(r => r.Cost))
+            {
+                if (seeds.Count >= places)
+                    break;
+                if (seeds.All(s => Differs(s.Way, row.Way, days)))
+                    seeds.Add(row);
+            }
         }
 
         var found = new List<(double[] Times, double Cost)>();
@@ -1205,10 +1222,14 @@ public static partial class PlanSolver
                 return null;
             (V3 r1, V3 v1) = chain[k].Body.Orbit.At(depart);
             (V3 r2, V3 v2) = chain[k + 1].Body.Orbit.At(arrive);
-            if (Transfer(system, (r1, v1), (r2, v2), arrive - depart, PlanTour.Turns(chain[k + 1].Event, true)) is not { } arc)
+            int most = PlanTour.Turns(chain[k + 1].Event, true);
+            if (Transfer(system, (r1, v1), (r2, v2), arrive - depart, most) is not { } arc)
                 return null;
             var leg = new PlanLeg { Turns = arc.Turns, Depart = depart, Arrive = arrive, From = r1, To = r2, Velocity = arc.V1, Leaving = arc.V1 - v1, Arriving = arc.V2 - v2, Mu = system.Mu };
             if (burns?[k] is { } burn && !Kick(leg, burn, v1, v2, chain[k].Body, chain[k + 1].Body))
+                return null;
+            // A kick is no way around the limit on turns: it would leave a burn of nothing on the way.
+            if (leg.Burn != null && chain[k].Body != chain[k + 1].Body && leg.Sweep().AngleDeg > 360.0 * (most + 1))
                 return null;
             legs.Add(leg);
             depart = arrive;

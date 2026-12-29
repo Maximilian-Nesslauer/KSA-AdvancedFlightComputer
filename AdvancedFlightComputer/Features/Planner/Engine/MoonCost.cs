@@ -129,13 +129,29 @@ internal sealed class MoonCost
         (V3 near, V3 across) = Planes(arrive);
         V3 n = _planet.ToBody(near * Math.Cos(roll) + across * Math.Sin(roll));
         // The way on starts after the lift at the first apoapsis.
-        return (new TourState(t + (_air ? 0.5 * PeriodOf(_planet, _at.Pe, ap) : 0.0), false, OrbitOfArrival(_planet, arrive, t, n, _air ? _at.Dip : _at.Pe, _at.Pe, ap), null), Capture(arrive.Length, ap));
+        return (new TourState(t + (_air ? 0.5 * PeriodOf(_planet, _at.Pe, ap) : 0.0), false, OrbitOfArrival(_planet, arrive, t, n, _air ? _at.Dip : _at.Pe, _at.Pe, ap), null), Capture(arrive.Length, ap) + Thin(arrive.Length, ap));
     }
 
-    private double Capture(double speed, double ap) => _air ? Braking(_planet, _at with { Ap = ap }).RaiseDv : BurnFromOrbit(_planet, speed, _at.Pe, ap);
+    /// <summary>The burn of the capture, or the lift of the periapsis after one by air, m/s.</summary>
+    internal double Capture(double speed, double ap) => _air ? Braking(_planet, _at with { Ap = ap }).RaiseDv : BurnFromOrbit(_planet, speed, _at.Pe, ap);
 
-    /// <summary>What the search counts for the window of a pass through the air, m/s. It hardly depends on the apoapsis, so one in the middle of them stands for all.</summary>
-    public double Window(double speed) => _air && Apoapses() is var (least, most) && Aerocapture.Of(_planet, _at with { Ap = Math.Sqrt(least * most) }, speed) is { } air ? air.Penalty : 0.0;
+    /// <summary>What the search about the star counts for the window of a pass through the air, m/s: that of an apoapsis in the middle. The choice of the apoapsis has the price of each.</summary>
+    public double Window(double speed) => Apoapses() is var (least, most) ? Window(speed, Math.Sqrt(least * most)) : 0.0;
+
+    private double Window(double speed, double ap) => _air && Aerocapture.Of(_planet, _at with { Ap = ap }, speed) is { } air ? air.Penalty : 0.0;
+
+    // Between a few apoapses it is a straight line, because a search for each would take too long and the price would have steps.
+    private double Thin(double speed, double ap)
+    {
+        const int Steps = 9;
+        if (!_air)
+            return 0.0;
+        (double least, double most) = Apoapses();
+        double x = Math.Clamp(Steps * Math.Log(ap / least) / Math.Log(most / least), 0.0, Steps - 1e-9);
+        int i = (int)x;
+        double At(int k) => Window(speed, least * Math.Pow(most / least, (double)k / Steps));
+        return At(i) + (x - i) * (At(i + 1) - At(i));
+    }
 
     // The burn at the moon for a speed against it.
     private double AtMoon(double speed) => _next.Then switch

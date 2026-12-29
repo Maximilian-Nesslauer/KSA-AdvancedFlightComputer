@@ -154,6 +154,27 @@ internal static class Held
         check(PlanRest.Keep(system, flight, higher, now) is { Changed: -1 } ahead && ahead.Plan.Key() == higher.Key(), "states: an event ahead takes its edit");
         check(PlanRest.Departed(system, flight, now) && !PlanRest.Departed(system, flight, Orbit("EARTH", 300.0, Start)), "states: the departure is known from the orbit");
 
+        // The way to a moon is a closed orbit about the planet too.
+        PlanSolution moonward = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system["MOON"], GoalChoice.Capture) }, Earliest = Start });
+        PlanFlight tothemoon = PlanFlight.Of(system, moonward, "TEST");
+        PlanLeg out1 = moonward.Legs[0];
+        (V3 rm, V3 vm) = Coast(out1.From, out1.Velocity, 0.3 * out1.Days, system["EARTH"].Mu);
+        var coasting = new CraftState("EARTH", rm, vm, out1.Depart + 0.3 * out1.Days);
+        check(PlanNext.Shape(rm, vm, system["EARTH"].Mu).E < 1.0 && PlanRest.Departed(system, tothemoon, coasting), "states: on the coast to the Moon the craft has departed");
+        check(!PlanRest.Departed(system, tothemoon, Orbit("EARTH", 300.0, out1.Depart)) && !PlanRest.Departed(system, tothemoon, Orbit("EARTH", 300.0, Start)), "states: in the parking orbit it has not");
+
+        // A capture that ends seconds before the periapsis with its apoapsis just past the sphere of influence wants a little more of the same.
+        PlanSolution inward = PlanSolver.Solve(system, new MissionPlan { Events = new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system["JUPITER"], GoalChoice.Capture), PlanEdit.Make(system["GANYMEDE"], GoalChoice.Capture) }, Earliest = Start });
+        PlanFlight wide = PlanFlight.Of(system, inward, "TEST");
+        FlownStop low1 = wide.Stops[1];
+        PlanBody jupiter = system["JUPITER"];
+        double peak = 1.08 * jupiter.Sphere, pe1 = low1.Pe + 0.04 * jupiter.Radius;
+        V3 there1 = Basis(low1.Normal).U;
+        // Before the periapsis is after it with the time turned round.
+        (V3 r1, V3 v1) = Coast(there1 * pe1, V3.Cross(low1.Normal.Unit(), there1) * -Math.Sqrt(2.0 * jupiter.Mu * peak / (pe1 * (pe1 + peak))), 10.0 / DayS, jupiter.Mu);
+        NextBurn more1 = PlanNext.Find(system, wide with { Leg = 0 }, new CraftState("JUPITER", r1, -v1, low1.T), new CraftLimits(0.15, 0.003, 0.02));
+        check(more1.Kind != NextKind.Correction && more1.Dv < 400.0, $"states: with the apoapsis past the sphere the next burn is {more1.Kind} {more1.Dv:F0} m/s {more1.Why}");
+
         // Air is offered for what is still ahead, against the plan in flight.
         PlanSolution Left(MissionPlan p) => PlanRest.Of(system, flight, p, now, out string none) is { } part ? part.Solve(part.Near(s)) : PlanSolution.Fail(p, none);
         AirSaving[] air = PlanSavings.Find(system, Left(marked), p => p.With(p.Events.Select(e => e.MeetsAir ? e with { Ship = Entries.Ship } : e)), Left, first: 1).ToArray();

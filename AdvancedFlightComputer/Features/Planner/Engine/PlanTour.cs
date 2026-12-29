@@ -47,8 +47,8 @@ internal sealed class Hop
 /// <param name="Starts">Paths of the first coast to start from.</param>
 internal sealed record TourEntry(Func<double, double, (TourState State, double Dv)> At, double Least, double Most, double? Roll, IReadOnlyList<double[]> Starts);
 
-/// <param name="Start">The orbit the tour starts from, and what the capture into it costs when the solver picked it.</param>
-internal sealed record TourResult(string Failure, List<Hop> Hops, TourState End, TourState Start = default, double EntryDv = 0.0)
+/// <param name="Start">The orbit the tour starts from.</param>
+internal sealed record TourResult(string Failure, List<Hop> Hops, TourState End, TourState Start = default)
 {
     /// <summary>What it costs with its penalties, for the choice between tours of the same events.</summary>
     public double Cost { get; init; }
@@ -1060,8 +1060,8 @@ internal sealed class Tour
 
     private TourResult Result(TourState start, (List<Hop> Hops, TourState End, double Cost) run, double[] way, PlanSeed?[] burns)
     {
-        (TourState state, double dv) = Begin(start, way)!.Value;
-        return new TourResult("", run.Hops, run.End, state, dv) { Cost = run.Cost, Way = new TourWay(_events.Select(e => e.Event.Body).ToArray(), start.T, way, burns) };
+        TourState state = Begin(start, way)!.Value.State;
+        return new TourResult("", run.Hops, run.End, state) { Cost = run.Cost, Way = new TourWay(_events.Select(e => e.Event.Body).ToArray(), start.T, way, burns) };
     }
 
     /// <summary>What the whole tour costs by the dates of the first leg, with the later dates held.</summary>

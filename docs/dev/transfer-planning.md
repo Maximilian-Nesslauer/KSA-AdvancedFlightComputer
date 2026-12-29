@@ -202,7 +202,7 @@ where $c_d$ is 0 with **MINIMISE > DV**, and 4 m/s per day with **MINIMISE > TIM
 Each leg gets a table with departure dates as rows and arrival dates as columns:
 
 - The rows of the first leg cover **WINDOW** from **EARLIEST DEPARTURE**.
-- The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $2.8\,t_H$, or to $1.7\,t_H$ when one orbit is larger than 4 AU. A leg back to the same body gets 0.35 to 1.9 of its periods.
+- The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $3.5\,t_H$. Flights far longer than half a turn stay cheap, and a short **WINDOW** may have no others. A leg back to the same body gets 0.35 to 1.9 of its periods.
 - A leg on either side of a stop may make one full turn about the star when both orbits are smaller than 4 AU and **MAX TURNS** is on **AUTO**. The wait for the next good transfer can then be at the stop, or on the turn. With a **STAY** of 30 to 60 days at Mars this is the way home for 7,200 m/s instead of 8,750.
 - Dates are about 3 days apart. A side has at most 170 dates in a plan with one leg about the star, 130 with two and 100 with more, so long ranges get wider steps.
 - A set date shrinks a side to one date, and a bound cuts off the dates outside it.
@@ -227,7 +227,7 @@ At the first leg the departure burn is added. Each cell then holds the cheapest 
 
 The grid is only as fine as its steps. The solver takes up to seven good ways, or twelve in a plan with a stop, and moves the dates of each downhill with the Nelder-Mead simplex method (`PlanMath.Minimise`), with starting steps of 12, 3 and 0.6 days. Nelder-Mead compares only cost values, which suits a cost with kinks.
 
-Two ways count as different when they depart more than three rows apart, or when the flight times of one of their legs differ by more than a quarter. A row has a way for every dip over the arrivals, because a slow flight and a fast one are different ways to go. In a plan with a stop, each of the best 100 ways also gets a variant for every other good time to leave that stop.
+Two ways count as different when they depart more than three rows apart, or when the flight times of one of their legs differ by more than a quarter. A row has a way for every dip over the arrivals, because a slow flight and a fast one are different ways to go. Ways with other flight times are taken first and the same flight on other days after them. In a short window the days next to the best one would otherwise take every place. In a plan with a stop, each of the best 100 ways also gets a variant for every other good time to leave that stop.
 
 Off the grid, the dates cannot leave their limits. Other limits become prices:
 
@@ -298,11 +298,13 @@ The share lies between 0.02 and 0.95. A leg with a burn must also stay above hal
 | Setting | Value |
 | --- | --- |
 | Population | 4 times the number of variables, from 24 to 72 |
-| First members | the starting plan without burns, then random ones over a wide range of sizes. If there are known burns, every fourth member starts at or near them. |
+| First members | the starting plan without burns, then random ones over a wide range of sizes. Every third looks up to 200 days away, the others up to 25. If there are known burns, every fourth member starts at or near them. |
 | Islands | half of the processor threads, 1 to 4 |
 | Stop | after at least 800 generations, when 600 bring less than 0.5 m/s, and at 6 000 in any case |
 
-Every other island starts from the known plan, if there is one, and otherwise from the best departure of the grid. The rest start from other good departures. The islands do not exchange members.
+Every other island starts from the known plan, if there is one, and otherwise from the best departure of the grid. The rest start from other good departures. The islands do not exchange members. A second round starts from the good departures of the grid that are more than a day from those of the first. A plan with one leg gets each round twice, with other random numbers.
+
+Between two bodies, a leg with a burn may not go round the star more often than **MAX TURNS** allows. Otherwise the search would reach a transfer with a full turn by a kick, with a burn of nothing on the way.
 
 ### Polish and burn removal
 
@@ -310,7 +312,7 @@ The best member of each island is polished with Nelder-Mead, over the free dates
 
 ### Never worse than the known plan
 
-- `Refine` returns the known plan unless an island beats it.
+- `Refine` returns the known plan unless an island beats it. Without a known plan and without a moon on the way, `SolveWays` first solves without burns and starts from that.
 - The real transfers to moons come after the search about the star, so the total can still come out higher. `PlannerSession` therefore compares the whole plans, and takes the refined one only if it is more than 0.5 m/s cheaper.
 
 ## Re-solves
@@ -336,7 +338,7 @@ A **clicked route** works the same way. `PlannerView.ShowRoute` makes its bodies
 
 ### EARLIER
 
-The first plan is the cheapest in the window, and that can be on its last day. When the plan waits 60 days or more, `PlanSolver.Earlier` solves it again with a window that ends halfway through the wait. If that plan holds its limits and costs at most 10 % more, the page has a line **EARLIER** with the days it leaves sooner and the delta-v it adds. A click sets **WINDOW** to that half, and the solver then gives the same plan. There is no line for a held departure, or once the craft has left.
+The first plan is the cheapest in the window, and that can be on its last day. When the plan waits 60 days or more, `PlanSolver.Earlier` solves it again with a window that ends halfway through the wait. If that plan holds its limits and costs at most 10 % more, the page has a line **EARLIER** with how much sooner it departs, how much sooner or later it arrives, and the delta-v it adds. The line shows dots while the search runs. A click sets **WINDOW** to that half, and the solver then gives the same plan. There is no line for a held departure, or once the craft has left.
 
 ## Planets with moons
 
@@ -385,7 +387,7 @@ With **ORBIT**, the capture plane can roll about the arrival asymptote at no cos
 
 The searches about the star price a great many arrivals, far too many to solve a tour for each. `MoonCost` therefore fills a table before the search. It holds the cost from the arrival as far as the moon over two values: the excess speed, up to 80 km/s, and the angle between the arrival and the orbital plane of the moon. The grid, the polish and the evolution all read it.
 
-- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the arrival at the moon. The apoapsis goes from just past the moon to 90 % of the sphere of influence. By air, the capture costs the lift of the periapsis half a turn later and the price of the [entry window](#the-entry-window).
+- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the arrival at the moon. The apoapsis goes from just past the moon to 90 % of the sphere of influence. By air, the capture costs the lift of the periapsis half a turn later and the price of the [entry window](#the-entry-window), each at the apoapsis picked.
 - For **DIRECT**, it is the arrival at the cheapest point where the arrival hyperbola can meet the orbit of the moon, on either side of the planet.
 
 The arrival at the moon is a burn or, for a capture by air, the trim after the pass and the price of a missing or thin window.
@@ -542,16 +544,20 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
 - When no burn can pick the side of a body for a fair price, the departure aims at the body itself, and the first correction picks the side.
 - A departure to another body looks along its way out for a moon of the body it leaves. If the way goes through the sphere of influence of one, the burn waits some orbits, up to three days.
-- A flyby that a later burn or another moon counts on keeps its date. Other arrivals at moons may move a little where that is cheaper.
+- A flyby that a later burn or another moon counts on keeps its date, except that a leg with turns may miss it by up to 2 % of its time when the transfer does not exist from the edge of the sphere of influence. Other arrivals at moons may move a little where that is cheaper.
 - A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
 - A correction on the way to a capture counts what the capture then costs. A late correction can be small and still make the arrival at a small moon 40 to 80 m/s dearer.
+- A correction too small to burn now waits until the same error takes a larger one, before a flyby and on the way to a large sphere of influence too.
+- An aim that costs more than the way out in its direction and a correction at the edge of the sphere went astray, and is not used. Without a flyby burn under 5 km/s the planner says **OFF COURSE**.
+- After the departure burn at a stop, the planner does not capture again when going on costs less.
+- The turn at apoapsis before a departure compares both ways round the orbit. Near a right angle they cost the same to turn to, and only one goes out the right way.
 - A transfer from the orbit about a planet to a moon does not go through the sphere of influence of another moon.
 - After a capture by air, the periapsis goes up at the next apoapsis, and the transfer to the moon starts from there.
 - Before a pass by air there is only the correction to the middle of the window. **SET AEROPASS** then hands the speed, the direction and the plane of the way out to [AEROPASS](../guidance/orbital-entry.md#aeropass). What the pass leaves of the error is taken out by the next correction.
 - The rest of a departure that ended early is offered while it is still cheaper than a correction outside the sphere of influence. A craft still in a bound orbit gets a new departure at a later periapsis.
 - Without a burn under 5 km/s that reaches the target, or with one over the limit for a craft far off course, the planner tries a new transfer from the orbit the craft is on, for a target that is not a pass on to somewhere else.
-- A leg with turns starts at the edge of the sphere of influence, not at the moon. A metre per second at the start moves the arrival by more than a turn of the moon, so the departure and a correction outside are minimised together.
+- A leg starts at the edge of the sphere of influence, not at the body. After turns, or after weeks inside the sphere of a giant planet, a metre per second at the start moves the arrival very far. The departure and a correction outside are then minimised together.
 - A flyby burn at a small moon is planned from outside its sphere of influence, because inside there are only minutes left.
 - A target without gravity gets a **Match** burn beside it. A moon counts as such a target when its sphere of influence is under 1.5 of its radii (`PlanBody.LeastSphere`), as with Phobos and Deimos.
 - About a planet, a correction over 50 m/s competes with a new transfer from the orbit the craft is on. Each further burn counts 10 m/s, so the planner prefers fewer burns.
@@ -616,7 +622,7 @@ The search looks up to 30 deg first, and up to 75 deg if nothing works below tha
 - A landing is planned at the middle of the window, with 15 % of its width free on both sides. The glide that the same flights give places the site.
 - `PlanNext` corrects until the periapsis is inside a quarter of the window, and closer when the aim is near an edge.
 - **MEASURE** takes the craft from the belly-first sweep of entry guidance, with its mass now. The angles hardly depend on the mass.
-- **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. An arrival without a window counts 9,000 m/s more in the search, and one with a window under 10 km up to 200 m/s more. The event bar says **NO WINDOW**, or **THIN WINDOW** under 4 km. A return from a moon still captures by engine.
+- **Capture by air:** the window to an orbit needs the lift down to bring the apoapsis low enough, and the lift up to let the craft out again. `Aerocapture` aims at the middle of it. The price is the burn at the apoapsis that moves the periapsis to the drag passes, and the raise at the end. An arrival without a window counts 9,000 m/s more in the search, and one with a window under 10 km up to 200 m/s more. A flight that leaves the air again below the orbit asked for counts as held. The event bar says **NO WINDOW**, or **THIN WINDOW** under 4 km, before it says **ASSUMED CRAFT**. A return from a moon still captures by engine.
 - [Above orbital speed](../guidance/orbital-entry.md#above-orbital-speed) explains the guidance that flies both.
 - **Heating:** `PlanHeat` flies the planned pass at the one bank that comes out as asked, and takes the peak of the Sutton-Graves formula that entry guidance has in `EntryModel.HeatingRate`. Drag passes after a capture burn count at the periapsis, with the speed of the arrival. The limit and the nose radius belong to the craft (`EntryCraft.MaxHeat`, `Nose`), and **MEASURE** reads both from the settings on **LAND**. Too much heating is only a warning, **HEAT HIGH**: it moves no window and adds no price. The planner tests fly `FastEntry` through the same air. Without its heating limit, the guidance peaks within 12 % of the planner's number, and with the limit up to 16 % lower at Earth, because it then keeps the lift up for longer.
 - The model leaves out the rotation of the body. This is the largest error of the window, about the width of the free margin at Earth.

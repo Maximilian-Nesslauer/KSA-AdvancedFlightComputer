@@ -455,10 +455,14 @@ internal static class PlannerView
                 Row("MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
-            if (!PlannerSession.Running && !flown && PlannerSession.Earlier is { } sooner
-                && ConsoleUi.ButtonRow(PlannerText.Earlier, PlannerText.Sooner(s.Stops[0].T - sooner.Stops[0].T, sooner.Dv - s.Dv), "AfcPlannerEarlier", PlannerText.EarlierTip))
+            if (PlannerSession.LookingEarlier)
+                Row(PlannerText.Earlier, PlannerText.Working);
+            else if (!PlannerSession.Running && !flown && PlannerSession.Earlier is { } sooner
+                && ConsoleUi.ButtonRow(PlannerText.Earlier, PlannerText.Sooner(s.Stops[0].T - sooner.Stops[0].T, sooner.Stops[^1].T - s.Stops[^1].T, sooner.Dv - s.Dv), "AfcPlannerEarlier", PlannerText.EarlierTip))
                 PlannerSession.TakeEarlier();
             DrawSavings(PlannerSession.Savings);
+            if (PlannerSession.LookingForAir)
+                ConsoleUi.MutedWrapped(PlannerText.AirWorking);
         }
         if (PlannerSession.Refining)
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);
@@ -542,8 +546,6 @@ internal static class PlannerView
         ConsoleUi.ShapeChanged = true;
     }
 
-    private static double3 Game(V3 v) => new(v.X, v.Y, v.Z);
-
     /// <summary>The footer for the next burn, or null when the craft flies no plan and has none to start.</summary>
     private static CommitSpec? BurnCommit(Vehicle source, CommitAction again)
     {
@@ -554,14 +556,14 @@ internal static class PlannerView
         if (burn.AirPassOut.Length > 0.0)
             return new CommitSpec(PlannerText.AeroPassVerb, FlownBy.Nobody, "", "V INF OUT " + PlannerText.SpeedKm(burn.AirPassOut.Length), Tooltip: PlannerText.AeroPassTip, Secondary: again, Act: () =>
             {
-                GuidanceWindow.SetAeroPass(source, 0.0, Game(burn.AirPassNormal), Game(burn.AirPassOut) * 1000.0);
+                PlannerBurns.SetAeroPass(source, burn);
                 PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
             });
         if (burn.AirPassAp > 0.0 && System.Find(burn.Target) is { } body)
             return new CommitSpec(PlannerText.AeroPassVerb, FlownBy.Nobody, "", "EXIT AP " + Fmt.Km(burn.AirPassAp - body.Radius), Tooltip: PlannerText.AeroPassTip, Secondary: again, Act: () =>
             {
-                GuidanceWindow.SetAeroPass(source, burn.AirPassAp - body.Radius, Game(burn.AirPassNormal), default);
+                PlannerBurns.SetAeroPass(source, burn);
                 PlannerMap.Close();
                 AfcConsole.Navigate(ConsolePages.CueTarget(ConsolePage.Land, ConsolePages.EnumKey(LandWay.Entry)));
             });
@@ -1001,14 +1003,15 @@ internal static class PlannerView
     {
         if (s is not { Holds: false } || PlannerSession.Running)
             return;
+        bool air = s.Broken.Count > 0 && s.Broken.All(r => r.Quantity.Name == "ENTRY WINDOW");
         if (PlannerSession.Clash is not { } clash)
         {
             if (PlannerSession.Clashing)
-                ConsoleUi.MutedWrapped(PlannerText.Clashing);
+                ConsoleUi.MutedWrapped(air ? PlannerText.NoEntryClashing : PlannerText.Clashing);
             return;
         }
         if (s.Ok)
-            ConsoleUi.WarningWrapped(PlannerText.Nearest);
+            ConsoleUi.WarningWrapped(air ? PlannerText.NoEntry : PlannerText.Nearest);
         if (Plan.Events[0].Hold == null && Plan.Events.Any(e => e.Limits[LimitOn.Time]?.Least is { } least && least > Plan.Earliest + Plan.Window))
             ConsoleUi.MutedWrapped(PlannerText.RaiseWindow);
         if (clash.Clash.Count == 0)
@@ -1428,7 +1431,7 @@ internal static class PlannerView
         int picked = ConsoleUi.ChoiceTable("AfcPlannerSavings", PlannerText.AirHeads, savings.Select(x => new[]
         {
             PlannerText.AirAt(PlannerText.Page(2 * x.Event + 1, x.By), x.By, x.By == Plan.Events[x.Event].Body ? "" : "E" + (x.Event + 1)), Fmt.DvWhole(x.Solution.Dv), PlannerText.Price(x.Saves),
-            x.Plan.Events.Any(PlannerEntry.Assumed) ? PlannerText.AssumedWord : x.Warning.Length > 0 ? x.Warning : "GO",
+            PlannerText.AirStatus(x.Warning, x.Plan.Events.Any(PlannerEntry.Assumed)),
         }).ToArray(), -1, headTip: PlannerText.AirTip);
         if (picked < 0)
             return;

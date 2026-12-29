@@ -135,9 +135,13 @@ internal static class PlannerText
     public const string LegBurns = "BURNS ON LEGS";
     public const string LongBurn = "LONG DEPARTURE BURN";
     public const string Earlier = "EARLIER";
-    public const string EarlierTip = "The cheapest departure in the first half of the wait. A click ends WINDOW there. UNDO brings the plan back.";
+    public const string EarlierTip = "The cheapest plan that departs in the first half of the wait. A slower flight can still arrive later. A click ends WINDOW there. UNDO brings the plan back.";
     public const string WindowCut = "WINDOW ENDS AFTER THE EARLIER DEPARTURE";
-    public static string Sooner(double days, double dv) => string.Create(Fmt.Inv, $"{days:F0} d SOONER, ") + Signed(dv, "F0", " m/s");
+    /// <param name="days">How much sooner it departs.</param>
+    /// <param name="arrives">How much later it is at the last stop, days.</param>
+    public static string Sooner(double days, double arrives, double dv)
+        => string.Create(Fmt.Inv, $"DEPART {days:F0} d SOONER, ARRIVE {System.Math.Abs(arrives):F0} d {(arrives > 0.0 ? "LATER" : "SOONER")}, ") + Signed(dv, "F0", " m/s");
+    public const string AirWorking = "WORKING OUT WHAT AIR SAVES";
     public static string NoDrag(string moon) => $"PASSES SAVE NOTHING BEFORE {moon}. SET AP FIRST.";
     public static string DragOff(string body, string moon) => $"DRAG PASSES OFF AT {body}: THEY SAVE NOTHING BEFORE {moon}";
     public const string Refining = "REFINING";
@@ -149,6 +153,9 @@ internal static class PlannerText
     public const string MoreTip = "LAN, TOUR PE ALT, V INF, DV.";
     public const string Clashing = "LIMITS NOT HELD. LOOKING FOR THE CLASH";
     public const string Nearest = "LIMITS NOT HELD. NEAREST PLAN SHOWN.";
+    /// <summary>In their place when the plan breaks no limit but the entry window of the craft.</summary>
+    public const string NoEntryClashing = "NO ENTRY WINDOW. LOOKING FOR WHAT IS IN THE WAY";
+    public const string NoEntry = "NO ENTRY WINDOW. NEAREST PLAN SHOWN.";
     public const string NoBurns = "LIMITS NOT HELD";
     public static readonly string[] ClashHeads = { "LIMIT", "WITHOUT IT", "TOTAL DV" };
     public const string ClashTip = "No plan was found that holds these together. Each row has the value and the total DV with that limit off.";
@@ -267,7 +274,7 @@ internal static class PlannerText
 
     public static string Window(double low, double high, string unit = "deg") => low.ToString("F1", Fmt.Inv) + " - " + high.ToString("F1", Fmt.Inv) + " " + unit;
 
-    public static string NoWindow(double speed, double load) => string.Create(Fmt.Inv, $"NO ENTRY AT {speed:F1} KM/S: ENOUGH DRAG TO STAY IN THE AIR EXCEEDS {load:F1} G.");
+    public static string NoWindow(double speed, double load) => string.Create(Fmt.Inv, $"NO ENTRY AT {speed:F1} KM/S INTO THIS ORBIT: ENOUGH DRAG TO STAY IN THE AIR EXCEEDS {load:F1} G.");
 
     public const string MaxHeatTip = "Entry guidance holds it where it can. A pass with more gets a warning. 0: no limit.";
 
@@ -278,6 +285,9 @@ internal static class PlannerText
     public const string AirSaves = "AIR SAVES";
     public static readonly string[] AirHeads = { "BY AIR", "TOTAL DV", "SAVES", "STATUS" };
     public const string AirTip = "The whole plan with a pass through the air there. A pick puts it in the plan.";
+
+    /// <summary>The status of a plan with air put in: a warning about the pass counts more than numbers that are assumed.</summary>
+    public static string AirStatus(string warning, bool assumed) => warning.Length > 0 ? warning : assumed ? AssumedWord : "GO";
 
     /// <summary>Where air would save: at an event itself, or at a moon passed before it.</summary>
     /// <param name="before">The event it goes before, as E3, or empty.</param>

@@ -43,7 +43,8 @@ public sealed class PlanRest
         FlownLeg leg = held.Legs[0];
         if (leg.From == held.Craft)
             return now.T > leg.Depart || now.Centre != leg.Centre;
-        return now.Centre != held.Stops[0].Body || !(PlanNext.Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0);
+        // On the way to a moon it is still on a closed orbit about the planet. Long before the departure an orbit that passes the moon is chance.
+        return now.Centre != held.Stops[0].Body || !(PlanNext.Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0) || (now.T > leg.Depart - 0.1 * (leg.Arrive - leg.Depart) && PlanNext.Meets(system, leg, now));
     }
 
     /// <summary>The craft holds the orbit of the stop that its leg leads to.</summary>

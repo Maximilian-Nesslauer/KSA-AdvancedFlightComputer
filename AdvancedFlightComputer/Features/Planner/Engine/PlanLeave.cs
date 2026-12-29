@@ -33,10 +33,16 @@ public static class PlanLeave
         if (across.Length < 1e-9 * leave.Length)
             return null;
         V3 turned = V3.Cross(p, across).Unit();
-        if (V3.Dot(turned, n) < 0.0)
-            turned = -turned;
-        double best = single ?? Single(b, p, n, rp, ra, leave), turn = 1000.0 * Math.Sqrt(2.0 * b.Mu * (1.0 / ra - 1.0 / (ra + rp))) * (turned - n).Length;
-        return turn < best && Single(b, p, turned, rp, ra, leave) is var after && turn + after < best ? (turned, turn, after) : null;
+        double best = single ?? Single(b, p, n, rp, ra, leave), slow = 1000.0 * Math.Sqrt(2.0 * b.Mu * (1.0 / ra - 1.0 / (ra + rp)));
+        // Near a right angle both ways round cost the same to turn to, and only one of them goes out the right way.
+        (V3 Normal, double TurnDv, double LeaveDv)? way = null;
+        foreach (V3 to in new[] { turned, -turned })
+        {
+            double turn = slow * (to - n).Length;
+            if (turn < best && Single(b, p, to, rp, ra, leave) is var after && turn + after < best)
+                (way, best) = ((to, turn, after), turn + after);
+        }
+        return way;
     }
 
     // One burn at the best place of the orbit.
