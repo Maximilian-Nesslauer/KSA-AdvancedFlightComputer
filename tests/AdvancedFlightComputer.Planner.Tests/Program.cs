@@ -169,7 +169,9 @@ internal static class Program
     private static void Compare(PlanSystem system, JsonElement one, bool verbose)
     {
         string name = one.GetProperty("name").GetString()!;
+        // The mock-up knows no turns about the star.
         MissionPlan plan = ReadPlan(one);
+        plan = plan.With(plan.Events.Select((e, i) => i == 0 ? e : e with { MostTurns = 0 }));
         var clock = Stopwatch.StartNew();
         PlanSolution s = PlanSolver.Solve(system, plan);
         double took = clock.Elapsed.TotalMilliseconds;
@@ -463,7 +465,8 @@ internal static class Program
     {
         MissionPlan plan = new() { Events = new[] { PlanEdit.Start(system["MOON"]) }, Earliest = 10958.0, Window = 500.0 };
         PlanSolution home = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "EARTH", GoalChoice.Capture, out _)!);
-        Check(home.Ok && home.Stops[0].Dv is > 800.0 and < 1100.0, "Moon to Earth: " + home.Failure + " " + (home.Ok ? home.Stops[0].Dv : 0));
+        // The way out is priced to the edge of the sphere of the Moon, about 30 m/s under one to infinity.
+        Check(home.Ok && home.Stops[0].Dv is > 760.0 and < 1100.0, "Moon to Earth: " + home.Failure + " " + (home.Ok ? home.Stops[0].Dv : 0));
         PlanSolution mars = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "MARS", GoalChoice.Capture, out _)!);
         Check(mars.Ok && mars.Stops.Count == 3, "Moon to Mars through an Earth orbit: " + mars.Failure);
         PlanSolution land = PlanSolver.Solve(system, PlanEdit.Insert(system, plan, 1, "EARTH", GoalChoice.CaptureToLand, out _)!);
