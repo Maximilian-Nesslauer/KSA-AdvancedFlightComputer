@@ -135,9 +135,23 @@ public sealed class PlannerFlightTest : AfcTest
             Program.ControlledVehicle = craft;
             driver.Step(0.05, 2);
             t.Info($"{save}: {craft.TotalMass:F0} kg");
+            _propellant.Clear();
+            foreach (Tank tank in craft.Parts.Tanks.Modules)
+                foreach (Mole mole in tank.Moles)
+                    _propellant[mole] = craft.Parts.Moles.GetModuleAndAllMutableStatesForInitialization(mole).State.Mass;
             foreach (FiniteBurnPhase phase in FiniteBurns.FullThrottlePhases(craft).ToArray())
                 t.Info($"  phase {phase.Thrust / 1000.0:F0} kN, {phase.MassFlowRate:F1} kg/s, {phase.MaxSeconds:F0} s, starts stage {phase.StartsStage}");
             StagingDetector.Arm(craft, true);
+
+            if (TestSupport.Param("landonly", false))
+            {
+                // Only the landing from the orbit that a plan ends in.
+                for (int stage = 0; stage < 6 && !StagingHelpers.HasActiveEngineWithPropellant(craft); stage++)
+                    AutoStageFlightSupport.IgniteFirstStage(craft, driver);
+                GuidanceWindow.SetLandingSite(craft, TestSupport.Param("lat", 0.0), TestSupport.Param("lon", 0.0));
+                Guided(t, driver, craft, state => Execute(craft, state), landing: true);
+                return;
+            }
 
             PlannerSession.Reset();
             PlannerSession.SetSource(craft);
@@ -148,7 +162,7 @@ public sealed class PlannerFlightTest : AfcTest
             if (assist.Length > 0)
                 asked = PlanEdit.SetAssist(system, asked, asked.Last, assist, out _, byAir);
             PlannerSession.Set(PlannerEntry.Fill(system, asked));
-            if (asked.Events.FirstOrDefault(e => e.MeetsAir) is { } air && TestSupport.Param("measure", true))
+            if (asked.Events.FirstOrDefault(e => e.MeetsAir) is { } air && TestSupport.Param("measure", true) && system.Find(air.Body) is { EntryAlt: > 0.0 })
             {
                 PlannerEntry.Measure(craft, air.Body);
                 PlannerFlight.Wait(() => { PlannerEntry.Poll(); return !PlannerEntry.Running; }, 120.0);
@@ -193,6 +207,9 @@ public sealed class PlannerFlightTest : AfcTest
     }
 
     private bool Complete { get; set; }
+
+    // What the craft had in each of its tanks when it was measured for the air, kg. An even load would move the centre of mass.
+    private readonly Dictionary<Mole, float> _propellant = [];
 
     // The game fills the tanks only.
     private static void Refill(Vehicle craft)
@@ -396,26 +413,42 @@ public sealed class PlannerFlightTest : AfcTest
     {
         IParentBody body = craft.Parent;
         double top = body.GetPhysicalAtmosphere() is { Height: > 0.0 } over ? over.Height : 0.0;
+        Refill(craft);
+        if (top > 0.0)
+        {
+            // Into the air as the craft was measured, and not with the full tanks of the burns.
+            foreach ((Mole mole, float kg) in _propellant)
+                craft.Parts.Moles.GetModuleAndAllMutableStatesForInitialization(mole).State.Mass = kg;
+            craft.Parts.RecomputeTotalFillFraction();
+            craft.UpdateAfterPartTreeModification();
+        }
+        driver.Step(0.05);
+        t.Info($"guidance takes the craft with {craft.TotalMass:F0} kg");
         double Height() => craft.Orbit.StateVectors.PositionCci.Length() - body.MeanRadius;
         bool bound = craft.Orbit.IsBound() && craft.Orbit.Periapsis - body.MeanRadius > top;
         FlightComputer computer = craft.FlightComputer;
         if (!bound)
         {
-            // To where the turn to the attitude of the entry still has time, on rails.
+            // To where the turn to the attitude of the entry still has time, on rails. The batteries last for the pass, not for days before it.
             computer.AttitudeMode = FlightComputerAttitudeMode.Manual;
             driver.Step(0.05, 40);
             double turn = TestSupport.Param("turn", 900.0);
             for (int i = 0; i < 2000 && (Height() - top) / craft.Orbit.StateVectors.VelocityCci.Length() - turn is var left && left > 1.0; i++)
                 driver.Step(Math.Min(0.5 * left, 3600.0));
+            foreach (Battery battery in craft.Parts.Batteries.Modules)
+                battery.Refill(ref craft.Parts.Batteries.GetModuleAndAllMutableStatesForInitialization(battery).State);
+            driver.Step(0.05);
         }
         Harmony harmony = new("com.maxi.afc.harnesstests.planner.flight");
-        bool activeBefore = GuidanceWindow.ModActive, enabledBefore = SharedVehicleHooks.GuidanceEnabled, railsBefore = PhysicsBubble._forceOffRails;
+        bool activeBefore = GuidanceWindow.ModActive, enabledBefore = SharedVehicleHooks.GuidanceEnabled, railsBefore = PhysicsBubble._forceOffRails, debugBefore = DebugConfig.Guidance;
         VehicleAutopilotState state = VehicleAutopilotState.For(craft);
         try
         {
             VehicleCommandSink.ApplyPatches(harmony);
             GuidanceFeature.ApplyDriverPatches(harmony);
             harmony.Patch(AccessTools.Method(typeof(GuidanceLog), nameof(GuidanceLog.Info)), prefix: new HarmonyMethod(typeof(PlannerFlightTest), nameof(QueueGuidanceLine)));
+            harmony.Patch(AccessTools.Method(typeof(GuidanceLog), "Debug"), prefix: new HarmonyMethod(typeof(PlannerFlightTest), nameof(QueueGuidanceLine)));
+            DebugConfig.Guidance = landing || debugBefore;
             GuidanceLines.Clear();
             SharedVehicleHooks.GuidanceEnabled = true;
             GuidanceWindow.SetModActive(true);
@@ -423,7 +456,7 @@ public sealed class PlannerFlightTest : AfcTest
             if (!engage(state))
                 return false;
             t.Info($"guidance is asked for {Height() / 1000.0:F0} km up at {craft.Orbit.StateVectors.VelocityCci.Length():F0} m/s, the air is {top / 1000.0:F0} km high");
-            double pace = Math.Max(TestSupport.Param("pace", 2.0), 0.05), step = TestSupport.Param("gdt", 0.02), most = TestSupport.Param("guided", 7200.0), sim = 0.0, next = 0.0, lowest = double.MaxValue;
+            double pace = Math.Max(TestSupport.Param("pace", 2.0), 0.05), step = TestSupport.Param("gdt", 0.02), most = TestSupport.Param("guided", landing ? 20000.0 : 7200.0), sim = 0.0, next = 0.0, lowest = double.MaxValue;
             bool began = false;
             // Guidance forgets them at the end of the pass.
             double3 outAsked = state.AeroPassOut;
@@ -487,6 +520,7 @@ public sealed class PlannerFlightTest : AfcTest
             GuidanceFeature.DisableDriver();
             SharedVehicleHooks.GuidanceEnabled = enabledBefore;
             GuidanceWindow.SetModActive(activeBefore);
+            DebugConfig.Guidance = debugBefore;
             PhysicsBubble._forceOffRails = railsBefore;
             VehicleAutopilotState.Remove(craft);
             computer.AttitudeMode = FlightComputerAttitudeMode.Manual;
