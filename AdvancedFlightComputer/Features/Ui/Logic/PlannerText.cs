@@ -88,6 +88,9 @@ internal static class PlannerText
     /// <summary>The departure costs clearly more than the plan had for it, m/s.</summary>
     public static bool Missed(double dv, double planned) => planned > 0.0 && dv > 1.1 * planned && dv > planned + 100.0;
 
+    /// <summary>Without an active engine the stock computer turns the craft by its control part, which can face the other way.</summary>
+    public const string StageFirst = "NO ENGINE ACTIVE. STAGE BEFORE THE TURN TO THE BURN.";
+
     public static string MissedDeparture(double planned) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + ". RE-SOLVE.";
 
     /// <summary>An arrival with how far it is off the date of the plan, s.</summary>

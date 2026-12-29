@@ -170,6 +170,9 @@ internal static class PlannerBurns
             return false;
         if (age > FreshMs || done.From.Centre != now.Centre || Math.Abs(limits.LeadDays - done.Limits.LeadDays) > 0.5 * done.Limits.LeadDays || (Next is { Ready: true } burn && burn.T < now.T + 0.5 * limits.LeadDays))
             return true;
+        // Under warp a second is days. A wait that is over, a burn that has passed or an answer a day old is worked out again.
+        if (now.T - done.From.T > 1.0 || Next is { Ready: false } wait && wait.Until <= now.T || Next is { Ready: true } past && past.T <= now.T)
+            return true;
         double mu = now.Centre.Length == 0 ? system.Mu : system.Find(now.Centre)?.Mu ?? 0.0;
         if (!(mu > 0.0))
             return false;
@@ -227,9 +230,21 @@ internal static class PlannerBurns
         if (Refusal(craft).Length > 0 || Next is not { } next || Flight is not { } flight || PatchAt(craft, next) is not { } patch)
             return;
         var time = new UniverseTime(next.T * DayS);
+        doubleQuat toParent = patch.Orbit.Parent.GetCci2Cce().Inverse();
+        // The burn belongs to a place in the orbit. Over hundreds of turns before a departure the craft can be elsewhere at that time, because its orbit is no longer quite the one the search read.
+        if (_done is { } from && from.From.Centre == next.Centre && patch.Orbit.Eccentricity < 1.0 && PlannerSession.System?.Find(next.Centre) is { } centre)
+        {
+            V3 planned = PlanMath.Coast(from.From.R, from.From.V, next.T - from.From.T, centre.Mu).R;
+            (UniverseTime over, double off) = AtPlace(patch.Orbit, new double3(planned.X, planned.Y, planned.Z).Transform(toParent), time);
+            if (Math.Abs(off) > PlaceOff)
+            {
+                DefaultCategory.Log.Info($"[AFC] Mission plan of {craft.Id}: at the time of the burn the craft is {off / PlanMath.Deg:F2} deg off its place, so the burn moves by {(over - time).Seconds():F1} s.");
+                time = over > Universe.GetElapsedTime() ? over : over + new UniverseTime(patch.Orbit.Period);
+            }
+        }
         var state = patch.Orbit.GetStateVectorsAt(time);
         double3 change = new double3(next.Change.X, next.Change.Y, next.Change.Z) * 1000.0;
-        double3 dvVlf = change.Transform(patch.Orbit.Parent.GetCci2Cce().Inverse()).Transform(state.GetVlf2ParentCci().OrIdentity().Inverse());
+        double3 dvVlf = change.Transform(toParent).Transform(state.GetVlf2ParentCci().OrIdentity().Inverse());
         FiniteBurnGoal goal = next.Kind switch
         {
             NextKind.Capture or NextKind.PassTrim or NextKind.PassRaise or NextKind.Trim when !next.Late => FiniteBurnGoal.Apsis,
@@ -251,14 +266,36 @@ internal static class PlannerBurns
         DefaultCategory.Log.Info($"[AFC] Mission plan of {craft.Id}: {next.Kind} to {next.Target} in {(next.T - PlannerFrame.Now) * DayS:F0} s, {next.Dv:F1} m/s, {refined.Length():F1} m/s with the burn time.");
     }
 
+    // How far a burn may be off its place in the orbit, rad.
+    private const double PlaceOff = 0.1 * PlanMath.Deg;
+
+    /// <summary>When the orbit is over a place, nearest to a time, and how far it is from there at that time, rad.</summary>
+    private static (UniverseTime Time, double Off) AtPlace(Orbit orbit, double3 place, UniverseTime near)
+    {
+        UniverseTime time = near;
+        double first = 0.0;
+        for (int i = 0; i < 6; i++)
+        {
+            var s = orbit.GetStateVectorsAt(time);
+            double3 h = double3.Cross(s.PositionCci, s.VelocityCci);
+            double angle = Math.Atan2(double3.Dot(double3.Cross(s.PositionCci, place), h) / h.Length(), double3.Dot(s.PositionCci, place));
+            if (i == 0)
+                first = angle;
+            if (Math.Abs(first) < PlaceOff)
+                break;
+            time += new UniverseTime(angle * s.PositionCci.LengthSquared() / h.Length());
+        }
+        return (time, first);
+    }
+
     /// <summary>
     /// Keeps the burns made on their place in the orbit. A turn of the craft with thrusters changes the period a little, and over hundreds of turns before a departure that moves the craft far along its orbit.
     /// Called each frame.
     /// </summary>
     internal static void Guard()
     {
-        // How far off a burn may be, rad, how long before the ignition it is left alone, s, and how often this looks, ms.
-        const double Off = 0.1 * PlanMath.Deg, AloneS = 30.0;
+        // How long before the ignition it is left alone, s, and how often this looks, ms.
+        const double AloneS = 30.0;
         const long EveryMs = 500;
         if (_nodes.Count == 0 || Environment.TickCount64 - _nodesMs < EveryMs)
             return;
@@ -281,21 +318,9 @@ internal static class PlannerBurns
                 continue;
             doubleQuat toParent = parent.GetCci2Cce().Inverse();
             double3 place = node.Place.Transform(toParent);
-            UniverseTime time = node.Time;
-            double first = 0.0;
-            for (int i = 0; i < 6; i++)
-            {
-                var s = orbit.GetStateVectorsAt(time);
-                double3 h = double3.Cross(s.PositionCci, s.VelocityCci);
-                double angle = Math.Atan2(double3.Dot(double3.Cross(s.PositionCci, place), h) / h.Length(), double3.Dot(s.PositionCci, place));
-                if (i == 0)
-                    first = angle;
-                time += new UniverseTime(angle * s.PositionCci.LengthSquared() / h.Length());
-                if (Math.Abs(first) < Off)
-                    break;
-            }
+            (UniverseTime time, double first) = AtPlace(orbit, place, node.Time);
             // The place is behind the craft, or too close to turn for it: the next time round.
-            if (Math.Abs(first) < Off)
+            if (Math.Abs(first) < PlaceOff)
                 continue;
             if ((time - now).Seconds() < AloneS + (node.Time - target.IgnitionTime).Seconds())
                 time += new UniverseTime(orbit.Period);
@@ -410,7 +435,8 @@ internal static class PlannerBurns
 
     #endregion
 
-    private static void Clear()
+    /// <summary>Forgets the answer on the page, so the next <see cref="Poll"/> starts a new search.</summary>
+    internal static void Clear()
     {
         // The worker holds no game object, so it may run out on its own.
         _work?.Stop.Cancel();

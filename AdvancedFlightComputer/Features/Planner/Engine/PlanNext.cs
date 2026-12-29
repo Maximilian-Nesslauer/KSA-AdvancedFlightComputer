@@ -111,7 +111,8 @@ public static class PlanNext
         {
             double mu = Mu(system, now.Centre), span = Math.Min(Turn(now, mu) ?? double.PositiveInfinity, Math.Min(2.0 * (leg.Arrive - leg.Depart), InSphere(system, now)));
             CraftState s = now;
-            double near = Nearest(to, s, mu, From(leg, s, span), span).T, low = 0.0, high = near;
+            // The search has the time of the pass already. Looking for it again can find the nearest place of another turn.
+            double near = wait.Due > now.T ? wait.Due - now.T : Nearest(to, s, mu, From(leg, s, span), span).T, low = 0.0, high = near;
             double Gap(double t) => (Coast(s.R, s.V, t, mu).R - to.Orbit.At(s.T + t).R).Length - to.Sphere;
             // The way in starts within the last few spheres of the approach.
             low = Math.Max(0.0, near - 4.0 * to.Sphere / Math.Max(0.1, RelativeSpeed(to, s, s.T + near, mu)) / DayS);
@@ -695,7 +696,7 @@ public static class PlanNext
         if (miss.Size <= bear && !inside && target.Name != leg.Centre && Ahead(to, target, now, miss, bear, mu, limits) is { } ahead)
             return ahead;
         if (miss.Size <= bear)
-            return NextBurn.No("ON COURSE", target.Name) with { MissBefore = miss.Size, Bearable = bear, PeRadius = miss.Pe };
+            return NextBurn.No("ON COURSE", target.Name) with { MissBefore = miss.Size, Bearable = bear, PeRadius = miss.Pe, Due = inside ? double.NaN : miss.Time };
 
         const int Places = 36;
         var found = new List<(double T, V3 Change, double Growth, Miss After, bool Hold)>();
@@ -733,7 +734,7 @@ public static class PlanNext
         double left = (cutoff + limits.ShareError * pick.Change.Length) * pick.Growth;
         // A burn no larger than its own error helps nobody. Closer in the same miss takes a larger one.
         if (!inside && pick.Change.Length < 2.0 * cutoff && target.Sphere > 0.0 && target.Name != leg.Centre)
-            return Ahead(to, target, now, miss, bear, mu, limits) ?? NextBurn.No("ON COURSE. LAST TRIM INSIDE THE SPHERE OF INFLUENCE", target.Name) with { MissBefore = miss.Size, Bearable = bear, PeRadius = miss.Pe };
+            return Ahead(to, target, now, miss, bear, mu, limits) ?? NextBurn.No("ON COURSE. LAST TRIM INSIDE THE SPHERE OF INFLUENCE", target.Name) with { MissBefore = miss.Size, Bearable = bear, PeRadius = miss.Pe, Due = miss.Time };
         return new NextBurn
         {
             Kind = NextKind.Correction, Centre = now.Centre, Target = target.Name, T = pick.T, Change = pick.Change, MissBefore = miss.Size, MissAfter = left, Bearable = bear, PeRadius = pick.After.Pe,

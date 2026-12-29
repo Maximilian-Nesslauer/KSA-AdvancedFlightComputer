@@ -438,6 +438,8 @@ internal static class PlannerView
             Row("DV", Fmt.Dv(burn.Dv));
             if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
                 ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv));
+            if (source != null && !AutoStage.StagingHelpers.HasActiveEngineWithPropellant(source))
+                ConsoleUi.WarningWrapped(PlannerText.StageFirst);
             if (double.IsFinite(burn.Due))
                 Row("ARRIVE", PlannerText.Arrival(When(burn.Due), flight != null ? (burn.Due - flight.Stops[Math.Min(flight.Leg + 1, flight.Stops.Count - 1)].T) * DayS : 0.0));
             if (burn.Kind == NextKind.Phasing)

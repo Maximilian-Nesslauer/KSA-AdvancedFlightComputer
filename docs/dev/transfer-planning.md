@@ -525,7 +525,7 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 - `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The list of these burns is not in the save.
 
-The offline test `sloppy` flies plans with each burn a share too long or too short, and checks that the craft still arrives.
+The offline test `sloppy` flies plans with each burn a share too long or too short, and checks what the page says: no plan is complete on an orbit into the ground, and every wait has an end. It asks for no price or arrival.
 
 ### When to correct
 
