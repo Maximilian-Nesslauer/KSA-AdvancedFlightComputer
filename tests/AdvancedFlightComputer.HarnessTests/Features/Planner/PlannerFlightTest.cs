@@ -1,12 +1,16 @@
 using AdvancedFlightComputer.Features.Ui;
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Reflection;
 using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.AutoStage;
+using AdvancedFlightComputer.Features.Guidance;
 using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.HarnessTests.Fixtures;
 using AdvancedFlightComputer.HarnessTests.Framework;
 using AdvancedFlightComputer.Planner.Engine;
 using Brutal.Numerics;
+using HarmonyLib;
 using HeadlessHarness.Harness;
 using KSA;
 
@@ -46,7 +50,12 @@ public sealed class PlannerSolveTest : AfcTest
 }
 
 // Flies a plan from a parking orbit with the burns of the page: PlannerBurns works each one out, makes it, and the stock auto burn flies it with the real engines.
-// Parameters: craft (a vehicle save), to (bodies by comma), burns (how many to fly), alt (km), inc (deg), window (days), dt (s, while the engines run), wall (s of real time after which no new burn starts).
+// Parameters: craft (a vehicle save), to (the events by comma), burns (how many to fly), alt (km), window (days), dt (s, while the engines run), wall (s of real time after which no new burn starts), coasts (how many between two burns).
+// An event is a body, with what happens there after a colon: orbit (without one), air (an orbit caught by the air), flyby, airflyby or land.
+// target=<a vehicle save> puts another craft in an orbit about the home body, talt km up, and to=PlannerTarget is the rendezvous with it.
+// assist=Titan puts a pass of that moon before the last event, for by=air through its air and for by=gravity over it.
+// A pass by air goes the way of the page: MEASURE (measure=0 leaves the assumed craft), SET AEROPASS, and entry guidance engaged turn s before the air. A landing gets its site with SET LANDING SITE, and with descend=1 LAND flies it, from orbit by EXECUTE and out of an arrival by ORBITAL ENTRY.
+// Both run at pace times real time, because the guidance solves against the wall clock.
 // The craft flies one burn over its stagings with auto-stage on, which a solid first stage needs.
 public sealed class PlannerFlightTest : AfcTest
 {
@@ -56,12 +65,35 @@ public sealed class PlannerFlightTest : AfcTest
 
     private readonly Stopwatch _wall = new();
 
+    private static readonly ConcurrentQueue<string> GuidanceLines = new();
+
+    private static void QueueGuidanceLine(Vehicle vehicle, string message) => GuidanceLines.Enqueue(message);
+
+    // What happens at a body, by the word after the colon.
+    private static PlanEvent Event(PlanSystem system, string asked)
+    {
+        string[] parts = asked.Split(':', 2, StringSplitOptions.TrimEntries);
+        PlanBody body = system[parts[0]];
+        return parts.Length == 1 ? PlanEdit.Make(body, GoalChoice.Capture) : parts[1].ToLowerInvariant() switch
+        {
+            "orbit" => PlanEdit.Make(body, GoalChoice.Capture),
+            "air" => PlanEdit.Make(body, GoalChoice.Capture) with { Means = Means.Air },
+            "flyby" => PlanEdit.Make(body, GoalChoice.Flyby),
+            "airflyby" => PlanEdit.Make(body, GoalChoice.Flyby) with { Means = Means.Air },
+            "land" => PlanEdit.Make(body, body.LandsFromOrbit ? GoalChoice.CaptureToLand : GoalChoice.LandDirect),
+            _ => throw new ArgumentException($"parameter to: no event '{parts[1]}'"),
+        };
+    }
+
+    private const string TargetId = "PlannerTarget";
+
     protected override void Execute(TestContext t)
     {
         _wall.Restart();
         if (!TestWorld.RequireHome(t, out IParentBody home))
             return;
         _flown = 0.0;
+        Complete = false;
         string save = TestSupport.Param("craft", "SINGLESTAGE");
         string[] to = TestSupport.Param("to", "Luna").Split(',');
         int most = TestSupport.Param("burns", 3);
@@ -71,8 +103,16 @@ public sealed class PlannerFlightTest : AfcTest
         using AutoStageTestPatches.Scope patches = AutoStageTestPatches.Apply();
         HashSet<string> before = TestSupport.CollectVehicleIds(t.System);
         Vehicle? craft = null;
+        string assist = TestSupport.Param("assist", ""), target = TestSupport.Param("target", "");
+        bool byAir = TestSupport.Param("by", "air") != "gravity";
+        // A pass or a landing through air needs the air of the player.
+        using KsaeroScope? aero = to.Any(x => x.Contains(":air") || x.Contains(":land")) || (assist.Length > 0 && byAir) ? KsaeroScope.Apply() : null;
+        if (aero != null)
+            t.Info(aero.Status);
         try
         {
+            if (target.Length > 0)
+                VehicleSpawner.SpawnFromSave(target, t.System, home, TargetId, OrbitFixtures.CircularAt(home, TestSupport.Param("talt", 800.0) * 1000.0, driver.Elapsed));
             craft = VehicleSpawner.SpawnFromSave(save, t.System, home, "PlannerFlight", OrbitFixtures.CircularAt(home, TestSupport.Param("alt", 400.0) * 1000.0, driver.Elapsed));
             Program.ControlledVehicle = craft;
             driver.Step(0.05, 2);
@@ -86,12 +126,24 @@ public sealed class PlannerFlightTest : AfcTest
             if (!t.Check("the planner reads the system", PlannerSession.Plan != null, PlannerSession.Failure))
                 return;
             PlanSystem system = PlannerSession.System!;
-            PlannerSession.Set(PlannerFlight.Plan(system, TestSupport.Param("window", to[0] == "Luna" ? 30.0 : 700.0), PlannerSession.Plan!.Events[0], to.Select(b => (b, GoalChoice.Capture)).ToArray()));
+            MissionPlan asked = PlannerFlight.Plan(system, TestSupport.Param("window", to[0].StartsWith("Luna", StringComparison.Ordinal) ? 30.0 : 700.0), PlannerSession.Plan!.Events[0], to.Select(x => Event(system, x)).ToArray());
+            if (assist.Length > 0)
+                asked = PlanEdit.SetAssist(system, asked, asked.Last, assist, out _, byAir);
+            PlannerSession.Set(PlannerEntry.Fill(system, asked));
+            if (asked.Events.FirstOrDefault(e => e.MeetsAir) is { } air && TestSupport.Param("measure", true))
+            {
+                PlannerEntry.Measure(craft, air.Body);
+                PlannerFlight.Wait(() => { PlannerEntry.Poll(); return !PlannerEntry.Running; }, 120.0);
+                t.Check("the craft is measured", PlannerEntry.Status.StartsWith("MEASURED", StringComparison.Ordinal), $"{PlannerEntry.Status} {PlannerEntry.For(PlannerSession.Plan!)}");
+            }
             if (!t.Check("the plan solves", PlannerFlight.Wait(() => { PlannerSession.Poll(); return PlannerSession.Solved && !PlannerSession.Refining; }, 180.0), PlannerSession.Solution?.Failure ?? "no answer"))
                 return;
             PlanSolution plan = PlannerSession.Solution!;
             t.Info($"plan {plan.Dv:F0} m/s: {string.Join(", ", plan.Stops.Select(s => $"day {s.T:F1} {s.Dv:F0} m/s"))}");
             t.Info($"solved after {_wall.Elapsed.TotalSeconds:F0} s of real time, leaves from {PlannerSession.Plan!.Events[0].Parked}");
+            foreach (var stop in plan.Stops.Where(s => s.WindowKm != null))
+                t.Info($"window for the air {stop.WindowKm:F1} km");
+            t.Check("the plan holds its limits and windows", plan.Holds, string.Join(", ", plan.Broken.Select(b => b.Quantity.Name)));
             for (int i = 0; i < most && _wall.Elapsed.TotalSeconds < TestSupport.Param("wall", 150.0); i++)
             {
                 if (!Next(t, driver, craft, i + 1))
@@ -124,12 +176,30 @@ public sealed class PlannerFlightTest : AfcTest
             if (PlannerBurns.Next is { Ready: true })
                 break;
             t.Info($"day {PlannerFrame.Now:F2} at {craft.Parent.Id}: {PlannerBurns.Next?.Why ?? "NO ANSWER"}");
+            if (PlannerBurns.Next is { } pass && (pass.AirPassOut.Length > 0.0 || pass.AirPassAp > 0.0))
+            {
+                if (!Guided(t, driver, craft, state => t.Check("SET AEROPASS is taken", PlannerBurns.SetAeroPass(craft, pass) && state.AeroPass, $"exit {state.AeroPassApKm:F0} km, V inf out {state.AeroPassOut.Length():F0} m/s")
+                    && Engage(state), landing: false))
+                    return false;
+                PlannerBurns.Clear();
+                continue;
+            }
+            if (PlannerBurns.Next is { Site: { } site })
+            {
+                GuidanceWindow.SetLandingSite(craft, site.Lat, site.Lon);
+                VehicleAutopilotState land = VehicleAutopilotState.For(craft);
+                Complete = t.Check("SET LANDING SITE is taken", Math.Abs(land.SiteLatDeg - site.Lat) < 1e-6 && Math.Abs(land.SiteLonDeg - site.Lon) < 1e-6, $"lat {land.SiteLatDeg:F3}, lon {land.SiteLonDeg:F3}");
+                bool fromOrbit = craft.Orbit.IsBound() && craft.Orbit.Periapsis > craft.Parent.GetNearSurfaceRadius();
+                if (Complete && TestSupport.Param("descend", false))
+                    Complete = Guided(t, driver, craft, state => fromOrbit ? Execute(craft, state) : Engage(state), landing: true);
+                return false;
+            }
             if (PlannerBurns.Next?.Why.StartsWith("PLAN COMPLETE", StringComparison.Ordinal) == true)
             {
                 Complete = true;
                 return false;
             }
-            if (coast >= 60 && !t.Check($"burn {number}: there is one within 60 coasts", false))
+            if (coast >= TestSupport.Param("coasts", 60) && !t.Check($"burn {number}: there is one in time", false, $"{coast} coasts"))
                 return false;
             // To the end of the wait that the page names, or on by a step that cannot jump over a sphere of influence.
             double until = PlannerBurns.Next?.Until ?? double.NaN, days = craft.Parent is IOrbiter ? 0.5 : 20.0;
@@ -165,14 +235,14 @@ public sealed class PlannerFlightTest : AfcTest
         computer.AttitudeMode = FlightComputerAttitudeMode.Manual;
         driver.Step(0.05, 40);
         int steps = 0;
-        double due = made?.Time.Seconds() ?? burn.T * PlannerFrame.DayS;
+        double due = made?.Time.Seconds() ?? burn.T * PlannerFrame.DayS, began = _wall.Elapsed.TotalSeconds;
         for (; due - driver.Elapsed.Seconds() - lead is var left && left > 0.01; steps++)
         {
             double dt = Math.Min(left, Math.Clamp(left / 3.0, 20.0, 21600.0)), before = _wall.Elapsed.TotalSeconds;
             driver.Step(dt);
             if (_wall.Elapsed.TotalSeconds - before is var took && (steps < 3 || took > 0.3))
                 t.Info($"  step of {dt:F0} s took {took:F2} s, on rails {craft.Situation.IsOnRails()}, {left:F0} s left, mode {computer.AttitudeMode} {computer.BurnMode}, alt {(craft.Orbit.Periapsis - craft.Parent.MeanRadius) / 1000.0:F1}-{(craft.Orbit.Apoapsis - craft.Parent.MeanRadius) / 1000.0:F1} km");
-            if (_wall.Elapsed.TotalSeconds > 60.0 && !t.Check($"burn {number}: the coast to it is quick enough", false))
+            if (_wall.Elapsed.TotalSeconds - began > 60.0 && !t.Check($"burn {number}: the coast to it is quick enough", false))
                 return false;
         }
         computer.AttitudeMode = held;
@@ -219,6 +289,115 @@ public sealed class PlannerFlightTest : AfcTest
         return true;
     }
 
+    // ORBITAL ENTRY of LAND, as its button asks for it. The next step takes the craft.
+    private static bool Engage(VehicleAutopilotState state)
+    {
+        state.OrbitalEntry.StopPending = false;
+        state.OrbitalEntry.EngagePending = true;
+        return true;
+    }
+
+    // EXECUTE of LAND, from orbit.
+    private static bool Execute(Vehicle craft, VehicleAutopilotState state)
+    {
+        state.Engage = state.AutoStage = state.UseSixDofLanding = true;
+        FieldInfo ambient = AccessTools.Field(typeof(GuidanceWindow), "_s");
+        object? previous = ambient.GetValue(null);
+        ambient.SetValue(null, state);
+        AccessTools.Method(typeof(GuidanceWindow), "ExecuteLanding").Invoke(null, [craft]);
+        ambient.SetValue(null, previous);
+        return true;
+    }
+
+    /// <summary>Flies the craft with guidance: through the air and out again, or to the ground.</summary>
+    private bool Guided(TestContext t, SimDriver driver, Vehicle craft, Func<VehicleAutopilotState, bool> engage, bool landing)
+    {
+        IParentBody body = craft.Parent;
+        double top = body.GetPhysicalAtmosphere() is { Height: > 0.0 } over ? over.Height : 0.0;
+        double Height() => craft.Orbit.StateVectors.PositionCci.Length() - body.MeanRadius;
+        bool bound = craft.Orbit.IsBound() && craft.Orbit.Periapsis - body.MeanRadius > top;
+        FlightComputer computer = craft.FlightComputer;
+        if (!bound)
+        {
+            // To where the turn to the attitude of the entry still has time, on rails.
+            computer.AttitudeMode = FlightComputerAttitudeMode.Manual;
+            driver.Step(0.05, 40);
+            double turn = TestSupport.Param("turn", 900.0);
+            for (int i = 0; i < 2000 && (Height() - top) / craft.Orbit.StateVectors.VelocityCci.Length() - turn is var left && left > 1.0; i++)
+                driver.Step(Math.Min(0.5 * left, 3600.0));
+        }
+        Harmony harmony = new("com.maxi.afc.harnesstests.planner.flight");
+        bool activeBefore = GuidanceWindow.ModActive, enabledBefore = SharedVehicleHooks.GuidanceEnabled, railsBefore = PhysicsBubble._forceOffRails;
+        VehicleAutopilotState state = VehicleAutopilotState.For(craft);
+        try
+        {
+            VehicleCommandSink.ApplyPatches(harmony);
+            GuidanceFeature.ApplyDriverPatches(harmony);
+            harmony.Patch(AccessTools.Method(typeof(GuidanceLog), nameof(GuidanceLog.Info)), prefix: new HarmonyMethod(typeof(PlannerFlightTest), nameof(QueueGuidanceLine)));
+            GuidanceLines.Clear();
+            SharedVehicleHooks.GuidanceEnabled = true;
+            GuidanceWindow.SetModActive(true);
+            PhysicsBubble._forceOffRails = true;
+            if (!engage(state))
+                return false;
+            t.Info($"guidance is asked for {Height() / 1000.0:F0} km up at {craft.Orbit.StateVectors.VelocityCci.Length():F0} m/s, the air is {top / 1000.0:F0} km high");
+            double pace = Math.Max(TestSupport.Param("pace", 2.0), 0.05), step = TestSupport.Param("gdt", 0.02), most = TestSupport.Param("guided", 7200.0), sim = 0.0, next = 0.0, lowest = double.MaxValue;
+            bool began = false;
+            var clock = Stopwatch.StartNew();
+            string status = "";
+            while (sim < most)
+            {
+                try
+                {
+                    driver.Step(step);
+                }
+                catch (NullReferenceException)
+                {
+                    // The effect of an impact has no renderer here.
+                    t.Check("the craft does not hit the ground", false, $"after {sim:F0} s");
+                    return false;
+                }
+                sim += step;
+                if (sim / pace - clock.Elapsed.TotalSeconds is var ahead && ahead > 0.002)
+                    Thread.Sleep(TimeSpan.FromSeconds(ahead));
+                while (GuidanceLines.TryDequeue(out string? line))
+                    t.Info($"  t {sim,7:F1}  | {line}");
+                if (craft.IsDisposed)
+                    return t.Check("the craft holds together", false, $"after {sim:F0} s");
+                lowest = Math.Min(lowest, Height());
+                bool flies = state.OrbitalEntry.Phase != GuidanceWindow.OrbitalEntryPhase.Idle;
+                began |= flies;
+                if (sim >= next)
+                {
+                    next += 30.0;
+                    t.Info($"  t {sim,7:F1}  {Height() / 1000.0,8:F1} km  {craft.Orbit.StateVectors.VelocityCci.Length(),7:F0} m/s  bank {state.OrbitalEntry.Fast?.BankDeg ?? double.NaN:F0} deg  {state.OrbitalEntry.Phase} {(landing ? state.LandingStatus : "")}");
+                }
+                if (landing && craft.Situation.HasAnyContact())
+                {
+                    double3 r = craft.Orbit.StateVectors.PositionCci, v = craft.Orbit.StateVectors.VelocityCci - double3.Cross(body.GetAngularVelocityCci(), r);
+                    return t.Check("the craft lands", v.Length() < 5.0, $"{v.Length():F1} m/s at contact, after {sim:F0} s");
+                }
+                if (landing)
+                    continue;
+                status = state.OrbitalEntry.Status;
+                if (!began && !state.OrbitalEntry.EngagePending || began && !flies)
+                    break;
+            }
+            return t.Check("AEROPASS comes out on the way asked for", began && status.StartsWith("AEROPASS DONE", StringComparison.Ordinal) && !status.Contains("NOT CAPTURED") && !status.Contains("TOO SLOW"),
+                $"{status} Lowest {lowest / 1000.0:F1} km, {sim:F0} s, {state.FailedSteps} failed steps, e {craft.Orbit.Eccentricity:F3}, apoapsis {(craft.Orbit.IsBound() ? (craft.Orbit.Apoapsis - body.MeanRadius) / 1000.0 : double.NaN):F0} km");
+        }
+        finally
+        {
+            harmony.UnpatchAll(harmony.Id);
+            GuidanceFeature.DisableDriver();
+            SharedVehicleHooks.GuidanceEnabled = enabledBefore;
+            GuidanceWindow.SetModActive(activeBefore);
+            PhysicsBubble._forceOffRails = railsBefore;
+            VehicleAutopilotState.Remove(craft);
+            computer.AttitudeMode = FlightComputerAttitudeMode.Manual;
+        }
+    }
+
     // Between the thrust of the active engines and the burn.
     private static double Off(Vehicle craft, NextBurn burn)
     {
@@ -249,8 +428,9 @@ internal static class PlannerFlight
 {
     public static MissionPlan Plan(PlanSystem system, double window, string from, params (string Body, GoalChoice Goal)[] to) => Plan(system, window, PlanEdit.Start(system[from]), to);
 
-    public static MissionPlan Plan(PlanSystem system, double window, PlanEvent start, params (string Body, GoalChoice Goal)[] to)
-        => PlanEdit.Fix(system, new MissionPlan { Events = to.Select(e => PlanEdit.Make(system[e.Body], e.Goal)).Prepend(start).ToArray(), Earliest = PlannerFrame.Now, Window = window });
+    public static MissionPlan Plan(PlanSystem system, double window, PlanEvent start, params (string Body, GoalChoice Goal)[] to) => Plan(system, window, start, to.Select(e => PlanEdit.Make(system[e.Body], e.Goal)).ToArray());
+
+    public static MissionPlan Plan(PlanSystem system, double window, PlanEvent start, PlanEvent[] to) => PlanEdit.Fix(system, new MissionPlan { Events = to.Prepend(start).ToArray(), Earliest = PlannerFrame.Now, Window = window });
 
     // The workers of the planner run in real time.
     public static bool Wait(Func<bool> done, double seconds)
