@@ -177,6 +177,9 @@ public sealed record MissionPlan
     /// <summary>The craft whose flight this plan belongs to, as it is flown or with changes, or empty. It says nothing to the solver, so it is not in <see cref="Key"/>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public string? Flight { get; init; }
+    /// <summary>The rest of a plan in flight. On a long orbit its next departure can come after the window, which only says how far to search.</summary>
+    [JsonIgnore]
+    public bool UnderWay { get; init; }
 
     public int Last => Events.Count - 1;
 
@@ -190,5 +193,5 @@ public sealed record MissionPlan
     public MissionPlan With(IEnumerable<PlanEvent> events) => this with { Events = events.ToArray() };
 
     /// <summary>A text that is equal for equal inputs of the solver.</summary>
-    public string Key() => string.Join("|", Events) + "|" + Earliest.ToString("R") + "|" + Window.ToString("R") + "|" + Aim;
+    public string Key() => string.Join("|", Events) + "|" + Earliest.ToString("R") + "|" + Window.ToString("R") + "|" + Aim + (UnderWay ? "|UNDER WAY" : "");
 }

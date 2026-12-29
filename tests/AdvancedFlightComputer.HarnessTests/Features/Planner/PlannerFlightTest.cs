@@ -121,7 +121,17 @@ public sealed class PlannerFlightTest : AfcTest
                     return;
                 from = (IParentBody)t.System.All.AsSpan().ToArray().First(a => a.Id == start);
             }
-            craft = VehicleSpawner.SpawnFromSave(save, t.System, from, "PlannerFlight", OrbitFixtures.CircularAt(from, TestSupport.Param("alt", 400.0) * 1000.0, driver.Elapsed));
+            Orbit parking = OrbitFixtures.CircularAt(from, TestSupport.Param("alt", 400.0) * 1000.0, driver.Elapsed);
+            if (TestSupport.Param("save", "") is { Length: > 0 } game)
+            {
+                // The craft as it is in a saved game, by its name there.
+                using var reader = new StreamReader(Path.Combine(GameSaves.SaveFolderPath, game, "universe.xml"));
+                var universe = (UniverseData)GameSaves.UniverseSerializer.Deserialize(reader)!;
+                universe.OnDataLoad(KSA.Mod.Empty);
+                craft = VehicleFixtures.SpawnFromSaveData(t.System, from, universe.CelestialSystems.SelectMany(s => s.Vehicles).Single(v => v.Id == save), "PlannerFlight", parking);
+            }
+            else
+                craft = VehicleSpawner.SpawnFromSave(save, t.System, from, "PlannerFlight", parking);
             Program.ControlledVehicle = craft;
             driver.Step(0.05, 2);
             t.Info($"{save}: {craft.TotalMass:F0} kg");
@@ -151,7 +161,19 @@ public sealed class PlannerFlightTest : AfcTest
             t.Info($"solved after {_wall.Elapsed.TotalSeconds:F0} s of real time, leaves from {PlannerSession.Plan!.Events[0].Parked}");
             foreach (var stop in plan.Stops.Where(s => s.WindowKm != null))
                 t.Info($"window for the air {stop.WindowKm:F1} km");
-            t.Check("the plan holds its limits and windows", plan.Holds, string.Join(", ", plan.Broken.Select(b => b.Quantity.Name)));
+            t.Info($"now day {PlannerFrame.Now:F2}, window from day {plan.Plan.Earliest:F2} for {plan.Plan.Window:F1} days, limits {string.Join(" | ", plan.Plan.Events.Select(e => $"{e.Body} {e.Limits}"))}");
+            t.Info($"legs {string.Join(" | ", plan.Legs.Select(l => $"{l.Days:F1} days, {l.Turns} turns"))}, target at day 0 {system[plan.Plan.Events[^1].Body].Orbit.At(0.0).R}");
+            if (TestSupport.Param("probe", false))
+                foreach (bool refine in new[] { false, true })
+                    foreach (double span in new[] { 5.0, 20.0, 30.0, 45.0, 60.0, 61.0, 90.0 })
+                    {
+                        MissionPlan p = plan.Plan with { Window = span };
+                        PlanSolution q = refine ? PlanSolver.Solve(system, p, default, new PlanRefine { Islands = 2 }) : PlanSolver.Solve(system, p);
+                        t.Info($"PROBE refine {refine} window {span:F0}: {q.Failure} holds {q.Holds} {string.Join(" / ", q.Stops.Select(x => $"{x.T - p.Earliest:F2} {x.Dv:F0}"))} {string.Join(",", q.Broken.Select(b => b.Quantity.Name))}");
+                    }
+            // The page has no burn for a plan that breaks one.
+            if (!t.Check("the plan holds its limits and windows", plan.Holds, string.Join(", ", plan.Broken.Select(b => b.Quantity.Name))))
+                return;
             for (int i = 0; i < most && _wall.Elapsed.TotalSeconds < TestSupport.Param("wall", 150.0); i++)
             {
                 if (!Next(t, driver, craft, i + 1))
@@ -171,6 +193,14 @@ public sealed class PlannerFlightTest : AfcTest
     }
 
     private bool Complete { get; set; }
+
+    // The game fills the tanks only.
+    private static void Refill(Vehicle craft)
+    {
+        craft.RefillConsumables();
+        foreach (Battery battery in craft.Parts.Batteries.Modules)
+            battery.Refill(ref craft.Parts.Batteries.GetModuleAndAllMutableStatesForInitialization(battery).State);
+    }
 
     // The speed that the burns were made for, m/s.
     private double _flown;
@@ -282,22 +312,36 @@ public sealed class PlannerFlightTest : AfcTest
         t.Info($"burn {number}: {steps} steps to it");
         t.Info($"burn {number}: starts after {_wall.Elapsed.TotalSeconds:F0} s of real time, {seconds:F0} s long");
         // Months of coast empty the batteries of a craft without solar panels.
-        craft.RefillConsumables();
+        Refill(craft);
         driver.Step(0.05);
         // The button of the page from here on, with an engine on as its hint asks for.
         for (int stage = 0; stage < 6 && !StagingHelpers.HasActiveEngineWithPropellant(craft); stage++)
+        {
             AutoStageFlightSupport.IgniteFirstStage(craft, driver);
+            t.Info($"burn {number}: staged, {craft.TotalMass:F0} kg, engine {StagingHelpers.HasActiveEngineWithPropellant(craft)}");
+        }
         string noFly = BurnModeInput.FlyNextRefusal(craft);
         if (!t.Check($"burn {number}: FLY BURN is offered", noFly.Length == 0, noFly))
             return false;
         BurnModeInput.FlyWithAuto(craft);
         driver.Step(0.05, 2);
-        double ignition = computer.Burn?.IgnitionTime.Seconds() ?? due;
+        double ignition = computer.Burn?.IgnitionTime.Seconds() ?? due, look = driver.Elapsed.Seconds();
         while (ignition - driver.Elapsed.Seconds() - 5.0 is var wait && wait > 0.05)
+        {
+            if (driver.Elapsed.Seconds() >= look)
+            {
+                look += 60.0;
+                t.Info($"burn {number}: {wait + 5.0:F0} s to go, {Off(craft, burn):F1} deg off, {computer.BurnMode}, {computer.AttitudeMode} {computer.AttitudeTrackTarget}, commands on the way {InputEvents.HeldFor(craft).Count}, delay {CommandDelay.SecondsFor(craft, Universe.Rules):F0} s, on rails {craft.Situation.IsOnRails()}");
+            }
             driver.Step(Math.Min(wait, 0.1));
+        }
         t.Info($"burn {number}: ignition in {ignition - driver.Elapsed.Seconds():F1} s, active engine {StagingHelpers.HasActiveEngineWithPropellant(craft)}, mode {computer.BurnMode}, mass {craft.TotalMass:F0} kg");
         Shown("at ignition");
-        if (!t.Check($"burn {number}: the thrust points along the burn", Off(craft, burn) < (burn.Dv > 50.0 ? 5.0 : 30.0), $"{Off(craft, burn):F1} deg off, frame {computer.ActiveControlFrame}, attitude {computer.AttitudeMode} {computer.AttitudeTrackTarget}, rates {craft.BodyRates.Length() * 57.3:F2} deg/s"))
+        string pointing = $"{Off(craft, burn):F1} deg off, frame {computer.ActiveControlFrame}, attitude {computer.AttitudeMode} {computer.AttitudeTrackTarget}, rates {craft.BodyRates.Length() * 57.3:F2} deg/s, {computer.Burn?.DeltaVToGoCci.Length() ?? double.NaN:F2} m/s to go";
+        // The turn of a big craft is worth a good part of a small trim, so what is left to make turns with it. The next answer of the page tells whether the trim did its work.
+        if (burn.Dv < 5.0)
+            t.Info($"burn {number}: at ignition {pointing}");
+        else if (!t.Check($"burn {number}: the thrust points along the burn", Off(craft, burn) < (burn.Dv > 50.0 ? 5.0 : 30.0), pointing))
             return false;
         double3 speed = craft.Orbit.StateVectors.VelocityCci;
         driver.StepFor(ignition - driver.Elapsed.Seconds() + Math.Min(0.5 * seconds, 20.0), TestSupport.Param("dt", 0.1));
@@ -317,7 +361,7 @@ public sealed class PlannerFlightTest : AfcTest
 
         // Full tanks for the next one: this is about the plan, not about the size of the craft.
         // The call of the craft and not of its parts, which leaves the mass as it was.
-        craft.RefillConsumables();
+        Refill(craft);
         driver.Step(0.05);
         t.Check($"burn {number}: a flown burn leaves the page", !PlannerBurns.Created(craft));
         PlannerBurns.Clear();

@@ -31,6 +31,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} gap checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("windows"))
+        {
+            Windows.Run(system, Check);
+            Console.WriteLine($"{_failures} of {_checks} window checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("launches"))
         {
             CoastTimes.Run(Check);

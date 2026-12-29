@@ -134,7 +134,7 @@ public sealed class PlanRest
             int away = Array.FindIndex(ahead, e => Planet(system[e.Body]) != leaves);
             if (away > 0)
                 ahead[away] = PlanSolver.MayTurn(leaves, Planet(system[ahead[away].Body]), ahead[away]);
-            return new PlanRest { System = system, Plan = edited.With(ahead) with { Earliest = now.T }, Whole = edited.With(whole), First = first, InOrbit = true, Held = held, Bodies = seen, Now = now.T };
+            return new PlanRest { System = system, Plan = edited.With(ahead) with { Earliest = now.T, UnderWay = true }, Whole = edited.With(whole), First = first, InOrbit = true, Held = held, Bodies = seen, Now = now.T };
         }
 
         FlownLeg leg = held.Legs[first - 1];
@@ -196,7 +196,7 @@ public sealed class PlanRest
         left[1] = next with { Hold = arrive };
         return new PlanRest
         {
-            System = new PlanSystem(system.Star, system.Mu, system.All.Where(b => b.Name != point.Name).Append(point)), Plan = edited.With(left) with { Earliest = leave }, Whole = edited.With(whole), First = first, InOrbit = false, Arrive = arrive,
+            System = new PlanSystem(system.Star, system.Mu, system.All.Where(b => b.Name != point.Name).Append(point)), Plan = edited.With(left) with { Earliest = leave, UnderWay = true }, Whole = edited.With(whole), First = first, InOrbit = false, Arrive = arrive,
             Held = held, Bodies = seen, Now = now.T,
         };
     }
