@@ -44,7 +44,7 @@ internal static class Gaps
     private static double BurnAfterLoad(double date, V3 place, CraftState now, double mu) => date;
 
     /// <summary>D3: the plan that leaves sooner for a little more, or null.</summary>
-    private static PlanSolution? Earlier(PlanSolution s) => null;
+    private static PlanSolution? Earlier(PlanSolution s) => PlanSolver.Earlier(_system, s, default, new PlanRefine());
 
     #endregion
 
@@ -500,6 +500,15 @@ internal static class Gaps
         PlanSolution? has = Earlier(first);
         Say($"the planner offers {(has == null ? "nothing" : Text(has))}");
         Check(has is { Ok: true, Holds: true } && has.Stops[0].T < first.Stops[0].T - 300.0 && has.Dv < sooner.Dv + 50.0, $"D3: the plan waits {first.Stops[0].T - Start:F0} d for {first.Dv:F0} m/s, day {sooner.Stops[0].T - Start:F0} costs {sooner.Dv:F0}, and the planner offers {(has == null ? "nothing" : Text(has))}");
+        // A click on the line gives the same plan. There is no line for a held departure, or when sooner costs much more.
+        PlanSolution clicked = Solve(has!.Plan);
+        Check(Math.Abs(clicked.Dv - has.Dv) < 1.0 && Math.Abs(clicked.Stops[0].T - has.Stops[0].T) < 1.0, $"D3: a click on the line gives {Text(clicked)}");
+        PlanSolution held = Solve(first.Plan.With(0, first.Plan.Events[0] with { Hold = first.Stops[0].T })), moon = Solve(new MissionPlan { Events = new[] { PlanEdit.Start(_system["EARTH"]), E("MOON") }, Earliest = Start, Window = 40.0 });
+        Check(held.Ok && Earlier(held) == null && moon.Ok && Earlier(moon) == null, $"D3: no line for a held departure or a wait of days");
+        PlanSolution titan = Solve(Plan(900.0, E("TITAN")));
+        PlanSolution? leaves = Earlier(titan);
+        Say($"Titan: {Text(titan)}, and {(leaves == null ? "nothing" : Text(leaves))}");
+        Check(leaves == null || leaves.Holds && leaves.Dv < 1.1 * titan.Dv && leaves.Stops[0].T < titan.Stops[0].T, $"D3: the line for Titan holds what it says");
     }
 
     #endregion

@@ -202,7 +202,8 @@ where $c_d$ is 0 with **MINIMISE > DV**, and 4 m/s per day with **MINIMISE > TIM
 Each leg gets a table with departure dates as rows and arrival dates as columns:
 
 - The rows of the first leg cover **WINDOW** from **EARLIEST DEPARTURE**.
-- The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $1.7\,t_H$, or to $1.25\,t_H$ when one orbit is larger than 4 AU. A leg back to the same body gets 0.35 to 1.9 of its periods.
+- The arrival range comes from the Hohmann time $t_H$ between the two orbits: from $0.3\,t_H$ to $2.8\,t_H$, or to $1.7\,t_H$ when one orbit is larger than 4 AU. A leg back to the same body gets 0.35 to 1.9 of its periods.
+- A leg on either side of a stop may make one full turn about the star when both orbits are smaller than 4 AU and **MAX TURNS** is on **AUTO**. The wait for the next good transfer can then be at the stop, or on the turn. With a **STAY** of 30 to 60 days at Mars this is the way home for 7,200 m/s instead of 8,750.
 - Dates are about 3 days apart. A side has at most 170 dates in a plan with one leg about the star, 130 with two and 100 with more, so long ranges get wider steps.
 - A set date shrinks a side to one date, and a bound cuts off the dates outside it.
 - After a flyby, the next leg departs on the arrival dates. After a stop, it gets its own departure dates, from the earliest arrival plus the least **STAY** to 700 days after the latest one, or to the longest stay.
@@ -224,7 +225,9 @@ At the first leg the departure burn is added. Each cell then holds the cheapest 
 
 ### Polish
 
-The grid is only as fine as its steps. The solver takes up to seven good departures that are more than three rows apart, and moves the dates of each downhill with the Nelder-Mead simplex method (`PlanMath.Minimise`), with starting steps of 12, 3 and 0.6 days. Nelder-Mead compares only cost values, which suits a cost with kinks.
+The grid is only as fine as its steps. The solver takes up to seven good ways, or twelve in a plan with a stop, and moves the dates of each downhill with the Nelder-Mead simplex method (`PlanMath.Minimise`), with starting steps of 12, 3 and 0.6 days. Nelder-Mead compares only cost values, which suits a cost with kinks.
+
+Two ways count as different when they depart more than three rows apart, or when the flight times of one of their legs differ by more than a quarter. A row has a way for every dip over the arrivals, because a slow flight and a fast one are different ways to go. In a plan with a stop, each of the best 100 ways also gets a variant for every other good time to leave that stop.
 
 Off the grid, the dates cannot leave their limits. Other limits become prices:
 
@@ -314,13 +317,17 @@ The best member of each island is polished with Nelder-Mead, over the free dates
 
 An edit starts a new solve 350 ms after the last change, and cancels the one that runs. The plain solve, the refinement and the variants of **OTHER WAYS** run one after the other in the background.
 
-A solve does not forget the plan before it. `PlanNear` carries the dates and burns of the legs about the star from the last solution, or from a clicked route:
+**The same events and limits give the same plan, whichever clicks led there.** An edit therefore solves from nothing, and only its own plain solve is the start of its refinement. `PlanNear` carries the dates and burns of a known plan into a solve in two cases: a clicked route, and **RE-SOLVE**, where the plan stays and the time moves on.
 
 1. If the new plan has the same bodies about the star in the same order, the old dates are moved to fit the held dates, the stays and the earliest departure. The dates and burns are then polished under the new limits, and burns that save too little go out.
 2. The date grid runs as usual.
 3. The cheaper of the two is the plain plan. The refinement starts from both.
 
-So a small edit keeps the plan close to what it was, and something else replaces it only if it is cheaper. If the bodies differ, only the grid counts.
+If the bodies differ, only the grid counts.
+
+### EARLIER
+
+The first plan is the cheapest in the window, and that can be on its last day. When the plan waits 60 days or more, `PlanSolver.Earlier` solves it again with a window that ends halfway through the wait. If that plan holds its limits and costs at most 10 % more, the page has a line **EARLIER** with the days it leaves sooner and the delta-v it adds. A click sets **WINDOW** to that half, and the solver then gives the same plan. There is no line for a held departure.
 
 A **clicked route** works the same way. `PlannerView.ShowRoute` makes its bodies into events, holds their dates and passes its burns on as the starting point. The refinement can then still change the burns. For a destination at a moon, the arrival at its planet is not held, because it has to move to meet the moon. **RELEASE DATES** frees the other dates, within a window of up to 60 days on each side of the departure.
 
@@ -340,7 +347,7 @@ A **beam search** goes through the coasts in order. It tries many waits and flig
 
 The search runs twice, without turns and with up to **MAX TURNS** of them (8 when it is on **AUTO**), and the best nine of each are polished. A tour with turns replaces one without only if it saves more than 1 m/s for each day it takes longer. Lambert has two arcs for each number of turns, a fast and a slow one, and the sign of the third number picks between them. The arcs go round the pole of the orbit of the moon, because the moons of a tilted planet do not go round the pole of the star.
 
-A tour also gets what a transfer about the star has: a chart of its dates (**PORKCHOP**), burns on the way from the same evolution as [below](#refining-a-plan-with-deep-space-burns), and the plan before an edit as a starting point.
+A tour also gets what a transfer about the star has: a chart of its dates (**PORKCHOP**), burns on the way from the same evolution as [below](#refining-a-plan-with-deep-space-burns), and a known plan as a starting point.
 
 **Craft at moons.** A craft in orbit about a moon is one system further down: star, planet, moon. A part of the plan that starts and ends at such a craft is solved about the moon, and the rest of the plan goes on from the moon.
 

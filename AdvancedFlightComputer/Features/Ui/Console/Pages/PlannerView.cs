@@ -416,6 +416,9 @@ internal static class PlannerView
                 Row("MARGIN", PlannerText.Signed(onBoard - need, "F0", " m/s"), BurnBudget.IsShort(onBoard, need) ? PlanVerdict.Warn : PlanVerdict.None);
             }
             Row("TOTAL TIME", Fmt.Time((s.Stops[^1].T - s.Stops[0].T) * DayS));
+            if (!PlannerSession.Running && !flown && PlannerSession.Earlier is { } sooner
+                && ConsoleUi.ButtonRow(PlannerText.Earlier, PlannerText.Sooner(s.Stops[0].T - sooner.Stops[0].T, sooner.Dv - s.Dv), "AfcPlannerEarlier", PlannerText.EarlierTip))
+                PlannerSession.TakeEarlier();
         }
         if (PlannerSession.Refining)
             ConsoleUi.MutedWrapped(PlannerText.RefineNote);

@@ -49,6 +49,22 @@ public static partial class PlanSolver
         return s;
     }
 
+    /// <summary>
+    /// The plan again in the first half of its wait for the departure, when leaving sooner costs little more, or null. Its own window ends there, so solving it again gives the same answer.
+    /// </summary>
+    public static PlanSolution? Earlier(PlanSystem system, PlanSolution s, CancellationToken stop = default, PlanRefine? refine = null)
+    {
+        const double LeastWait = 60.0, MostMore = 0.1;
+        double wait = s.Ok ? s.Stops[0].T - s.Plan.Earliest : 0.0;
+        if (!s.Holds || wait < LeastWait || s.Plan.Events[0].Hold != null)
+            return null;
+        MissionPlan plan = s.Plan with { Window = Math.Round(0.5 * wait) };
+        PlanSolution sooner = Solve(system, plan, stop);
+        if (sooner.Ok && refine != null && Solve(system, plan, stop, refine, PlanNear.Of(sooner)) is var better)
+            sooner = Cheaper(sooner, better);
+        return sooner.Holds && sooner.Dv < (1.0 + MostMore) * s.Dv ? sooner : null;
+    }
+
     // A moon with a latest arrival leaves open how much of the time goes to the way to its planet. The search about the star does not see the way on, so a few shares are tried.
     private static PlanSolution ByDates(PlanSystem system, MissionPlan plan, CancellationToken stop, PlanRefine? refine, PlanNear? near, bool quick)
     {
@@ -369,6 +385,13 @@ public static partial class PlanSolver
             var tours = new TourResult?[blocks.Count];
             for (int k = 1; k < blocks.Count; k++)
                 chain[k] = chain[k] with { Event = InsideMoons(system, events, blocks[k], chain[k]), Tours = blocks[k].Count > 1 };
+            // The wait for the next good transfer can be at a stop, or on a turn about the star before it or after it. Far out a turn takes decades.
+            for (int k = 1; k < blocks.Count; k++)
+            {
+                bool waits = chain[k].Event.Stops && k < blocks.Count - 1 || chain[k - 1].Event.Stops && k > 1;
+                if (waits && chain[k].Event.MostTurns == null && Math.Max(chain[k - 1].Body.Orbit.SemiMajor, chain[k].Body.Orbit.SemiMajor) < Outer)
+                    chain[k] = chain[k] with { Event = chain[k].Event with { MostTurns = 1 } };
+            }
             // The stays settle first, because each refinement takes long.
             PlanRefine? now = null;
             for (int it = 0; ; it++)
@@ -814,14 +837,19 @@ public static partial class PlanSolver
         public int[] Next = Array.Empty<int>();
         public V3[] Leaving = Array.Empty<V3>(), Arriving = Array.Empty<V3>();
         public bool[] Flies = Array.Empty<bool>();
+        /// <summary>The cheapest way on from the stop this leg ends at, for each departure there, with its column.</summary>
+        public (double Cost, int Column)[]? Leave;
     }
+
+    // The planets from Jupiter on, km.
+    private const double Outer = 4.0 * Au;
 
     private static (double Least, double Most) FlightDays(PlanSystem system, PlanBody a, PlanBody b)
     {
         if (a == b)
             return (0.35 * a.Period, 1.9 * a.Period);
         double x = a.Orbit.SemiMajor, y = b.Orbit.SemiMajor, h = Hohmann(system.Mu, x, y);
-        return (0.3 * h, (Math.Max(x, y) > 4.0 * Au ? 1.25 : 1.7) * h);
+        return (0.3 * h, (Math.Max(x, y) > Outer ? 1.7 : 2.8) * h);
     }
 
     /// <summary>The transfer about the star with the lowest speeds at its ends, among those with up to so many turns on the way.</summary>
@@ -936,6 +964,7 @@ public static partial class PlanSolver
                     }
                 }
             }
+            g.Leave = leave;
             for (int c = 0; c < g.Cost.Length; c++)
             {
                 if ((c & 127) == 0)
@@ -1011,26 +1040,29 @@ public static partial class PlanSolver
 
         Grid head = grids[0];
         int width = head.Arrive.Length;
-        var best = new List<(double Cost, int Cell, int Row)>();
+        var best = new List<(double Cost, int[] Way)>();
         for (int i = 0; i < head.Depart.Length; i++)
         {
-            int cell = -1;
-            double x = NoWay;
+            // A short flight and a long one are different ways to go, so every dip over the arrivals counts.
             for (int j = 0; j < width; j++)
             {
-                if (head.Cost[i * width + j] < x)
-                {
-                    x = head.Cost[i * width + j];
-                    cell = i * width + j;
-                }
+                double At(int k) => k >= 0 && k < width ? head.Cost[i * width + k] : NoWay;
+                if (At(j) < NoWay && At(j) <= At(j - 1) && At(j) < At(j + 1))
+                    best.Add((At(j), WayOf(0, i * width + j)));
             }
-            if (cell >= 0)
-                best.Add((x, cell, i));
         }
         if (best.Count == 0)
             return new StarResult("NO TRANSFER INSIDE DATE LIMITS", new(), new(), null);
+        // The cells of the cheapest way through the grids from a cell of one leg on.
+        int[] WayOf(int k, int c)
+        {
+            var way = new int[n - k];
+            for (int l = k; l < n; c = grids[l++].Next[c])
+                way[l - k] = c;
+            return way;
+        }
         // Dates of the cells of a way through the grids.
-        double[] DatesOf(int c)
+        double[] DatesOf(int[] way)
         {
             var times = new List<double>();
             for (int k = 0; k < n; k++)
@@ -1038,31 +1070,60 @@ public static partial class PlanSolver
                 Grid g = grids[k];
                 int m = g.Arrive.Length;
                 if (k == 0 || chain[k].Event.Stops)
-                    times.Add(g.Depart[c / m]);
-                times.Add(g.Arrive[c % m]);
-                c = g.Next[c];
+                    times.Add(g.Depart[way[k] / m]);
+                times.Add(g.Arrive[way[k] % m]);
             }
             return times.ToArray();
+        }
+        // The same way as far as each stop, with every other good time to leave it.
+        IEnumerable<int[]> Waits(int[] way)
+        {
+            for (int k = 0; k < n - 1; k++)
+            {
+                if (grids[k].Leave is not { } leave)
+                    continue;
+                Grid next = grids[k + 1];
+                double from = grids[k].Arrive[way[k] % grids[k].Arrive.Length] + chain[k + 1].Brakes, most = chain[k + 1].Event.Limits[LimitOn.Stay]?.Most ?? double.PositiveInfinity;
+                double At(int d) => d >= 0 && d < leave.Length && next.Depart[d] >= from + chain[k + 1].Event.Stay && next.Depart[d] <= from + most ? leave[d].Cost : NoWay;
+                for (int d = 0; d < leave.Length; d++)
+                {
+                    if (At(d) < NoWay && At(d) <= At(d - 1) && At(d) < At(d + 1))
+                        yield return way.Take(k + 1).Concat(WayOf(k + 1, d * next.Arrive.Length + leave[d].Column)).ToArray();
+                }
+            }
         }
         // The grid leaves a stop by speed alone. What the plane and the long axis of the orbit there add shows for a whole way, so the choice is made again among the good ones.
         bool stopover = chain.Skip(1).Take(n - 1).Any(c => c.Event.Stops);
         if (stopover)
         {
             const double Near = 2000.0;
-            const int Looks = 4000;
+            const int Looks = 4000, Ways = 100;
             double floor = best.Min(r => r.Cost);
             int[] cells = Enumerable.Range(0, head.Cost.Length).Where(c => head.Cost[c] < floor + Near).ToArray();
             int step = Math.Max(1, cells.Length / Looks);
-            best = best.Select(r => r.Cell).Concat(cells.Where((_, i) => i % step == 0)).Distinct().Select(c => (Cell: c, Real: Evaluate(system, chain, DatesOf(c))))
-                .Where(x => x.Real != null).Select(x => (x.Real!.Value.Dv + x.Real.Value.Penalty + dayDv * (x.Real.Value.Stops[^1].T - x.Real.Value.Stops[0].T), x.Cell, x.Cell / width)).ToList();
+            best = best.Select(r => r.Way).Concat(cells.Where((_, i) => i % step == 0).Select(c => WayOf(0, c))).Concat(best.OrderBy(r => r.Cost).Take(Ways).SelectMany(r => Waits(r.Way)))
+                .Select(w => (Way: w, Real: Evaluate(system, chain, DatesOf(w))))
+                .Where(x => x.Real != null).Select(x => (x.Real!.Value.Dv + x.Real.Value.Penalty + dayDv * (x.Real.Value.Stops[^1].T - x.Real.Value.Stops[0].T), x.Way)).ToList();
             stop.ThrowIfCancellationRequested();
             if (best.Count == 0)
                 return new StarResult("NO TRANSFER INSIDE DATE LIMITS", new(), new(), null);
         }
-        var seeds = new List<(double Cost, int Cell, int Row)>();
+        bool Differs(int[] a, int[] b)
+        {
+            for (int k = 0; k < n; k++)
+            {
+                Grid g = grids[k];
+                int m = g.Arrive.Length;
+                double Days(int c) => g.Arrive[c % m] - g.Depart[c / m];
+                if (k == 0 && Math.Abs(a[k] / m - b[k] / m) > 3 || Math.Abs(Math.Log(Days(a[k]) / Days(b[k]))) > 0.25)
+                    return true;
+            }
+            return false;
+        }
+        var seeds = new List<(double Cost, int[] Way)>();
         foreach (var row in best.OrderBy(r => r.Cost))
         {
-            if (seeds.All(s => Math.Abs(s.Row - row.Row) > 3))
+            if (seeds.All(s => Differs(s.Way, row.Way)))
                 seeds.Add(row);
             if (seeds.Count >= (stopover ? 12 : 7))
                 break;
@@ -1080,7 +1141,7 @@ public static partial class PlanSolver
                     held.Add(k == 0 && chain[0].Event.Hold != null);
                 held.Add(chain[k + 1].Event.Hold != null);
             }
-            found.Add(Polish(system, chain, plan, start, DatesOf(seed.Cell), held, dayDv));
+            found.Add(Polish(system, chain, plan, start, DatesOf(seed.Way), held, dayDv));
         }
         found = found.OrderBy(f => f.Cost).ToList();
         var all = new StarPlan(system, chain, plan, start, dayDv, held.ToArray(), grids.Select(g => g.Most).ToArray());
@@ -1090,9 +1151,11 @@ public static partial class PlanSolver
         double[]?[]? ways = null;
         if (chain.Any(c => c.Way != null))
         {
-            if (Join(all, answer.Times, answer.Burns, stop) is not { } met)
+            // What the pass of a moon asks for shows only here, so good dates that differ get their try too, when there is time for it.
+            var met = found.Take(refine != null ? 3 : 0).Select(f => (f.Times, Burns: new PlanSeed?[n])).Prepend(answer).Select(x => Join(all, x.Times, x.Burns, stop)).Where(j => j != null).Select(j => j!.Value).ToList();
+            if (met.Count == 0)
                 return new StarResult("NO WAY PAST THE MOON", new(), new(), null);
-            (answer.Times, answer.Burns, ways) = met;
+            (answer.Times, answer.Burns, ways) = met.MinBy(j => all.Cost(j.Times, j.Burns, j.Ways));
         }
         if (Evaluate(system, chain, answer.Times, answer.Burns, ways) is not { } result)
             return new StarResult("NO CONVERGENCE", new(), new(), null);

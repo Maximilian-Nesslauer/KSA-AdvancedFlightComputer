@@ -184,6 +184,8 @@ internal static class Flights
             ("EARTH JUPITER BY AIR CALLISTO", new[] { From("EARTH"), E("JUPITER", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship with { MaxG = 4.0 } }), E("CALLISTO", GoalChoice.Capture) }),
             // The same without a model of the air: the plan and the flight both take the engine.
             ("EARTH SATURN NO AIR TITAN", new[] { From("EARTH"), E("SATURN", GoalChoice.Capture, e => e with { Means = Means.Air, Ship = Entries.Ship }), E("TITAN", GoalChoice.Capture) }),
+            // With a short stay the craft waits for its way back on a turn about the star.
+            ("EARTH MARS SHORT STAY EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Stay, new Bound(30.0, 60.0)) }), E("EARTH", GoalChoice.Capture) }),
         };
         if (only != null)
             cases = cases.Where(c => c.Name.Contains(only)).ToArray();

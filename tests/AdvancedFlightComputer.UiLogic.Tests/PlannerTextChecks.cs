@@ -30,6 +30,8 @@ internal static partial class Program
         Check("notes name what went with an edit", PlannerText.ArriveDropped("", new[] { "E3 IO" }) == "ARRIVE DROPPED: E3 IO" && PlannerText.ArriveDropped("X", Array.Empty<string>()) == "X" && PlannerText.AlsoDeleted("MARS", new[] { "EARTH" }) == "MARS DELETED, WITH EARTH" && PlannerText.AlsoDeleted("MARS", Array.Empty<string>()) == "");
         Check("an arrival says how late it is", PlannerText.Arrival("X", 3600.0) == "X" && PlannerText.Arrival("X", 864000.0).EndsWith(" LATE", StringComparison.Ordinal) && PlannerText.Arrival("X", -864000.0).EndsWith(" EARLY", StringComparison.Ordinal), PlannerText.Arrival("X", 864000.0));
         Check("a wait says how long to warp", PlannerText.Wait("COAST", "IN 3 d") == "COAST. WARP, IN 3 d" && PlannerText.Wait("COAST", "NOW") == "COAST");
+        Check("an earlier departure says how much sooner and what it adds", PlannerText.Sooner(792.6, 285.4) == "793 d SOONER, +285 m/s" && PlannerText.Sooner(100.0, -3.0) == "100 d SOONER, -3 m/s", PlannerText.Sooner(792.6, 285.4));
+        Check("drag passes say why they are off before a moon", PlannerText.NoDrag("TITAN").Contains("TITAN") && PlannerText.DragOff("SATURN", "TITAN") == "DRAG PASSES OFF AT SATURN: THEY SAVE NOTHING BEFORE TITAN");
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);
     }
