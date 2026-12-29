@@ -222,6 +222,25 @@ internal static class PlannerBurns
         return new CraftLimits(LeastMs + FrameS * accel, Share, (PrepareS + half) / DayS);
     }
 
+    private static (PlanSolution? Of, int Engines, double Mass, (double Seconds, double Dv)? Burn) _long;
+
+    /// <summary>The length of the departure burn of this craft, s, and what it adds to the plan, m/s. Null when the plan does not leave from the craft in its orbit.</summary>
+    public static (double Seconds, double Dv)? LongDeparture(Vehicle? craft, PlanSolution s)
+    {
+        if (craft is not { IsDisposed: false } || !PlannerSession.StartsAtCraft || OtherOrbit(craft) || PlannerSession.System is not { } system)
+            return null;
+        int engines = FiniteBurns.PhaseSignature(craft);
+        double mass = craft.TotalMass;
+        if (!ReferenceEquals(_long.Of, s) || _long.Engines != engines || Math.Abs(mass - _long.Mass) > 1e-3 * mass)
+        {
+            var phases = new List<Thrusting>();
+            foreach (FiniteBurnPhase phase in FiniteBurns.FullThrottlePhases(craft))
+                phases.Add(new Thrusting(phase.Thrust, phase.MassFlowRate, phase.MaxSeconds));
+            _long = (s, engines, mass, PlanBurnTime.Departure(system, s, phases, mass));
+        }
+        return _long.Burn;
+    }
+
     #region Create
 
     /// <summary>Why the burn on the page can't be made now, or empty.</summary>

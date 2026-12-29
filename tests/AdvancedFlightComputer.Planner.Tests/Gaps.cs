@@ -29,7 +29,7 @@ internal static class Gaps
     private static (double Saves, string By)? AirSaves(PlanSolution s, int index) => null;
 
     /// <summary>A4: what the length of the departure burn adds, m/s, for a craft with this thrust, N, flow, kg/s, and mass, kg.</summary>
-    private static double? LongBurn(PlanSolution s, double thrust, double flow, double mass) => null;
+    private static double? LongBurn(PlanSolution s, double thrust, double flow, double mass) => PlanBurnTime.Departure(_system, s, new[] { new Thrusting(thrust, flow, 0.97 * mass / flow) }, mass)?.Dv;
 
     /// <summary>C1: the mission that the page shows after a save is loaded in which the craft flies this one. Today it solves the kept events again from the date of the save.</summary>
     private static PlanSolution AfterLoad(PlanFlight held, MissionPlan page, CraftState now) => Solve(page with { Earliest = now.T });
@@ -112,6 +112,10 @@ internal static class Gaps
         foreach ((string name, PlanSolution x) in new[] { "engine", "air", "drag passes" }.Zip(s))
             Say($"Saturn by {name}, then Titan: {Text(x)}");
         Check(s[1].Ok && s[1].Holds && s[1].Dv < s[0].Dv - 100.0, $"A1: with an air capture at Saturn an orbit about Titan costs {s[1].Dv:F0} m/s, with the engine {s[0].Dv:F0}");
+        MissionPlan before = Plan(900.0, E("SATURN", GoalChoice.Aerobrake)), after = PlanEdit.Append(_system, before, "TITAN", out _)!;
+        if (after.Events.Count == 3)
+            Check(PlanEdit.DragDropped(_system, before, after) == 1 && PlanEdit.DragDropped(_system, before, before) == null, $"A1: the page says that the drag passes went when the moon came");
+        Check(s[1].Stops[1] is { AirAp: > 0.0, BrakeDays: > 0.0 }, $"A1: the stop has the apoapsis that the air leaves");
         Check(s[2].Ok && s[2].Holds && s[2].Dv < s[0].Dv + 20.0, $"A1: with drag passes at Saturn an orbit about Titan costs {s[2].Dv:F0} m/s, with the engine alone {s[0].Dv:F0}");
     }
 
@@ -254,14 +258,23 @@ internal static class Gaps
         PlanBody earth = _system["EARTH"];
         PlanSolution s = PlanSolver.Solve(_system, Plan(500.0, E("SATURN"), E("TITAN")) is var p ? p.With(0, p.Events[0] with { Pe = 400.0, Ap = 400.0 }) : null!);
         Check(s.Ok, $"A4: {s.Failure}");
-        double far = s.Legs[0].Leaving!.Value.Length;
+        // The leg has the speed at the edge of the sphere, and the burns here go for the one far out.
+        double edge = s.Legs[0].Leaving!.Value.Length, far = Math.Sqrt(earth.FarSq(edge));
         foreach ((double thrust, double flow) in new[] { (Thrust, Flow), (0.5 * Thrust, 0.5 * Flow), (100.0 * Thrust, 100.0 * Flow) })
         {
-            double at = PlanCosts.BurnFromOrbit(earth, far, 400.0, 400.0), made = Finite(earth, earth.Radius + 400.0, far, thrust, flow, Mass), seconds = Mass / flow * (1.0 - Math.Exp(-made * flow / thrust));
+            double at = PlanCosts.BurnFromOrbit(earth, edge, 400.0, 400.0), made = Finite(earth, earth.Radius + 400.0, far, thrust, flow, Mass), seconds = Mass / flow * (1.0 - Math.Exp(-made * flow / thrust));
             double? has = LongBurn(s, thrust, flow, Mass);
             Say($"departure with {thrust / 1000.0:F0} kN: {at:F0} m/s at once, {made:F0} in {seconds:F0} s, {made - at:F0} more, the planner says {has?.ToString("F0") ?? "nothing"}");
             Check(has is { } dv && Math.Abs(dv - (made - at)) < Math.Max(20.0, 0.25 * (made - at)), $"A4: a departure of {seconds:F0} s takes {made - at:F0} m/s more than the plan has, and the planner says {has?.ToString("F0") ?? "nothing"}");
         }
+        // Shorter burns lose less, stages follow each other, and there is no number for a craft that can't make the burn.
+        Thrusting whole = new(Thrust, Flow, 0.97 * Mass / Flow), part = whole with { Seconds = 200.0 };
+        double one = PlanBurnTime.Departure(_system, s, new[] { whole }, Mass)!.Value.Dv;
+        PlanSolution three = new() { Plan = s.Plan.With(0, s.Plan.Events[0] with { Passes = 3 }), Legs = s.Legs, Stops = s.Stops, Dv = s.Dv };
+        double passes = PlanBurnTime.Departure(_system, three, new[] { whole }, Mass)!.Value.Dv, staged = PlanBurnTime.Departure(_system, s, new[] { part, whole }, Mass)!.Value.Dv;
+        Say($"in three passes {passes:F0} m/s more, in two stages {staged:F0}, in one burn {one:F0}");
+        Check(passes < 0.3 * one && Math.Abs(staged - one) < 1.0, $"A4: three passes lose less than one burn, and two equal stages as much");
+        Check(PlanBurnTime.Departure(_system, s, new[] { part }, Mass) == null && PlanBurnTime.Departure(_system, s, Array.Empty<Thrusting>(), Mass) == null, $"A4: nothing is said for a craft that runs dry or has no engine");
     }
 
     #endregion

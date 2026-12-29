@@ -84,7 +84,7 @@ public static partial class PlanSolver
         for (int k = 0; k < ways.Length; k++)
         {
             if (ways[k] != null)
-                numbers.AddRange(star.Chain[k].Way!.Open().Select(o => (k, o.Index, o.Step)));
+                numbers.AddRange(star.Chain[k].Way!.Open(ways[k]!).Select(o => (k, o.Index, o.Step)));
         }
         (double[] Times, PlanSeed?[] Burns, double[]?[] Ways) Read(double[] x)
         {

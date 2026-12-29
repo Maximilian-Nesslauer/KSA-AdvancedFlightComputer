@@ -105,7 +105,11 @@ $$
 
 The first term is the speed on the hyperbola and the second the speed on the orbit. A higher apoapsis makes the burn smaller. A craft as a target has no gravity, so there the burn is the whole $v_\infty$.
 
-The formula assumes that the orbit already points the right way: its periapsis is where the hyperbola needs it. An aerobrake adds the burn that raises periapsis out of the air at the end. Landings and rendezvous have their own prices in `PlanCosts`.
+The legs join at the sphere of influence, so the speed of a leg against the body is the speed at its edge, radius $r_s$. For $v_\infty^2$ the formula takes $v^2 - 2\mu / r_s$ (`PlanBody.FarSq`). At a small moon this is worth tens of m/s.
+
+The formula has the whole burn in an instant. A real departure burn starts before periapsis and ends after it at one attitude. `PlanBurnTime` flies that burn with the thrust, flow and mass of the craft and finds the best attitude. The difference is **LONG DEPARTURE BURN**: 109 m/s for a burn of 539 s from Earth to Saturn. It shows when the plan leaves from the orbit of the craft, and counts in **MARGIN**, but not in **TOTAL DV**.
+
+The formula assumes that the orbit already points the right way: its periapsis is where the hyperbola needs it. An aerobrake adds the burn that raises periapsis out of the air at the end, and the burns between the passes. The air lowers the periapsis a little on every pass, and a burn puts it back when it is off by 2 % of the height of the air (`EntryAir.Trims`). Landings and rendezvous have their own prices in `PlanCosts`.
 
 ### Flybys
 
@@ -330,7 +334,7 @@ A tour is the list of coasts inside one block, such as orbit to moon, moon to mo
 
 - the **wait** before it, in days, or in turns of the orbit if that is an ellipse
 - the **flight time**
-- the **raised periapsis** to leave from (**TOUR PE ALT**), for a coast that starts in an elliptical orbit about the planet, or the **full turns** on the way, for a coast from one body to another
+- the **raised periapsis** to leave from (**TOUR PE ALT**), for a coast that starts in an elliptical orbit about the planet, or the **full turns** on the way, for a coast from one body to another. `PlanTour.Straight` in its place is one burn on the way in to the periapsis, wherever the craft is on the orbit
 
 A **beam search** goes through the coasts in order. It tries many waits and flight times from the states it holds, then keeps up to 90 of the best results, which must differ in arrival time by over 3 % of the period of the moon. After the last coast it keeps ten, and polishes the best nine with Nelder-Mead over the whole tour. A day costs 0.3 m/s here, or 20 m/s with **MINIMISE > TIME**, so of two similar tours the shorter one wins.
 
@@ -340,7 +344,7 @@ A tour also gets what a transfer about the star has: a chart of its dates (**POR
 
 **Craft at moons.** A craft in orbit about a moon is one system further down: star, planet, moon. A part of the plan that starts and ends at such a craft is solved about the moon, and the rest of the plan goes on from the moon.
 
-From an elliptical orbit, the craft can change its orbit at periapsis so that it comes back when the moon is right, turn the plane and raise periapsis at apoapsis, and leave at periapsis.
+From an elliptical orbit, the craft can change its orbit at periapsis so that it comes back when the moon is right, turn the plane and raise periapsis at apoapsis, and leave at periapsis. Or it leaves with one burn far out, which turns the plane, raises the periapsis and meets the moon at once. `InwardStart` lists the places for that burn, and the [next burn](#the-next-burn) looks in the same places, so plan and flight cost the same: eight flights from Earth to Titan, Rhea, Callisto and Io end within 50 m/s of their plans.
 
 If a tour takes longer than the stay at the planet, the stay is extended and the search about the star runs again. If the fourth pass still does not fit, the solver gives up with `TOUR EXCEEDS STAY`. The stays settle before the refinement starts.
 
@@ -351,7 +355,7 @@ The arrival at a planet and the flight to its first moon depend on each other. A
 | Choice | What the solver does |
 | --- | --- |
 | **SET** | Captures into **PE ALT** and **AP ALT** as entered. The dates about the star do not take the moon into account. |
-| **ORBIT** | Captures at **PE ALT**, and picks the apoapsis and the plane of the orbit. |
+| **ORBIT** | Captures at **PE ALT**, and picks the apoapsis and the plane of the orbit. With **BY > AIR** the air makes that orbit. |
 | **DIRECT** | Flies from the arrival hyperbola straight to the moon, with no burn at the planet. |
 | **BEST** | Solves **ORBIT** and **DIRECT** and keeps the cheaper. The refinement then runs on that one. |
 
@@ -359,13 +363,15 @@ The choice exists for a **CAPTURE** at a planet between a moon and another plane
 
 An event at the planet that the planner put in itself has the mark `Auto` and shows as **SOI ENTRY** or **SOI EXIT**. It asks for nothing, and it goes when the moon goes.
 
+Drag passes save nothing before a moon, because the transfer needs a high apoapsis. They need **AP > SET** there.
+
 With **ORBIT**, the capture plane can roll about the arrival asymptote at no cost, because the craft can pass the planet on any side. The roll is free unless **INC** is set.
 
 ### The estimate for the dates
 
 The searches about the star price a great many arrivals, far too many to solve a tour for each. `MoonCost` therefore fills a table before the search. It holds the cost from the arrival as far as the moon over two values: the excess speed, up to 80 km/s, and the angle between the arrival and the orbital plane of the moon. The grid, the polish and the evolution all read it.
 
-- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the arrival at the moon. The apoapsis goes from just past the moon to half of the sphere of influence.
+- For **ORBIT**, an entry is the cheapest mix of the capture burn, one burn at apoapsis that turns the plane and raises periapsis, and the arrival at the moon. The apoapsis goes from just past the moon to 90 % of the sphere of influence. By air, the capture costs the lift of the periapsis half a turn later and the price of the [entry window](#the-entry-window).
 - For **DIRECT**, it is the arrival at the cheapest point where the arrival hyperbola can meet the orbit of the moon, on either side of the planet.
 
 The arrival at the moon is a burn or, for a capture by air, the trim after the pass and the price of a missing or thin window.
@@ -483,6 +489,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [EntryWindow.cs](../../AdvancedFlightComputer/Features/Planner/Engine/EntryWindow.cs) | `At`, `ForOrbit`, `Through` | Entry angles of a craft in the air of a body |
 | [PlanAir.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanAir.cs) | `Pass` | A pass through the air that goes on |
 | [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | | Departures from the real orbit |
+| [PlanBurnTime.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanBurnTime.cs) | `Departure` | What the length of the departure burn costs |
 | [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
 | [PlanLimits.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLimits.cs) | `Rows`, `LimitSet` | What an event can limit |
 | [PlanClash.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanClash.cs) | `Prices` | Limits that clash, and what each limit costs |
@@ -514,6 +521,9 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A flyby that a later burn or another moon counts on keeps its date. Other arrivals at moons may move a little where that is cheaper.
 - A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
+- A correction on the way to a capture counts what the capture then costs. A late correction can be small and still make the arrival at a small moon 40 to 80 m/s dearer.
+- A transfer from the orbit about a planet to a moon does not go through the sphere of influence of another moon.
+- After a capture by air, the periapsis goes up at the next apoapsis, and the transfer to the moon starts from there.
 - Before a pass by air there is only the correction to the middle of the window. **SET AEROPASS** then hands the speed, the direction and the plane of the way out to [AEROPASS](../guidance/orbital-entry.md#aeropass). What the pass leaves of the error is taken out by the next correction.
 - The rest of a departure that ended early is offered while it is still cheaper than a correction outside the sphere of influence. A craft still in a bound orbit gets a new departure at a later periapsis.
 - Without a burn under 5 km/s that reaches the target, or with one over the limit for a craft far off course, the planner tries a new transfer from the orbit the craft is on, for a target that is not a pass on to somewhere else.

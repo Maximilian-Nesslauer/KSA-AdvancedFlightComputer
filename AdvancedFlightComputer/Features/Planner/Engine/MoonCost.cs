@@ -31,6 +31,8 @@ internal sealed class MoonCost
 
     public bool Direct { get; }
     public PlanBody Moon => _moon;
+    // The engine stops the craft here, or the air does and the engine lifts the periapsis half a turn later.
+    private readonly bool _air;
 
     /// <param name="at">The arrival at the planet.</param>
     /// <param name="next">The event at the moon.</param>
@@ -38,6 +40,7 @@ internal sealed class MoonCost
     {
         (_system, _at, _next, Direct) = (system, at, next, direct);
         (_planet, _moon) = (system[at.Body], system[next.Body]);
+        _air = !direct && at.Means == Means.Air && at.Ship != null && _planet.Air != null;
         _dayDv = aim == PlanAim.LeastTime ? DayDvFast : DayDv;
         _shares = at.TourPe is { } pe ? new[] { Math.Max(0.0, (pe - at.Pe) / (_moon.Orbit.SemiMajor - _planet.Radius - at.Pe)) } : PlanLimits.HasPlane(at) ? FineShares : Shares;
         _stretches = at.TourPe != null ? new[] { 0.0, 1.0001, 1.02, 1.1, 1.3, 1.7, 2.5, 5.0 } : new[] { 0.0 };
@@ -114,19 +117,25 @@ internal sealed class MoonCost
         return Math.Atan2(V3.Dot(n, across), V3.Dot(n, near));
     }
 
-    /// <summary>The apoapsis altitudes to choose from, km: from past the moon to half of the sphere of influence.</summary>
+    /// <summary>The apoapsis altitudes to choose from, km: from past the moon to near the edge of the sphere of influence.</summary>
     public (double Least, double Most) Apoapses()
     {
         double r = _moon.Orbit.SemiMajor, sphere = _planet.Sphere > 0.0 ? _planet.Sphere : _planet.Hill < 1e11 ? _planet.Hill : 40.0 * r, least = 1.02 * r;
-        return (least - _planet.Radius, Math.Max(Math.Min(sphere / 2.0, 40.0 * r), 1.1 * least) - _planet.Radius);
+        return (least - _planet.Radius, Math.Max(0.9 * sphere, 1.1 * least) - _planet.Radius);
     }
 
     public (TourState State, double Dv) Captured(double ap, double roll, V3 arrive, double t)
     {
         (V3 near, V3 across) = Planes(arrive);
         V3 n = _planet.ToBody(near * Math.Cos(roll) + across * Math.Sin(roll));
-        return (new TourState(t, false, OrbitOfArrival(_planet, arrive, t, n, _at.Pe, _at.Pe, ap), null), BurnFromOrbit(_planet, arrive.Length, _at.Pe, ap));
+        // The way on starts after the lift at the first apoapsis.
+        return (new TourState(t + (_air ? 0.5 * PeriodOf(_planet, _at.Pe, ap) : 0.0), false, OrbitOfArrival(_planet, arrive, t, n, _air ? _at.Dip : _at.Pe, _at.Pe, ap), null), Capture(arrive.Length, ap));
     }
+
+    private double Capture(double speed, double ap) => _air ? Braking(_planet, _at with { Ap = ap }).RaiseDv : BurnFromOrbit(_planet, speed, _at.Pe, ap);
+
+    /// <summary>What the search counts for the window of a pass through the air, m/s. It hardly depends on the apoapsis, so one in the middle of them stands for all.</summary>
+    public double Window(double speed) => _air && Apoapses() is var (least, most) && Aerocapture.Of(_planet, _at with { Ap = Math.Sqrt(least * most) }, speed) is { } air ? air.Penalty : 0.0;
 
     // The burn at the moon for a speed against it.
     private double AtMoon(double speed) => _next.Then switch
@@ -160,7 +169,7 @@ internal sealed class MoonCost
         double burn = 1000.0 * Math.Sqrt(Math.Max(0.0, before * before + after * after - 2.0 * before * after * V3.Dot(n, plane)));
         double go = Math.Sqrt(2.0 * mu * rt / (rq * (rt + rq))), shift = 1000.0 * Math.Abs(go - after * ra / rq);
         double meet = Math.Sqrt(Math.Max(0.0, mu * (2.0 / rm - 2.0 / (rt + rq)) + vm * vm - 2.0 * vm * go * rq / rm * plane.Z));
-        return new Way(BurnFromOrbit(_planet, speed, _at.Pe, ap) + burn + shift + AtMoon(meet), TimeFromPeriapsis(e, rq, mu, Acos(far)), p * far + q * sin);
+        return new Way(Capture(speed, ap) + burn + shift + AtMoon(meet), TimeFromPeriapsis(e, rq, mu, Acos(far)), p * far + q * sin);
     }
 
     private double Raised(double share) => _planet.Radius + _at.Pe + (_moon.Orbit.SemiMajor - _planet.Radius - _at.Pe) * share;
@@ -218,7 +227,7 @@ internal sealed class MoonCost
                 if (best is not { } b)
                     continue;
                 V3 towards = x * b.Way.Towards.X + y * b.Way.Towards.Y;
-                double first = Math.Max(1.0, Math.Ceiling(_at.Stay / period));
+                double first = Math.Max(1.0, Math.Ceiling(_at.Stay / period + (_air ? 0.5 : 0.0)));
                 for (int turn = -1; turn <= 1; turn++)
                 {
                     double at = t + first * period + b.Way.Days + turn * _moon.Period;
@@ -230,6 +239,10 @@ internal sealed class MoonCost
                     double turns = (at - b.Way.Days - t) / period;
                     if (turns > 0.4 * first && turns * period >= _at.Stay)
                         yield return new[] { ap, b.Roll, turns, b.Way.Days, Raised(share) - _planet.Radius };
+                    // Or with one burn at the apoapsis before it, which has the moon in its place without another period.
+                    double wait = Math.Ceiling(_at.Stay / period + (_air ? 1.0 : 0.5) - 1e-9) - 0.5, days = at - t - wait * period;
+                    if (_at.TourPe == null && days > 0.0)
+                        yield return new[] { ap, b.Roll, wait, days, PlanTour.Straight };
                 }
             }
         }

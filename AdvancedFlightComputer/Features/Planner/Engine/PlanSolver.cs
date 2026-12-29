@@ -345,7 +345,7 @@ public static partial class PlanSolver
                             : k == blocks.Count - 1 ? events[root] : PlanEdit.Make(BodyOf(root), GoalChoice.Flyby) with { Limits = LimitSet.None.With(LimitOn.Pe, new Bound(PlanLimits.SafeAlt(BodyOf(root)), null)).With(LimitOn.Time, events[root].Limits[LimitOn.Time]) },
                     };
                 }
-                else if (block.Count > 1 && events[root].Moon != MoonPath.Set && PlanEdit.WayIn(system, plan, root))
+                else if (block.Count > 1 && PlanEdit.PicksOrbit(system, plan, root))
                     chain[k] = chain[k] with { Moon = new MoonCost(system, events[root], events[root + 1], false, plan.Aim) };
             }
             for (int k = 1; k < blocks.Count - 1; k++)
@@ -490,6 +490,18 @@ public static partial class PlanSolver
                         at.ArriveDv = tour.EntryDv;
                     at.Dv = tour.EntryDv;
                     at.Orbit = tour.Start.Orbit;
+                    double speed = star.Legs[k - 1].Arriving!.Value.Length;
+                    if (tour.Start.Orbit is { } picked && Aerocapture.Of(chain[k].Body, events[block[0]] with { Ap = picked.Ap }, speed) is { } air)
+                    {
+                        // The lift from the height of the pass, and not from the middle of the air.
+                        at.Dv += air.TrimDv;
+                        if (at.ArriveDv != null)
+                            at.ArriveDv = at.Dv;
+                        (at.AirAp, at.CaptureDv, at.RaiseDv, at.BrakeDays, at.WindowKm) = (picked.Ap, 0.0, at.Dv, tour.Start.T - at.T, air.WindowKm);
+                        at.Penalty += air.Penalty - chain[k].Moon!.Window(speed);
+                    }
+                    else
+                        at.NoAir = events[block[0]].Means == Means.Air;
                 }
                 if (k == 0 && block.Count > 1)
                 {
@@ -768,8 +780,9 @@ public static partial class PlanSolver
             return (orbit.HasPlane ? orbit : null, dv);
         }
 
-        /// <summary>Days of drag passes after the arrival, before the stay counts.</summary>
-        public double Brakes { get; } = Event.Dips ? Braking(Body, Event).Days : 0.0;
+        private readonly double _brakes = Event.Dips ? Braking(Body, Event).Days : 0.0;
+        /// <summary>Days of drag passes after the arrival, before the stay counts. With an orbit that the tour picks they are a part of the tour.</summary>
+        public double Brakes => Moon == null ? _brakes : 0.0;
 
         public ArrivalCost Arrive(PlanSystem system, double t, V3 arrive, V3 fromStar)
         {
@@ -780,7 +793,7 @@ public static partial class PlanSolver
         }
 
         private ArrivalCost ArriveFree(PlanSystem system, double t, V3 arrive, V3 fromStar)
-            => Moon != null ? new ArrivalCost { Dv = Moon.Of(arrive) } : Way == null ? PlanCosts.Arrive(system, Event, t, arrive, fromStar)
+            => Moon != null ? new ArrivalCost { Dv = Moon.Of(arrive), Penalty = Moon.Window(arrive.Length) } : Way == null ? PlanCosts.Arrive(system, Event, t, arrive, fromStar)
                 : Ends != null ? PlanCosts.Arrive(system, Ends, t, arrive, fromStar) : default;
 
         public static StarEvent Of(PlanSystem system, PlanEvent e) => new(e, system[e.Body], OrbitAfter(system, e));

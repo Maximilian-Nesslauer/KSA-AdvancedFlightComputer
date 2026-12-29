@@ -57,6 +57,9 @@ public sealed class PlanBody
     public double LowAlt { get; init; }
     /// <summary>Radius of the sphere of influence, km.</summary>
     public double Sphere { get; init; }
+    /// <summary>The square of the speed far out of a craft that has this speed at the edge of the sphere of influence, km^2/s^2. A leg between bodies knows only that one, because this body does not pull on it.</summary>
+    public double FarSq(double speed) => speed * speed - (Sphere > 0.0 ? 2.0 * Mu / Sphere : 0.0);
+    internal V3 Far(V3 edge) => edge * (Math.Sqrt(Math.Max(1e-4, FarSq(edge.Length))) / Math.Max(1e-9, edge.Length));
     /// <summary>The highest orbit that still belongs to it, as a radius, km.</summary>
     public double Hill { get; init; }
     /// <summary>Longitude of the prime meridian in the frame of the body at time 0, deg, and its rate, deg per day.</summary>

@@ -43,7 +43,7 @@ public static class PlanLeave
     private static double Single(PlanBody b, V3 p, V3 n, double rp, double ra, V3 leave)
     {
         ra = Math.Max(ra, rp);
-        double mu = b.Mu, e = (ra - rp) / (ra + rp), h = Math.Sqrt(mu * rp * (1.0 + e)), speed = leave.Length, low = b.Radius + b.EntryAlt;
+        double mu = b.Mu, e = (ra - rp) / (ra + rp), h = Math.Sqrt(mu * rp * (1.0 + e)), speed = Math.Sqrt(Math.Max(1e-6, b.FarSq(leave.Length))), low = b.Radius + b.EntryAlt;
         V3 u = leave.Unit(), q = V3.Cross(n, p);
         double At(double nu)
         {

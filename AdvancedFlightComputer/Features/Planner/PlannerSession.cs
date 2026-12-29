@@ -207,6 +207,8 @@ internal static class PlannerSession
         if (plan == null || Plan == null || plan.Key() == Key)
             return;
         plan = PlannerEntry.Fill(System!, plan);
+        if (note.Length == 0 && PlanEdit.DragDropped(System!, Plan, plan) is { } off)
+            Note = Ui.Logic.PlannerText.DragOff(plan.Events[off].Body.ToUpperInvariant(), plan.Events[off + 1].Body.ToUpperInvariant());
         if (field is "WINDOW" or "EARLIEST")
             _ownWindow = null;
         else if (_ownWindow is { } own && Bodies(plan) != own.Bodies)

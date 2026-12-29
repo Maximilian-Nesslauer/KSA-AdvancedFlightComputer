@@ -233,7 +233,7 @@ public static class PlanCosts
     public static double BurnFromOrbit(PlanBody b, double vInf, double pe, double ap)
     {
         double p = b.Radius + pe, q = EscapeSq(b, p);
-        return 1000.0 * (Math.Sqrt(vInf * vInf + q) - Math.Sqrt(q - 2.0 * b.Mu / (p + b.Radius + Math.Max(ap, pe))));
+        return 1000.0 * (Math.Sqrt(Math.Max(0.0, b.FarSq(vInf) + q)) - Math.Sqrt(q - 2.0 * b.Mu / (p + b.Radius + Math.Max(ap, pe))));
     }
 
     public static double SpeedAtPe(PlanBody b, double pe, double ap) => Math.Sqrt(2.0 * b.Mu * (1.0 / (b.Radius + pe) - 1.0 / (2.0 * b.Radius + pe + ap)));
@@ -594,7 +594,7 @@ public static class PlanCosts
         return new SiteOrbit(best, toPe, period, ec, pe, ap, t + best.Shift, passAt, passAt - descent, options, later);
     }
 
-    /// <summary>The time and the last burn of braking down from the capture orbit in the air.</summary>
+    /// <summary>The time of braking down from the capture orbit in the air, and its burns: those that keep the height of the passes, and the last one that ends them.</summary>
     public static (double Days, double RaiseDv) Braking(PlanBody b, PlanEvent e)
     {
         // One pass, and the burn at the apoapsis after it.
@@ -612,7 +612,10 @@ public static class PlanCosts
         if (e.Ap <= 1.001 * e.FinalAp)
             days = 0.0;
         double r = b.Radius + e.FinalAp;
-        return (days, 1000.0 * (Math.Sqrt(b.Mu / r) - Math.Sqrt(2.0 * b.Mu * (1.0 / r - 1.0 / (r + p)))));
+        // The passes move the periapsis too, and burns between them put it back.
+        (double trims, double pe) = days > 0.0 && b.Air != null ? b.Air.Trims(e.Dip, e.Ap, e.FinalAp) : (0.0, e.Dip);
+        p = b.Radius + pe;
+        return (days, trims + 1000.0 * (Math.Sqrt(b.Mu / r) - Math.Sqrt(2.0 * b.Mu * (1.0 / r - 1.0 / (r + p)))));
     }
 
     /// <summary>The periods that bring the craft back to its capture point when the target is there.</summary>

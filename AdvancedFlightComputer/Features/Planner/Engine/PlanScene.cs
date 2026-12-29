@@ -200,8 +200,8 @@ public sealed class PlanScene
             else if (arriving is { } to && at.Orbit is { } picked)
             {
                 V3 n = b.ToBody(picked.Normal);
-                double pe = e.Dips ? PlanCosts.ArrivalPe(b, e, to.Length) : picked.Pe;
-                scene.Captured(b, e.Dips ? e : e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true), n, pe);
+                double pe = e.Dips ? PlanCosts.ArrivalPe(b, at.Flown(e), to.Length) : picked.Pe;
+                scene.Captured(b, e.Dips ? at.Flown(e) : e with { Ap = picked.Ap }, scene.Hyperbola(b, to, n, b.Radius + pe, inbound: true, SceneInk.PathNow, whole: true), n, pe);
             }
             else if (arriving is { } v)
             {

@@ -112,6 +112,9 @@ internal static class PlannerText
     public const string DropHeldTip = "The craft flies no plan any more. Burns already in the flight plan stay.";
     public const string BurnTip = "Adds this one burn to the flight plan. The next one is worked out after it has flown, from the orbit it leaves.";
     public const string LegBurns = "BURNS ON LEGS";
+    public const string LongBurn = "LONG DEPARTURE BURN";
+    public static string NoDrag(string moon) => $"PASSES SAVE NOTHING BEFORE {moon}. SET AP FIRST.";
+    public static string DragOff(string body, string moon) => $"DRAG PASSES OFF AT {body}: THEY SAVE NOTHING BEFORE {moon}";
     public const string Refining = "REFINING";
     public const string RefineNote = "REFINING: LOOKING FOR BURNS ON THE LEGS";
     public const string RouteNote = "ROUTE IN PLAN. DATES HELD, EXCEPT AT THE PLANET OF A MOON. WINDOW SET AROUND THEM.";

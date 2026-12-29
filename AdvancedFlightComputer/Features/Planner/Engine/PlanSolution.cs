@@ -167,6 +167,12 @@ public sealed class PlanStop
     public double? ArriveDv, DepartDv;
     public double? DepartAt;
     public double? CaptureDv, RaiseDv, BrakeDays;
+    /// <summary>The apoapsis altitude that the solver picked for a pass through the air, or null.</summary>
+    public double? AirAp;
+    /// <summary>The orbit for the way on to a moon takes the engine, although the event asks for air: the air or the craft is not known.</summary>
+    public bool NoAir;
+    /// <summary>The event as the solver has it.</summary>
+    internal PlanEvent Flown(PlanEvent e) => AirAp is { } ap ? e with { Ap = ap } : NoAir ? e with { Means = Means.Engine } : e;
     /// <summary>See <see cref="ArrivalCost.WindowKm"/>.</summary>
     public double? WindowKm;
     public Landing? Land;
