@@ -506,7 +506,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 
 A mission takes months, and no burn ends exactly where it should. So the planner never puts a whole plan into the flight computer. `PlannerBurns` creates one burn, waits until it has flown, and works out the next one from the orbit the craft is really on.
 
-- `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`. Later edits on the page do not change it. A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
+- `PlanFlight` is the solution as the craft flies it: legs with a start and an end, and what happens at each stop. The craft holds it from the first burn on, and the save keeps it in `afc-mission-plan.json`, with its events and limits (`Plan`) and its solution (`Solved`). Later edits on the page do not change it, see [below](#changing-a-plan-in-flight). A stop is saved with its `Outcome` as a number. Older saves have a number for the goal in its place, and `FlownStop.Goal` still reads it.
 - `PlanNext.Find` gives the next burn: the departure, a deep-space burn, a correction, a flyby burn, a capture, a trim of a drag pass or a trim of the orbit after a capture.
 - A departure half a turn away from its target cannot pick the side on which the craft passes. If the craft goes past a planet straight to a moon, that departure aims at the planet itself, because the time of the arrival counts more than the side. The first correction then picks the side.
 - When no burn can pick the side of a body for a fair price, the departure aims at the body itself, and the first correction picks the side.
@@ -525,9 +525,33 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - The plan prices burns as instant. A long departure burn costs more: 128 m/s for 529 s of burn out of a low orbit to Saturn.
 - A phasing burn clears the planned date of the departure after it. The date is worked out again from the new orbit.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
-- `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The list of these burns is not in the save.
+- `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The places are saved in `afc-mission-burns.json`. After a load, each one finds its burn in the flight plan by time and delta-v.
 
 The offline test `sloppy` flies plans with each burn a share too long or too short, and checks what the page says: no plan is complete on an orbit into the ground, and every wait has an end. It asks for no price or arrival.
+
+### Changing a plan in flight
+
+`MissionPlan.Flight` names the craft that a plan on the page belongs to. From that, `PlanFlight.Shown` tells what the plan is to the craft, and **PLAN SHOWN** says it on every page:
+
+| Words | Meaning |
+|---|---|
+| **FLOWN BY** X | The plan as X flies it, X being this craft or another one. The page shows the kept solution (`KeptSolution`) and searches nothing, because a new search can find another mission. **RE-SOLVE** on the plan of another craft makes a copy for this one. |
+| **CHANGED** | The plan of this craft with edits it does not fly. |
+| **NOT FLOWN.** X **FLIES ANOTHER PLAN** | Any other plan. |
+| **NOT FLOWN** | The craft flies none. |
+
+**SHOW** brings the flown plan back to the page. **FLY CHANGES** or **FLY THIS PLAN** makes the craft take the one on the page. A burn already planned has to be deleted first.
+
+Before the departure a changed plan is solved like any other. After it, `PlanRest` solves only what is left:
+
+- **In orbit at a stop**, the rest starts from the real orbit, now.
+- **On the way**, the coast of the craft goes into the system as a body, and the rest starts at that body. The next arrival is held at its date. About a planet it may move to where the coast really meets the moon.
+- `Join` puts the answer behind the part already flown, so the events keep their numbers. `Take` makes the flight from it and leaves the current leg as it is.
+- Events behind the craft cannot be edited. Another next stop, or an arrival limit that the coast does not meet, is refused with the reason. **PLAN FROM CRAFT** then starts a new plan.
+- Inside a sphere of influence there is no answer until the craft is on a closed coast to its next stop.
+- **FIRST BURN** is the next burn after the change. Close to a stop it can be large, because the side and the plane of the arrival are then expensive to move. The total delta-v does not include it.
+
+A save from before the events were kept has only the stops. If the plan kept from the page has the same stops, `PlanRest.Restored` solves it with the dates of the flight and gives the events back. Otherwise the page says that the events are not in the save. The offline test `held` flies 15 missions and changes the plan before every burn.
 
 ### When to correct
 

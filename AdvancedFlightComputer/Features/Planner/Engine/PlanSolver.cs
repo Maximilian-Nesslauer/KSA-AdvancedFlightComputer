@@ -305,8 +305,8 @@ public static partial class PlanSolver
         else if (first.Count > 1)
         {
             TourState state = Free(start);
-            // Three turns of the slowest moon show every place of it.
-            double window = Math.Min(plan.Window, Math.Max(40.0, 3.0 * first.Where(i => BodyOf(i) != centre).Max(i => BodyOf(i).Period)));
+            // Three turns of the slowest moon show every place of it. From a long orbit it is left near the periapsis, which comes once a turn.
+            double window = Math.Min(plan.Window, Math.Max(40.0, 3.0 * Math.Max(first.Where(i => BodyOf(i) != centre).Max(i => BodyOf(i).Period), BodyOf(first[0]) == centre && events[first[0]].Parked is { } around ? PeriodOf(centre, around.Pe, around.Ap) : 0.0)));
             var way = new Tour(system, centre, Of(first), plan, stop) { Known = Known(first), How = refine };
             TourResult tour = way.Solve(state, window);
             if (tour.Failure.Length > 0)

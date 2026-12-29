@@ -31,17 +31,22 @@ internal static class Gaps
     /// <summary>A4: what the length of the departure burn adds, m/s, for a craft with this thrust, N, flow, kg/s, and mass, kg.</summary>
     private static double? LongBurn(PlanSolution s, double thrust, double flow, double mass) => null;
 
-    /// <summary>C1: the mission that the page shows after a save is loaded in which the craft flies this one. Today it solves the kept events again from the date of the save.</summary>
-    private static PlanSolution AfterLoad(PlanFlight held, MissionPlan page, CraftState now) => Solve(page with { Earliest = now.T });
+    /// <summary>C1: the mission that the page shows after a save is loaded in which the craft flies this one: the solution kept with the flight.</summary>
+    private static PlanSolution AfterLoad(PlanFlight held, MissionPlan page, CraftState now) => held.Solved!.In(_system, held.Plan!)!;
 
     /// <summary>C2: the events and limits of a kept flight, for the page.</summary>
-    private static MissionPlan? ToPage(PlanFlight held) => null;
+    private static MissionPlan? ToPage(PlanFlight held) => held.Plan;
 
-    /// <summary>C3: the flight after the player changed the plan on the page and said to fly it. Today it is the whole plan solved again from its first body.</summary>
-    private static PlanFlight Taken(PlanFlight held, MissionPlan edited, CraftState now) => PlanFlight.Of(_system, Solve(edited with { Earliest = now.T }), held.Craft).At(_system, now);
+    /// <summary>C3: the flight after the player changed the plan on the page and said to fly it. The rest is solved from where the craft is.</summary>
+    private static PlanFlight Taken(PlanFlight held, MissionPlan edited, CraftState now)
+    {
+        PlanRest rest = PlanRest.Of(_system, held, edited, now, out string why) ?? throw new InvalidOperationException(why);
+        PlanSolution first = rest.Solve(rest.Near(held.Solved!.In(_system, held.Plan!))), whole = rest.Solve(rest.Near(first), new PlanRefine());
+        return rest.Take(PlanSolver.Cheaper(first, whole));
+    }
 
-    /// <summary>C4: when a created burn is flown after a load, given its date, the place in the orbit that belongs to it, and the craft. Today it keeps its date.</summary>
-    private static double BurnAfterLoad(double date, V3 place, CraftState now, double mu) => date;
+    /// <summary>C4: when a created burn is flown after a load, given its date, the place in the orbit that belongs to it, and the craft.</summary>
+    private static double BurnAfterLoad(double date, V3 place, CraftState now, double mu) => now.T + OverPlace(now.R, now.V, place, date - now.T, mu).Days;
 
     /// <summary>D3: the plan that leaves sooner for a little more, or null.</summary>
     private static PlanSolution? Earlier(PlanSolution s) => null;

@@ -90,6 +90,7 @@ internal static class PlannerView
                 PlannerMap.Open();
             DrawStrip();
         }
+        DrawWhichPlan(source);
         int e = PlannerSession.EventOfPage, leg = PlannerSession.LegOfPage;
         if (_place.Length > 0)
         {
@@ -154,6 +155,44 @@ internal static class PlannerView
         else if (s != null)
             DrawLegResults(s, leg);
         return BuildCommit(source, s, e);
+    }
+
+    /// <summary>What the plan on the page is to the craft, with the way to the one it flies and the way to fly this one.</summary>
+    private static void DrawWhichPlan(Vehicle? source)
+    {
+        PlanShown shown = PlannerBurns.Shown(source);
+        bool held = PlannerBurns.Holds(source);
+        if (Plan.Last == 0 && !held)
+            return;
+        bool complete = shown == PlanShown.Flown && PlannerBurns.Next is { } next && next.Why.EndsWith("PLAN COMPLETE", StringComparison.Ordinal);
+        Row("PLAN SHOWN", PlannerText.Shown(shown.ToString(), shown == PlanShown.OtherCraft ? Plan.Flight! : source?.Id ?? "", complete), shown == PlanShown.Flown ? PlanVerdict.Good : held ? PlanVerdict.Warn : PlanVerdict.None);
+        if (shown == PlanShown.OtherCraft && source != null)
+            ConsoleUi.MutedWrapped(PlannerText.CopyPlan);
+        if (!held || shown == PlanShown.Flown)
+            return;
+        bool known = PlannerBurns.Held(source!.Id)!.Plan != null;
+        using (new ImGuiDisabledScope(!known))
+        {
+            if (ConsoleUi.ButtonRow("FLOWN PLAN", known ? PlannerText.ShowFlown : PlannerText.NoEvents, "AfcPlannerShowFlown", PlannerText.ShowFlownTip))
+            {
+                PlannerSession.ShowFlown();
+                ConsoleUi.ShapeChanged = true;
+                return;
+            }
+        }
+        if (Plan.Last == 0 || shown == PlanShown.OtherCraft)
+            return;
+        bool changes = shown == PlanShown.Changed;
+        string no = PlannerBurns.TakeRefusal(source);
+        if (changes && no.Length == 0 && PlannerSession.FirstBurn is { Ready: true } burn)
+            Row("FIRST BURN", PlannerText.BurnName(burn.Kind.ToString(), burn.Target) + " " + Fmt.Dv(burn.Dv));
+        using (new ImGuiDisabledScope(no.Length > 0))
+        {
+            if (ConsoleUi.ButtonRow(changes ? "CHANGES" : "THIS PLAN", changes ? PlannerText.TakeChanges : PlannerText.TakeShown, "AfcPlannerTakeShown", changes ? PlannerText.TakeChangesTip : PlannerText.TakeShownTip))
+                PlannerBurns.TakeShown(source);
+        }
+        if (no.Length > 0)
+            ConsoleUi.MutedWrapped(no);
     }
 
     private static bool RouteInPlan => _routePlan != null && PlannerSession.Plan is { } plan && (ReferenceEquals(_routePlan, plan) || _routePlan.Key() == plan.Key());
@@ -401,7 +440,7 @@ internal static class PlannerView
             Row("TOTAL DV", Fmt.DvWhole(s!.Dv));
             if (LegBurns(s) is { Length: > 0 } burns)
                 Row(PlannerText.LegBurns, burns);
-            bool flown = PlannerBurns.HoldsShown(source, s);
+            bool flown = PlannerBurns.Shown(source) == PlanShown.Flown;
             double need = flown ? PlannerBurns.Left(source!, s) : s.Dv;
             if (flown)
                 Row("DV LEFT", Fmt.DvWhole(need));
@@ -478,17 +517,17 @@ internal static class PlannerView
                     Row("AP", PlannerText.Far(none.ApRadius - target.Radius));
             }
         }
-        if (PlannerSession.CraftElsewhere && held && PlannerBurns.InTrouble)
-            DrawFromCraft(source);
-        if (PlannerBurns.CanTakeShown(source) && ConsoleUi.ButtonRow("PLAN SHOWN", PlannerText.TakeShown, "AfcPlannerTakeShown", PlannerText.TakeShownTip))
-            PlannerBurns.TakeShown(source);
+        // A change that the craft cannot fly from its leg can still be a plan of its own from the orbit it is in.
+        if (held && (PlannerSession.CraftElsewhere ? PlannerBurns.InTrouble || PlannerBurns.Shown(source) != PlanShown.Flown : PlannerBurns.Shown(source) == PlanShown.Changed && PlannerSession.CanStartAtCraft && Shown is { Ok: false }))
+            DrawFromCraft(source!);
         if (held && ConsoleUi.ButtonRow("PLAN FLOWN", PlannerText.DropHeld, "AfcPlannerDropHeld", PlannerText.DropHeldTip))
             PlannerBurns.Drop(source);
     }
 
     private static void DrawFromCraft(Vehicle source)
     {
-        ConsoleUi.MutedWrapped(PlannerText.StartsElsewhere(Plan.Events[0].Body, PlannerFrame.PlaceOf(source)));
+        if (!PlannerSession.StartsAtCraft)
+            ConsoleUi.MutedWrapped(PlannerText.StartsElsewhere(Plan.Events[0].Body, PlannerFrame.PlaceOf(source)));
         if (!ConsoleUi.ButtonRow("CRAFT", PlannerText.FromCraft, "AfcPlannerFromCraft", PlannerText.FromCraftTip))
             return;
         PlannerSession.FromCraft();
@@ -625,8 +664,6 @@ internal static class PlannerView
         PlanSolution? s = Shown;
         double solved = s is { Ok: true } ? s.Stops[i].T : Math.Max(PlannerFrame.Now, Plan.Earliest);
         ConsoleUi.SectionHead("E" + (i + 1) + " " + NameOf(e).ToUpperInvariant(), KindOf(Plan, i));
-        if (PlannerBurns.Holds(PlannerSession.Source) && s is { Ok: true } && !PlannerSession.Running && !PlannerBurns.HoldsShown(PlannerSession.Source, s))
-            ConsoleUi.MutedWrapped(PlannerText.HeldNote);
         if (i == 0)
         {
             StartRow("BODY", "AfcPlannerStartBody");

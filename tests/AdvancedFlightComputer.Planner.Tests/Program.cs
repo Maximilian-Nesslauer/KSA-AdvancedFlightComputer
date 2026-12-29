@@ -32,6 +32,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} gap checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("held"))
+        {
+            Held.Run(system, Check, verbose: args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+            Console.WriteLine($"{_failures} of {_checks} held plan checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("entries"))
         {
             Entries.Run(system, Check, true);
@@ -101,6 +107,7 @@ internal static class Program
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
             AirPasses.Run(system, Check, verbose);
+            Held.Run(system, Check, verbose);
             MoonPaths(system, verbose);
         }
         void Part(string name, Action run)

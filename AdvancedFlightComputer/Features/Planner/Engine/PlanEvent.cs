@@ -172,6 +172,9 @@ public sealed record MissionPlan
     public double Earliest { get; init; }
     public double Window { get; init; } = 900.0;
     public PlanAim Aim { get; init; }
+    /// <summary>The craft whose flight this plan belongs to, as it is flown or with changes, or empty. It says nothing to the solver, so it is not in <see cref="Key"/>.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public string? Flight { get; init; }
 
     public int Last => Events.Count - 1;
 

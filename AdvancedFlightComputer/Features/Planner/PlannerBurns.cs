@@ -24,6 +24,8 @@ internal static class PlannerBurns
     internal const string FileName = "afc-mission-plan.json";
     /// <summary>The plan on the page, which no craft has to fly.</summary>
     internal const string PageFileName = "afc-mission-page.json";
+    /// <summary>The burns created and not flown yet, with their places.</summary>
+    internal const string BurnsFileName = "afc-mission-burns.json";
 
     // The time to turn to the burn and to look at it, s, and how old an answer gets before it is worked out again, ms.
     private const double PrepareS = 600.0;
@@ -37,13 +39,18 @@ internal static class PlannerBurns
     private static Work? _work;
     private static Work? _done;
     private static long _doneMs;
-    private static (PlanSolution? Of, string Craft, PlanFlight? Flight) _candidate, _shown;
+    private static (PlanSolution? Of, string Craft, PlanFlight? Flight) _candidate, _compared;
     private static string _craft = "";
 
     /// <summary>A burn as created: its place and its change of velocity, common frame, with the values last given to it.</summary>
     private sealed record Node(Burn Burn, string Centre, double3 Place, double3 Change, UniverseTime Time, double3 DvVlf);
 
     private static readonly Dictionary<string, Node> _nodes = new(StringComparer.Ordinal);
+    /// <summary>A <see cref="Node"/> in a save. The burn is one of the flight plan of the craft, which the game keeps.</summary>
+    private sealed record SavedNode(string Centre, V3 Place, V3 Change, double TimeS, V3 DvVlf);
+
+    // Those of the save that have not found their burn again, and how often it was looked for.
+    private static readonly Dictionary<string, (SavedNode Node, int Looked)> _lost = new(StringComparer.Ordinal);
     private static long _nodesMs;
 
     /// <summary>The next burn of the craft on the page, or null while there is no answer.</summary>
@@ -55,14 +62,47 @@ internal static class PlannerBurns
 
     public static bool Holds(Vehicle? craft) => craft != null && _held.ContainsKey(craft.Id);
 
-    /// <summary>The craft holds a plan, and it is the solution shown. Its dates may have moved in flight.</summary>
-    public static bool HoldsShown(Vehicle? craft, PlanSolution s)
+    /// <summary>The flight of a craft, or null.</summary>
+    public static PlanFlight? Held(string? craft) => craft != null ? _held.GetValueOrDefault(craft) : null;
+
+    /// <summary>What the plan on the page is to a craft.</summary>
+    public static PlanShown Shown(Vehicle? craft)
     {
-        if (craft == null || !_held.TryGetValue(craft.Id, out PlanFlight? held))
+        if (PlannerSession.Plan is not { } plan)
+            return PlanShown.NotFlown;
+        PlanShown shown = PlanFlight.Shown(plan, Held(plan.Flight), plan.Flight is { } own && Departed(own), craft?.Id ?? "", Holds(craft));
+        // A flight of an older save has only its stops to go by.
+        return shown == PlanShown.Other && Held(craft!.Id)!.Plan == null && PlannerSession.Solved && Matches(craft, PlannerSession.Solution!) ? PlanShown.Flown : shown;
+    }
+
+    /// <summary>A craft with a plan has left the place where that starts.</summary>
+    public static bool Departed(string craft)
+    {
+        if (Held(craft) is not { } held)
             return false;
-        if (!ReferenceEquals(_shown.Of, s) || _shown.Craft != craft.Id)
-            _shown = (s, craft.Id, PlanFlight.Of(PlannerSession.System!, s, craft.Id));
-        return _shown.Flight is { } f && f.Stops.Count == held.Stops.Count && Math.Abs(f.Stops[0].LeaveDv - held.Stops[0].LeaveDv) < 0.5
+        if (held.Leg > 0 || PlannerSession.System is not { } system || Find(craft) is not { } vehicle)
+            return held.Leg > 0;
+        return State(vehicle) is not { } now || PlanRest.Departed(system, held, now);
+    }
+
+    private static Vehicle? Find(string id)
+    {
+        if (Universe.CurrentSystem is not { } game)
+            return null;
+        foreach (Astronomical body in game.All.AsSpan())
+            if (body is Vehicle { IsDisposed: false } craft && craft.Id == id)
+                return craft;
+        return null;
+    }
+
+    // The solution shown has the stops of the plan the craft holds. Its dates may have moved in flight.
+    private static bool Matches(Vehicle craft, PlanSolution s)
+    {
+        if (!_held.TryGetValue(craft.Id, out PlanFlight? held))
+            return false;
+        if (!ReferenceEquals(_compared.Of, s) || _compared.Craft != craft.Id)
+            _compared = (s, craft.Id, PlanFlight.Of(PlannerSession.System!, s, craft.Id));
+        return _compared.Flight is { } f && f.Stops.Count == held.Stops.Count && Math.Abs(f.Stops[0].LeaveDv - held.Stops[0].LeaveDv) < 0.5
             // The plan of a craft that left long ago, solved again, is another mission.
             && Math.Abs(f.Stops[0].T - held.Stops[0].T) < 1.0 && f.Stops.Zip(held.Stops).All(x => x.First.Normal.Length == 0.0 || x.Second.Normal.Length == 0.0 || V3.Dot(x.First.Normal.Unit(), x.Second.Normal.Unit()) > 0.9998)
             && f.Stops.Zip(held.Stops).All(x => x.First.Body == x.Second.Body && x.First.Then == x.Second.Then && x.First.Site == x.Second.Site && x.First.Ship == x.Second.Ship && Math.Abs(x.First.Pe - x.Second.Pe) < 1.0 && Math.Abs(x.First.Ap - x.Second.Ap) < 1.0);
@@ -88,7 +128,7 @@ internal static class PlannerBurns
     /// <summary>The body the craft is on its way to with the plan it holds, or empty.</summary>
     public static string OnTheWay(Vehicle? craft, PlanSystem system)
     {
-        if (craft == null || !_held.TryGetValue(craft.Id, out PlanFlight? held) || Read(craft) is not { } now)
+        if (craft == null || !_held.TryGetValue(craft.Id, out PlanFlight? held) || State(craft) is not { } now)
             return "";
         held = held.At(system, now);
         FlownLeg leg = held.Legs[held.Leg];
@@ -98,10 +138,10 @@ internal static class PlannerBurns
     }
 
     /// <summary>How many events of the plan on the page the craft has behind it.</summary>
-    public static int Behind(Vehicle? craft) => craft != null && _held.TryGetValue(craft.Id, out PlanFlight? held) ? held.Leg : 0;
+    public static int Behind(Vehicle? craft) => Shown(craft) is PlanShown.Flown or PlanShown.Changed || Held(craft?.Id) is { Plan: null } ? Held(craft!.Id)!.Leg : 0;
 
     /// <summary>The plan leaves from an orbit in another plane than the craft is in, as after a change to another craft.</summary>
-    public static bool OtherOrbit(Vehicle? craft) => craft != null && PlannerSession.StartsAtCraft && PlannerSession.Plan is { Last: > 0 } plan && plan.Events[0].Parked is { } from && Read(craft) is { } now
+    public static bool OtherOrbit(Vehicle? craft) => craft != null && PlannerSession.StartsAtCraft && PlannerSession.Plan is { Last: > 0 } plan && plan.Events[0].Parked is { } from && State(craft) is { } now
         && V3.Dot(V3.Cross(now.R, now.V).Unit(), from.Normal.Unit()) < 0.9998;
 
     /// <summary>The held plan does not go on well from where the craft is.</summary>
@@ -109,15 +149,34 @@ internal static class PlannerBurns
         ? Ui.Logic.PlannerText.Missed(next.Dv, next.PlannedDv) || (next.Kind == NextKind.Correction && next.Dv > Ui.Logic.PlannerText.LargeCorrection)
         : next.Why.StartsWith("OFF COURSE", StringComparison.Ordinal) || next.Why.StartsWith("PLAN LEAVES FROM", StringComparison.Ordinal) || next.Why.StartsWith("CRAFT IS NOT ON THE WAY", StringComparison.Ordinal) || next.Why.StartsWith("PERIAPSIS HAS PASSED", StringComparison.Ordinal));
 
-    /// <summary>The solution on the page is not the plan the craft holds, and the craft can start it.</summary>
-    public static bool CanTakeShown(Vehicle? craft) => craft != null && Holds(craft) && Candidate(craft) is { } shown && !Same(shown, _held[craft.Id]);
-
-    private static bool Same(PlanFlight a, PlanFlight b) => a.Legs.Count == b.Legs.Count && a.Legs.Count > 0 && a.Legs[0] == b.Legs[0] && a.Stops[^1] == b.Stops[^1];
+    /// <summary>Why a craft that holds a plan can't fly the one on the page instead, or empty.</summary>
+    public static string TakeRefusal(Vehicle craft)
+    {
+        if (CourseCorrector.BurnPlanned(craft))
+            return Ui.Logic.PlannerText.DeleteBurn;
+        if (PlannerSession.Plan is not { Last: > 0 } plan)
+            return "NO DESTINATION";
+        if (PlannerSession.Running || PlannerSession.Solution is not { } s)
+            return "SOLVING";
+        if (!s.Ok)
+            return "NO SOLUTION";
+        if (PlannerSession.Refining)
+            return Ui.Logic.PlannerText.Refining;
+        if (!s.Holds)
+            return Ui.Logic.PlannerText.NoBurns;
+        if (Shown(craft) == PlanShown.Changed && Departed(craft.Id))
+            return PlannerSession.Rest == null ? "SOLVING" : "";
+        if (OnTheWay(craft, PlannerSession.System!) is { Length: > 0 } to)
+            return "ON THE WAY TO " + to.ToUpperInvariant() + ".";
+        if (!PlannerSession.StartsAtCraft)
+            return Ui.Logic.PlannerText.StartsElsewhere(plan.Events[0].Body, PlannerFrame.PlaceOf(craft));
+        return plan.Events[0].FromSite ? "PLAN STARTS ON THE GROUND." : OtherOrbit(craft) ? Ui.Logic.PlannerText.OtherOrbit : Candidate(craft) == null ? "NO SOLUTION" : "";
+    }
 
     /// <summary>The plan on the page as a flight, when it is solved inside its limits and starts at the craft in its orbit.</summary>
     private static PlanFlight? Candidate(Vehicle craft)
     {
-        if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite || OtherOrbit(craft))
+        if (!PlannerSession.Solved || PlannerSession.Solution is not { } s || s.Plan.Last == 0 || !PlannerSession.StartsAtCraft || s.Plan.Events[0].FromSite || OtherOrbit(craft) || Shown(craft) == PlanShown.OtherCraft)
             return null;
         if (!ReferenceEquals(_candidate.Of, s) || _candidate.Craft != craft.Id)
             _candidate = (s, craft.Id, s.Holds ? PlanFlight.Of(PlannerSession.System!, s, craft.Id) : null);
@@ -127,7 +186,7 @@ internal static class PlannerBurns
     /// <summary>Takes a finished burn and starts the next search. Called by the page each frame it draws.</summary>
     public static void Poll(Vehicle? craft)
     {
-        if (craft is not { IsDisposed: false } || PlannerSession.System is not { } system || (_held.GetValueOrDefault(craft.Id) ?? Candidate(craft)) is not { } flight || Read(craft) is not { } now)
+        if (craft is not { IsDisposed: false } || PlannerSession.System is not { } system || (_held.GetValueOrDefault(craft.Id) ?? Candidate(craft)) is not { } flight || State(craft) is not { } now)
         {
             Clear();
             // On the ground there is no coast to read.
@@ -178,7 +237,7 @@ internal static class PlannerBurns
         _work = new Work(flight, now, limits, stop, Task.Run(() =>
         {
             PlanFlight at = flight.At(system, now);
-            return (at, PlanNext.Find(system, at, now, limits, token));
+            return (at, PlanNext.Find(flight.Seen(system), at, now, limits, token));
         }, token));
     }
 
@@ -203,7 +262,7 @@ internal static class PlannerBurns
     }
 
     /// <summary>The craft on its coast, or null on the ground.</summary>
-    private static CraftState? Read(Vehicle craft)
+    public static CraftState? State(Vehicle craft)
     {
         if (craft.Orbit is not { Parent: { } parent } orbit || craft.Situation.HasAnyContact())
             return null;
@@ -213,7 +272,7 @@ internal static class PlannerBurns
     }
 
     /// <summary>What a burn of the craft gets wrong. The engines stop on a frame, so a strong engine ends further off, and the pointing error grows with the burn.</summary>
-    private static CraftLimits Limits(Vehicle craft)
+    public static CraftLimits Limits(Vehicle craft)
     {
         const double LeastMs = 0.1, FrameS = 0.02, Share = 0.003;
         ReadOnlySpan<FiniteBurnPhase> phases = FiniteBurns.FullThrottlePhases(craft);
@@ -278,6 +337,12 @@ internal static class PlannerBurns
         doubleQuat common = patch.Orbit.Parent.GetCci2Cce();
         _nodes[craft.Id] = new Node(burn, next.Centre, there.PositionCci.Transform(common).NormalizeOrZero(), refined.Transform(there.GetVlf2ParentCci().OrIdentity()).Transform(common), at, refined);
         flight = flight.With(next);
+        // The first burn makes the plan on the page the one of the craft.
+        if (!Holds(craft) && flight.Plan is { } plan)
+        {
+            flight = flight with { Plan = plan with { Flight = craft.Id } };
+            PlannerSession.Mark(flight.Plan);
+        }
         _held[craft.Id] = flight;
         // The same flight object, so the answer on the page stays.
         if (_done is { } done)
@@ -292,18 +357,8 @@ internal static class PlannerBurns
     private static (UniverseTime Time, double Off) AtPlace(Orbit orbit, double3 place, UniverseTime near)
     {
         var s = orbit.GetStateVectorsAt(near);
-        double mu = orbit.Parent.Mu;
-        double3 h = double3.Cross(s.PositionCci, s.VelocityCci), r = s.PositionCci;
-        double off = Math.Atan2(double3.Dot(double3.Cross(r, place), h) / h.Length(), double3.Dot(r, place));
-        if (Math.Abs(off) < PlaceOff)
-            return (near, off);
-        // By the equation of Kepler. Steps by the speed at the place overshoot on a long ellipse.
-        double3 toPe = double3.Cross(s.VelocityCci, h) / mu - r / r.Length();
-        double e = toPe.Length(), pe = h.LengthSquared() / mu / (1.0 + e);
-        double nu = e < 1e-9 ? 0.0 : Math.Atan2(double3.Dot(double3.Cross(toPe, r), h) / h.Length(), double3.Dot(toPe, r));
-        double Since(double at) => PlanMath.TimeFromPeriapsis(e, pe, mu, Math.IEEERemainder(at, 2.0 * Math.PI)) * DayS;
-        double wait = Math.IEEERemainder(Since(nu + off) - Since(nu), orbit.Period);
-        return (near + new UniverseTime(wait), off);
+        (double days, double off) = PlanMath.OverPlace(Vector(s.PositionCci) * 1e-3, Vector(s.VelocityCci) * 1e-3, Vector(place), 0.0, orbit.Parent.Mu / 1e9);
+        return (Math.Abs(off) < PlaceOff ? near : near + new UniverseTime(days * DayS), off);
     }
 
     /// <summary>
@@ -315,10 +370,11 @@ internal static class PlannerBurns
         // How long before the ignition it is left alone, s, and how often this looks, ms.
         const double AloneS = 30.0;
         const long EveryMs = 500;
-        if (_nodes.Count == 0 || Environment.TickCount64 - _nodesMs < EveryMs)
+        if ((_nodes.Count == 0 && _lost.Count == 0) || Environment.TickCount64 - _nodesMs < EveryMs)
             return;
         _nodesMs = Environment.TickCount64;
         UniverseTime now = Universe.GetElapsedTime();
+        FindLost(now);
         foreach ((string id, Node node) in new List<KeyValuePair<string, Node>>(_nodes))
         {
             Burn burn = node.Burn;
@@ -352,18 +408,68 @@ internal static class PlannerBurns
         }
     }
 
-    /// <summary>The craft flies the plan on the page from now on.</summary>
+    // After a load the burns of the flight plan are other objects, with the time and the change of velocity they were saved with.
+    private static void FindLost(UniverseTime now)
+    {
+        const int MostLooks = 60;
+        const double NearS = 1.0, NearShare = 1e-3, NearMs = 0.05;
+        foreach ((string id, (SavedNode saved, int looked)) in _lost.ToArray())
+        {
+            var dv = new double3(saved.DvVlf.X, saved.DvVlf.Y, saved.DvVlf.Z);
+            Burn? burn = Find(id)?.FlightComputer.BurnPlan.Burns.Where(b => Math.Abs(b.Time.Seconds() - saved.TimeS) < NearS && (b.DeltaVVlf - dv).Length() < NearMs + NearShare * dv.Length())
+                .OrderBy(b => Math.Abs(b.Time.Seconds() - saved.TimeS)).FirstOrDefault();
+            if (burn != null)
+                _nodes[id] = new Node(burn, saved.Centre, new double3(saved.Place.X, saved.Place.Y, saved.Place.Z), new double3(saved.Change.X, saved.Change.Y, saved.Change.Z), burn.Time, burn.DeltaVVlf);
+            if (burn != null || looked >= MostLooks || now.Seconds() > saved.TimeS)
+                _lost.Remove(id);
+            else
+                _lost[id] = (saved, looked + 1);
+        }
+    }
+
+    /// <summary>The craft flies the plan on the page from now on. On its way it keeps what is behind it and the leg it is on.</summary>
     public static void TakeShown(Vehicle craft)
     {
-        if (Candidate(craft) is not { } shown)
+        if (TakeRefusal(craft).Length > 0 || PlannerSession.Solution is not { } s)
             return;
+        PlanFlight? shown;
+        bool changed = Shown(craft) == PlanShown.Changed;
+        if (changed && Departed(craft.Id))
+        {
+            // The answer is for where the craft was when the search began.
+            if (State(craft) is not { } now || PlannerSession.Rest is not { } rest || !rest.Fits(PlannerSession.System!, _held[craft.Id], s, now))
+            {
+                PlannerSession.SolveAgain(Ui.Logic.PlannerText.MovedOn);
+                return;
+            }
+            shown = rest.Take(s);
+        }
+        else
+            shown = Candidate(craft);
+        if (shown?.Plan is not { } plan)
+            return;
+        shown = shown with { Plan = plan with { Flight = craft.Id } };
+        if (!changed)
+            PlannerSession.Unmark(craft.Id);
         _held[craft.Id] = shown;
+        PlannerSession.Mark(shown.Plan);
+        Clear();
+    }
+
+    /// <summary>Puts a flight of an older save in the place of the same one without events.</summary>
+    internal static void Adopt(string craft, PlanFlight flight)
+    {
+        if (Held(craft) is not { Plan: null } held || flight.Plan == null)
+            return;
+        _held[craft] = held with { Plan = flight.Plan, Solved = flight.Solved };
+        PlannerSession.Mark(flight.Plan);
         Clear();
     }
 
     public static void Drop(Vehicle craft)
     {
         _held.Remove(craft.Id);
+        PlannerSession.Unmark(craft.Id);
         Clear();
     }
 
@@ -377,6 +483,10 @@ internal static class PlannerBurns
             return;
         WriteOrDelete(Path.Combine(folder.FullName, FileName), _held.Count > 0 ? _held : null, newSaveId);
         WriteOrDelete(Path.Combine(folder.FullName, PageFileName), PlannerSession.ToKeep, newSaveId);
+        Dictionary<string, SavedNode> burns = _lost.ToDictionary(l => l.Key, l => l.Value.Node);
+        foreach ((string id, Node n) in _nodes)
+            burns[id] = new SavedNode(n.Centre, Vector(n.Place), Vector(n.Change), n.Time.Seconds(), Vector(n.DvVlf));
+        WriteOrDelete(Path.Combine(folder.FullName, BurnsFileName), burns.Count > 0 ? burns : null, newSaveId);
     }
 
     private static void WriteOrDelete<T>(string path, T? what, string saveId) where T : class
@@ -411,10 +521,22 @@ internal static class PlannerBurns
     {
         _held.Clear();
         _nodes.Clear();
+        _lost.Clear();
         Clear();
         if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
             return;
-        string path = Path.Combine(folder.FullName, FileName), page = Path.Combine(folder.FullName, PageFileName);
+        string path = Path.Combine(folder.FullName, FileName), page = Path.Combine(folder.FullName, PageFileName), burns = Path.Combine(folder.FullName, BurnsFileName);
+        try
+        {
+            if (File.Exists(burns))
+                foreach ((string craft, SavedNode node) in JsonSerializer.Deserialize<Dictionary<string, SavedNode>>(File.ReadAllText(burns)) ?? new())
+                    if (node is { Centre: not null })
+                        _lost[craft] = (node, 0);
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("planner:readburns:" + ex.GetType().Name, $"[AFC] The places of the created burns in save '{SaveLoadObserver.CurrentSaveId}' could not be read: {ex}");
+        }
         try
         {
             if (File.Exists(page) && JsonSerializer.Deserialize<MissionPlan>(File.ReadAllText(page)) is { Events.Count: > 1 } shown)
@@ -442,12 +564,21 @@ internal static class PlannerBurns
 
     public static void RenameVehicle(string from, string to)
     {
-        if (from != to && _nodes.Remove(from, out Node? node))
-            _nodes[to] = node;
-        if (from == to || !_held.Remove(from, out PlanFlight? flight))
+        if (from == to)
             return;
-        // A leg that starts at the craft itself carries its name.
-        _held[to] = flight with { Craft = to };
+        if (_nodes.Remove(from, out Node? node))
+            _nodes[to] = node;
+        if (_lost.Remove(from, out var lost))
+            _lost[to] = lost;
+        // The craft is in the plans of others too, as a place to meet.
+        foreach ((string craft, PlanFlight flight) in _held.ToArray())
+        {
+            if (craft != from && flight.Stops.All(s => s.Body != from) && flight.Plan?.Events.Any(e => e.Body == from || e.Craft == from) != true)
+                continue;
+            _held.Remove(craft);
+            _held[craft == from ? to : craft] = flight.Renamed(from, to);
+        }
+        PlannerSession.Rename(from, to);
         Clear();
     }
 
@@ -469,7 +600,8 @@ internal static class PlannerBurns
     {
         _held.Clear();
         _nodes.Clear();
-        _shown = default;
+        _lost.Clear();
+        _compared = default;
         Clear();
     }
 

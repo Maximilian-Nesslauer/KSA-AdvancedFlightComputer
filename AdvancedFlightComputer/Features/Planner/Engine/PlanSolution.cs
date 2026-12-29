@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json.Serialization;
 
 namespace AdvancedFlightComputer.Planner.Engine;
 
@@ -98,10 +99,10 @@ public sealed class PlanLeg
     public IReadOnlyList<PlanLead> Lead = Array.Empty<PlanLead>();
 
     // A return from a moon to an orbit about the parent
-    internal V3 ToPeriapsis, Normal;
-    internal double PeSpeed;
-    internal Meeting? Meet;
-    internal ReturnEntry? Entry;
+    [JsonInclude] internal V3 ToPeriapsis, Normal;
+    [JsonInclude] internal double PeSpeed;
+    [JsonInclude] internal Meeting? Meet;
+    [JsonInclude] internal ReturnEntry? Entry;
 
     public double Days => Arrive - Depart;
     /// <summary>When the craft starts on this leg: at the capture before it, or at its burn.</summary>
@@ -151,6 +152,8 @@ public sealed class PlanLeg
         points.AddRange(Path(steps));
         return points.ToArray();
     }
+
+    internal PlanLeg Copy() => (PlanLeg)MemberwiseClone();
 
     /// <summary>A point about halfway, on the longer side of a burn.</summary>
     public V3 Middle() => (Second is { } second && Burn!.Share < 0.5 ? second : First).Path(2)[1];

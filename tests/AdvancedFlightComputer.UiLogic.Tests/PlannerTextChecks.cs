@@ -21,6 +21,10 @@ internal static partial class Program
         Check("the entry angles have cards, and a window its unit", PlannerText.EntryAngles.Length == PlannerText.EntryAngleCards.Length && PlannerText.Window(4.65, 5.35) is "4.7 - 5.4 deg" or "4.6 - 5.3 deg" or "4.7 - 5.3 deg" or "4.6 - 5.4 deg");
         Check("a burn has a name and a verb", PlannerText.BurnVerb("DeepSpace") == "CREATE DEEP SPACE BURN" && PlannerText.BurnName("Capture", "Mars") == "CAPTURE AT MARS" && PlannerText.BurnName("Correction", "Mars") == "CORRECTION TO MARS");
         Check("a burn beside a craft says what it matches", PlannerText.BurnName("Match", "Station") == "MATCH VELOCITY WITH STATION" && PlannerText.BurnVerb("Match") == "CREATE MATCH VELOCITY");
+        string[] shown = new[] { "NotFlown", "Flown", "Changed", "Other", "OtherCraft" }.Select(state => PlannerText.Shown(state, state == "OtherCraft" ? "Beta" : "Alpha", false)).ToArray();
+        Check("each state of the plan on the page has words of its own", shown.Distinct().Count() == shown.Length && shown[0] == "NOT FLOWN" && shown[1] == "FLOWN BY ALPHA" && shown[4] == "FLOWN BY BETA", string.Join(" | ", shown));
+        Check("only a plan flown as it is says flown first", shown.Count(t => t.StartsWith("FLOWN BY", StringComparison.Ordinal)) == 2 && PlannerText.Shown("Flown", "Alpha", true) == "FLOWN BY ALPHA. COMPLETE");
+        Check("an event behind the craft says why it stays", PlannerText.EventFlown(2) == "E2 IS FLOWN. NOT CHANGED.");
         Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("a limit has its price and a tip", PlannerText.Price(339.7) == "+340 m/s" && PlannerText.Price(0.2) == "0 m/s" && PlannerText.LimitTip("Lan").Length > 0);
