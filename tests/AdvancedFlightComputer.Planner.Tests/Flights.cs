@@ -176,6 +176,9 @@ internal static class Flights
             // The craft leaves again, from the ellipse it was caught in.
             ("EARTH MARS EARTH", new[] { From("EARTH"), E("MARS", GoalChoice.Capture), E("EARTH", GoalChoice.Capture) }),
             ("EARTH MARS POLAR VENUS", new[] { From("EARTH"), E("MARS", GoalChoice.Capture, e => e with { Limits = e.Limits.With(LimitOn.Inc, Bound.At(90.0)) }), E("VENUS", GoalChoice.Capture) }),
+            // The air of Titan turns the arrival into a transfer to an inner moon. New ones go at the end, because the errors of a flight come from its place here.
+            ("EARTH TITAN AIR RHEA", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("RHEA", GoalChoice.Capture) }),
+            ("EARTH TITAN AIR ENCELADUS", new[] { From("EARTH"), AirPasses.Air(system, "TITAN"), E("ENCELADUS", GoalChoice.Capture) }),
         };
         if (only != null)
             cases = cases.Where(c => c.Name.Contains(only)).ToArray();
@@ -185,7 +188,7 @@ internal static class Flights
         {
             var found = new List<(bool, string)>();
             var took = System.Diagnostics.Stopwatch.StartNew();
-            lines[i] = One(system, cases[i].Name, cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)));
+            lines[i] = One(system, cases[i].Name, cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)), over: cases[i].Name.StartsWith("EARTH TITAN AIR RHEA") || cases[i].Name.StartsWith("EARTH TITAN AIR ENCELADUS") ? 300.0 : double.PositiveInfinity);
             // The same with a departure cut short at another place in each round.
             if (cases[i].Name.StartsWith("OWN ORBIT") || cases[i].Name is "EARTH MARS" or "EARTH VENUS MARS" or "EARTH TITAN DIRECT" or "EARTH SATURN TITAN SET" or "GANYMEDE CALLISTO")
                 lines[i] += "\n" + One(system, cases[i].Name + " CUT", cases[i].Events, 100 + i + 1000 * round, 12053.0 + 137.0 * round, (ok, what) => found.Add((ok, what)), new[] { 0.35, 0.8, 0.95, 0.6, 0.88, 0.5 }[round]);
@@ -327,7 +330,8 @@ internal static class Flights
         return new CraftState(s.Centre, r, v, t + 0.05);
     }
 
-    private static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity)
+    /// <param name="flown">Takes what the flight spent and what the plan has, m/s.</param>
+    internal static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity, Action<double, double>? flown = null)
     {
         var log = new System.Text.StringBuilder("FLIGHT " + name);
         PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
@@ -412,6 +416,7 @@ internal static class Flights
         double plan = s.Dv - (last.FinalAp > 0.0 ? s.Stops[^1].RaiseDv ?? 0.0 : 0.0);
         log.Append(System.Globalization.CultureInfo.InvariantCulture, $"  END at {sim.S.Centre}, pe {pe - target.Radius:F0} km ({last.Pe - target.Radius:F0} asked), e {ec:F3}, off plane {Acos(V3.Dot(at, last.Normal)) / Deg:F2} deg, {burns} burns, {spent:F0} m/s ({plan:F0} planned), corrections {trims:F0} m/s");
         name += $" seed {seed}";
+        flown?.Invoke(spent, plan);
         if (target.Craft)
         {
             check(PlanNext.Beside(target, sim.S), $"{name}: is at {last.Body}");
@@ -430,9 +435,9 @@ internal static class Flights
             EntryAngles a = w.At(speed);
             check(pe <= w.PeOf(speed, a.Shallow) && pe >= w.PeOf(speed, a.Steep), $"{name}: flown periapsis {pe - target.Radius:F1} km, window {w.PeOf(speed, a.Steep) - target.Radius:F1} to {w.PeOf(speed, a.Shallow) - target.Radius:F1} km");
         }
-        if (last is { AirAp: > 0.0, Ship: { } flown })
+        if (last is { AirAp: > 0.0, Ship: { } taker })
         {
-            Aerocapture a = Aerocapture.Of(target, events[^1] with { Ship = flown }, Math.Sqrt(V3.Dot(sim.S.V, sim.S.V) - 2.0 * target.Mu / sim.S.R.Length))!.Value;
+            Aerocapture a = Aerocapture.Of(target, events[^1] with { Ship = taker }, Math.Sqrt(V3.Dot(sim.S.V, sim.S.V) - 2.0 * target.Mu / sim.S.R.Length))!.Value;
             check(pe > target.Radius + a.PeLow && pe < target.Radius + a.PeHigh, $"{name}: flown periapsis {pe - target.Radius:F1} km, window {a.PeLow:F1} to {a.PeHigh:F1} km");
         }
         check(Math.Abs(pe - last.Pe) < Math.Max(15.0, 0.1 * high) + (captured ? 0.015 * lastDv : 0.0), $"{name}: periapsis {pe - target.Radius:F0} km, {high:F0} asked");

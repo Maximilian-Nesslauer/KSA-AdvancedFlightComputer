@@ -211,9 +211,9 @@ public static class PlanNext
     /// </summary>
     private static NextBurn Back(PlanSystem system, PlanFlight flight, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, NextBurn own, CancellationToken stop)
     {
-        // A closed orbit about a planet comes back, and another turn can be cheaper than a large correction now.
-        if (own.Kind == NextKind.Correction && own.Change.Length > 0.05 && leg.Centre.Length > 0 && target.Name != leg.Centre && !target.Craft && to.Then != Outcome.PassOn && to.Through.Length == 0
-            && system.Find(leg.Centre) is { } b && Shape(now.R, now.V, b.Mu) is { E: > 0.05 and < 1.0 } o && o.Pe > b.Radius + b.EntryAlt && Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop) is { } way)
+        // A closed orbit about a planet comes back, and another turn can be cheaper than a large correction now. After a pass through air a small one can lead to a dear arrival.
+        if (own.Kind == NextKind.Correction && (own.Change.Length > 0.05 || flight.Stops[flight.Leg].ByAir) && leg.Centre.Length > 0 && target.Name != leg.Centre && !target.Craft && to.Then != Outcome.PassOn && to.Through.Length == 0
+            && system.Find(leg.Centre) is { } b && Shape(now.R, now.V, b.Mu) is { E: > 0.05 and < 1.0 } o && o.Pe > b.Radius + b.EntryAlt && Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop, again: Again(system, b, leg.From)) is { } way)
         {
             (V3 r, V3 v) = Coast(now.R, now.V, own.T - now.T, b.Mu);
             var after = new CraftState(now.Centre, r, v + own.Change, own.T);
@@ -962,7 +962,7 @@ public static class PlanNext
         return (dv, off.Length);
     }
 
-    private static NextBurn FromOrbit(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, bool dated = false)
+    private static NextBurn FromOrbit(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, bool dated = false, Func<CraftState, double, double>? again = null)
     {
         double mu = Mu(system, now.Centre), alpha = 2.0 / now.R.Length - V3.Dot(now.V, now.V) / mu;
         if (target.Name == leg.Centre)
@@ -972,15 +972,18 @@ public static class PlanNext
         double half = leg.Centre.Length == 0 ? Math.Min(3.0, 0.02 * (leg.Arrive - leg.Depart)) : (dated ? 0.05 : 0.5) * period;
         double first = Math.Max(from, leg.Depart - half), last = Math.Max(first + 2.0 * half, leg.Depart + half);
         (V3 P, double T) aim = First(leg, target);
+        double met = again?.Invoke(now, last) ?? double.PositiveInfinity;
         double Cost(double t)
         {
-            if (!(aim.T - t > 1e-3))
+            if (!(aim.T - t > 1e-3) || t > met)
                 return 1e9;
             (V3 r, V3 v) = Coast(now.R, now.V, t - now.T, mu);
             if (Transfer(leg, r, aim.P, aim.T - t, mu, v) is not { } arc)
                 return 1e9;
             // A start inward may not go through the body.
             if (leg.Centre.Length > 0 && V3.Dot(r, arc.V1) < 0.0 && Shape(r, arc.V1, mu).Pe < system[leg.Centre].Radius + system[leg.Centre].EntryAlt)
+                return 1e9;
+            if (again != null && double.IsFinite(again(new CraftState(now.Centre, r, arc.V1, t), aim.T)))
                 return 1e9;
             // About a planet a cheap start can meet the moon much too fast.
             return (arc.V1 - v).Length + (leg.Centre.Length > 0 && leg.BurnAt == null && to.Then != Outcome.PassOn ? Stopping(target, to, (arc.V2 - target.Orbit.At(aim.T).V).Length) : 0.0);
@@ -1003,16 +1006,18 @@ public static class PlanNext
             return Anew(system, leg, to, target, now, limits, stop, depart: true) ?? FromOrbit(system, leg, to, target, now, limits, stop);
         if (leg.Centre.Length == 0 || target.Name == leg.Centre || system.Find(leg.Centre) is not { } b || Shape(now.R, now.V, b.Mu) is not { E: > 0.05 and < 1.0 })
             return FromOrbit(system, leg, to, target, now, limits, stop);
-        if (Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop) is not { } s)
+        Func<CraftState, double, double>? again = Again(system, b, leg.From);
+        if (Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop, again: again) is not { } s)
             return FromOrbit(system, leg, to, target, now, limits, stop);
         if (s.First == null)
         {
             // The burn the plan has on the way belongs to its own transfer, and not to this one.
-            NextBurn go = FromOrbit(system, leg with { Depart = s.Leave, Arrive = s.Arrive, BurnAt = null }, to, target, now, limits, stop, dated: true);
+            NextBurn go = FromOrbit(system, leg with { Depart = s.Leave, Arrive = s.Arrive, BurnAt = null }, to, target, now, limits, stop, dated: true, again: again);
             return go.Ready && leg.BurnAt != null ? go with { Arrives = s.Arrive } : go;
         }
         // A departure that ended a little early is on its way already. One burn from there can be better than whole turns more.
-        if (now.T > leg.Depart && to.Through.Length == 0 && to.Then != Outcome.PassOn && Anew(system, leg, to, target, now, limits, stop) is { } straight && straight.Change.Length < TooFar)
+        if (now.T > leg.Depart && to.Through.Length == 0 && to.Then != Outcome.PassOn && Anew(system, leg, to, target, now, limits, stop) is { } straight && straight.Change.Length < TooFar
+            && (again == null || double.IsPositiveInfinity(again(now, straight.T))))
         {
             (V3 r, V3 v) = Coast(now.R, now.V, straight.T - now.T, b.Mu);
             (V3 r2, V3 v2) = Coast(r, v + straight.Change, straight.Arrives - straight.T, b.Mu);
@@ -1046,8 +1051,9 @@ public static class PlanNext
     /// The transfer itself at one of the next periapses; or first a burn at apoapsis that lifts the periapsis and turns the orbit to the plane of the transfer; or before that one a burn at periapsis
     /// that moves the apoapsis, so that the moon stands right.
     /// </summary>
+    /// <param name="again">See <see cref="Again"/>. A way that meets this moon does not count.</param>
     /// <param name="arriving">The speed at periapsis before a capture there, km/s, when the orbit is not there yet: only the ways that start with that burn count.</param>
-    private static Way? Steps(PlanBody b, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, double from, CraftLimits limits, CancellationToken stop, double arriving = 0.0, bool trims = true)
+    private static Way? Steps(PlanBody b, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, double from, CraftLimits limits, CancellationToken stop, double arriving = 0.0, bool trims = true, Func<CraftState, double, double>? again = null)
     {
         stop.ThrowIfCancellationRequested();
         double mu = b.Mu;
@@ -1062,7 +1068,8 @@ public static class PlanNext
             atPe -= turn;
         while (atPe < from)
             atPe += turn;
-        double atAp = atPe - 0.5 * turn > from ? atPe - 0.5 * turn : atPe + 0.5 * turn, latest = Math.Max(leg.Depart + turn, from + 4.0 * turn);
+        double atAp = atPe - 0.5 * turn > from ? atPe - 0.5 * turn : atPe + 0.5 * turn, latest = Math.Max(leg.Depart + turn, from + 4.0 * turn), met = again?.Invoke(now, latest) ?? double.PositiveInfinity;
+        bool Free(V3 r, V3 v, double t, double until) => again == null || double.IsPositiveInfinity(again(new CraftState(b.Name, r, v, t), until));
         // The burn at the moon.
         double AtMoon(double v) => to.Ap > 0.0 ? Math.Abs(Math.Sqrt(v * v + 2.0 * target.Mu / to.Pe) - Math.Sqrt(2.0 * target.Mu * (1.0 / to.Pe - 1.0 / (to.Pe + to.Ap)))) : 0.0;
         Way? best = null;
@@ -1093,18 +1100,24 @@ public static class PlanNext
                     (least, at) = (c, d);
             }
             (double x, double f) = Golden(Now, at / 1.12, at * 1.12, 20);
-            if (Math.Min(f, least) < 1e5)
-                Take(new Way(Math.Min(f, least), null, t, t, t + (f < least ? x : at), pe, ap));
+            double after = f < least ? x : at;
+            if (Math.Min(f, least) < 1e5 && t < met && Free(toPe * pe, Arc(pe, t, after)!.Value.V1, t, t + after))
+                Take(new Way(Math.Min(f, least), null, t, t, t + after, pe, ap));
             // Or on the way in: a small burn there moves the time at the moon, where one at periapsis has only hours left for it.
             double Inward(double start, double arrive)
             {
-                if (!(start >= from && start < t && arrive - start > 0.01))
+                if (!(start >= from && start < t && start < met && arrive - start > 0.01))
                     return 1e6;
                 (V3 r, V3 v) = Coast(now.R, now.V, start - now.T, mu);
                 (V3 there, V3 its) = target.Orbit.At(arrive);
                 return Transfer(leg, r, there, arrive - start, mu, v) is { } arc && (V3.Dot(r, arc.V1) > 0.0 || Shape(r, arc.V1, mu).Pe > 0.98 * pe) ? (arc.V1 - v).Length + AtMoon((arc.V2 - its).Length) + DayKmS * (arrive - now.T) : 1e6;
             }
             double inward = Math.Min(t - from, 0.5 * turn);
+            bool FreeInward(double start, double arrive)
+            {
+                (V3 r, V3 v) = Coast(now.R, now.V, start - now.T, mu);
+                return again == null || Transfer(leg, r, target.Orbit.At(arrive).R, arrive - start, mu, v) is { } arc && Free(r, arc.V1, start, arrive);
+            }
             (double Cost, double Start, double Arrive) early = (1e5, 0.0, 0.0);
             for (int i = 0; i < Inwards; i++)
             {
@@ -1112,7 +1125,7 @@ public static class PlanNext
                 for (int j = 0; j <= Meetings; j++)
                 {
                     double arrive = t + target.Period * ((double)j / Meetings - 0.5), c = Inward(start, arrive);
-                    if (c < early.Cost)
+                    if (c < early.Cost && FreeInward(start, arrive))
                         early = (c, start, arrive);
                 }
             }
@@ -1121,6 +1134,8 @@ public static class PlanNext
                 double[] y = { early.Start, early.Arrive };
                 foreach (double share in new[] { 1.0, 0.1 })
                     y = Minimise(y, new[] { share * 0.1 * (t - early.Start), share * target.Period / Meetings }, z => Inward(z[0], z[1]), 150, 1e-7);
+                if (!FreeInward(y[0], y[1]))
+                    y = new[] { early.Start, early.Arrive };
                 Take(new Way(Inward(y[0], y[1]), null, y[0], y[0], y[1], pe, ap));
             }
         }
@@ -1159,7 +1174,7 @@ public static class PlanNext
         var moved = new List<(double Cost, double Ra, double Leave, double Arrive)>();
         foreach (bool trim in capture ? new[] { true } : trims ? new[] { false, true } : new[] { false })
         {
-            for (int k = 0; k < 6 && atAp + k * turn < latest; k++)
+            for (int k = 0; k < 6 && atAp + k * turn < latest && (trim ? atPe : atAp) < met; k++)
             {
                 stop.ThrowIfCancellationRequested();
                 var starts = new List<(double Cost, double Ra, double Rq, double D)>();
@@ -1219,7 +1234,7 @@ public static class PlanNext
                     V3 after = V3.Cross(done.Plane, toPe) * -Speed(ra2, rq2);
                     V3 burn = after - Coast(now.R, now.V, at - now.T, mu).V;
                     // A burn that does nothing is no step.
-                    if (burn.Length > 5e-4)
+                    if (burn.Length > 5e-4 && Free(Coast(now.R, now.V, at - now.T, mu).R, after, at, done.T))
                         Take(new Way(done.Cost + Another, burn, at, done.T, done.T + d2, rq2, ra2));
                 }
             }
@@ -1238,7 +1253,7 @@ public static class PlanNext
             foreach (double sign in new[] { -1.0, 1.0 })
             {
                 var orbit = new CraftState(b.Name, toPe * pe, V3.Cross(normal, toPe) * (speed + sign * off), atPe);
-                sum += 0.5 * (Shape(orbit.R, orbit.V, mu).E < 1.0 && Steps(b, leg, to, target, orbit, atPe + 1e-3, limits, stop, trims: false) is { } s ? s.Cost : 1e3);
+                sum += 0.5 * (Shape(orbit.R, orbit.V, mu).E < 1.0 && Steps(b, leg, to, target, orbit, atPe + 1e-3, limits, stop, trims: false, again: again) is { } s ? s.Cost : 1e3);
             }
             if (burn > 5e-4)
                 Take(new Way(burn + sum + DayKmS * (atPe - now.T) + (capture ? 0.0 : Another), V3.Cross(normal, toPe) * speed - Coast(now.R, now.V, atPe - now.T, mu).V, atPe, t, arrive, pe, ra));
@@ -1466,6 +1481,32 @@ public static class PlanNext
         if (!bound && fixedAt == null && change.Length < 0.02)
             return NextBurn.No(leaving, target.Name);
         return Sent(system, sent.Leg, to, target, out2, change, now.Centre, best, limits, fixedAt == null ? NextKind.Departure : NextKind.Flyby);
+    }
+
+    /// <summary>
+    /// When a craft on a coast about a planet comes into the sphere of the moon it has left, up to some time, or infinity. Its orbit still crosses that of the moon, and with about the same period both are back
+    /// at the same place. Null when the craft does not come from a moon.
+    /// </summary>
+    private static Func<CraftState, double, double>? Again(PlanSystem system, PlanBody b, string left)
+    {
+        if (system.Find(left) is not { Craft: false } moon || moon.Parent != b || !(moon.Sphere > 0.0))
+            return null;
+        return (s, until) =>
+        {
+            // No faster than this towards each other.
+            double fastest = (Math.Sqrt(Math.Max(0.0, V3.Dot(s.V, s.V) + 2.0 * b.Mu * (1.0 / Shape(s.R, s.V, b.Mu).Pe - 1.0 / s.R.Length))) + 1.5 * moon.Orbit.At(s.T).V.Length) * DayS;
+            bool near = true;
+            for (double t = s.T; t < until;)
+            {
+                double gap = (Coast(s.R, s.V, t - s.T, b.Mu).R - moon.Orbit.At(t).R).Length - 1.1 * moon.Sphere;
+                // It is still next to the moon at first.
+                near &= gap < 0.5 * moon.Sphere;
+                if (!near && gap <= 0.0)
+                    return t;
+                t += Math.Max(gap, 0.1 * moon.Sphere) / fastest;
+            }
+            return double.PositiveInfinity;
+        };
     }
 
     /// <summary>Whether a way out of the sphere of a body goes through the sphere of one of its moons.</summary>

@@ -25,6 +25,13 @@ internal static class Program
     {
         using JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mockup.json")));
         PlanSystem system = MockupSystem.Read(file.RootElement);
+        // What the planner does not do yet. It is not part of the run without arguments.
+        if (args.Contains("gaps"))
+        {
+            Gaps.Run(system, Check, args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+            Console.WriteLine($"{_failures} of {_checks} gap checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("entries"))
         {
             Entries.Run(system, Check, true);
