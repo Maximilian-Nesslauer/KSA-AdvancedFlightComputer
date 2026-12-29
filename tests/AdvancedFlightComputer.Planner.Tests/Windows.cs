@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using System.Threading.Tasks;
 using AdvancedFlightComputer.Planner.Engine;
+using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Tests;
 
@@ -43,10 +44,42 @@ internal static class Windows
                 }
             });
         }
+        Drawn(system, earth, check);
         double[] windows = { 5.0, 10.0, 20.0, 30.0, 45.0, 60.0, 61.0, 90.0 };
         Case("SATURN HIGH TITAN", t => new[] { High(saturn, 2e6, across, towards, t), PlanEdit.Make(system["TITAN"], GoalChoice.Capture) }, windows);
         Case("SATURN LOW TITAN", t => new[] { PlanEdit.Start(saturn), PlanEdit.Make(system["TITAN"], GoalChoice.Capture) }, windows);
         Case("RHEA TITAN", t => new[] { PlanEdit.Start(system["RHEA"]), PlanEdit.Make(system["TITAN"], GoalChoice.Capture) }, windows);
         Case("EARTH MOON", t => new[] { PlanEdit.Start(earth), PlanEdit.Make(system["MOON"], GoalChoice.Capture) }, windows);
+    }
+
+    // Two planes of one inclination hold the way out, so the picture has to take the one the craft is in. The orbit is that of a real launch to the departure of a plan to Saturn, where the other plane is 54 deg off.
+    private static void Drawn(PlanSystem system, PlanBody earth, Action<bool, string> check)
+    {
+        V3 way = PlanCosts.Direction(209.0, -11.8) * 5.141;
+        double far = 0.0;
+        foreach (V3 real in new[] { new V3(0.05829656, -0.48274013, 0.87382119), Other(way, new V3(0.05829656, -0.48274013, 0.87382119)) })
+        {
+            V3 n = earth.FromBody(real);
+            PlanEvent start = PlanEdit.Start(earth) with { Pe = 201.0, Ap = 203.0, Inc = 29.09, Parked = new HeldOrbit(12050.0, Basis(n).U, n, 201.0, 203.0) };
+            var plan = new MissionPlan { Events = new[] { start, PlanEdit.Make(system["MARS"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 700.0 };
+            PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, plan), default, null);
+            check(s.Ok && s.Plan.Events[0].Parked != null, "DRAWN DEPARTURE: a plan from the orbit of the craft");
+            if (!s.Ok)
+                continue;
+            s.Legs[0].Leaving = earth.FromBody(way);
+            PlanScene scene = PlanScene.Event(system, s, 0, null);
+            double off = Math.Acos(Math.Clamp(V3.Dot(scene.Passes[0].Normal, real), -1.0, 1.0)) * 180.0 / Math.PI;
+            check(off < 0.1, $"DRAWN DEPARTURE: the way out is {off:F1} deg from the plane of the craft");
+            check(scene.Lines.Where(l => l.Ink == SceneInk.Orbit).SelectMany(l => l.Points).All(p => Math.Abs(V3.Dot(p.Unit(), real)) < 1e-6), "DRAWN DEPARTURE: the orbit is that of the craft");
+            far = scene.Marks.Find(m => m.Label == "DEPARTURE BURN")!.At.Unit().Z - far;
+        }
+        check(Math.Abs(far) > 0.3, "DRAWN DEPARTURE: the two planes put the burn in two places");
+    }
+
+    // The other plane of the same inclination through a direction.
+    private static V3 Other(V3 way, V3 normal)
+    {
+        V3 across = V3.Cross(V3.UnitZ, way).Unit();
+        return normal - across * (2.0 * V3.Dot(normal, across));
     }
 }

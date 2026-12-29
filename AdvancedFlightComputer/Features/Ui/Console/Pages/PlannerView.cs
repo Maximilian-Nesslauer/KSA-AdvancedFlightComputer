@@ -1670,7 +1670,7 @@ internal static class PlannerView
         string key = view2 + "/" + leg;
         if (_scene == null || _sceneOf != (PlannerSession.Version, key))
         {
-            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch) : PlanScene.Map(System, Plan, s, centre, leg);
+            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch) : PlanScene.Map(System, Plan, s, centre, leg, PlannerSession.Launch);
             _sceneOf = (PlannerSession.Version, key);
         }
         bool landing = e >= 0 && Plan.Events[e].Then == Outcome.Ground;

@@ -90,7 +90,7 @@ internal static class PlannerMapOverlay
         string view = (isEvent ? "E" + e + plan.Events[e].Body : leg >= 0 ? "L" + leg : "MAP") + "/" + (centre?.Name ?? "");
         if (_scene == null || _sceneOf != (PlannerSession.Version, view))
         {
-            _scene = isEvent ? PlanScene.Event(system, s!, e, PlannerSession.Launch) : PlanScene.Map(system, plan, s, centre, leg);
+            _scene = isEvent ? PlanScene.Event(system, s!, e, PlannerSession.Launch) : PlanScene.Map(system, plan, s, centre, leg, PlannerSession.Launch);
             _sceneOf = (PlannerSession.Version, view);
         }
         if (Universe.CurrentSystem?.Get(centre?.Name ?? system.Star) is not { } real || real is not IFollowable body)

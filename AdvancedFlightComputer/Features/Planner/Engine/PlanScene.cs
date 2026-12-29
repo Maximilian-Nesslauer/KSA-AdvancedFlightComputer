@@ -40,7 +40,7 @@ public sealed class PlanScene
 
     /// <summary>The coasts about the star, or about one planet when <paramref name="centre"/> names it.</summary>
     /// <param name="leg">The leg to stand out, or -1 for all alike.</param>
-    public static PlanScene Map(PlanSystem system, MissionPlan plan, PlanSolution? solution, PlanBody? centre, int leg)
+    public static PlanScene Map(PlanSystem system, MissionPlan plan, PlanSolution? solution, PlanBody? centre, int leg, LaunchPlan? launch = null)
     {
         var scene = new PlanScene();
         bool solved = solution is { Ok: true } && solution.Plan.Events.Count == plan.Events.Count;
@@ -80,7 +80,7 @@ public sealed class PlanScene
                 far = Math.Max(far, (i == leg ? path : solution.Legs[i].Path(Steps)).Max(p => p.Length));
             }
             if (centre != null)
-                scene.Passing(system, solution, centre, leg);
+                scene.Passing(system, solution, centre, leg, launch);
             for (int i = 0; i < plan.Events.Count; i++)
             {
                 PlanBody body = system[plan.Events[i].Body];
@@ -98,7 +98,7 @@ public sealed class PlanScene
     }
 
     // The ways in to the body of the map and out of it, out to its sphere of influence, with the orbit between them.
-    private void Passing(PlanSystem system, PlanSolution s, PlanBody b, int leg)
+    private void Passing(PlanSystem system, PlanSolution s, PlanBody b, int leg, LaunchPlan? launch)
     {
         for (int i = 0; i < s.Stops.Count; i++)
         {
@@ -108,7 +108,8 @@ public sealed class PlanScene
                 continue;
             PlanLeg? into = i > 0 && s.Legs[i - 1].Centre != b ? s.Legs[i - 1] : null, away = i < s.Legs.Count && s.Legs[i].Centre != b ? s.Legs[i] : null;
             V3? comes = into?.Arriving, goes = away?.Leaving;
-            V3 normal = at.Orbit is { HasPlane: true } held ? held.Normal : at.PassNormal != V3.Zero ? b.FromBody(at.PassNormal)
+            V3 normal = i == 0 && goes is { } out_ ? b.FromBody(Leaving(b, e, b.ToBody(out_), launch))
+                : at.Orbit is { HasPlane: true } held ? held.Normal : at.PassNormal != V3.Zero ? b.FromBody(at.PassNormal)
                 : comes is { } x && goes is { } y && e.Then == Outcome.PassOn && V3.Cross(x, y).Length > 1e-9 * x.Length * y.Length ? V3.Cross(x, y).Unit()
                 : (comes ?? goes) is { } v ? b.FromBody(PlanLimits.Plane(b.ToBody(v), e).Normal) : V3.Zero;
             if (normal == V3.Zero)
@@ -164,7 +165,7 @@ public sealed class PlanScene
         PlanBody b = system[e.Body];
         // A craft has no globe to stand at.
         if (b.Craft)
-            return Map(system, plan, solution, b.Parent, Math.Max(0, index - 1));
+            return Map(system, plan, solution, b.Parent, Math.Max(0, index - 1), launch);
         PlanStop at = solution.Stops[index];
         PlanLeg? into = index > 0 ? solution.Legs[index - 1] : null, away = index < plan.Last ? solution.Legs[index] : null;
         double time = at.Land?.Orbit?.PassAt ?? at.T;
@@ -222,15 +223,27 @@ public sealed class PlanScene
         return scene;
     }
 
+    /// <summary>The plane of the way out of the first body: that of the launch, or the one nearest to the orbit the craft is in. Two planes of one inclination hold a way out, so the inclination does not tell which.</summary>
+    private static V3 Leaving(PlanBody b, PlanEvent e, V3 v, LaunchPlan? launch)
+    {
+        if (e.FromSite && launch?.Best is { } lift)
+            return lift.Normal;
+        V3 way = v.Unit();
+        if (e.Parked is { HasPlane: true } parked && b.ToBody(parked.Normal) is var own && (own - way * V3.Dot(own, way)) is var flat && flat.Length > 1e-6)
+            return flat.Unit();
+        return PlanLimits.Plane(v, PlanEdit.FromLatitude(e, v)).Normal;
+    }
+
     private void Departure(PlanBody b, PlanEvent e, PlanLeg away, V3? leaving, LaunchPlan? launch)
     {
         double rp = b.Radius + e.Pe;
         Extent = 3.2 * rp;
         LiftOffOption? lift = e.FromSite ? launch?.Best : null;
+        HeldOrbit? parked = e.Parked is { HasPlane: true } own ? own : null;
         V3 normal;
         if (leaving is { } v)
         {
-            normal = lift?.Normal ?? PlanLimits.Plane(v, PlanEdit.FromLatitude(e, v)).Normal;
+            normal = Leaving(b, e, v, launch);
             V3 toPe = Hyperbola(b, v, normal, rp, inbound: false, SceneInk.PathNow);
             Marks.Add(new SceneMark(toPe * rp, "DEPARTURE BURN", SceneInk.Burn));
         }
@@ -241,7 +254,10 @@ public sealed class PlanScene
             Near(b, away, _away);
             Marks.Add(new SceneMark(from, "DEPARTURE BURN", SceneInk.Burn));
         }
-        Circle(normal, rp, SceneInk.Orbit);
+        if (parked is { } held)
+            Ellipse(b, b.ToBody(held.ToPeriapsis), b.ToBody(held.Normal), held.Pe, held.Ap, SceneInk.Orbit);
+        else
+            Circle(normal, rp, SceneInk.Orbit);
         Eye = Side(normal);
         if (lift != null)
         {
