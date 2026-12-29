@@ -8,7 +8,10 @@
 - **MISSION: moons count in the search.** The dates of a flight to a moon are searched with the cost as far as the moon. The solver picks the capture orbit at the planet or flies straight to the moon, whichever is cheaper, and the route list shows the delta-v as far as the moon.
 - **MISSION: whole passes at captures.** A faint dashed line shows the way in from the sphere of influence, and the way on without the capture burn.
 - **MISSION: any start, with or without a craft.** **DEPART FROM** starts a plan at any planet, moon or small body. It is the body the craft orbits at first. The map planner opens without a craft, and a plan stays when the craft changes.
-- **MISSION: re-solves keep the refined plan.** An edit or **RE-SOLVE** starts from the dates and burns of the plan before it, inside the new limits, in place of the date grid alone.
+- **MISSION: the same plan whichever clicks led there.** An edit solves from nothing. **RE-SOLVE** keeps the refined plan: it starts from its dates and burns.
+- **MISSION: EARLIER.** When the cheapest plan waits long for its departure, a line shows how much sooner another one leaves, and what it adds.
+- **MISSION: short stays and air before a moon cost less.** The craft can wait for its next transfer on a turn about the star, and a capture by air at a planet suits the moon after it as one by engine does. **LONG DEPARTURE BURN** shows what the length of the departure burn adds.
+- **MISSION: the plan in flight.** A save keeps the plan a craft flies with its events, limits and solution, and created burns at their place in the orbit. **PLAN SHOWN** says which plan is on the page, **SHOW** brings the flown one back, and **FLY CHANGES** gives an edit to the craft from where it is.
 - **MISSION: burns.** **NEXT BURN** and **CREATE** put the burns of a plan in the flight plan one at a time, each from the orbit the craft is on, with corrections between them.
 - **MISSION: entry window.** Landings aim at the entry angles that the L/D and the load limit of the craft allow. **MEASURE** reads both from the craft.
 - **ORBITAL ENTRY: arrivals faster than an orbit.** The lift points down to hold the craft in the air until it is slower than an orbit, and the entry planner takes over there. Not flown in the game yet.

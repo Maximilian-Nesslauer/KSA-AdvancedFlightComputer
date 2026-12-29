@@ -315,9 +315,16 @@ The best member of each island is polished with Nelder-Mead, over the free dates
 
 ## Re-solves
 
-An edit starts a new solve 350 ms after the last change, and cancels the one that runs. The plain solve, the refinement and the variants of **OTHER WAYS** run one after the other in the background.
+An edit starts a new solve 350 ms after the last change, and cancels the one that runs. These run one after the other in the background: the plain solve, the refinement, the clash of the limits when one is broken, **EARLIER**, the variants of **OTHER WAYS** or **ASSIST**, **AIR SAVES** and **LIMIT COSTS**.
 
-**The same events and limits give the same plan, whichever clicks led there.** An edit therefore solves from nothing, and only its own plain solve is the start of its refinement. `PlanNear` carries the dates and burns of a known plan into a solve in two cases: a clicked route, and **RE-SOLVE**, where the plan stays and the time moves on.
+**The same events and limits give the same plan, whichever clicks led there.** An edit therefore solves from nothing, and only its own plain solve is the start of its refinement. `PlanNear` carries the dates and burns of a known plan into a solve in these cases:
+
+- a clicked route
+- a click on a row of **AIR SAVES**, whose plan is solved already
+- the same plan read again, by **RE-SOLVE**, after the craft moved on or with other numbers for the craft
+- a [change of a plan in flight](#changing-a-plan-in-flight), which starts from the plan flown
+
+With a known plan the solver does this:
 
 1. If the new plan has the same bodies about the star in the same order, the old dates are moved to fit the held dates, the stays and the earliest departure. The dates and burns are then polished under the new limits, and burns that save too little go out.
 2. The date grid runs as usual.
@@ -325,11 +332,11 @@ An edit starts a new solve 350 ms after the last change, and cancels the one tha
 
 If the bodies differ, only the grid counts.
 
+A **clicked route** works the same way. `PlannerView.ShowRoute` makes its bodies into events, holds their dates and passes its burns on as the starting point. The refinement can then still change the burns. For a destination at a moon, the arrival at its planet is not held, because it has to move to meet the moon. **RELEASE DATES** frees the other dates, within a window of up to 60 days on each side of the departure.
+
 ### EARLIER
 
-The first plan is the cheapest in the window, and that can be on its last day. When the plan waits 60 days or more, `PlanSolver.Earlier` solves it again with a window that ends halfway through the wait. If that plan holds its limits and costs at most 10 % more, the page has a line **EARLIER** with the days it leaves sooner and the delta-v it adds. A click sets **WINDOW** to that half, and the solver then gives the same plan. There is no line for a held departure.
-
-A **clicked route** works the same way. `PlannerView.ShowRoute` makes its bodies into events, holds their dates and passes its burns on as the starting point. The refinement can then still change the burns. For a destination at a moon, the arrival at its planet is not held, because it has to move to meet the moon. **RELEASE DATES** frees the other dates, within a window of up to 60 days on each side of the departure.
+The first plan is the cheapest in the window, and that can be on its last day. When the plan waits 60 days or more, `PlanSolver.Earlier` solves it again with a window that ends halfway through the wait. If that plan holds its limits and costs at most 10 % more, the page has a line **EARLIER** with the days it leaves sooner and the delta-v it adds. A click sets **WINDOW** to that half, and the solver then gives the same plan. There is no line for a held departure, or once the craft has left.
 
 ## Planets with moons
 
@@ -430,7 +437,7 @@ Both captures at Saturn cost nothing after the pass. The thin window at 5,000 km
 
 ### What air would save
 
-`PlanSavings` puts air into a solved plan at one more place at a time and solves each of those plans the way the one on the page was solved. It looks at two kinds of place: an **ORBIT** or a **FLYBY** without air at a body that has some, and a moon with air that the craft can pass on the way in, before an orbit about the planet or before another moon. It offers a plan that saves at least 50 m/s, holds every limit and has an entry window. The search runs after the plan, its refinement and the **ASSIST** table, so it delays none of them, and the list is empty from an edit until the new plan has its own answers. **ENGINE** stays the default: only a click on a row changes the plan.
+`PlanSavings` puts air into a solved plan at one more place at a time and solves each of those plans the way the one on the page was solved. It looks at two kinds of place: an **ORBIT** or a **FLYBY** without air at a body that has some, and a moon with air that the craft can pass on the way in, before an orbit about the planet or before another moon. It offers a plan that saves at least 50 m/s, holds every limit and has an entry window. The search runs after the plan, its refinement and the **ASSIST** table, so it delays none of them, and the list is empty from an edit until the new plan has its own answers. Air at a planet before a moon goes through the same search for the transfer as a capture by engine, so it is offered there too. For a change of a plan in flight it looks only at the stops ahead, and solves them from where the craft is. A plan shown as it is flown is not searched, so it has no list. **ENGINE** stays the default: only a click on a row changes the plan.
 
 ### Capture in the air of a moon
 
@@ -474,7 +481,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 - **Spheres of influence are points** about the star. Bodies move on fixed ellipses, and only the central body pulls on a coast. The dates and burns are a good start, not a flyable solution, so expect corrections.
 - **The first orbit is assumed to point the right way.** Turning it into the departure plane costs extra. A departure after a stop is priced from the real orbit: its plane, its long axis, and a turn at apoapsis when that is cheaper (`PlanLeave`).
 - **Launch and final descent:** the delta-v leaves out the launch, and the final descent of a landing with an atmosphere.
-- **At most one revolution** for each Lambert arc about the star.
+- **At most one full turn** about the star on a leg, unless **MAX TURNS** asks for more. On **AUTO** it is allowed only next to a stop and inside 4 AU.
 - **One deep-space burn** at most for each leg about the star, and none on legs about a planet.
 - **A pass at a moon without a burn is hard to fly** when it has to bend the path a lot. In the offline flights, Earth, Callisto, Jupiter and Saturn cost 900 to 1,000 m/s more in corrections than planned.
 - **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
@@ -489,10 +496,14 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | File | Main type or method | Role |
 | --- | --- | --- |
 | [PlannerSession.cs](../../AdvancedFlightComputer/Features/Planner/PlannerSession.cs) | `Poll`, `Begin`, `TakeRefined` | The current plan, undo, and the background jobs |
+| [PlanFlight.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanFlight.cs), [PlanKeep.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanKeep.cs) | `Of`, `At`, `Shown`, `KeptSolution` | A plan as a craft flies it, and its solution in a save |
+| [PlanRest.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRest.cs) | `Of`, `Solve`, `Join`, `Take` | What is left of a plan in flight, solved from where the craft is |
+| [PlanNext.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanNext.cs) | `Find`, `Steps` | The next burn from the real orbit |
+| [PlannerBurns.cs](../../AdvancedFlightComputer/Features/Planner/PlannerBurns.cs) | `Create`, `Guard`, `TakeShown` | The plans that crafts fly, and their burns in the game |
 | [PlannerFrame.cs](../../AdvancedFlightComputer/Features/Planner/PlannerFrame.cs) | `Read`, `Start` | Bodies and craft of the game as a `PlanSystem` |
 | [PlanEvent.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEvent.cs) | `PlanEvent`, `Means`, `Outcome`, `MissionPlan`, `MoonPath` | The input of the solver |
 | [PlanEdit.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEdit.cs) | `Make`, `Fix`, `Insert`, `PicksMoonPath` | The choices on the page as events, and edits that keep a sequence flyable |
-| [PlanSolver.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSolver.cs) | `Solve`, `SolveStar`, `Evaluate`, `Phase` | Blocks, date grid, polish, exact cost |
+| [PlanSolver.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSolver.cs) | `Solve`, `SolveStar`, `Evaluate`, `Phase`, `Earlier` | Blocks, date grid, polish, exact cost |
 | [PlanRefine.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRefine.cs) | `Refine`, `Island`, `Approach`, `PlanNear` | Evolution with deep-space burns, and re-solves |
 | [PlanTour.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanTour.cs) | `Solve`, `Fly` | Coasts about one planet |
 | [MoonCost.cs](../../AdvancedFlightComputer/Features/Planner/Engine/MoonCost.cs) | `Of`, `Grid`, `Starts` | Estimate from an arrival to a moon, and transfers to start from |
@@ -545,7 +556,7 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A target without gravity gets a **Match** burn beside it. A moon counts as such a target when its sphere of influence is under 1.5 of its radii (`PlanBody.LeastSphere`), as with Phobos and Deimos.
 - About a planet, a correction over 50 m/s competes with a new transfer from the orbit the craft is on. Each further burn counts 10 m/s, so the planner prefers fewer burns.
 - From a long orbit about a planet to one of its moons, `PlanNext.Steps` compares three ways: a transfer from a periapsis, a small burn on the way in to a periapsis that moves the time at the moon, and burns at apoapsis and periapsis before the transfer. The second is often the cheapest once the periapsis is up at the moon's orbit. The checks `Flights.ToMoons` fly 16 of these and allow 30 m/s over the plan.
-- The plan prices burns as instant. A long departure burn costs more: 128 m/s for 529 s of burn out of a low orbit to Saturn.
+- The plan prices burns as instant. A long departure burn costs more, which the page shows as [**LONG DEPARTURE BURN**](#departure-and-capture-burns) until the craft has left.
 - A phasing burn clears the planned date of the departure after it. The date is worked out again from the new orbit.
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 - `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The places are saved in `afc-mission-burns.json`. After a load, each one finds its burn in the flight plan by time and delta-v.
@@ -567,14 +578,16 @@ The offline test `sloppy` flies plans with each burn a share too long or too sho
 
 Before the departure a changed plan is solved like any other. After it, `PlanRest` solves only what is left:
 
-- **In orbit at a stop**, the rest starts from the real orbit, now.
+- **In orbit at a stop**, the rest starts from the real orbit, now. The way on may take a turn about the star, as in the whole plan.
 - **On the way**, the coast of the craft goes into the system as a body, and the rest starts at that body. The next arrival is held at its date. About a planet it may move to where the coast really meets the moon.
 - `Join` puts the answer behind the part already flown, so the events keep their numbers. `Take` makes the flight from it and leaves the current leg as it is.
 - Events behind the craft cannot be edited. Another next stop, or an arrival limit that the coast does not meet, is refused with the reason. **PLAN FROM CRAFT** then starts a new plan.
 - Inside a sphere of influence there is no answer until the craft is on a closed coast to its next stop.
 - **FIRST BURN** is the next burn after the change. Close to a stop it can be large, because the side and the plane of the arrival are then expensive to move. The total delta-v does not include it.
 
-A save from before the events were kept has only the stops. If the plan kept from the page has the same stops, `PlanRest.Restored` solves it with the dates of the flight and gives the events back. Otherwise the page says that the events are not in the save. The offline test `held` flies 15 missions and changes the plan before every burn.
+A save from before the events were kept has only the stops. If the plan kept from the page has the same stops, `PlanRest.Restored` solves it with the dates of the flight and gives the events back. Otherwise the page says that the events are not in the save. The offline test `held` flies 16 missions and changes the plan before every burn.
+
+The kept solution has to have every field of `PlanLeg` and `PlanStop`, such as the apoapsis picked for a pass (`AirAp`) and the peak heating (`Heat`). A field that is not public needs `[JsonInclude]`, and `held` checks that.
 
 ### When to correct
 
