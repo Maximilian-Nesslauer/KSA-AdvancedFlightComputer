@@ -28,10 +28,11 @@ internal static class RouteDecision
     /// <summary>
     /// Whether the console takes the key now: routing is on and the console can draw, which is in the
     /// editor or with a controlled craft. Without either the key opens the stock planner, as it would
-    /// without AFC, instead of a console that cannot show.
+    /// without AFC, instead of a console that cannot show. The mission map hides both, so there the key
+    /// always comes to AFC, which leaves the map.
     /// </summary>
-    public static bool RoutesKey(bool active, bool editor, bool hasControlledVehicle)
-        => active && (editor || hasControlledVehicle);
+    public static bool RoutesKey(bool active, bool editor, bool hasControlledVehicle, bool missionMap = false)
+        => missionMap || (active && (editor || hasControlledVehicle));
 
     /// <summary>
     /// The frame check behind the setter prefix: a stock window that is open although routing is on

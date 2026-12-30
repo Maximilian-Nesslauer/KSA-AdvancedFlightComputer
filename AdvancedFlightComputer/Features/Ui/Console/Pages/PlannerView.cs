@@ -86,7 +86,7 @@ internal static class PlannerView
 
         if (!PlannerMap.Active)
         {
-            if (ConsoleUi.ButtonRow("FULL SCREEN", PlannerText.OpenMap, "AfcPlannerOpenMap", PlannerText.OpenMapTip))
+            if (ConsoleUi.ButtonRow("FULL SCREEN", PlannerText.OpenMap, "AfcPlannerOpenMap", PlannerText.OpenMapCard(MapShortcut.Hint)))
                 PlannerMap.Open();
             DrawStrip();
         }

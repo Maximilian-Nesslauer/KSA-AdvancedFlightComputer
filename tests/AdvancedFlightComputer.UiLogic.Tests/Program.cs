@@ -30,6 +30,7 @@ internal static partial class Program
         PorkchopGrid();
         RouteTextRules();
         PlannerTextRules();
+        KeyTextRules();
         SketchGeometry();
         PictureLaneRules();
         AxisTickRules();
@@ -1903,6 +1904,7 @@ internal static partial class Program
         Check("the key is routed in the editor", RouteDecision.RoutesKey(true, true, false));
         Check("without a craft the key goes to stock", !RouteDecision.RoutesKey(true, false, false));
         Check("routing off gives the key to stock with a craft", !RouteDecision.RoutesKey(false, false, true));
+        Check("over the mission map the key comes to AFC, also with routing off or without a craft", RouteDecision.RoutesKey(false, false, false, missionMap: true) && RouteDecision.RoutesKey(true, false, false, missionMap: true));
 
         Check("closed console opens", RouteDecision.Toggle(consoleOpen: false, stripShown: false, editor: false) == ConsoleToggle.Open);
         Check("open console closes", RouteDecision.Toggle(true, false, false) == ConsoleToggle.Close);

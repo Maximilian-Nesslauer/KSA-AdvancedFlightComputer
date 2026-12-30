@@ -284,6 +284,7 @@ internal static partial class AfcConsole
     internal static void Reset()
     {
         ResetWorldState();
+        MapShortcut.Reset();
         IsOpen = false;
         Wide = false;
         _firstOpenNotice = false;
@@ -335,7 +336,14 @@ internal static partial class AfcConsole
 
         BuildFrame();
         if (PlannerRoute.ConsumeToggle(out bool editorToggle))
-            ApplyToggle(editorToggle);
+        {
+            // The console is hidden behind the mission map, so the key leaves the map and the console stays as it was.
+            if (PlannerMap.Active)
+                PlannerMap.Close();
+            else
+                ApplyToggle(editorToggle);
+        }
+        PollMapShortcut();
 
         TickWork();
 
@@ -472,6 +480,19 @@ internal static partial class AfcConsole
         catch (Exception ex)
         {
             LogHelper.WarnOnce("afc-other-craft:" + ex.GetType().Name, $"[AFC] Other craft scan failed: {ex}");
+        }
+    }
+
+    private static void PollMapShortcut()
+    {
+        try
+        {
+            PlannerMap.NoteMode();
+            MapShortcut.Poll();
+        }
+        catch (Exception ex)
+        {
+            LogHelper.WarnOnce("afc-map-key:" + ex.GetType().Name, $"[AFC] Mission map shortcut failed: {ex}");
         }
     }
 

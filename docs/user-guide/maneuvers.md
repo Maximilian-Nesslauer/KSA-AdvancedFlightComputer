@@ -35,7 +35,7 @@ The **TRANSFER** page computes body-to-body transfer windows on an AFC porkchop 
 
 ## Mission planner
 
-**MISSION > OPEN ON MAP**, or **AFC menu > MISSION MAP**, opens the planner over the full-screen map with the game UI hidden and its orbit lines on. It works without a craft too. Esc, the close button of the **MISSION** window or the map key leaves it and brings the UI back.
+**MISSION > OPEN ON MAP**, **AFC menu > MISSION MAP** or **Alt+M** opens the planner over the full-screen map with the game UI hidden and its orbit lines on. It works without a craft too. Esc, the close button of the **MISSION** window, the map key, **F4** or **Alt+M** again leaves it and brings the UI back. **Alt+M** does nothing while a game action is bound to it, while you type in a text field, in the editor or with the Esc menu open.
 
 - **Stages** stand at the top of the screen, and the open one has its inputs in the window at the right. Opening a stage moves the camera to its body. Drag with the right mouse button to turn the view and use the wheel to zoom.
 - **PLAN and legs** are drawn about the real star or planet: bodies where they are now, rings where the craft meets them, arrows for the v-infinity in and out. Each leg has its own colour, the same on the map, in the pictures and on its button at the top. A diamond marks a deep-space burn. Click a ring to open its event, a diamond to open its leg, or on PLAN a body to add an event there.

@@ -62,6 +62,8 @@ internal static class PlannerText
     public const string Custom = "CUSTOM";
     public const string OpenMap = "OPEN ON MAP";
     public const string OpenMapTip = "Plans over the map of the game. Closing the planner puts the camera and the game UI back.";
+    /// <param name="key">The shortcut, or nothing when the game has it.</param>
+    public static string OpenMapCard(string key) => key.Length > 0 ? $"{OpenMapTip} {key} opens and closes it." : OpenMapTip;
     public const string AddEvent = "+ EVENT";
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves from the dates and burns of the plan.";

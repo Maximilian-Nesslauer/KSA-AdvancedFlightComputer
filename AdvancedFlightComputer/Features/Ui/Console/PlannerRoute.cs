@@ -93,7 +93,7 @@ internal static class PlannerRoute
     internal static bool RoutingPreference => UiConfig.GetBool(KeyRoutePlannerKey, true);
 
     /// <summary>Whether a key press goes to the console now, see RouteDecision.RoutesKey.</summary>
-    internal static bool RoutesNow => RouteDecision.RoutesKey(Active, Program.IsEditorOpen, Program.ControlledVehicle != null);
+    internal static bool RoutesNow => RouteDecision.RoutesKey(Active, Program.IsEditorOpen, Program.ControlledVehicle != null, PlannerMap.Active);
 
     // Writes no stock field: it only reads the public getter and raises a request the console applies at its next draw.
     private static bool SetterPrefix(bool value)
@@ -102,6 +102,9 @@ internal static class PlannerRoute
         {
             if (!value)
             {
+                // The stock window was open when the mission map hid it: the press closes it, and leaves the map so that this is seen.
+                if (PlannerMap.Active && TransferPlanner.ShowPlanWindow)
+                    RequestToggle(Program.IsEditorOpen);
                 OnStockWindowClosed();
                 return true;
             }
