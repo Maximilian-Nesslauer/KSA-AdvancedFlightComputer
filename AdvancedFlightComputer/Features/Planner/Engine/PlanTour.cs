@@ -59,7 +59,11 @@ internal sealed record TourResult(string Failure, List<Hop> Hops, TourState End,
 }
 
 /// <summary>A tour as numbers: for each hop a wait, the days and a third one, and a burn on the way or null. The first wait counts from <paramref name="At"/>.</summary>
-public sealed record TourWay(IReadOnlyList<string> Bodies, double At, double[] Numbers, PlanSeed?[] Burns);
+public sealed record TourWay(IReadOnlyList<string> Bodies, double At, double[] Numbers, PlanSeed?[] Burns)
+{
+    /// <summary>The cheapest one had a moon in the way, and this is another.</summary>
+    internal bool Around { get; init; }
+}
 
 /// <summary>A climb from periapsis, or a fall to it, through a position in a plane, in a given time.</summary>
 internal readonly record struct Apse(V3 Velocity, V3 ToPeriapsis, double PeSpeed, V3 PeVelocity)
@@ -576,6 +580,7 @@ internal sealed class Tour
     private readonly CancellationToken _stop;
     private readonly double _dayDv;
     private readonly int _n, _o0;
+    private readonly bool _coasts;
     /// <summary>The longest leg with turns on the way, days.</summary>
     private const double LongestTurns = 90.0;
 
@@ -591,6 +596,7 @@ internal sealed class Tour
         (_system, _b, _events, _stop, _entry) = (system, b, events, stop, entry);
         _dayDv = plan.Aim == PlanAim.LeastTime ? 20.0 : 0.3;
         _n = events.Count - 1;
+        _coasts = plan.UnderWay && At(0).Craft;
         // With a free capture its apoapsis and roll come first in a path.
         _o0 = entry == null ? 0 : 2;
     }
@@ -938,7 +944,7 @@ internal sealed class Tour
             double gap = 0.03 * moonPeriod;
             foreach (var o in found.OrderBy(o => o.Cost))
             {
-                if (kept.All(z => Math.Abs(z.State.T - o.State.T) > gap))
+                if (kept.All(z => Math.Abs(z.State.T - o.State.T) > gap) && !(_clear && Strays(start, o.Path, exit)))
                     kept.Add(o);
                 if (kept.Count >= (k == _n - 1 ? keep : 90))
                     break;
@@ -993,7 +999,9 @@ internal sealed class Tour
             hops.Add(hop);
             state = hop.After;
         }
-        return (hops, state, cost + _dayDv * (state.T - start.T));
+        cost += _dayDv * (state.T - start.T);
+        // The look for moons takes longer than the rest, and a way that costs too much does not need it.
+        return _clear && cost < _worth && hops.Where((h, k) => Strays(k, h, Wide)).Any() ? null : (hops, state, cost);
     }
 
     /// <summary>Holds the flights before dates asked for. It changes the numbers in place.</summary>
@@ -1064,8 +1072,46 @@ internal sealed class Tour
         return Whole(at);
     }
 
-    /// <summary>The cheapest tour from a start that holds still.</summary>
+    /// <summary>Only ways without a moon in the way that the plan does not name there.</summary>
+    private bool _clear;
+    private double _worth = double.PositiveInfinity;
+    // A craft that is a little off its coast has to stay clear as well.
+    private const double Wide = 1.1;
+
+    // The hop comes into the sphere of influence of another moon. The coast that a craft is on already can't be another one.
+    private bool Strays(int k, Hop hop, double wide = 1.0) => !(k == 0 && _coasts) && PlanStray.Of(_system, hop.Leg, At(k), At(k + 1), wide) != null;
+
+    // The same for the last hop of a path.
+    private bool Strays(TourState start, double[] path, TourExit? exit)
+    {
+        if (Begin(start, path) is not { } from)
+            return true;
+        TourState state = from.State;
+        Hop? hop = null;
+        int hops = (path.Length - _o0) / 3;
+        for (int k = 0; k < hops; k++)
+        {
+            int at = _o0 + 3 * k;
+            if ((hop = Fly(k, state, path[at], path[at + 1], path[at + 2], exit)) == null)
+                return true;
+            state = hop.After;
+        }
+        return hop != null && Strays(hops - 1, hop, Wide);
+    }
+
+    /// <summary>The cheapest tour from a start that holds still. One that comes into the sphere of influence of a moon between its stops can't be flown, so it counts only when no other is found.</summary>
     public TourResult Solve(TourState start, double window, TourExit? exit = null)
+    {
+        TourResult? found = Known is { Around: true } ? null : Cheapest(start, window, exit);
+        if (found != null && !found.Hops.Where((h, k) => Strays(k, h)).Any())
+            return found;
+        (_clear, _worth) = (true, double.PositiveInfinity);
+        TourResult other = Cheapest(start, window, exit);
+        (_clear, _worth) = (false, double.PositiveInfinity);
+        return other.Failure.Length == 0 ? other with { Way = other.Way! with { Around = true } } : found ?? Cheapest(start, window, exit);
+    }
+
+    private TourResult Cheapest(TourState start, double window, TourExit? exit)
     {
         (string failure, List<double[]> ways) = Search(start, window, exit);
         ways = ways.Take(9).ToList();
@@ -1194,6 +1240,7 @@ internal sealed class Tour
         List<(int Index, Func<double, double> Step)> open = Open(way);
         if (legs.Count == 0)
             return (known, way, burns);
+        _worth = known.Cost;
         // One step of the evolution is about a day in a year of the moons.
         double[] unit = open.Select(o => 0.003 * o.Step(way[o.Index])).ToArray();
         (double[] Way, PlanSeed?[] Burns) Read(double[] moves, PlanSeed?[] seeds)

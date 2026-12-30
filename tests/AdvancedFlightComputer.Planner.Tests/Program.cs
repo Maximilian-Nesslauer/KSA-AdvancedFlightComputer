@@ -94,6 +94,13 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} checks of solving again failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("chains"))
+        {
+            Chains.InTheWay(system, Check);
+            Chains.Run(system, Check, args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..], args.FirstOrDefault(a => a.StartsWith("seeds=")) is { } seeds ? int.Parse(seeds[6..]) : 2);
+            Console.WriteLine($"{_failures} of {_checks} chain checks failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("dates"))
         {
             Tours.Dates(system, Check);
@@ -131,6 +138,8 @@ internal static class Program
             Limits.Run(system, Check, verbose);
             Tours.Run(system, Check, verbose);
             Tours.Dates(system, Check);
+            Chains.InTheWay(system, Check);
+            Chains.Run(system, Check, verbose, null, 1);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);
             AirPasses.Run(system, Check, verbose);

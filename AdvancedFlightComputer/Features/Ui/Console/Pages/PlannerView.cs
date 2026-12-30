@@ -1036,6 +1036,8 @@ internal static class PlannerView
         ConsoleUi.ChoiceTable("AfcPlannerReasons", PlannerText.ReasonHeads, rows.ToArray(), -1, headTip: PlannerText.ReasonTip);
     }
 
+    private static bool MoonInTheWay(PlanSolution s) => s.Broken.Count > 0 && s.Broken.All(r => r.Moon.Length > 0);
+
     /// <summary>The limits that no plan holds together. A click frees one.</summary>
     private static void DrawClash(PlanSolution? s)
     {
@@ -1049,7 +1051,7 @@ internal static class PlannerView
             return;
         }
         if (s.Ok)
-            ConsoleUi.WarningWrapped(air ? PlannerText.NoEntry : PlannerText.Nearest);
+            ConsoleUi.WarningWrapped(air ? PlannerText.NoEntry : MoonInTheWay(s) ? PlannerText.NearestMoonInTheWay : PlannerText.Nearest);
         if (Plan.Events[0].Hold == null && Plan.Events.Any(e => e.Limits[LimitOn.Time]?.Least is { } least && least > Plan.Earliest + Plan.Window))
             ConsoleUi.MutedWrapped(PlannerText.RaiseWindow);
         if (clash.Clash.Count == 0)
@@ -1293,7 +1295,7 @@ internal static class PlannerView
         // Other rows of the event warn of these themselves. The one for the inclination needs an arrival from the star, and an orbit the solver did not pick.
         bool ownInc = at.Orbit == null && PlanStatus.LeastInclination(System, s, i) != null;
         foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("TIME AFTER BRAKING" or "ENTRY WINDOW") && !(ownInc && r.Quantity.Name == "INC") && double.IsFinite(r.Value)))
-            ConsoleUi.WarningWrapped(r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
+            ConsoleUi.WarningWrapped(r.Moon.Length > 0 ? PlannerText.OtherMoon(r.Moon, s.Stops[i].T - r.At) : r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
         if (PlannerSession.Breaches.Any(r => r.Event == i))
             DrawClash(s);
         Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
@@ -1840,7 +1842,7 @@ internal static class PlannerView
         }
         // The nearest plan is there to look at.
         if (!s.Holds)
-            return CommitSpec.StatusOnly(PlannerText.NoBurns) with { Secondary = again };
+            return CommitSpec.StatusOnly(MoonInTheWay(s) ? PlannerText.MoonInTheWay : PlannerText.NoBurns) with { Secondary = again };
         if (source != null && BurnCommit(source, again) is { } next)
             return next;
         return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };

@@ -1,0 +1,142 @@
+using System.Diagnostics;
+using System.Globalization;
+using AdvancedFlightComputer.Planner.Engine;
+using static AdvancedFlightComputer.Planner.Engine.PlanMath;
+
+namespace AdvancedFlightComputer.Planner.Tests;
+
+/// <summary>Moon tours by passes of a large moon from a long orbit about its planet: what the plan asks for, whether its coasts are free of other moons, and what it costs in flight.</summary>
+internal static class Chains
+{
+    private static PlanEvent In(PlanSystem system, string planet, double pe, double ap, double turn)
+    {
+        const double Tilt = 0.3;
+        PlanBody b = system[planet];
+        V3 n = b.FromBody(new V3(0.0, -Math.Sin(Tilt * Deg), Math.Cos(Tilt * Deg))), u = Basis(n).U;
+        return PlanEdit.Start(b) with { Pe = pe, Ap = ap, Inc = Tilt, Parked = new HeldOrbit(12050.0, u * Math.Cos(turn * Deg) + V3.Cross(n, u) * Math.Sin(turn * Deg), n, pe, ap) };
+    }
+
+    /// <summary>Every sphere of influence that the coasts of a plan come into apart from the bodies they lead between, found in small steps and apart from the code under test.</summary>
+    public static List<string> Strays(PlanSystem system, PlanSolution s)
+    {
+        var found = new List<string>();
+        void Arc(string name, PlanBody b, V3 r, V3 v, double t0, double t1, string from, string to)
+        {
+            foreach (PlanBody m in system.All.Where(x => !x.Craft && x.Parent == b && x.Sphere > 0.0))
+            {
+                double closest = double.PositiveInfinity, enters = double.NaN;
+                bool ours = m.Name == from;
+                void End(double t)
+                {
+                    if (!double.IsNaN(enters) && !ours && !(m.Name == to && t >= t1))
+                        found.Add($"{name} {m.Name} {closest / m.Sphere:F2} at {enters:F2}");
+                    (enters, closest) = (double.NaN, double.PositiveInfinity);
+                }
+                for (double t = t0; t < t1;)
+                {
+                    (V3 rc, V3 vc) = Coast(r, v, t - t0, b.Mu);
+                    (V3 rm, V3 vm) = m.Orbit.At(t);
+                    double d = (rc - rm).Length;
+                    if (d < m.Sphere)
+                    {
+                        enters = double.IsNaN(enters) ? t : enters;
+                        closest = Math.Min(closest, d);
+                    }
+                    else
+                    {
+                        End(t);
+                        ours = false;
+                    }
+                    t += Math.Max(0.02 * m.Sphere, 0.3 * (d - m.Sphere)) / Math.Max(1.0, 1.5 * (vc.Length + vm.Length)) / DayS;
+                }
+                End(t1);
+            }
+        }
+        for (int i = 0; i < s.Legs.Count; i++)
+        {
+            PlanLeg l = s.Legs[i];
+            if (l.Centre is not { } b)
+                continue;
+            foreach (PlanLead d in l.Lead)
+            {
+                double speed = Math.Sqrt(2.0 * b.Mu * (1.0 / d.Pe - 1.0 / (d.Pe + d.Ap)));
+                bool top = d.Start > 1.0;
+                V3 u = top ? -d.ToPeriapsis : d.ToPeriapsis;
+                Arc($"wait {i + 1}", b, u * (top ? d.Ap : d.Pe), V3.Cross(d.Normal, u) * (top ? speed * d.Pe / d.Ap : speed), d.From, d.To, "", "");
+            }
+            string from = l.Leaving != null ? s.Plan.Events[i].Body : "", to = l.Arriving != null ? s.Plan.Events[i + 1].Body : "";
+            if (l.Burn is { } k)
+            {
+                Arc($"leg {i + 1}", b, l.From, l.Velocity, l.Depart, k.T, from, "");
+                Arc($"leg {i + 1} after its burn", b, k.Position, k.After, k.T, l.Arrive, "", to);
+            }
+            else
+                Arc($"leg {i + 1}", b, l.From, l.Velocity, l.Depart, l.Arrive, from, to);
+        }
+        return found;
+    }
+
+    /// <summary>A coast through a moon is found at its date, unless the leg leads there or starts there, and one that passes when the moon is elsewhere is clear.</summary>
+    public static void InTheWay(PlanSystem points, Action<bool, string> check)
+    {
+        PlanSystem system = Flights.WithSpheres(points);
+        PlanBody saturn = system["SATURN"], rhea = system["RHEA"], titan = system["TITAN"];
+        foreach (double share in new[] { 0.0, 0.5, 0.9, 1.3 })
+        {
+            const double At = 12100.0, Before = 3.0;
+            (V3 r, V3 v) = rhea.Orbit.At(At);
+            // A long orbit that crosses the way of Rhea on its way in, with Rhea this far off as a share of its sphere of influence.
+            (V3 r0, V3 v0) = Coast(r + rhea.Orbit.Normal * (share * rhea.Sphere), v * 1.25 - r.Unit() * 2.0, -Before, saturn.Mu);
+            PlanLeg Leg(double days) => new() { Depart = At - Before, Arrive = At - Before + days, From = r0, Velocity = v0, To = Coast(r0, v0, days, saturn.Mu).R, Centre = saturn, Mu = saturn.Mu };
+            Stray? found = PlanStray.Of(system, Leg(4.0), titan, saturn);
+            check(share < 1.0 ? found is { } s && s.Moon == rhea && Math.Abs(s.T - At) < 0.05 && s.Distance <= share * rhea.Sphere + 0.1 * rhea.Sphere : found == null, $"Rhea at {share} of its sphere in the way: {found?.Moon.Name} at {found?.T:F2}, {found?.Distance:F0} km of {rhea.Sphere:F0}");
+            check(PlanStray.Of(system, Leg(Before), titan, rhea) == null, "a leg that leads to the moon has none in its way");
+            check(share >= 1.0 || PlanStray.Of(system, Leg(4.0), titan, rhea) != null, "a pass a day before the leg gets to the moon is in the way");
+        }
+    }
+
+    public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, string? only, int seeds)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        PlanSystem system = Flights.WithSpheres(points);
+        var cases = new List<(string Name, PlanEvent[] Events, double Start)>();
+        void Add(string planet, double pe, double ap, string chain, params (double Turn, double Start)[] ways)
+        {
+            foreach ((double turn, double start) in ways)
+                cases.Add(($"{planet} {chain} {turn} {start}", chain.Split(' ').Select((x, i) => PlanEdit.Make(system[x.TrimStart('+')], x[0] == '+' ? GoalChoice.Capture : GoalChoice.Flyby)).Prepend(In(system, planet, pe, ap, turn)).ToArray(), start));
+        }
+        var all = new[] { (0.0, 12053.0), (90.0, 12053.0), (0.0, 12253.0), (200.0, 12353.0) };
+        foreach (string chain in new[] { "TITAN +RHEA", "TITAN TITAN +RHEA", "TITAN TITAN TITAN +RHEA", "TITAN TITAN +IAPETUS" })
+            Add("SATURN", 1e5, 3e6, chain, all);
+        foreach (string chain in new[] { "GANYMEDE +CALLISTO", "GANYMEDE GANYMEDE +CALLISTO" })
+            Add("JUPITER", 3e5, 4e6, chain, all);
+        if (only != null)
+            cases = cases.Where(c => only.Split(',').Any(o => c.Name.Contains(o))).ToList();
+        object gate = new();
+        Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(cases, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = 2 }, c =>
+        {
+            var clock = Stopwatch.StartNew();
+            var plan = PlanEdit.Fix(system, new MissionPlan { Events = c.Events, Earliest = c.Start, Window = 700.0 });
+            PlanSolution s = PlanSolver.Solve(system, plan, default, new PlanRefine { Islands = 1 });
+            double took = clock.Elapsed.TotalSeconds;
+            List<string> strays = s.Ok ? Strays(system, s) : new();
+            var flown = new List<string>();
+            var logs = new List<string>();
+            for (int seed = 1; s.Ok && seed <= seeds; seed++)
+            {
+                string end = "?";
+                bool there = true;
+                logs.Add(Flights.One(system, c.Name, c.Events, seed, c.Start, (ok, what) => there &= ok || !what.Contains("arrives at") && !what.Contains(": captured"), flown: (dv, _) => end = dv.ToString("F0"), solved: s));
+                flown.Add(end + (there ? "" : "!"));
+            }
+            lock (gate)
+            {
+                Console.WriteLine($"{c.Name}: {(s.Ok ? $"{s.Dv:F0} m/s" : s.Failure)} holds {s.Holds} {string.Join(",", s.Broken.Select(r => $"E{r.Event + 1} {r.Quantity.Name}"))} in {(s.Ok ? s.Stops[^1].T - c.Start : 0.0):F0} d, solved in {took:F0} s; flown {string.Join(" ", flown)}; strays: {string.Join(", ", strays)}");
+                if (verbose)
+                    logs.ForEach(Console.WriteLine);
+                check(s.Ok, $"{c.Name}: {s.Failure}");
+                check(!s.Holds || strays.Count == 0, $"{c.Name}: holds, and comes into {string.Join(", ", strays)}");
+            }
+        });
+    }
+}

@@ -474,6 +474,8 @@ The light counts only with **REQUIRE**.
 
 The check flies each leg from its start, over its burn, to its end. It takes the periapsis, the apoapsis and the plane from `PlanFlight`, which holds what the craft will aim at. The periapsis of a flyby comes from its price.
 
+**OTHER MOON** is no limit of an event, but it breaks a plan like one. `PlanStray` follows every leg about a planet, and the orbits it waits in, through the real spheres of influence. A moon that the plan does not name there would bend the path into another one. When the cheapest tour has such a moon in its way, `Tour.Solve` searches once more for one that keeps 1.1 times the sphere of influence away from all of them, and shows the first one only if there is no other.
+
 Some limits cannot hold whatever the dates are: an orbit about a small moon that would leave its sphere of influence, or an inclination below the declination of the arrival. The clash report names them. `tests/AdvancedFlightComputer.Planner.Tests` (`limits`) puts random limits on plans. Every answer has to hold them or name a clash.
 
 `PlanStatus` turns the result into the word in the event bar. **OFF LIMIT** appears only where the word would otherwise be a good one, such as **GO**. The page of the event names the broken limit with its value. **TIME AFTER BRAKING**, **ENTRY WINDOW** and, at an arrival from another planet, **INC** have warnings of their own there.
@@ -484,7 +486,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 - **The first orbit is assumed to point the right way.** Turning it into the departure plane costs extra. A departure after a stop is priced from the real orbit: its plane, its long axis, and a turn at apoapsis when that is cheaper (`PlanLeave`).
 - **Launch and final descent:** the delta-v leaves out the launch, and the final descent of a landing with an atmosphere.
 - **At most one full turn** about the star on a leg, unless **MAX TURNS** asks for more. On **AUTO** it is allowed only next to a stop and inside 4 AU.
-- **One deep-space burn** at most for each leg about the star, and none on legs about a planet.
+- **One deep-space burn** at most for each leg.
 - **A pass at a moon without a burn is hard to fly** when it has to bend the path a lot. In the offline flights, Earth, Callisto, Jupiter and Saturn cost 900 to 1,000 m/s more in corrections than planned.
 - **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
 - **A start at a moon is solved in two steps:** first the way to the orbit about its planet, with at most 40 days to choose the departure from, then the flight about the star. The two are not optimised together.
@@ -519,6 +521,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [PlanAir.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanAir.cs) | `Pass` | A pass through the air that goes on |
 | [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | `Place` | Departures from the real orbit |
 | [PlanBurnTime.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanBurnTime.cs) | `Departure` | What the length of the departure burn costs |
+| [PlanStray.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanStray.cs) | `Of` | Moons in the way of a leg about a planet |
 | [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
 | [PlanLimits.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLimits.cs) | `Rows`, `LimitSet` | What an event can limit |
 | [PlanClash.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanClash.cs) | `Prices` | Limits that clash, and what each limit costs |

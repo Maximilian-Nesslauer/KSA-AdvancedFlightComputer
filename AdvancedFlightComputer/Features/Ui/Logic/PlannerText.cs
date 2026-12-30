@@ -175,6 +175,9 @@ internal static class PlannerText
     /// <summary>In their place when the plan breaks no limit but the entry window of the craft.</summary>
     public const string NoEntryClashing = "NO ENTRY WINDOW. LOOKING FOR WHAT IS IN THE WAY";
     public const string NoEntry = "NO ENTRY WINDOW. NEAREST PLAN SHOWN.";
+    /// <summary>The same when only a moon in the way is wrong with the plan.</summary>
+    public const string MoonInTheWay = "MOON IN THE WAY";
+    public const string NearestMoonInTheWay = "MOON IN THE WAY. NEAREST PLAN SHOWN.";
     public const string NoBurns = "LIMITS NOT HELD";
     public static readonly string[] ClashHeads = { "LIMIT", "WITHOUT IT", "TOTAL DV" };
     public const string ClashTip = "No plan was found that holds these together. Each row has the value and the total DV with that limit off.";
@@ -285,6 +288,9 @@ internal static class PlannerText
 
     public static string OffLimit(string what, double value, double limit, string unit)
         => string.Create(Fmt.Inv, $"{what} {value:0.##} {unit.ToUpperInvariant()}. LIMIT {limit:0.##}.");
+
+    /// <param name="days">How long before the event the craft comes into the sphere of influence.</param>
+    public static string OtherMoon(string moon, double days) => string.Create(Fmt.Inv, $"ENTERS SOI OF {moon.ToUpperInvariant()} {days:0.#} D BEFORE THIS EVENT. MOVE DATES OR ADD THE MOON.");
 
     public static string OffDate(string what, double days) => string.Create(Fmt.Inv, $"{what} {System.Math.Abs(days):0.#} D {(days > 0.0 ? "AFTER" : "BEFORE")} THE LIMIT.");
 

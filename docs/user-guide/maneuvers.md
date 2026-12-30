@@ -113,6 +113,7 @@ What to do about **OFF LIMIT** depends on the limit:
 
 - **ARRIVE**, **STAY** and others: the table of clashing limits shows which one to loosen, and what that saves. **MORE THAN ONE LIMIT HAS TO GO** means that no single one is enough.
 - **INC**: the arrival cannot reach this inclination, and the plan shown uses the nearest one. Pick one in reach or other dates.
+- **ENTERS SOI OF** a moon: the way to this event goes through the sphere of influence of a moon that is not in the plan there, which would throw the craft off. The planner looks for a way around it first. Move the dates, or insert a flyby of that moon.
 - **PE ALT** or **AP ALT** at a small moon: its sphere of influence ends below the orbit you asked for, and the planner lowers the orbit. Ask for a lower one.
 - **BRAKING EXCEEDS THE STAY**: the drag passes take longer than the craft stays. **STAY** counts from the end of the passes. Raise the least **STAY** to the number shown, or lower **PASSES**.
 
