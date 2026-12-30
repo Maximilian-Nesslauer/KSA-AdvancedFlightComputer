@@ -49,6 +49,8 @@ public sealed record NextBurn
     public double Until { get; init; } = double.NaN;
     /// <summary>The craft is on its way to a landing at this place of the target, deg.</summary>
     public GroundSite? Site { get; init; }
+    /// <summary>A step of the way that the plan itself has, so its dates stay.</summary>
+    public bool KeepsDates { get; init; }
     /// <summary>Another correction is expected after this one.</summary>
     public bool TrimLater { get; init; }
     /// <summary>Why there is no burn, or what the craft waits for.</summary>
@@ -162,7 +164,9 @@ public static class PlanNext
                 return planned;
             if (Beside(target, now) && flight.Leg == flight.Legs.Count - 1)
                 return NextBurn.No("AT " + target.Name.ToUpperInvariant() + ". THE LAST KILOMETRES ARE NOT PLANNED HERE", target.Name);
-            bool under = (leg.From != leg.Centre && !(system.Find(leg.From) is { } last && Beside(last, now))) || Coasting(system, leg, target, now) || !(Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0);
+            if (PlanOwnWay.Next(system, flight, leg, to, target, now, limits, out bool going, stop) is { } own)
+                return own;
+            bool under = going || (leg.From != leg.Centre && !(system.Find(leg.From) is { } last && Beside(last, now))) || Coasting(system, leg, target, now) || !(Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0);
             if (!under)
                 return Onward(system, leg, to, target, now, limits, stop);
             if (target.Name == leg.Centre)
@@ -334,7 +338,7 @@ public static class PlanNext
     private static double From(FlownLeg leg, in CraftState now, double span) => leg.Turns > 0 ? Math.Max(0.0, leg.Arrive - now.T - 0.5 * span) : 0.0;
 
     // The transfer of a leg from a place. With turns on the way it is the one that starts most like a velocity.
-    private static (V3 V1, V3 V2)? Transfer(FlownLeg leg, V3 r, V3 to, double days, double mu, V3 like) => PlanSolver.Nearest(r, to, days, mu, like, leg.Pole != V3.Zero ? leg.Pole : null, leg.Turns);
+    internal static (V3 V1, V3 V2)? Transfer(FlownLeg leg, V3 r, V3 to, double days, double mu, V3 like) => PlanSolver.Nearest(r, to, days, mu, like, leg.Pole != V3.Zero ? leg.Pole : null, leg.Turns);
 
     /// <summary>Days for one turn of the orbit, or null when it is open.</summary>
     private static double? Turn(in CraftState s, double mu) => 2.0 / s.R.Length - V3.Dot(s.V, s.V) / mu is var alpha && alpha > 0.0 ? 2.0 * Math.PI / (Math.Sqrt(mu * alpha) * alpha) / DayS : null;
@@ -903,7 +907,7 @@ public static class PlanNext
     #region Departures
 
     /// <summary>The point about the centre that a leg has to reach first, and when: the target itself, or the place of the burn on the way.</summary>
-    private static (V3 P, double T) First(FlownLeg leg, PlanBody target) => leg.BurnAt is { } at ? (leg.BurnPlace, at) : (target.Orbit.At(leg.Arrive).R, leg.Arrive);
+    internal static (V3 P, double T) First(FlownLeg leg, PlanBody target) => leg.BurnAt is { } at ? (leg.BurnPlace, at) : (target.Orbit.At(leg.Arrive).R, leg.Arrive);
 
     /// <summary>
     /// The burn that brings the craft to the target beside its body. It first finds the way to the place itself, and then the small change that sets the periapsis and the plane, with the arrival time
@@ -1021,7 +1025,7 @@ public static class PlanNext
         return (dv, off.Length);
     }
 
-    private static NextBurn FromOrbit(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, bool dated = false, Func<CraftState, double, double>? again = null)
+    internal static NextBurn FromOrbit(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop, bool dated = false, Func<CraftState, double, double>? again = null)
     {
         double mu = Mu(system, now.Centre), alpha = 2.0 / now.R.Length - V3.Dot(now.V, now.V) / mu;
         if (target.Name == leg.Centre)

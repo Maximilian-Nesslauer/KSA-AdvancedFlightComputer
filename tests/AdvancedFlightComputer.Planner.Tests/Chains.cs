@@ -95,6 +95,25 @@ internal static class Chains
         }
     }
 
+    /// <summary>The steps of the plan's own departure come through a save, and a save without them still gives a burn.</summary>
+    public static void Saved(PlanSystem points, Action<bool, string> check)
+    {
+        PlanSystem system = Flights.WithSpheres(points);
+        PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = new[] { In(system, "SATURN", 1e5, 3e6, 90.0), PlanEdit.Make(system["TITAN"], GoalChoice.Flyby), PlanEdit.Make(system["RHEA"], GoalChoice.Capture) }, Earliest = 12053.0, Window = 700.0 }));
+        PlanFlight flight = PlanFlight.Of(system, s, "TEST"), back = System.Text.Json.JsonSerializer.Deserialize<PlanFlight>(System.Text.Json.JsonSerializer.Serialize(flight))!;
+        FlownLeg leg = flight.Legs[0], read = back.Legs[0];
+        check(leg.Lead is { Count: > 0 } lead && read.Lead != null && read.Lead.SequenceEqual(lead) && read.Going == leg.Going && read.Arriving == leg.Arriving && leg.Arriving.Length > 1.0, "a save keeps the orbits that the plan waits in");
+        PlanBody saturn = system["SATURN"];
+        HeldOrbit o = s.Plan.Events[0].Parked!.Value.From(saturn, 12053.0);
+        double pe = saturn.Radius + o.Pe, ap = saturn.Radius + o.Ap;
+        (V3 r, V3 v) = Coast(o.ToPeriapsis * pe, V3.Cross(o.Normal, o.ToPeriapsis) * Math.Sqrt(2.0 * saturn.Mu * ap / (pe * (pe + ap))), 12053.0 - o.T, saturn.Mu);
+        var now = new CraftState("SATURN", r, v, 12053.0);
+        var limits = new CraftLimits(0.15, 0.003, 0.02);
+        NextBurn own = PlanNext.Find(system, back, now, limits), old = PlanNext.Find(system, flight with { Legs = flight.Legs.Select(l => l with { Lead = null, Going = V3.Zero, Arriving = V3.Zero }).ToArray() }, now, limits);
+        check(own is { Ready: true, KeepsDates: true } or { Kind: NextKind.Departure } && back.With(own).Legs[0].Arrive == leg.Arrive, $"the next burn of the plan's own way keeps its dates: {own.Kind} {own.Dv:F0} m/s at {own.T:F1} {own.Why}");
+        check(old is { Ready: true, KeepsDates: false }, $"a save without them has a next burn: {old.Kind} {old.Dv:F0} m/s {old.Why}");
+    }
+
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, string? only, int seeds)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -122,11 +141,14 @@ internal static class Chains
             List<string> strays = s.Ok ? Strays(system, s) : new();
             var flown = new List<string>();
             var logs = new List<string>();
+            var late = new List<bool>();
             for (int seed = 1; s.Ok && seed <= seeds; seed++)
             {
                 string end = "?";
+                double spent = double.PositiveInfinity;
                 bool there = true;
-                logs.Add(Flights.One(system, c.Name, c.Events, seed, c.Start, (ok, what) => there &= ok || !what.Contains("arrives at") && !what.Contains(": captured"), flown: (dv, _) => end = dv.ToString("F0"), solved: s));
+                logs.Add(Flights.One(system, c.Name, c.Events, seed, c.Start, (ok, what) => there &= ok || !what.Contains("arrives at") && !what.Contains(": captured"), flown: (dv, _) => end = (spent = dv).ToString("F0"), solved: s));
+                late.Add(there && (c.Events.Length > 3 || spent < s.Dv + Math.Max(150.0, 0.1 * s.Dv)));
                 flown.Add(end + (there ? "" : "!"));
             }
             lock (gate)
@@ -135,6 +157,7 @@ internal static class Chains
                 if (verbose)
                     logs.ForEach(Console.WriteLine);
                 check(s.Ok, $"{c.Name}: {s.Failure}");
+                check(late.All(x => x), $"{c.Name}: planned {s.Dv:F0} m/s, flown {string.Join(" ", flown)}");
                 check(!s.Holds || strays.Count == 0, $"{c.Name}: holds, and comes into {string.Join(", ", strays)}");
             }
         });

@@ -32,6 +32,12 @@ public sealed record FlownLeg
     /// <summary>The most full turns about the centre on the way, and the pole that the transfer goes round. +Z when it is zero.</summary>
     public int Turns { get; init; }
     public V3 Pole { get; init; }
+    /// <summary>The orbits that the plan waits in before a pass that has to keep its date, and the velocity it leaves them with. Null in other legs and in older saves.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PlanLead>? Lead { get; init; }
+    public V3 Going { get; init; }
+    /// <summary>The velocity against the body of a pass that has to keep its date, or zero.</summary>
+    public V3 Arriving { get; init; }
 }
 
 /// <summary>What the plan on a page is to the craft of the page.</summary>
@@ -178,6 +184,10 @@ public sealed record PlanFlight
                 Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
+            if (stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0)
+                legs[^1] = legs[^1] with { Arriving = leg.Arriving ?? V3.Zero };
+            if ((stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0) && legs[^1].From == legs[^1].Centre)
+                legs[^1] = legs[^1] with { Lead = leg.Lead, Going = leg.Velocity };
             stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]) with { LeaveDv = s.Stops[i].DepartDv ?? 0.0, Site = plan.Events[i].Then == Outcome.Ground ? new GroundSite(plan.Events[i].Lat, plan.Events[i].Lon) : null };
             if (stops[^1].Ap > 0.0 && stops[^1].Then != Outcome.PassOn)
                 stops[^1] = stops[^1] with { CaptureDv = s.Stops[i].Capture() };
@@ -269,6 +279,8 @@ public sealed record PlanFlight
     private PlanFlight Moved(NextBurn burn)
     {
         FlownLeg[] legs = Legs.ToArray();
+        if (burn.KeepsDates)
+            return this;
         // The steps from a long orbit are another way than the one with the planned burn.
         if (burn.Kind == NextKind.Phasing && Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var next && legs[next].BurnAt is { } at)
         {

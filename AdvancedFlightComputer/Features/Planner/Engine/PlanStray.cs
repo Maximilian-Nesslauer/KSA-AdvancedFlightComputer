@@ -19,10 +19,7 @@ internal static class PlanStray
     {
         if (leg.Centre is not { } b)
             return null;
-        var moons = new List<PlanBody>();
-        foreach (PlanBody m in system.All)
-            if (!m.Craft && m.Parent == b && m.Sphere > 0.0)
-                moons.Add(m);
+        List<PlanBody> moons = Moons(system, b);
         if (moons.Count == 0)
             return null;
         foreach (PlanLead lead in leg.Lead)
@@ -37,6 +34,20 @@ internal static class PlanStray
         if (leg.Burn is not { } burn)
             return Arc(moons, b.Mu, leg.From, leg.Velocity, leg.Depart, leg.Arrive, from, to, wide);
         return Arc(moons, b.Mu, leg.From, leg.Velocity, leg.Depart, burn.T, from, null, wide) ?? Arc(moons, b.Mu, burn.Position, burn.After, burn.T, leg.Arrive, null, to, wide);
+    }
+
+    /// <summary>The first moon in the way of a coast about a planet.</summary>
+    /// <param name="to">The body that the coast leads to, or null.</param>
+    /// <param name="from">The one that it comes from, or null.</param>
+    public static Stray? Of(PlanSystem system, PlanBody b, in CraftState s, double until, PlanBody? to = null, PlanBody? from = null, double wide = 1.1) => Arc(Moons(system, b), b.Mu, s.R, s.V, s.T, until, from, to, wide);
+
+    private static List<PlanBody> Moons(PlanSystem system, PlanBody b)
+    {
+        var moons = new List<PlanBody>();
+        foreach (PlanBody m in system.All)
+            if (!m.Craft && m.Parent == b && m.Sphere > 0.0)
+                moons.Add(m);
+        return moons;
     }
 
     private static Stray? Arc(List<PlanBody> moons, double mu, V3 r, V3 v, double t0, double t1, PlanBody? from, PlanBody? to, double wide)
