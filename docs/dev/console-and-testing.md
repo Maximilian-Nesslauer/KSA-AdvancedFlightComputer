@@ -47,6 +47,8 @@ AFC validates code at three levels: pure UI rules, standalone numerical solvers 
 | **Guidance solver tests** | `tests/AdvancedFlightComputer.Guidance.Tests/{Gfold,Scvx,Worker.Tests}/` | None | `dotnet run --project tests/AdvancedFlightComputer.Guidance.Tests/Scvx -- [flags]` (or `./build/ci/test-guidance.ps1`) | G-FOLD P3/P4 vs Python (`gfold_ref.py`), terminal braking, accel limits; SCvx forward-mode AD vs JAX (`dyn_ref.py`, `sub_ref.py`, `loop_ref.py`, `threedof_ref.py`), 3-DOF/6-DOF/Ascent/aero/fin/RCS/coast/slope/hand-over checks (`--backend clarabel\|scs`); 7 `Ksa6DofSolveWorker` concurrency/lifecycle checks |
 | **Headless harness tests** | `tests/AdvancedFlightComputer.HarnessTests/AdvancedFlightComputer.HarnessTests.csproj` | `KSA.dll` + `HeadlessHarness.dll` (`Private=false`) | `scripts/run-headless.ps1` (filtered by `KSA_HEADLESS_TESTS`) | 117 `AfcTest` (`IHarnessTest`) files across 13 areas against real KSA physics and vehicles: Guidance (52), RcsTranslation (14), Core (13), ManeuverTools (10), AutoStage (9), Flyby (5), AutoRemove (3), Ui (4), MultiPass (2), Transfer (2), Burns (1), HyperbolicTargets (1), LandingSites (1) |
 
+To see the mission planner without the game, use the [UI mock](../../tests/AdvancedFlightComputer.UiMock/README.md): the real planner sources on stand-ins for KSA and ImGui, in a window or as PNG files. It is a tool and not a test, and the look of the widgets there is an estimate.
+
 In `HarnessTests`, `AfcTest` pins `GuidanceClock.Source` to simulation-time milliseconds so time-based gates run deterministically regardless of host CPU speed, and intentionally lets `MissingMemberException` / `TypeLoadException` propagate so `HarnessRunner` immediately flags KSA API breaks.
 
 ## Code map
