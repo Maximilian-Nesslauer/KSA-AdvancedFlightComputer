@@ -12,6 +12,8 @@ public static class Universe
 
     public static double GetElapsedSeconds() => Clock;
     public static UniverseTime GetElapsedTime() => new(Clock);
+    public static double GetSimulationSpeed() => Speed;
+    internal static double Speed = 1.0;
 }
 
 public static class Program

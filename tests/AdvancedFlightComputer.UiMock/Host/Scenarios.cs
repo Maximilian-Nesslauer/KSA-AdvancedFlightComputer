@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AdvancedFlightComputer.Core;
 using AdvancedFlightComputer.Features.Planner;
 using AdvancedFlightComputer.Features.Ui.Console;
 using AdvancedFlightComputer.Features.Ui.Console.Pages;
@@ -21,6 +22,8 @@ internal static class Scenarios
         ("orbit", "A craft in low Earth orbit before the departure to Mars.", InOrbit),
         ("correction", "The same craft on its way after a departure 1 % short, with a correction due.", Correction),
         ("changed", "The same craft on its way after a good departure, with an edit of the plan that it does not fly yet.", Changed),
+        ("again", "The same craft on its way past Venus after a departure 5 % short that was not topped up, with the rest of its plan solved again.", Again),
+        ("deleted", "The burn made and deleted, then made and flown well, with the plan as it was each time.", Deleted),
         ("saturn", "A craft about Titan before a tour of the moons of Saturn.", Saturn),
     };
 
@@ -60,6 +63,115 @@ internal static class Scenarios
             yield return wait;
     }
 
+    private static IEnumerable<string> Again()
+    {
+        Vehicle craft = Begin(at => Orbiter(at, "KESTREL", "EARTH", 220.0, 260.0, 28.5, 180.0), 12053.0);
+        yield return "START";
+        PlannerSession.Set(PlannerSession.Plan! with { Window = 700.0 });
+        Add("VENUS", GoalChoice.Flyby);
+        Add("MARS", GoalChoice.Capture);
+        foreach (string wait in Solved().Concat(Burn(craft)))
+            yield return wait;
+        PlannerBurns.Create(craft);
+        InputEvents.Apply();
+        yield return "BURN CREATED";
+        // The page is closed from here to the answer: nothing of it runs.
+        PlannerMap.Close();
+        Flight.FlyBurn(craft, 0.95);
+        AfcAlerts.Shown.Clear();
+        PlanFlight before = PlannerBurns.Held(craft.Id)!;
+        for (int i = 0; AfcAlerts.Shown.Count == 0; i++)
+            yield return Expect(i < 1000, "ALERT FOR THE REST OF THE DEPARTURE");
+        Say(before, "BEFORE");
+        Expect(PlannerBurns.Held(craft.Id) is { Due: true, Changed: null }, "THE BURN IS SEEN FLOWN");
+        while (craft.Parent is Celestial)
+            Flight.To(craft, PlannerFrame.Now + 0.05);
+        Flight.To(craft, PlannerFrame.Now + 0.1);
+        // Too fast for a search.
+        Universe.Speed = 1e6;
+        for (int i = 0; i < 80; i++)
+            yield return "FAST WARP";
+        Expect(!PlannerAgain.Solving(craft) && PlannerBurns.Held(craft.Id)!.Due, "NO SEARCH UNDER FAST WARP");
+        Universe.Speed = 1.0;
+        // The coast goes on under it, and what came too late is not taken.
+        for (int i = 0; !PlannerAgain.Solving(craft); i++)
+            yield return Expect(i < 2000, "SEARCH STARTS");
+        Flight.To(craft, PlannerFrame.Now + 40.0);
+        while (PlannerAgain.Solving(craft))
+            yield return "SOLVING THE REST";
+        Expect(PlannerBurns.Held(craft.Id) is { Due: true, Changed: null }, "A LATE ANSWER IS NOT TAKEN");
+        for (int i = 0; PlannerBurns.Held(craft.Id)!.Due; i++)
+            yield return Expect(i < 6000, "SOLVING THE REST AGAIN");
+        PlanFlight after = PlannerBurns.Held(craft.Id)!;
+        Say(after, "AFTER");
+        Expect(after is { Changed.Dv: < -10.0 } && after.Legs[after.Leg].FixAt > PlannerFrame.Now && ReferenceEquals(after.Plan, before.Plan) && craft.FlightComputer.BurnPlan.BurnCount == 0, "THE PLAN CHANGED AND NO BURN WAS MADE");
+        PlannerMap.Open();
+        foreach (string wait in Solved().Concat(Burn(craft)))
+            yield return wait;
+        Expect(PlannerBurns.Shown(craft) == PlanShown.Flown && PlannerSession.Solution is { Holds: true } s && s.Legs[0].Trim != null, "THE PAGE SHOWS THE NEW ONE");
+        Expect(PlannerBurns.Next is { Kind: NextKind.Correction, PlannedDv: > 0.0 }, "THE NEXT BURN IS A CORRECTION");
+    }
+
+    private static IEnumerable<string> Deleted()
+    {
+        foreach (string wait in InOrbit())
+            yield return wait;
+        Vehicle craft = Program.ControlledVehicle!;
+        PlannerBurns.Create(craft);
+        InputEvents.Apply();
+        PlanFlight held = PlannerBurns.Held(craft.Id)!;
+        for (int i = 0; i < 150; i++)
+            yield return "BURN CREATED";
+        Expect(PlannerBurns.Created(craft), "THE BURN STANDS");
+        Flight.Delete(craft);
+        for (int i = 0; i < 150; i++)
+            yield return "BURN DELETED";
+        Expect(!PlannerBurns.Created(craft) && PlannerBurns.Held(craft.Id) is { Due: false } same && same.Legs.SequenceEqual(held.Legs), "THE PLAN IS AS IT WAS");
+        foreach (string wait in Burn(craft))
+            yield return wait;
+        PlannerBurns.Create(craft);
+        InputEvents.Apply();
+        yield return "BURN CREATED";
+        // It is let go by.
+        Flight.To(craft, craft.FlightComputer.BurnPlan.Burns[0].Time.Days + 0.02);
+        for (int i = 0; i < 250; i++)
+            yield return "BURN NOT FLOWN";
+        Expect(!PlannerBurns.Created(craft) && PlannerBurns.Held(craft.Id)!.Due == false, "A BURN NOT FLOWN MOVES NOTHING");
+        Flight.Delete(craft);
+        foreach (string wait in Burn(craft))
+            yield return wait;
+        PlannerBurns.Create(craft);
+        InputEvents.Apply();
+        yield return "BURN CREATED";
+        Flight.FlyBurn(craft);
+        AfcAlerts.Shown.Clear();
+        for (int i = 0; !PlannerBurns.Held(craft.Id)!.Due; i++)
+            yield return Expect(i < 1000, "BURN FLOWN");
+        while (craft.Parent is Celestial)
+            Flight.To(craft, PlannerFrame.Now + 0.05);
+        for (int i = 0; PlannerBurns.Held(craft.Id)!.Due; i++)
+            yield return Expect(i < 6000, "SOLVING THE REST AGAIN");
+        Expect(PlannerBurns.Held(craft.Id)!.Changed == null && AfcAlerts.Shown.Count == 0, "A CLEAN FLIGHT KEEPS ITS PLAN");
+        PlannerSession.Again();
+        Expect(PlannerBurns.Held(craft.Id)!.Due, "RE-SOLVE ASKS FOR IT");
+        // An edit comes first.
+        Change(1, e => e with { Pe = 500.0, Ap = 20000.0 });
+        for (int i = 0; i < 200; i++)
+            yield return "EDIT";
+        Expect(!PlannerAgain.Solving(craft) && PlannerBurns.Held(craft.Id) is { Due: true, Changed: null }, "AN EDIT COMES FIRST");
+        PlannerSession.Undo();
+        for (int i = 0; PlannerBurns.Held(craft.Id)!.Due; i++)
+            yield return Expect(i < 6000, "SOLVING THE REST AGAIN");
+        Expect(PlannerSession.Note == PlannerText.RestKept, "THE PAGE SAYS THAT IT STAYS");
+        foreach (string wait in Solved().Concat(Burn(craft)))
+            yield return wait;
+    }
+
+    private static string Expect(bool holds, string what) => holds ? what : throw new InvalidOperationException("NOT SO: " + what);
+
+    private static void Say(PlanFlight f, string when)
+        => Console.WriteLine($"{when}: {string.Join(", ", f.Legs.Select(l => $"{l.From} {l.Depart:F1} TO {l.To} {l.Arrive:F1}" + (l.FixAt is { } fix ? $" CORRECTION {fix:F1} {1000.0 * l.FixChange.Length:F0} m/s" : "")))} DUE {f.Due} CHANGED {f.Changed}");
+
     private static IEnumerable<string> Saturn()
     {
         Vehicle craft = Begin(at => Orbiter(at, "CORMORANT", "TITAN", 1500.0, 1500.0, 5.0, 0.0));
@@ -91,16 +203,16 @@ internal static class Scenarios
     }
 
     /// <summary>A new system with the clock at the start, and the planner open on it.</summary>
-    private static Vehicle Begin(Func<CelestialSystem, Vehicle> craft)
+    private static Vehicle Begin(Func<CelestialSystem, Vehicle> craft, double start = Start)
     {
-        Begin();
+        Begin(start);
         Vehicle made = craft(Universe.CurrentSystem!);
         Universe.CurrentSystem!.Add(made);
         Program.ControlledVehicle = made;
         return made;
     }
 
-    private static void Begin()
+    private static void Begin(double start = Start)
     {
         PlannerMap.Reset();
         PlannerView.Reset();
@@ -109,7 +221,8 @@ internal static class Scenarios
         AfcConsole.Reset();
         InputEvents.BurnUpdateBuffer.Clear();
         Program.ControlledVehicle = null;
-        Universe.Clock = Start * PlanMath.DayS;
+        Universe.Clock = start * PlanMath.DayS;
+        Universe.Speed = 1.0;
         _bodies ??= ReadBodies();
         Universe.CurrentSystem = new CelestialSystem(_bodies, home: "EARTH");
         PlannerMap.Open();

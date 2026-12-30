@@ -61,6 +61,11 @@ internal static class PlannerReadouts
         if (leg.Arriving is { } arriving)
             text.TopRight.Add(("V INF IN", Speed(arriving.Length)));
         text.BottomLeft.Add(("TRANSFER ANGLE", Fmt.Deg(angle)));
+        if (leg.Trim is { } trim)
+        {
+            text.BottomLeft.Add(("CORRECTION", PlannerView.When(trim.T)));
+            text.BottomLeft.Add(("CORRECTION DV", Fmt.DvWhole(trim.Dv)));
+        }
         if (leg.Burn is { } burn)
         {
             text.BottomLeft.Add(("BURN", PlannerView.When(burn.T)));

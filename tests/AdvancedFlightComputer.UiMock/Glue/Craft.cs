@@ -35,6 +35,18 @@ namespace AdvancedFlightComputer.Core
         public static (UniverseTime BurnTime, double3 DvVlf) Refine(Orbit orbit, UniverseTime at, double3 dvVlf, ReadOnlySpan<FiniteBurnPhase> phases, in FiniteBurnGoal goal) => (at, dvVlf);
     }
 
+    /// <summary>The toasts of the game only say in the terminal that they came.</summary>
+    internal static class AfcAlerts
+    {
+        public static readonly List<string> Shown = new();
+
+        public static void Warning(string text, Vehicle? vehicle = null)
+        {
+            Shown.Add(text);
+            Console.WriteLine("ALERT: " + text);
+        }
+    }
+
     /// <summary>No save, so a plan ends with the program.</summary>
     internal static class SaveLoadObserver
     {

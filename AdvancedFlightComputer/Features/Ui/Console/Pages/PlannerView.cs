@@ -166,6 +166,10 @@ internal static class PlannerView
             return;
         bool complete = shown == PlanShown.Flown && PlannerBurns.Next is { } next && next.Why.EndsWith("PLAN COMPLETE", StringComparison.Ordinal);
         Row("PLAN SHOWN", PlannerText.Shown(shown.ToString(), shown == PlanShown.OtherCraft ? Plan.Flight! : source?.Id ?? "", complete), shown == PlanShown.Flown ? PlanVerdict.Good : held ? PlanVerdict.Warn : PlanVerdict.None);
+        if (shown == PlanShown.Flown && PlannerAgain.Solving(source))
+            ConsoleUi.MutedWrapped(PlannerText.RestSolving);
+        else if (shown == PlanShown.Flown && PlannerBurns.Held(source?.Id)?.Changed is { } change)
+            Row(PlannerText.RestChanged, PlannerText.Rest(change.Dv, change.Days));
         if (shown == PlanShown.OtherCraft && source != null)
             ConsoleUi.MutedWrapped(PlannerText.CopyPlan);
         if (!held || shown == PlanShown.Flown)
@@ -234,7 +238,7 @@ internal static class PlannerView
             if (k % 2 == 0)
             {
                 stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Time(s, k / 2 - 1) : "--",
-                    s?.Legs[k / 2 - 1].Burn is { } burn ? "BURN " + Fmt.DvWhole(burn.Dv) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
+                    s?.Legs[k / 2 - 1].BurnDv is > 0.0 and var burns ? "BURN " + Fmt.DvWhole(burns) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
                 continue;
             }
             PlanEvent e = Plan.Events[k / 2];
@@ -537,11 +541,15 @@ internal static class PlannerView
             }
             if (burn.Kind == NextKind.Correction)
             {
-                Row("MISS NOW", PlannerText.Far(burn.MissBefore));
-                Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
+                // The correction of a plan solved again starts another way, and does not mend this one.
+                if (double.IsFinite(burn.MissBefore))
+                {
+                    Row("MISS NOW", PlannerText.Far(burn.MissBefore));
+                    Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
+                }
                 if (burn.TrimLater)
                     ConsoleUi.MutedWrapped(PlannerText.TrimLater);
-                if (burn.Dv > PlannerText.LargeCorrection)
+                if (burn.Dv > PlannerText.LargeCorrection && !(burn.PlannedDv > 0.0))
                     ConsoleUi.MutedWrapped(PlannerText.CorrectionLarge);
             }
         }
@@ -611,7 +619,7 @@ internal static class PlannerView
             Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true).WithFuelFact(ShortFor(source, burn));
     }
 
-    public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Count(leg => leg.Burn != null), s.Legs.Sum(leg => leg.Burn?.Dv ?? 0.0));
+    public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Sum(leg => (leg.Trim != null ? 1 : 0) + (leg.Burn != null ? 1 : 0)), s.Legs.Sum(leg => leg.BurnDv));
 
     #endregion
 
@@ -666,6 +674,8 @@ internal static class PlannerView
         Row("PERIAPSIS", Height(lowest));
         if (leg.Centre != null)
             Row("APOAPSIS", leg.Apoapsis() is var ap && ap < 1e9 ? Height(ap) : "ESCAPE");
+        if (leg.Trim is { } trim)
+            DrawLegBurn(leg, trim, NameOf(Plan.Events[index + 1]), "CORRECTION");
         if (leg.Burn is { } burn)
             DrawLegBurn(leg, burn, NameOf(Plan.Events[index + 1]));
         if (leg.Arriving is not { } v)
@@ -679,11 +689,11 @@ internal static class PlannerView
 
     #endregion
 
-    private static void DrawLegBurn(PlanLeg leg, PlanBurn burn, string next)
+    private static void DrawLegBurn(PlanLeg leg, PlanBurn burn, string next, string head = "BURN")
     {
         static Vector Pack(V3 v) => new(v.X, v.Y, v.Z);
         (double prograde, double normal, double radial) = DepartureAim.Parts(Pack(burn.Change * 1000.0), Pack(burn.Position), Pack(burn.Before));
-        ConsoleUi.SectionHead("BURN", When(burn.T));
+        ConsoleUi.SectionHead(head, When(burn.T));
         Row("DV", Fmt.DvWhole(burn.Dv));
         Row("PROGRADE", RouteText.Signed(prograde));
         Row("NORMAL", RouteText.Signed(normal));

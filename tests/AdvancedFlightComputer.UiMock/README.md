@@ -37,9 +37,11 @@ Arguments: `shot <out.png> <scenario> <page> <w> <h> [--scale 1.2] [--mouse x,y]
 | `orbit` | A craft in low Earth orbit before the departure to Mars |
 | `correction` | The same craft 12 days after a departure 1 % short, with a correction due |
 | `changed` | The same craft 40 days after a good departure, with an edit of the plan that it does not fly yet |
+| `again` | The same craft on its way past Venus after a departure 5 % short that was not topped up. The page was closed when the rest of its plan was solved again |
+| `deleted` | The same craft after its burn was deleted, let go by, and at last flown well, with the plan kept each time |
 | `saturn` | A craft about Titan before a tour to Rhea and Dione. The solver takes longest here |
 
-They are in `Host/Scenarios.cs`: set the clock and the craft, edit the plan through `PlannerSession`, press the verbs, and `yield return` while the planner works.
+They are in `Host/Scenarios.cs`: set the clock and the craft, edit the plan through `PlannerSession`, press the verbs, and `yield return` while the planner works. `again` and `deleted` also check what the planner did, and stop with an error if it is not so.
 
 ## What is real
 

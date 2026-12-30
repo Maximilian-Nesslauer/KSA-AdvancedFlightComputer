@@ -81,6 +81,18 @@ internal static class PlannerText
     public const string MovedOn = "CRAFT HAS MOVED ON. SOLVING AGAIN.";
     public const string CopyPlan = "RE-SOLVE MAKES A PLAN OF ITS OWN FOR THIS CRAFT.";
     public const string FlownKept = "PLAN IS FLOWN. KEPT AS IT IS.";
+    public const string RestSolving = "SOLVING THE REST OF THE PLAN AGAIN";
+    public const string RestKept = "NO CHEAPER WAY FROM HERE. PLAN KEPT.";
+    public const string RestWaits = "PLAN KEPT. THE REST CAN BE SOLVED AGAIN ONCE THE CRAFT IS ABOUT THE STAR.";
+    public const string RestChanged = "PLAN CHANGED";
+
+    /// <summary>What solving the rest of a flown plan again changed.</summary>
+    /// <param name="dv">The delta-v still to burn, m/s, or null when the plan before had no way on.</param>
+    /// <param name="days">The date of the last event.</param>
+    public static string Rest(double? dv, double days)
+        => (dv is { } less ? Signed(less, "F0", " m/s") : "NO WAY ON BEFORE") + ", END " + (System.Math.Abs(days) < 0.05 ? "+0 d" : Signed(days, "F1", " d"));
+
+    public static string DepartureOff(double dv) => "DEPARTURE BURN OFF. REST OF IT: " + Fmt.DvWhole(dv).ToUpperInvariant() + ". SEE TRANSFER > PLAN";
     public const string FlownUnread = "SOLUTION OF THE FLOWN PLAN CANNOT BE READ";
 
     /// <summary>What the plan on the page is, by the name of the state in the planner engine, which this layer does not see.</summary>

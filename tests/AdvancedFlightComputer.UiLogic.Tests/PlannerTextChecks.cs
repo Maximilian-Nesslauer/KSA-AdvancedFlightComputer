@@ -26,6 +26,7 @@ internal static partial class Program
         Check("only a plan flown as it is says flown first", shown.Count(t => t.StartsWith("FLOWN BY", StringComparison.Ordinal)) == 2 && PlannerText.Shown("Flown", "Alpha", true) == "FLOWN BY ALPHA. COMPLETE");
         Check("an event behind the craft says why it stays", PlannerText.EventFlown(2) == "E2 IS FLOWN. NOT CHANGED.");
         Check("the page says which plan the craft flies", PlannerText.Flies(true, 2, 3) == "HELD PLAN, LEG 2/3" && PlannerText.Flies(false, 1, 1) == "PLAN SHOWN, LEG 1/1");
+        Check("a plan solved again says what changed", PlannerText.Rest(-61.4, 12.34) == "-61 m/s, END +12.3 d" && PlannerText.Rest(-61.4, -0.01) == "-61 m/s, END +0 d" && PlannerText.Rest(null, -3.0) == "NO WAY ON BEFORE, END -3.0 d", PlannerText.Rest(-61.4, 12.34));
         Check("a short stay names the days it needs", PlannerText.StayShort("BRAKING", 12.2).EndsWith("SET MIN STAY 13 D.", StringComparison.Ordinal), PlannerText.StayShort("BRAKING", 12.2));
         Check("a limit has its price and a tip", PlannerText.Price(339.7) == "+340 m/s" && PlannerText.Price(0.2) == "0 m/s" && PlannerText.LimitTip("Lan").Length > 0);
         Check("a trim is named at its body", PlannerText.BurnName("Trim", "Mars") == "ORBIT TRIM AT MARS", PlannerText.BurnName("Trim", "Mars"));

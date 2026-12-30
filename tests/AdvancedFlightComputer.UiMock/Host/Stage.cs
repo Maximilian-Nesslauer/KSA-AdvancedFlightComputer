@@ -82,6 +82,7 @@ internal sealed class Stage
         ConsoleStyle.PopFont();
         ImGui.Render();
         InputEvents.Apply();
+        AdvancedFlightComputer.Features.Planner.PlannerBurns.Guard();
         Step();
     }
 

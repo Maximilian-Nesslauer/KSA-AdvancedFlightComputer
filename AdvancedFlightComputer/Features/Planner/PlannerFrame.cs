@@ -146,6 +146,16 @@ internal static class PlannerFrame
         return ellipse;
     }
 
+    /// <summary>The gravity of a centre of a coast, km3/s2: a body, or the star for an empty name.</summary>
+    public static double MuOf(string centre)
+    {
+        if (Universe.CurrentSystem is { } game)
+            foreach (Astronomical body in game.All.AsSpan())
+                if (body is IParentBody parent && (centre.Length > 0 ? body.Id == centre : body is not IOrbiter))
+                    return parent.Mu / 1e9;
+        return double.NaN;
+    }
+
     /// <summary>The craft stands on the ground of a body.</summary>
     public static bool OnGround(Vehicle? source) => source is { IsDisposed: false, Parent: IOrbiter } && source.Situation.HasAnyContact();
 

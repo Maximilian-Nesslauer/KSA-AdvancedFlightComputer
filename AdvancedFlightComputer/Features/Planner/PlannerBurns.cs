@@ -44,11 +44,27 @@ internal static class PlannerBurns
     private static string _craft = "";
 
     /// <summary>A burn as created: its place and its change of velocity, common frame, with the values last given to it.</summary>
-    private sealed record Node(Burn Burn, string Centre, double3 Place, double3 Change, UniverseTime Time, double3 DvVlf);
+    private sealed record Node(Burn Burn, string Centre, double3 Place, double3 Change, UniverseTime Time, double3 DvVlf)
+    {
+        /// <summary>What the plan has it for, or null after a load of an older save. The plan moves on only when it has flown.</summary>
+        public NextBurn? Made { get; init; }
+        /// <summary>The coast before it.</summary>
+        public CraftState? Before { get; init; }
+        /// <summary>The coast when it was last looked at. While that changes, an engine runs.</summary>
+        public CraftState? Last { get; init; }
+        /// <summary>For how many looks it has stayed the same.</summary>
+        public int Quiet { get; init; }
+        /// <summary>It is in the flight plan a frame after it was made. Once it was there, it is gone when it is not.</summary>
+        public bool Seen { get; init; }
+        public bool Started { get; init; }
+        /// <summary>The player changed it or let its time go by, so it is only watched.</summary>
+        public bool Loose { get; init; }
+    }
 
     private static readonly Dictionary<string, Node> _nodes = new(StringComparer.Ordinal);
     /// <summary>A <see cref="Node"/> in a save. The burn is one of the flight plan of the craft, which the game keeps.</summary>
-    private sealed record SavedNode(string Centre, V3 Place, V3 Change, double TimeS, V3 DvVlf);
+    /// <param name="Kind">What the plan has it for, with the three after it. Null in an older save, where the plan has moved on with the burn already.</param>
+    private sealed record SavedNode(string Centre, V3 Place, V3 Change, double TimeS, V3 DvVlf, NextKind? Kind = null, string Target = "", double T = 0.0, double? Arrives = null);
 
     // Those of the save that have not found their burn again, and how often it was looked for.
     private static readonly Dictionary<string, (SavedNode Node, int Looked)> _lost = new(StringComparer.Ordinal);
@@ -123,6 +139,8 @@ internal static class PlannerBurns
             sum += s.Stops[i].Dv;
         for (int i = held.Leg; i < held.Legs.Count; i++)
             sum += held.Legs[i].BurnAt is { } at && at > now ? s.Legs[i].Burn?.Dv ?? 0.0 : 0.0;
+        if (held.Legs[held.Leg].FixAt is { } fix && fix > now && Next is not { Kind: NextKind.Correction })
+            sum += s.Legs[held.Leg].Trim?.Dv ?? 0.0;
         return sum + (Next is { Kind: NextKind.Departure or NextKind.Correction or NextKind.Phasing } burn ? burn.Dv : 0.0);
     }
 
@@ -147,7 +165,7 @@ internal static class PlannerBurns
 
     /// <summary>The held plan does not go on well from where the craft is.</summary>
     public static bool InTrouble => Next is { } next && (next.Ready
-        ? Ui.Logic.PlannerText.Missed(next.Dv, next.PlannedDv) || (next.Kind == NextKind.Correction && next.Dv > Ui.Logic.PlannerText.LargeCorrection)
+        ? Ui.Logic.PlannerText.Missed(next.Dv, next.PlannedDv) || (next.Kind == NextKind.Correction && !(next.PlannedDv > 0.0) && next.Dv > Ui.Logic.PlannerText.LargeCorrection)
         : next.Why.StartsWith("OFF COURSE", StringComparison.Ordinal) || next.Why.StartsWith("PLAN LEAVES FROM", StringComparison.Ordinal) || next.Why.StartsWith("CRAFT IS NOT ON THE WAY", StringComparison.Ordinal) || next.Why.StartsWith("PERIAPSIS HAS PASSED", StringComparison.Ordinal));
 
     /// <summary>Why a craft that holds a plan can't fly the one on the page instead, or empty.</summary>
@@ -187,7 +205,7 @@ internal static class PlannerBurns
     /// <summary>The burn made here is in the flight plan of the craft, and stands there until it is flown or deleted.</summary>
     public static bool Created(Vehicle? craft) => Made(craft) != null;
 
-    private static Node? Made(Vehicle? craft) => craft != null && _nodes.TryGetValue(craft.Id, out Node? node) && craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) ? node : null;
+    private static Node? Made(Vehicle? craft) => craft != null && _nodes.TryGetValue(craft.Id, out Node? node) && !node.Loose && craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) ? node : null;
 
     // The search looks for a burn there is still time for, so it would show the one a turn later.
     private static NextBurn AsMade(NextBurn burn, Node node) => burn with { T = node.Burn.Time.Seconds() / DayS, Change = Vector(node.Change) * 1e-3 };
@@ -266,9 +284,7 @@ internal static class PlannerBurns
                 // The leg only moves on, and a held plan remembers it.
                 if (_held.ContainsKey(craft.Id) && Flight.Leg != flight.Leg)
                 {
-                    _held[craft.Id] = Flight;
-                    _done = ended with { Flight = Flight };
-                    flight = Flight;
+                    Swap(flight, flight = Flight = flight with { Leg = Flight.Leg });
                 }
             }
             else if (ended.Run.IsFaulted)
@@ -313,10 +329,28 @@ internal static class PlannerBurns
         if (!(mu > 0.0))
             return false;
         // The momentum and the energy stay on a coast.
-        V3 h0 = V3.Cross(done.From.R, done.From.V), h1 = V3.Cross(now.R, now.V);
+        return Turned(mu, done.From, now);
+    }
+
+    /// <summary>Two states that are not on one coast.</summary>
+    internal static bool Turned(double mu, in CraftState from, in CraftState now)
+    {
+        V3 h0 = V3.Cross(from.R, from.V), h1 = V3.Cross(now.R, now.V);
         static double Energy(in CraftState s, double m) => 0.5 * V3.Dot(s.V, s.V) - m / s.R.Length;
-        double e0 = Energy(done.From, mu), scale = mu / Math.Min(done.From.R.Length, now.R.Length);
+        double e0 = Energy(from, mu), scale = mu / Math.Min(from.R.Length, now.R.Length);
         return (h1 - h0).Length > OrbitShare * h0.Length || Math.Abs(Energy(now, mu) - e0) > OrbitShare * scale;
+    }
+
+    /// <summary>Puts a flight in the place of the one a craft holds. The answer on the page stays.</summary>
+    internal static void Swap(PlanFlight old, PlanFlight now)
+    {
+        _held[now.Craft] = now;
+        if (_done is { } done && ReferenceEquals(done.Flight, old))
+            _done = done with { Flight = now };
+        if (_work is { } work && ReferenceEquals(work.Flight, old))
+            _work = work with { Flight = now };
+        if (ReferenceEquals(Flight, old))
+            Flight = now;
     }
 
     /// <summary>The craft on its coast, or null on the ground.</summary>
@@ -429,8 +463,7 @@ internal static class PlannerBurns
         InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = craft.FlightComputer, AddBurn = true });
         var there = patch.Orbit.GetStateVectorsAt(at);
         doubleQuat common = patch.Orbit.Parent.GetCci2Cce();
-        _nodes[craft.Id] = new Node(burn, next.Centre, there.PositionCci.Transform(common).NormalizeOrZero(), refined.Transform(there.GetVlf2ParentCci().OrIdentity()).Transform(common), at, refined);
-        flight = flight.With(next);
+        _nodes[craft.Id] = new Node(burn, next.Centre, there.PositionCci.Transform(common).NormalizeOrZero(), refined.Transform(there.GetVlf2ParentCci().OrIdentity()).Transform(common), at, refined) { Made = next, Before = State(craft) };
         // The first burn makes the plan on the page the one of the craft.
         if (!Holds(craft) && flight.Plan is { } plan)
         {
@@ -464,21 +497,26 @@ internal static class PlannerBurns
         // How long before the ignition it is left alone, s, and how often this looks, ms.
         const double AloneS = 30.0;
         const long EveryMs = 500;
-        if ((_nodes.Count == 0 && _lost.Count == 0) || Environment.TickCount64 - _nodesMs < EveryMs)
+        if (Environment.TickCount64 - _nodesMs < EveryMs)
             return;
         _nodesMs = Environment.TickCount64;
+        PlannerAgain.Look();
+        if (_nodes.Count == 0 && _lost.Count == 0)
+            return;
         UniverseTime now = Universe.GetElapsedTime();
         FindLost(now);
-        foreach ((string id, Node node) in new List<KeyValuePair<string, Node>>(_nodes))
+        foreach ((string id, Node made) in new List<KeyValuePair<string, Node>>(_nodes))
         {
-            Burn burn = node.Burn;
+            Burn burn = made.Burn;
             Vehicle craft = burn.Vehicle;
-            // Flown, taken out, or changed by the player.
-            if (craft is not { IsDisposed: false } || burn.Time != node.Time || burn.DeltaVVlf != node.DvVlf || (now > node.Time && !Burning(craft, node, now)))
+            if (craft is not { IsDisposed: false } || Watched(id, craft, made, now) is not { } node)
             {
                 _nodes.Remove(id);
                 continue;
             }
+            _nodes[id] = node;
+            if (node.Loose)
+                continue;
             // It is in the plan a frame after it was made.
             if (now > node.Time || !craft.FlightComputer.BurnPlan.TryGetBurn(burn) || craft.FlightComputer.Burn is not { } target || target.StartedAt.HasValue || (target.IgnitionTime - now).Seconds() < AloneS)
                 continue;
@@ -497,9 +535,51 @@ internal static class PlannerBurns
             burn.Time = time;
             burn.DeltaVVlf = dv;
             InputEvents.BurnUpdateBuffer.Add(new InputEvents.BurnUpdateData { Burn = burn, FlightComputer = craft.FlightComputer, Autonomous = true });
-            _nodes[id] = node with { Time = time, DvVlf = dv };
+            _nodes[id] = node with { Time = time, DvVlf = dv, Before = null };
             DefaultCategory.Log.Info($"[AFC] Mission plan of {id}: the burn moves by {(time - node.Time).Seconds():F1} s, because the craft is {first / PlanMath.Deg:F2} deg off its place.");
         }
+    }
+
+    // What is known of a burn now, or null when it is over: flown, cut short or taken out of the flight plan. Only one that has flown moves the plan on.
+    private static Node? Watched(string id, Vehicle craft, Node node, UniverseTime now)
+    {
+        // A burn flown by hand can start late, and a part this small of a burn is none.
+        const double LateS = 600.0, LeastShare = 0.05, AloneS = 30.0;
+        // The game keeps a burn that stopped short, and a stage can take some seconds to light, so one that runs is over after 10 s without thrust.
+        const int QuietLooks = 20;
+        bool there = craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn), burning = Burning(craft, node, now), past = !(node.Burn.Time > now);
+        if (State(craft) is not { } state)
+            return null;
+        node = node with { Seen = node.Seen || there, Started = node.Started || burning };
+        // Changed by the player or split into passes, or its time went by.
+        if (!node.Loose && (node.Burn.Time != node.Time || node.Burn.DeltaVVlf != node.DvVlf || (past && !burning)))
+            node = node with { Loose = true };
+        double mu = craft.Parent.Mu / 1e9;
+        node = node with { Last = state, Quiet = node.Last is { } last && last.Centre == state.Centre && !Turned(mu, last, state) ? node.Quiet + 1 : 0 };
+        // The coast up to the ignition. Thrusters that turn the craft move it a little.
+        if (node.Before is not { } before || (before.Centre != node.Centre && !past) || (there && !past && !node.Started && craft.FlightComputer.Burn is not { StartedAt: not null } && ((craft.FlightComputer.Burn?.IgnitionTime ?? node.Burn.Time) - now).Seconds() > AloneS))
+            return node with { Before = state };
+        if (node.Quiet == 0 || ((burning || (there ? !past : !node.Seen && !past)) && !(node.Started && node.Quiet >= QuietLooks)))
+            return node;
+        double share = node.DvVlf.Length() is > 0.0 and var whole ? node.Burn.DeltaVVlf.Length() / whole : 1.0;
+        // Out of the sphere since: an orbit does not leave it on its own.
+        bool flown = state.Centre != node.Centre || before.Centre != node.Centre ? node.Started || (before.Centre == node.Centre && PlanNext.Shape(before.R, before.V, PlannerFrame.MuOf(node.Centre)).E < 1.0)
+            : CraftBurn.Share(mu, before, node.Burn.Time.Seconds() / DayS, Vector(node.Change) * (1e-3 * share), state) > LeastShare;
+        if (!flown)
+            return there && now.Seconds() < node.Burn.Time.Seconds() + LateS ? node : null;
+        if (_held.GetValueOrDefault(id) is { } held)
+        {
+            PlanFlight after = node.Made is { } made ? held.With(made) : held with { Due = true, Changed = null };
+            Swap(held, after);
+            _work?.Stop.Cancel();
+            // The plan of the page has moved on, so its burn is worked out again.
+            if (_craft == id)
+                _doneMs = Environment.TickCount64 - FreshMs - 1;
+            DefaultCategory.Log.Info($"[AFC] Mission plan of {id}: {node.Made?.Kind.ToString() ?? "burn"} flown.");
+            if (node.Made is { Kind: NextKind.Departure } && state.Centre == node.Centre && state.Centre.Length > 0)
+                PlannerAgain.CheckDeparture(craft, after, state);
+        }
+        return null;
     }
 
     private static bool Burning(Vehicle craft, Node node, UniverseTime now)
@@ -516,7 +596,10 @@ internal static class PlannerBurns
             Burn? burn = Find(id)?.FlightComputer.BurnPlan.Burns.Where(b => Math.Abs(b.Time.Seconds() - saved.TimeS) < NearS && (b.DeltaVVlf - dv).Length() < NearMs + NearShare * dv.Length())
                 .OrderBy(b => Math.Abs(b.Time.Seconds() - saved.TimeS)).FirstOrDefault();
             if (burn != null)
-                _nodes[id] = new Node(burn, saved.Centre, new double3(saved.Place.X, saved.Place.Y, saved.Place.Z), new double3(saved.Change.X, saved.Change.Y, saved.Change.Z), burn.Time, burn.DeltaVVlf);
+                _nodes[id] = new Node(burn, saved.Centre, new double3(saved.Place.X, saved.Place.Y, saved.Place.Z), new double3(saved.Change.X, saved.Change.Y, saved.Change.Z), burn.Time, burn.DeltaVVlf)
+                {
+                    Made = saved.Kind is { } kind ? new NextBurn { Kind = kind, Centre = saved.Centre, Target = saved.Target, T = saved.T, Arrives = saved.Arrives ?? double.NaN } : null,
+                };
             if (burn != null || looked >= MostLooks || now.Seconds() > saved.TimeS)
                 _lost.Remove(id);
             else
@@ -566,6 +649,7 @@ internal static class PlannerBurns
     public static void Drop(Vehicle craft)
     {
         _held.Remove(craft.Id);
+        PlannerAgain.Stop();
         PlannerSession.Unmark(craft.Id);
         Clear();
     }
@@ -578,11 +662,17 @@ internal static class PlannerBurns
     {
         if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
             return;
-        WriteOrDelete(Path.Combine(folder.FullName, FileName), _held.Count > 0 ? _held : null, newSaveId);
+        // A burn that runs is over before a load can find it again.
+        var held = new Dictionary<string, PlanFlight>(_held, StringComparer.Ordinal);
+        foreach ((string id, Node n) in _nodes)
+            if (n is { Started: true, Made: { } made } && held.TryGetValue(id, out PlanFlight? own))
+                held[id] = own.With(made);
+        WriteOrDelete(Path.Combine(folder.FullName, FileName), held.Count > 0 ? held : null, newSaveId);
         WriteOrDelete(Path.Combine(folder.FullName, PageFileName), PlannerSession.ToKeep, newSaveId);
         Dictionary<string, SavedNode> burns = _lost.ToDictionary(l => l.Key, l => l.Value.Node);
         foreach ((string id, Node n) in _nodes)
-            burns[id] = new SavedNode(n.Centre, Vector(n.Place), Vector(n.Change), n.Time.Seconds(), Vector(n.DvVlf));
+            if (!n.Started && (!n.Loose || n.Made != null))
+                burns[id] = new SavedNode(n.Centre, Vector(n.Place), Vector(n.Change), n.Burn.Time.Seconds(), Vector(n.Burn.DeltaVVlf), n.Made?.Kind, n.Made?.Target ?? "", n.Made?.T ?? 0.0, n.Made is { } m && double.IsFinite(m.Arrives) ? m.Arrives : null);
         WriteOrDelete(Path.Combine(folder.FullName, BurnsFileName), burns.Count > 0 ? burns : null, newSaveId);
     }
 
@@ -619,6 +709,7 @@ internal static class PlannerBurns
         _held.Clear();
         _nodes.Clear();
         _lost.Clear();
+        PlannerAgain.Stop();
         Clear();
         if (SaveLoadObserver.CurrentSaveDirectory is not { } folder)
             return;
@@ -676,6 +767,7 @@ internal static class PlannerBurns
             _held[craft == from ? to : craft] = flight.Renamed(from, to);
         }
         PlannerSession.Rename(from, to);
+        PlannerAgain.Stop();
         Clear();
     }
 
@@ -698,6 +790,7 @@ internal static class PlannerBurns
         _held.Clear();
         _nodes.Clear();
         _lost.Clear();
+        PlannerAgain.Stop();
         _compared = default;
         Clear();
     }
