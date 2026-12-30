@@ -81,6 +81,8 @@ public sealed class PlanScene
                 bool real = centre != null && burn is { Phasing: false } made && made.Stop == i && made.Centre == centre.Name;
                 V3[] path = real ? CraftBurn.Outward(burn!.Out.R, burn.Out.V, centre!.Mu, solution.Legs[i].To.Length, Steps * 2) : solution.Legs[i].Whole(Steps * 4);
                 scene.Lines.Add(new SceneLine(path, leg < 0 || i == leg ? SceneInk.PathNow : SceneInk.Path, Leg: i));
+                if (solution.Legs[i].Trim is { } trim)
+                    scene.Marks.Add(new SceneMark(trim.Position, "CORRECTION LEG " + (i + 1), SceneInk.Burn, Leg: i));
                 if (solution.Legs[i].Burn is { } dsm)
                     scene.Marks.Add(new SceneMark(dsm.Position, "BURN LEG " + (i + 1), SceneInk.Burn, Leg: i));
                 // The way from a capture out to its apoapsis can be many times as wide as the moons, so it fills the picture only on its own page.

@@ -42,6 +42,21 @@ public sealed record CraftBurn(string Centre, int Stop, double T, V3 R, V3 V, V3
     /// <summary>A burn that has started still counts as running. Its time lies in its middle, so the second half belongs to it. One that stops short can stand in the flight plan for good, so it does not count for longer.</summary>
     public static bool Runs(double ignitionS, double middleS, double nowS) => nowS - middleS < 1.2 * Math.Max(0.0, middleS - ignitionS) + 10.0;
 
+    /// <summary>How much of a burn is in the coast the craft is on, as a share of what the whole burn changes. The clock can be far on, so it goes by the momentum and the shape, which stay on a coast.</summary>
+    /// <param name="before">The coast before the burn, about the same body.</param>
+    public static double Share(double mu, in CraftState before, double t, V3 change, in CraftState now)
+    {
+        (V3 r, V3 v) = PlanMath.Coast(before.R, before.V, t - before.T, mu);
+        return Apart(mu, before.R, before.V, now.R, now.V) / Math.Max(1e-12, Apart(mu, before.R, before.V, r, v + change));
+    }
+
+    /// <summary>How far two coasts about one body are from each other, as a share of the momentum, with the change of the eccentricity vector.</summary>
+    public static double Apart(double mu, V3 r0, V3 v0, V3 r1, V3 v1)
+    {
+        V3 h0 = V3.Cross(r0, v0), h1 = V3.Cross(r1, v1);
+        return (h1 - h0).Length / h0.Length + (V3.Cross(v1, h1) * (1.0 / mu) - r1.Unit() - V3.Cross(v0, h0) * (1.0 / mu) + r0.Unit()).Length;
+    }
+
     /// <summary>The coast after the burn gets out of the sphere of the body. A burn that does not is only the first part of a departure.</summary>
     public bool Escapes(PlanBody b)
     {

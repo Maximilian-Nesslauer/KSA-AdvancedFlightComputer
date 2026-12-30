@@ -88,6 +88,12 @@ internal static class Program
             Console.WriteLine($"{_failures} of {_checks} sloppy flight checks failed");
             return _failures == 0 ? 0 : 1;
         }
+        if (args.Contains("again"))
+        {
+            Again.Run(system, Check, verbose: args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);
+            Console.WriteLine($"{_failures} of {_checks} checks of solving again failed");
+            return _failures == 0 ? 0 : 1;
+        }
         if (args.Contains("dates"))
         {
             Tours.Dates(system, Check);

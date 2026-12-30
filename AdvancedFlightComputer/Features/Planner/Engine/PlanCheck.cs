@@ -168,9 +168,6 @@ public static class PlanCheck
     {
         if (leg.Entry != null)
             return null;
-        if (leg.Burn is not { } burn)
-            return Coast(leg.From, leg.Velocity, leg.Days, leg.Mu);
-        (V3 r, V3 v) = Coast(leg.From, leg.Velocity, burn.T - leg.Depart, leg.Mu);
-        return Coast(r, v + burn.Change, leg.Arrive - burn.T, leg.Mu);
+        return leg.Flown();
     }
 }

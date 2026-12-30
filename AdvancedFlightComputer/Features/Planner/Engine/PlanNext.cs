@@ -43,7 +43,7 @@ public sealed record NextBurn
     public double Due { get; init; } = double.NaN;
     /// <summary>The burn is not at an apsis, though it changes the orbit about the target.</summary>
     public bool Late { get; init; }
-    /// <summary>What the plan has for this departure, burn on the way, flyby burn or capture, m/s, or 0. A correction has none, and neither has a capture at a moon after a stop at its planet.</summary>
+    /// <summary>What the plan has for this departure, burn on the way, flyby burn or capture, m/s, or 0. A correction has none unless the plan was solved again in flight, and neither has a capture at a moon after a stop at its planet.</summary>
     public double PlannedDv { get; init; }
     /// <summary>What the craft waits for comes at this time, days, or NaN.</summary>
     public double Until { get; init; } = double.NaN;
@@ -105,6 +105,7 @@ public static class PlanNext
     {
         NextKind.Departure => flight.Stops[flight.LeavesFrom(burn)].LeaveDv,
         NextKind.DeepSpace => 1000.0 * flight.Legs[flight.Leg].BurnChange.Length,
+        NextKind.Correction when burn.Centre == flight.Legs[flight.Leg].Centre && flight.Legs[flight.Leg].FixAt is { } at && Math.Abs(burn.T - at) < FixDays + 1.0 => 1000.0 * flight.Legs[flight.Leg].FixChange.Length,
         NextKind.Flyby => flight.Stops[flight.Leg + 1].FlybyDv,
         // From an orbit at a stop to a moon of it, the way is found anew for the least of both burns, so a dearer capture can come with a cheaper departure.
         NextKind.Capture when flight.Leg > 0 && flight.Legs[flight.Leg] is var leg && leg.From == leg.Centre => 0.0,
@@ -157,6 +158,8 @@ public static class PlanNext
             return AtBody(system, flight, now, limits, stop);
         if (now.Centre == leg.Centre)
         {
+            if (leg.FixAt is { } due && due > now.T + limits.LeadDays * 0.5 && Fix(system, leg, to, target, now, limits, stop) is { } planned)
+                return planned;
             if (Beside(target, now) && flight.Leg == flight.Legs.Count - 1)
                 return NextBurn.No("AT " + target.Name.ToUpperInvariant() + ". THE LAST KILOMETRES ARE NOT PLANNED HERE", target.Name);
             bool under = (leg.From != leg.Centre && !(system.Find(leg.From) is { } last && Beside(last, now))) || Coasting(system, leg, target, now) || !(Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0);
@@ -184,6 +187,13 @@ public static class PlanNext
         }
         return NextBurn.No("CRAFT IS NOT ON THE WAY OF THE PLAN", leg.To);
     }
+
+    // How far the burn of a transfer about the star may move from its date in the plan, days.
+    private const double FixDays = 3.0;
+
+    /// <summary>The correction that a plan solved again in flight has on this leg. Null once there is nothing left of it, and the usual corrections do the rest.</summary>
+    private static NextBurn? Fix(PlanSystem system, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop)
+        => FromOrbit(system, leg with { Depart = leg.FixAt!.Value, FixAt = null }, to, target, now, limits, stop) is { Ready: true } burn && burn.Change.Length > Math.Max(1e-3, 2.0 * limits.CutoffMs / 1000.0) ? burn with { Kind = NextKind.Correction } : null;
 
     /// <summary>The burn at a flyby of a body whose sphere is so small that the craft is at periapsis minutes after it enters. It is planned from outside, as the capture there is.</summary>
     private static NextBurn? Early(PlanSystem system, PlanFlight flight, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop)
@@ -1018,7 +1028,7 @@ public static class PlanNext
             return NextBurn.No("NO BURN FOR THIS LEG", target.Name);
         double period = alpha > 0.0 ? 2.0 * Math.PI / (Math.Sqrt(mu * alpha) * alpha) / DayS : 0.0, from = now.T + limits.LeadDays;
         // About the star the date is the plan's. About a planet the craft picks its place on the orbit.
-        double half = leg.Centre.Length == 0 ? Math.Min(3.0, 0.02 * (leg.Arrive - leg.Depart)) : (dated ? 0.05 : 0.5) * period;
+        double half = leg.Centre.Length == 0 ? Math.Min(FixDays, 0.02 * (leg.Arrive - leg.Depart)) : (dated ? 0.05 : 0.5) * period;
         double first = Math.Max(from, leg.Depart - half), last = Math.Max(first + 2.0 * half, leg.Depart + half);
         (V3 P, double T) aim = First(leg, target);
         double met = again?.Invoke(now, last) ?? double.PositiveInfinity;

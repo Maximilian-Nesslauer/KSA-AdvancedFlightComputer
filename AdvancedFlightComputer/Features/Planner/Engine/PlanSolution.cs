@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json.Serialization;
 
 namespace AdvancedFlightComputer.Planner.Engine;
@@ -93,6 +94,10 @@ public sealed class PlanLeg
     public PlanBody? Centre;
     public double Mu;
     public PlanBurn? Burn;
+    /// <summary>A correction before <see cref="Burn"/>, on a leg that was solved again in flight. Null on any other leg. Its share and kick say nothing.</summary>
+    public PlanBurn? Trim;
+    /// <summary>What the burns on the way cost, m/s.</summary>
+    public double BurnDv => (Trim?.Dv ?? 0.0) + (Burn?.Dv ?? 0.0);
     /// <summary>Full turns about the centre between two bodies, as <see cref="PlanMath.Lambert"/> counts them.</summary>
     public int Turns;
     /// <summary>The orbits from the capture up to the burn at <see cref="Depart"/>, when the leg starts from an orbit about the centre.</summary>
@@ -108,33 +113,60 @@ public sealed class PlanLeg
     /// <summary>When the craft starts on this leg: at the capture before it, or at its burn.</summary>
     public double Begins => Lead.Count > 0 ? Lead[0].From : Depart;
 
-    private PlanArc First => Burn is { } burn ? new PlanArc(From, Velocity, burn.Position, Mu, burn.T - Depart) : new PlanArc(From, Velocity, To, Mu, Turns != 0 ? Days : 0.0);
-    private PlanArc? Second => Burn is { } burn ? new PlanArc(burn.Position, burn.After, To, Mu, Arrive - burn.T) : null;
+    // The coasts between the burns on the way.
+    private PlanArc[] Arcs()
+    {
+        if ((Trim ?? Burn) is not { } first)
+            return new[] { new PlanArc(From, Velocity, To, Mu, Turns != 0 ? Days : 0.0) };
+        var start = new PlanArc(From, Velocity, first.Position, Mu, first.T - Depart);
+        PlanBurn last = Burn ?? first;
+        var end = new PlanArc(last.Position, last.After, To, Mu, Arrive - last.T);
+        return ReferenceEquals(last, first) ? new[] { start, end } : new[] { start, new PlanArc(first.Position, first.After, last.Position, Mu, last.T - first.T), end };
+    }
+
+    /// <summary>The state at the end, flown from the start over the burns.</summary>
+    internal (V3 R, V3 V) Flown()
+    {
+        (V3 r, V3 v, double t) = (From, Velocity, Depart);
+        foreach (PlanBurn burn in new[] { Trim, Burn }.OfType<PlanBurn>())
+        {
+            (r, v) = PlanMath.Coast(r, v, burn.T - t, Mu);
+            (v, t) = (v + burn.Change, burn.T);
+        }
+        return PlanMath.Coast(r, v, Arrive - t, Mu);
+    }
 
     /// <summary>The angle flown about the centre, deg, and the lowest radius on the way, km.</summary>
     public (double AngleDeg, double Lowest) Sweep()
     {
-        (double angle, double lowest) = First.Sweep();
-        if (Second is not { } second)
-            return (angle, lowest);
-        (double more, double low) = second.Sweep();
-        return (angle + more, Math.Min(lowest, low));
+        (double angle, double lowest) = (0.0, double.PositiveInfinity);
+        foreach (PlanArc arc in Arcs())
+        {
+            (double more, double low) = arc.Sweep();
+            (angle, lowest) = (angle + more, Math.Min(lowest, low));
+        }
+        return (angle, lowest);
     }
 
     /// <summary>The apoapsis radius of the coast, up to its burn when it has one, or infinity when it escapes.</summary>
-    public double Apoapsis() => First.Apoapsis();
+    public double Apoapsis() => Arcs()[0].Apoapsis();
 
     /// <summary>The apoapsis radius of the coast after the burn, or null without one.</summary>
-    public double? ApoapsisAfter() => Second?.Apoapsis();
+    public double? ApoapsisAfter() => Arcs() is { Length: > 1 } arcs ? arcs[^1].Apoapsis() : null;
 
     /// <summary>Points along the coast, evenly spaced in angle on each side of a burn.</summary>
-    public V3[] Path(int steps)
+    public V3[] Path(int steps) => Path(Arcs(), steps);
+
+    private static V3[] Path(ReadOnlySpan<PlanArc> arcs, int steps)
     {
-        if (Second is not { } second)
-            return First.Path(steps);
-        double before = First.Sweep().AngleDeg, share = before / Math.Max(before + second.Sweep().AngleDeg, 1e-9);
+        if (arcs.Length == 1)
+            return arcs[0].Path(steps);
+        double before = arcs[0].Sweep().AngleDeg, after = 0.0;
+        foreach (PlanArc arc in arcs[1..])
+            after += arc.Sweep().AngleDeg;
+        double share = before / Math.Max(before + after, 1e-9);
         int first = Math.Clamp((int)Math.Round(steps * share), 1, Math.Max(1, steps - 1));
-        V3[] a = First.Path(first), b = second.Path(Math.Max(1, steps - first));
+        V3[] a = arcs[0].Path(first), b = Path(arcs[1..], Math.Max(1, steps - first));
         var path = new V3[a.Length + b.Length - 1];
         a.CopyTo(path, 0);
         Array.Copy(b, 1, path, a.Length, b.Length - 1);
@@ -156,7 +188,7 @@ public sealed class PlanLeg
     internal PlanLeg Copy() => (PlanLeg)MemberwiseClone();
 
     /// <summary>A point about halfway, on the longer side of a burn.</summary>
-    public V3 Middle() => (Second is { } second && Burn!.Share < 0.5 ? second : First).Path(2)[1];
+    public V3 Middle() => Arcs().MaxBy(arc => arc.Days).Path(2)[1];
 }
 
 internal sealed record ReturnEntry(double T, V3 Velocity, V3 Towards, double Radius, Landing Land, double Penalty);
