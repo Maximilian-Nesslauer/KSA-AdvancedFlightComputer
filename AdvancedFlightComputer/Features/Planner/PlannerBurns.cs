@@ -50,10 +50,8 @@ internal static class PlannerBurns
         public NextBurn? Made { get; init; }
         /// <summary>The coast before it.</summary>
         public CraftState? Before { get; init; }
-        /// <summary>The coast when it was last looked at. While that changes, an engine runs.</summary>
-        public CraftState? Last { get; init; }
-        /// <summary>For how many looks it has stayed the same.</summary>
-        public int Quiet { get; init; }
+        /// <summary>The coast that the craft has stayed on since then, on the clock of the game. While that changes, an engine runs.</summary>
+        public (CraftState Coast, UniverseTime Since)? Still { get; init; }
         /// <summary>It is in the flight plan a frame after it was made. Once it was there, it is gone when it is not.</summary>
         public bool Seen { get; init; }
         public bool Started { get; init; }
@@ -545,21 +543,25 @@ internal static class PlannerBurns
     {
         // A burn flown by hand can start late, and a part this small of a burn is none.
         const double LateS = 600.0, LeastShare = 0.05, AloneS = 30.0;
-        // The game keeps a burn that stopped short, and a stage can take some seconds to light, so one that runs is over after 10 s without thrust.
-        const int QuietLooks = 20;
+        // The game keeps a burn that stopped short, and a stage can take some seconds to light, so one that runs is over after this long without thrust, s.
+        const double QuietS = 10.0;
         bool there = craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn), burning = Burning(craft, node, now), past = !(node.Burn.Time > now);
         if (State(craft) is not { } state)
             return null;
+        bool lights = burning && !node.Started;
         node = node with { Seen = node.Seen || there, Started = node.Started || burning };
         // Changed by the player or split into passes, or its time went by.
         if (!node.Loose && (node.Burn.Time != node.Time || node.Burn.DeltaVVlf != node.DvVlf || (past && !burning)))
             node = node with { Loose = true };
         double mu = craft.Parent.Mu / 1e9;
-        node = node with { Last = state, Quiet = node.Last is { } last && last.Centre == state.Centre && !Turned(mu, last, state) ? node.Quiet + 1 : 0 };
+        // Against the start of the quiet time, because a weak engine changes little from one look to the next. A paused game says nothing of the engine, so only its own clock counts.
+        if (lights || node.Still is not { } still || still.Coast.Centre != state.Centre || Turned(mu, still.Coast, state))
+            node = node with { Still = still = (state, now) };
+        double quiet = (now - still.Since).Seconds();
         // The coast up to the ignition. Thrusters that turn the craft move it a little.
         if (node.Before is not { } before || (before.Centre != node.Centre && !past) || (there && !past && !node.Started && craft.FlightComputer.Burn is not { StartedAt: not null } && ((craft.FlightComputer.Burn?.IgnitionTime ?? node.Burn.Time) - now).Seconds() > AloneS))
             return node with { Before = state };
-        if (node.Quiet == 0 || ((burning || (there ? !past : !node.Seen && !past)) && !(node.Started && node.Quiet >= QuietLooks)))
+        if (!(quiet > 0.0) || ((burning || (there ? !past : !node.Seen && !past)) && !(node.Started && quiet >= QuietS)))
             return node;
         double share = node.DvVlf.Length() is > 0.0 and var whole ? node.Burn.DeltaVVlf.Length() / whole : 1.0;
         // Out of the sphere since: an orbit does not leave it on its own.

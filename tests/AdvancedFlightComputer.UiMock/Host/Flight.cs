@@ -9,6 +9,18 @@ internal static class Flight
 {
     private static double Now => Universe.GetElapsedTime().Days;
 
+    // How long the clock still runs, s.
+    private static double _runs;
+
+    /// <summary>Called each frame. The clock runs for some seconds after a burn, because the planner cannot tell a cutoff from a pause while it stands still.</summary>
+    public static void Frame(double seconds)
+    {
+        if (!(_runs > 0.0))
+            return;
+        _runs -= seconds;
+        Universe.Clock += seconds;
+    }
+
     /// <summary>Goes to the burn in the flight plan and flies it.</summary>
     /// <param name="share">Of the change of velocity. A sloppy burn is a few percent off.</param>
     public static void FlyBurn(Vehicle craft, double share = 1.0)
@@ -16,11 +28,18 @@ internal static class Flight
         if (craft.FlightComputer.BurnPlan.Burns.FirstOrDefault() is not { } burn)
             return;
         To(craft, burn.Time.Days);
-        StateVectors at = craft.Orbit.GetStateVectorsAt(burn.Time);
-        double3 change = burn.DeltaVVlf.Transform(at.GetVlf2ParentCci() ?? doubleQuat.Identity).Transform(craft.Parent.GetCci2Cce()) * (share / 1000.0);
-        (V3 r, V3 v) = craft.Orbit.At(burn.Time.Days);
-        craft.Orbit = new Orbit(craft.Parent, r, v + change.Planner(), burn.Time.Days);
+        Thrust(craft, burn, share);
         Delete(craft);
+        _runs = 3.0;
+    }
+
+    /// <summary>A share of the burn, flown where the craft is now.</summary>
+    public static void Thrust(Vehicle craft, Burn burn, double share)
+    {
+        StateVectors at = craft.Orbit.GetStateVectorsAt(Universe.GetElapsedTime());
+        double3 change = burn.DeltaVVlf.Transform(at.GetVlf2ParentCci() ?? doubleQuat.Identity).Transform(craft.Parent.GetCci2Cce()) * (share / 1000.0);
+        (V3 r, V3 v) = craft.Orbit.At(Now);
+        craft.Orbit = new Orbit(craft.Parent, r, v + change.Planner(), Now);
     }
 
     public static void Delete(Vehicle craft)

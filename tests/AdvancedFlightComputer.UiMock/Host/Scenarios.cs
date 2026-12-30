@@ -24,6 +24,7 @@ internal static class Scenarios
         ("changed", "The same craft on its way after a good departure, with an edit of the plan that it does not fly yet.", Changed),
         ("again", "The same craft on its way past Venus after a departure 5 % short that was not topped up, with the rest of its plan solved again.", Again),
         ("deleted", "The burn made and deleted, then made and flown well, with the plan as it was each time.", Deleted),
+        ("paused", "The departure burn with the game paused in it, a weak engine and a late stage, then cut short, with one alert at the end.", Paused),
         ("saturn", "A craft about Titan before a tour of the moons of Saturn.", Saturn),
     };
 
@@ -165,6 +166,71 @@ internal static class Scenarios
         Expect(PlannerSession.Note == PlannerText.RestKept, "THE PAGE SAYS THAT IT STAYS");
         foreach (string wait in Solved().Concat(Burn(craft)))
             yield return wait;
+    }
+
+    private static IEnumerable<string> Paused()
+    {
+        foreach (string wait in InOrbit())
+            yield return wait;
+        Vehicle craft = Program.ControlledVehicle!;
+        PlannerBurns.Create(craft);
+        InputEvents.Apply();
+        yield return "BURN CREATED";
+        Burn burn = craft.FlightComputer.BurnPlan.Burns[0];
+        BurnTarget target = craft.FlightComputer.Burn!;
+        double length = burn.DeltaVVlf.Length();
+        target.IgnitionTime = new UniverseTime(burn.Time.Seconds() - 150.0);
+        Flight.To(craft, (target.IgnitionTime.Seconds() - 60.0) / PlanMath.DayS);
+        foreach (string wait in Runs(craft, burn, 2.0, 0.0, "COAST"))
+            yield return wait;
+        Flight.To(craft, target.IgnitionTime.Days);
+        target.StartedAt = target.IgnitionTime;
+        AfcAlerts.Shown.Clear();
+        PlanFlight held = PlannerBurns.Held(craft.Id)!;
+        bool Goes() => ReferenceEquals(PlannerBurns.Held(craft.Id), held) && AfcAlerts.Shown.Count == 0;
+        foreach (string wait in Runs(craft, burn, 5.0, length / 15.0, "BURN RUNS"))
+            yield return wait;
+        Expect(Goes(), "THE BURN IS NOT OVER WHILE IT RUNS");
+        for (long from = Environment.TickCount64; Environment.TickCount64 - from < 14000;)
+            yield return "GAME PAUSED";
+        Expect(Goes(), "THE BURN IS NOT OVER IN A PAUSE");
+        // Less in one look than the least change of an orbit that counts.
+        foreach (string wait in Runs(craft, burn, 14.0, 0.02, "WEAK ENGINE"))
+            yield return wait;
+        Expect(Goes(), "THE BURN IS NOT OVER WITH A WEAK ENGINE");
+        foreach (string wait in Runs(craft, burn, 6.0, 0.0, "NEXT STAGE LIGHTS LATE"))
+            yield return wait;
+        Expect(Goes(), "THE BURN IS NOT OVER BETWEEN STAGES");
+        foreach (string wait in Runs(craft, burn, 6.0, length / 15.0, "BURN RUNS"))
+            yield return wait;
+        Expect(Goes(), "THE BURN IS NOT OVER AFTER THE STAGE");
+        // Cut short, and the game keeps it in the flight plan.
+        foreach (string wait in Runs(craft, burn, 14.0, 0.0, "BURN CUT SHORT"))
+            yield return wait;
+        for (int i = 0; AfcAlerts.Shown.Count == 0; i++)
+            yield return Expect(i < 1000, "ALERT FOR THE REST OF THE DEPARTURE");
+        Expect(PlannerBurns.Held(craft.Id) is { Due: true } && craft.FlightComputer.BurnPlan.BurnCount == 1, "THE CUT BURN IS SEEN FLOWN");
+        foreach (string wait in Runs(craft, burn, 5.0, 0.0, "AFTER THE CUTOFF"))
+            yield return wait;
+        Expect(AfcAlerts.Shown.Count == 1, "ONE ALERT");
+        Flight.Delete(craft);
+        foreach (string wait in Burn(craft))
+            yield return wait;
+    }
+
+    /// <summary>The clock at the speed of the real one, with an engine of this many m/s2 along the burn.</summary>
+    private static IEnumerable<string> Runs(Vehicle craft, Burn burn, double seconds, double thrust, string what)
+    {
+        double from = Universe.Clock, all = burn.DeltaVVlf.Length();
+        for (long last = Environment.TickCount64; Universe.Clock - from < seconds;)
+        {
+            yield return what;
+            double step = (Environment.TickCount64 - last) / 1000.0;
+            last = Environment.TickCount64;
+            Universe.Clock += step;
+            if (thrust > 0.0)
+                Flight.Thrust(craft, burn, thrust * step / all);
+        }
     }
 
     private static string Expect(bool holds, string what) => holds ? what : throw new InvalidOperationException("NOT SO: " + what);
