@@ -106,6 +106,7 @@ internal static class Windows
             check(CraftBurn.Of(system, flight, next, new CraftState("EARTH", r0, v0, burn.T - 0.3)) is { Stop: 0, Phasing: false } before && (before.R - r).Length < 1e-3 && (before.Out.V - burn.Out.V).Length < 1e-6, "DRAWN AFTER CUTOFF: the burn on the orbit it was found for");
             check(CraftBurn.Of(system, flight, next, new CraftState("EARTH", r1, v1, burn.T + 200.0 / DayS)) == null, "DRAWN AFTER CUTOFF: not on top of the orbit it has made");
             check(burn.Near(burn with { T = burn.T + 60.0 / DayS, Change = burn.Change * 1.05 }) && !burn.Near(burn with { T = burn.T + 0.02 }) && !burn.Near(burn with { Change = v.Unit() * 0.3 }), "DRAWN BURN: another burn of the player is not the departure");
+            check(CraftBurn.Runs(700.0, 1000.0, 710.0) && CraftBurn.Runs(700.0, 1000.0, 1300.0) && !CraftBurn.Runs(700.0, 1000.0, 1400.0) && !CraftBurn.Runs(1e18, 1000.0, 1011.0), "DRAWN BURN: a burn that stopped short holds the picture");
             far = scene.Marks.Find(m => m.Label == "DEPARTURE BURN")!.At.Unit().Z - far;
         }
         PlanBody titan = system["TITAN"], saturn = system["SATURN"];

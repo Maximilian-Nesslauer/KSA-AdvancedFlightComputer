@@ -39,6 +39,9 @@ public sealed record CraftBurn(string Centre, int Stop, double T, V3 R, V3 V, V3
         return Centre == other.Centre && Math.Abs(T - other.T) < NearS / DayS && (Change - other.Change).Length * 1000.0 < LeastMs + Share * Dv;
     }
 
+    /// <summary>A burn that has started still counts as running. Its time lies in its middle, so the second half belongs to it. One that stops short can stand in the flight plan for good, so it does not count for longer.</summary>
+    public static bool Runs(double ignitionS, double middleS, double nowS) => nowS - middleS < 1.2 * Math.Max(0.0, middleS - ignitionS) + 10.0;
+
     /// <summary>The coast after the burn gets out of the sphere of the body. A burn that does not is only the first part of a departure.</summary>
     public bool Escapes(PlanBody b)
     {

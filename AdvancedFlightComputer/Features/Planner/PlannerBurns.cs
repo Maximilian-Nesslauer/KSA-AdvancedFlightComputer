@@ -204,7 +204,8 @@ internal static class PlannerBurns
             _drawn = ("", null, 0);
             return null;
         }
-        bool same = _drawn.Craft == craft.Id, burning = craft.FlightComputer.Burn is { StartedAt: not null };
+        bool same = _drawn.Craft == craft.Id, burning = craft.FlightComputer.Burn is { StartedAt: not null } target
+            && CraftBurn.Runs(target.IgnitionTime.Seconds(), target.ImpulsiveInstant.Seconds(), Universe.GetElapsedTime().Seconds());
         if (same && !burning && Environment.TickCount64 - _drawn.Ms < EveryMs)
             return _drawn.Burn;
         // From the ignition on, the orbit of the craft has a part of the burn in it, so the picture stays as it was until the search gives the burn after this one.
@@ -370,8 +371,9 @@ internal static class PlannerBurns
             return "A BURN IS ALREADY PLANNED";
         if (burn.T <= PlannerFrame.Now)
             return "WORKING OUT BURN";
-        // Nothing else compares a plan from a free orbit with the one the craft is in.
-        if (!Holds(craft) && burn.Kind == NextKind.Departure && PlannerSession.Plan?.Events[0].Parked == null && Ui.Logic.PlannerText.Missed(burn.Dv, burn.PlannedDv))
+        // Nothing else compares a plan from a free orbit with the one the craft is in. About the star and on the way out of a sphere there is no ORBIT to set.
+        if (!Holds(craft) && burn.Kind == NextKind.Departure && PlannerSession.Plan?.Events[0].Parked == null && Ui.Logic.PlannerText.Missed(burn.Dv, burn.PlannedDv)
+            && PlannerSession.System is { } system && PlannerFrame.Start(system, craft).Parked != null)
             return Ui.Logic.PlannerText.FreeOrbit;
         if (PatchAt(craft, burn) == null)
             return "BURN NOT ON TRAJECTORY";
@@ -500,9 +502,8 @@ internal static class PlannerBurns
         }
     }
 
-    // The time of a burn lies in its middle, so the second half still belongs to it. A burn that stops short does not hold the page for longer.
     private static bool Burning(Vehicle craft, Node node, UniverseTime now)
-        => craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) && craft.FlightComputer.Burn is { StartedAt: not null } target && (now - node.Time).Seconds() < 1.2 * (node.Time - target.IgnitionTime).Seconds() + 10.0;
+        => craft.FlightComputer.BurnPlan.TryGetBurn(node.Burn) && craft.FlightComputer.Burn is { StartedAt: not null } target && CraftBurn.Runs(target.IgnitionTime.Seconds(), node.Time.Seconds(), now.Seconds());
 
     // After a load the burns of the flight plan are other objects, with the time and the change of velocity they were saved with.
     private static void FindLost(UniverseTime now)
