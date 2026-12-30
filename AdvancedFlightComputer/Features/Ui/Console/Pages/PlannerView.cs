@@ -52,7 +52,7 @@ internal static class PlannerView
 
     // The scene of the picture, kept until what it shows changes.
     private static PlanScene? _scene;
-    private static (int Version, string View) _sceneOf;
+    private static (int Version, string View, CraftBurn? Burn) _sceneOf;
 
     private static PlanSystem System => PlannerSession.System!;
     private static MissionPlan Plan => PlannerSession.Plan!;
@@ -1668,13 +1668,15 @@ internal static class PlannerView
         PlanBody? centre = e < 0 ? CentreOf(s, leg) : null;
         string view2 = e >= 0 ? "E" + e + Plan.Events[e].Body : "MAP" + (centre?.Name ?? "");
         string key = view2 + "/" + leg;
-        if (_scene == null || _sceneOf != (PlannerSession.Version, key))
+        Vehicle? source = PlannerSession.Source is { IsDisposed: false } own ? own : null;
+        CraftBurn? burn = PlannerBurns.Drawn(source);
+        if (_scene == null || _sceneOf != (PlannerSession.Version, key, burn))
         {
-            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch) : PlanScene.Map(System, Plan, s, centre, leg, PlannerSession.Launch);
-            _sceneOf = (PlannerSession.Version, key);
+            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch, burn) : PlanScene.Map(System, Plan, s, centre, leg, PlannerSession.Launch, burn);
+            _sceneOf = (PlannerSession.Version, key, burn);
         }
         bool landing = e >= 0 && Plan.Events[e].Then == Outcome.Ground;
-        PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint);
+        PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint, CraftOn(source, e, centre));
         if (click.Event >= 0)
             Open(2 * click.Event + 1);
         else if (click.Leg >= 0)
@@ -1686,6 +1688,20 @@ internal static class PlannerView
             (double lat, double lon) = PlanPass.Ground(ground, _scene.Spin);
             MoveSite(e, lat, lon);
         }
+    }
+
+    // The craft where it is now, in the frame of the picture. A picture of an event shows it only in orbit at that body.
+    private static PictureCraft? CraftOn(Vehicle? source, int e, PlanBody? centre)
+    {
+        if (source == null || PlannerBurns.State(source) is not { } now)
+            return null;
+        string name = source.Id.ToUpperInvariant();
+        if (e >= 0)
+        {
+            PlanBody b = System[Plan.Events[e].Body];
+            return !b.Craft && now.Centre == b.Name ? new PictureCraft(b.ToBody(now.R), b.ToBody(now.V), null, name, name) : null;
+        }
+        return CraftSpot.Of(System, centre, now) is not { } spot ? null : new PictureCraft(spot.At, now.V, spot.Near != null ? spot.NearAt : null, name, PlannerText.CraftAt(name, spot.Near?.Name.ToUpperInvariant() ?? ""));
     }
 
     private static void DrawPorkchop(in PageContext ctx, PlanChart chart, PlanSolution s)

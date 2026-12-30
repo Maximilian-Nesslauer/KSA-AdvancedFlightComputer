@@ -120,6 +120,7 @@ internal static class PlannerText
     public static string OverPlan(string kind, double planned, bool elsewhere) => BurnWord(kind) + " OVER PLAN. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (elsewhere ? ". USE PLAN FROM CRAFT." : ".");
 
     public const string OtherOrbit = "PLAN LEAVES FROM ANOTHER ORBIT THAN THIS CRAFT IS IN. RE-SOLVE.";
+    public const string FreeOrbit = "PLAN LEAVES FROM A FREE ORBIT, FAR FROM THE ONE OF THIS CRAFT. SET ORBIT TO CRAFT.";
 
     /// <summary>The events that lost their limit on the arrival when two of them changed places.</summary>
     public static string ArriveDropped(string note, System.Collections.Generic.IReadOnlyCollection<string> events)
@@ -257,6 +258,11 @@ internal static class PlannerText
     public static string Signed(double value, string format, string unit) => (value >= 0.0 ? "+" : "") + value.ToString(format, Fmt.Inv) + unit;
 
     public static string SpeedKm(double kmPerS) => kmPerS.ToString("F3", Fmt.Inv) + " km/s";
+
+    /// <summary>The label of the craft where only the body it is at has a place on the screen.</summary>
+    public static string CraftAt(string craft, string body) => body.Length > 0 ? craft + " AT " + body : craft;
+
+    public static string OnLeg(int leg, int legs, double share) => string.Create(Fmt.Inv, $"LEG {leg} OF {legs}  {Math.Clamp(share * 100.0, 0.0, 100.0):F0} %");
 
     /// <summary>A distance in km, or in AU when it is one between planets.</summary>
     public static string Far(double km) => km >= 1.5e7 ? (km / 149597870.7).ToString("F3", Fmt.Inv) + " AU" : Fmt.Km(km);

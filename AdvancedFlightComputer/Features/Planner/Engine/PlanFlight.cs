@@ -234,6 +234,9 @@ public sealed record PlanFlight
         }
     }
 
+    /// <summary>The stop a departure leaves from. In orbit at a stop the flight is still on the leg to it.</summary>
+    public int LeavesFrom(NextBurn burn) => Stops[Leg + 1].Body == burn.Target ? Leg : Leg + 1;
+
     /// <summary>The same flight once this burn is made: another transfer has another arrival.</summary>
     public PlanFlight With(NextBurn burn)
     {

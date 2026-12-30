@@ -81,14 +81,15 @@ internal static class PlannerReadouts
         PlanStop at = s.Stops[index];
         PlanLeg? into = index > 0 ? s.Legs[index - 1] : null, away = index < s.Plan.Last ? s.Legs[index] : null;
         text.TopLeft.Add((PlannerText.Page(2 * index + 1, PlannerView.NameOf(e)), PlannerView.KindOf(s.Plan, index)));
-        text.TopLeft.Add((index == 0 ? "DEPARTURE" : "ARRIVAL", PlannerView.When(at.T)));
-        if (index > 0 && at.DepartAt is { } leaves)
+        text.TopLeft.Add((index == 0 ? "DEPARTURE" : "ARRIVAL", PlannerView.When(index == 0 && scene.Burn is { } first ? first.T : at.T)));
+        if (index > 0 && (scene.Burn?.T ?? at.DepartAt) is { } leaves)
             text.TopLeft.Add(("DEPARTURE", PlannerView.When(leaves)));
         text.TopLeft.Add(("STATUS", PlanStatus.Of(system, s, index, PlannerSession.Launch, PlannerSession.Breaches).Text));
 
         if (into?.Arriving is { } arriving)
             text.TopRight.Add((b.Craft ? "REL SPEED IN" : "V INF IN", Speed(arriving.Length)));
-        if (away?.Leaving is { } leaving)
+        // That of the real burn, as at the asymptote. The plan has the speed at the edge of the sphere.
+        if (((scene.Burn != null ? scene.Passes.Find(p => !p.Inbound)?.Speed : null) ?? away?.Leaving) is { } leaving)
         {
             text.TopRight.Add((b.Craft ? "REL SPEED OUT" : "V INF OUT", Speed(leaving.Length)));
             if (index == 0 && !b.Craft)
@@ -101,7 +102,7 @@ internal static class PlannerReadouts
             text.TopRight.Add(("ASYMPTOTE RA", Fmt.Deg(ra)));
             text.TopRight.Add(("ASYMPTOTE DEC", Fmt.Deg(dec)));
             if (b.Sphere > pass.PeRadius)
-                text.TopRight.Add((pass.Inbound ? "SOI ENTRY" : "SOI EXIT", PlannerView.When(at.T + (pass.Inbound ? -1.0 : 1.0) * pass.DaysTo(b.Sphere))));
+                text.TopRight.Add((pass.Inbound ? "SOI ENTRY" : "SOI EXIT", PlannerView.When((pass.Inbound ? at.T : scene.Burn?.T ?? at.T) + (pass.Inbound ? -1.0 : 1.0) * pass.DaysTo(b.Sphere))));
         }
 
         text.BottomLeft.Add(("DV", Fmt.DvWhole(at.Dv)));
@@ -151,7 +152,7 @@ internal static class PlannerReadouts
         PlanStop at = s.Stops[index];
         PlanBody b = system[e.Body];
         var lines = new List<string>();
-        (double lat, double lon) = PlanPass.Ground(mark.At, scene.Spin);
+        (double lat, double lon) = PlanPass.Ground(mark.At, mark.Ground ?? scene.Spin);
         if (mark.Ink == SceneInk.Site)
         {
             lines.Add(Place(lat, lon));
@@ -159,6 +160,13 @@ internal static class PlannerReadouts
         }
         if (mark.Ink == SceneInk.Target)
             return Array.Empty<string>();
+        // The burn of the craft itself, and not the one of the plan.
+        if (mark.Burn is { } real)
+        {
+            // The scene has the spin of the arrival, and a stay turns the ground on under the burn after it.
+            (lat, lon) = PlanPass.Ground(mark.At, b.Spin(real.T));
+            return Leaving(real).Concat(new[] { "ALT " + Fmt.Km(mark.At.Length - b.Radius) + "  " + Speed((real.V + real.Change).Length), Place(lat, lon) }).ToArray();
+        }
         bool capture = mark.Label.StartsWith("CAPTURE", StringComparison.Ordinal);
         double? dv = mark.Label.StartsWith("PLANE", StringComparison.Ordinal) ? at.Meet?.PlaneDv
             : at.Land != null ? at.Land.CaptureDv
@@ -173,6 +181,19 @@ internal static class PlannerReadouts
         lines.Add("ALT " + Fmt.Km(mark.At.Length - b.Radius) + (pass != null ? "  " + Speed(pass.PeSpeed) : ""));
         lines.Add(Place(lat, lon));
         return lines.ToArray();
+    }
+
+    /// <summary>The lines under the burn that leaves a stop, as the craft makes it.</summary>
+    public static string[] Leaving(CraftBurn burn) => new[] { "DV " + Fmt.DvWhole(burn.Dv), PlannerView.When(burn.T) };
+
+    /// <summary>The lines under the craft: how far it is on the plan it flies, when that is the one shown.</summary>
+    public static string[] Craft(KSA.Vehicle craft, PlanSolution? s)
+    {
+        if (s == null || PlannerBurns.Shown(craft) != PlanShown.Flown || PlannerBurns.Held(craft.Id) is not { } flight)
+            return Array.Empty<string>();
+        if (CraftSpot.Progress(s, flight.Leg, PlannerFrame.Now) is { } share)
+            return new[] { PlannerText.OnLeg(flight.Leg + 1, s.Legs.Count, share) };
+        return PlannerBurns.Next is { Ready: true } burn ? new[] { PlannerText.BurnName(burn.Kind.ToString(), burn.Target, "") + " " + PlannerView.When(burn.T) } : Array.Empty<string>();
     }
 
     /// <summary>The lines under a burn on a leg.</summary>

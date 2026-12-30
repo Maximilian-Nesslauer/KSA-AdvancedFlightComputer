@@ -25,6 +25,12 @@ internal static class Program
     {
         using JsonDocument file = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "mockup.json")));
         PlanSystem system = MockupSystem.Read(file.RootElement);
+        if (args.Contains("drawn"))
+        {
+            Windows.Drawn(system, system["EARTH"], Check);
+            Console.WriteLine($"{_failures} of {_checks} drawn checks failed");
+            return _failures;
+        }
         if (args.Contains("gaps"))
         {
             Gaps.Run(system, Check, args.FirstOrDefault(a => a.StartsWith("only="))?[5..]);

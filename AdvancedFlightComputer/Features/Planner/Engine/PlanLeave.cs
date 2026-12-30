@@ -45,12 +45,27 @@ public static class PlanLeave
         return way;
     }
 
+    /// <summary>The burn that <see cref="Burn"/> prices, on an orbit held about a body: where, and what it adds. After the turn at apoapsis when that is cheaper.</summary>
+    /// <param name="leave">Against the body, km/s, common frame.</param>
+    public static CraftBurn? Place(PlanBody b, HeldOrbit held, V3 leave, double t, int stop)
+    {
+        if (b.Craft || !held.HasPlane || !(b.Mu > 0.0) || !(leave.Length > 0.0))
+            return null;
+        double rp = b.Radius + held.Pe, ra = b.Radius + Math.Max(held.Ap, held.Pe);
+        V3 n = Turned(b, held.ToPeriapsis, held.Normal, rp, ra, leave) is { } way ? way.Normal : held.Normal;
+        (double dv, V3 r, V3 v, V3 w) = Best(b, held.ToPeriapsis, n, rp, ra, leave);
+        return dv < 1e6 ? new CraftBurn(b.Name, stop, t, r, v, w - v) : null;
+    }
+
     // One burn at the best place of the orbit.
-    private static double Single(PlanBody b, V3 p, V3 n, double rp, double ra, V3 leave)
+    private static double Single(PlanBody b, V3 p, V3 n, double rp, double ra, V3 leave) => Best(b, p, n, rp, ra, leave).Dv;
+
+    private static (double Dv, V3 R, V3 V, V3 After) Best(PlanBody b, V3 p, V3 n, double rp, double ra, V3 leave)
     {
         ra = Math.Max(ra, rp);
         double mu = b.Mu, e = (ra - rp) / (ra + rp), h = Math.Sqrt(mu * rp * (1.0 + e)), speed = Math.Sqrt(Math.Max(1e-6, b.FarSq(leave.Length))), low = b.Radius + b.EntryAlt;
         V3 u = leave.Unit(), q = V3.Cross(n, p);
+        (V3 R, V3 V, V3 After) here = default;
         double At(double nu)
         {
             double c = Math.Cos(nu), s = Math.Sin(nu), r = h * h / mu / (1.0 + e * c), least = 1e9;
@@ -66,7 +81,8 @@ public static class PlanLeave
                 V3 w = u * (k + 0.5 * speed) + o * (k - 0.5 * speed);
                 if (V3.Dot(w, o) < 0.0 && (V3.Cross(o * r, w) is var x) && V3.Dot(x, x) / mu is var pp && pp / (1.0 + Math.Sqrt(1.0 + pp * speed * speed / mu)) < low)
                     continue;
-                least = Math.Min(least, (w - v).Length);
+                if ((w - v).Length < least)
+                    (least, here) = ((w - v).Length, (o * r, v, w));
             }
             return least;
         }
@@ -95,7 +111,8 @@ public static class PlanLeave
                 fc = At(c1);
             }
         }
-        return 1000.0 * Math.Min(best, Math.Min(fa, fc));
+        double least1 = At(best <= Math.Min(fa, fc) ? at : fa < fc ? a : c1);
+        return (1000.0 * least1, here.R, here.V, here.After);
     }
 
     /// <summary>The orbit after an arrival from which it is cheapest to go on, and what leaving it costs, m/s. The plane is free unless the event limits it: the one through both ways costs no turn.</summary>

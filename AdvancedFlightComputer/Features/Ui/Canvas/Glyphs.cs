@@ -130,6 +130,20 @@ internal static class Glyphs
         dl.AddLine(c + new float2(r * 0.35f, 0f), c + new float2(r * 0.35f, -r * 1.8f), col, MathF.Max(1f, r * 0.2f));
     }
 
+    /// <summary>The craft: an arrowhead with a notch, along the unit vector <paramref name="way"/>, on a dark edge so it shows on a bright body.</summary>
+    public static void Craft(ImDrawListPtr dl, float2 c, float2 way, float r, ImColor8 col, ImColor8 edge)
+    {
+        void Head(float2 at, float s, ImColor8 ink)
+        {
+            var side = new float2(-way.Y, way.X);
+            float2 tip = at + way * s, notch = at - way * (s * 0.35f), left = at - way * (s * 0.8f) + side * (s * 0.75f), right = at - way * (s * 0.8f) - side * (s * 0.75f);
+            dl.AddTriangleFilled(tip, left, notch, ink);
+            dl.AddTriangleFilled(tip, notch, right, ink);
+        }
+        Head(c, r * 1.4f, edge);
+        Head(c, r, col);
+    }
+
     /// <summary>A landing site: a ring with a crosshair.</summary>
     public static void Site(ImDrawListPtr dl, float2 c, float r, ImColor8 col, float thick)
     {

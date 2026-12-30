@@ -11,10 +11,13 @@ public enum SceneInk { Body, Path, PathNow, Orbit, Burn, Site, Target, Track, Su
 /// <param name="Event">The event a click opens, or -1.</param>
 /// <param name="Body">The body a click adds, or empty.</param>
 /// <param name="Leg">The leg a click opens, or -1.</param>
-public sealed record SceneMark(V3 At, string Label, SceneInk Ink, int Event = -1, string Body = "", int Leg = -1);
+/// <param name="Burn">The burn as the craft makes it, in the frame of the picture, or null for one of the plan alone.</param>
+/// <param name="Ground">For a place on the ground: the longitude of the prime meridian that it is given for, deg. It turns with the ground, and all else stays with the stars, where the orbits of the game are.</param>
+public sealed record SceneMark(V3 At, string Label, SceneInk Ink, int Event = -1, string Body = "", int Leg = -1, CraftBurn? Burn = null, double? Ground = null);
 
 /// <param name="Leg">The leg the line is a part of, or -1. It sets the colour.</param>
-public sealed record SceneLine(V3[] Points, SceneInk Ink, bool Dashed = false, int Leg = -1);
+/// <param name="Ground">As at <see cref="SceneMark"/>.</param>
+public sealed record SceneLine(V3[] Points, SceneInk Ink, bool Dashed = false, int Leg = -1, double? Ground = null);
 
 /// <summary>Lines and marks in km, about a body at the origin. It is a map of coasts while <see cref="Radius"/> is 0, and else a globe.</summary>
 public sealed class PlanScene
@@ -24,6 +27,8 @@ public sealed class PlanScene
     /// <summary>The hyperbolas of the event, the one it arrives on first.</summary>
     public List<PlanPass> Passes { get; } = new();
     public double Radius { get; init; }
+    /// <summary>The burn that leaves the event, in the frame of the picture, when it is one on an orbit that is known. Never one before the departure.</summary>
+    public CraftBurn? Burn { get; private set; }
     /// <summary>What the picture has to show, as a distance from the origin.</summary>
     public double Extent { get; set; } = 1.0;
     /// <summary>The direction to the star from a globe, and the longitude of its prime meridian, deg.</summary>
@@ -40,7 +45,7 @@ public sealed class PlanScene
 
     /// <summary>The coasts about the star, or about one planet when <paramref name="centre"/> names it.</summary>
     /// <param name="leg">The leg to stand out, or -1 for all alike.</param>
-    public static PlanScene Map(PlanSystem system, MissionPlan plan, PlanSolution? solution, PlanBody? centre, int leg, LaunchPlan? launch = null)
+    public static PlanScene Map(PlanSystem system, MissionPlan plan, PlanSolution? solution, PlanBody? centre, int leg, LaunchPlan? launch = null, CraftBurn? burn = null)
     {
         var scene = new PlanScene();
         bool solved = solution is { Ok: true } && solution.Plan.Events.Count == plan.Events.Count;
@@ -72,15 +77,17 @@ public sealed class PlanScene
             {
                 if (solution.Legs[i].Centre != centre)
                     continue;
-                V3[] path = solution.Legs[i].Whole(Steps * 4);
+                // From the orbit of the craft to a moon: the coast that the burn really starts.
+                bool real = centre != null && burn is { Phasing: false } made && made.Stop == i && made.Centre == centre.Name;
+                V3[] path = real ? CraftBurn.Outward(burn!.Out.R, burn.Out.V, centre!.Mu, solution.Legs[i].To.Length, Steps * 2) : solution.Legs[i].Whole(Steps * 4);
                 scene.Lines.Add(new SceneLine(path, leg < 0 || i == leg ? SceneInk.PathNow : SceneInk.Path, Leg: i));
-                if (solution.Legs[i].Burn is { } burn)
-                    scene.Marks.Add(new SceneMark(burn.Position, "BURN LEG " + (i + 1), SceneInk.Burn, Leg: i));
+                if (solution.Legs[i].Burn is { } dsm)
+                    scene.Marks.Add(new SceneMark(dsm.Position, "BURN LEG " + (i + 1), SceneInk.Burn, Leg: i));
                 // The way from a capture out to its apoapsis can be many times as wide as the moons, so it fills the picture only on its own page.
                 far = Math.Max(far, (i == leg ? path : solution.Legs[i].Path(Steps)).Max(p => p.Length));
             }
             if (centre != null)
-                scene.Passing(system, solution, centre, leg, launch);
+                scene.Passing(system, solution, centre, leg, launch, burn);
             for (int i = 0; i < plan.Events.Count; i++)
             {
                 PlanBody body = system[plan.Events[i].Body];
@@ -98,8 +105,10 @@ public sealed class PlanScene
     }
 
     // The ways in to the body of the map and out of it, out to its sphere of influence, with the orbit between them.
-    private void Passing(PlanSystem system, PlanSolution s, PlanBody b, int leg, LaunchPlan? launch)
+    private void Passing(PlanSystem system, PlanSolution s, PlanBody b, int leg, LaunchPlan? launch, CraftBurn? burn)
     {
+        if (burn != null && burn.Centre == b.Name)
+            Orbit(b, burn, v => v, burn.Stop < s.Legs.Count && Goes(b, burn, s.Legs[burn.Stop]));
         for (int i = 0; i < s.Stops.Count; i++)
         {
             PlanEvent e = s.Plan.Events[i];
@@ -108,6 +117,11 @@ public sealed class PlanScene
                 continue;
             PlanLeg? into = i > 0 && s.Legs[i - 1].Centre != b ? s.Legs[i - 1] : null, away = i < s.Legs.Count && s.Legs[i].Centre != b ? s.Legs[i] : null;
             V3? comes = into?.Arriving, goes = away?.Leaving;
+            if (goes is { } on && Leaves(b, e, at, away!, i, burn) is { } real)
+            {
+                Lines.Add(new SceneLine(CraftBurn.Outward(real.Out.R, real.Out.V, b.Mu, b.Sphere > real.R.Length ? b.Sphere : 60.0 * b.Radius, Steps), leg < 0 || leg == i ? SceneInk.PathNow : SceneInk.Path, Leg: i));
+                goes = null;
+            }
             V3 normal = i == 0 && goes is { } out_ ? b.FromBody(Leaving(b, e, b.ToBody(out_), launch))
                 : at.Orbit is { HasPlane: true } held ? held.Normal : at.PassNormal != V3.Zero ? b.FromBody(at.PassNormal)
                 : comes is { } x && goes is { } y && e.Then == Outcome.PassOn && V3.Cross(x, y).Length > 1e-9 * x.Length * y.Length ? V3.Cross(x, y).Unit()
@@ -127,6 +141,35 @@ public sealed class PlanScene
             }
         }
         Passes.Clear();
+    }
+
+    /// <summary>This burn is the departure itself: to a moon, or out of the sphere of the body.</summary>
+    private static bool Goes(PlanBody b, CraftBurn burn, PlanLeg away) => !burn.Phasing && (away.Leaving == null || burn.Escapes(b));
+
+    /// <summary>The burn that leaves a stop: the real one of the craft, or the one the plan prices on the orbit it knows. Null for a flight to a moon and from an orbit in any plane, unless the real one is known.</summary>
+    private static CraftBurn? Leaves(PlanBody b, PlanEvent e, PlanStop at, PlanLeg away, int index, CraftBurn? burn)
+    {
+        if (burn != null && burn.Stop == index && burn.Centre == b.Name && Goes(b, burn, away))
+            return burn;
+        if (away.Leaving is not { } leaving || e.FromSite || at.Direct || e.Then is not (Outcome.Start or Outcome.Orbit))
+            return null;
+        return (index == 0 ? e.Parked : at.Orbit) is { HasPlane: true } held ? PlanLeave.Place(b, held, leaving, at.DepartAt ?? at.T, index) : null;
+    }
+
+    // The orbit the craft burns from, and the one that a burn before the departure leaves it on.
+    private void Orbit(PlanBody b, CraftBurn burn, Func<V3, V3> frame, bool goes)
+    {
+        burn = burn.In(frame);
+        void Ring(V3 r, V3 v, SceneInk ink)
+        {
+            (V3 toPe, V3 normal, double pe, double e) = CraftBurn.Shape(r, v, b.Mu);
+            if (e < 1.0)
+                Ellipse(b, toPe, normal, pe - b.Radius, pe * (1.0 + e) / (1.0 - e) - b.Radius, ink);
+        }
+        Ring(burn.R, burn.V, SceneInk.Orbit);
+        if (!goes)
+            Ring(burn.Out.R, burn.Out.V, SceneInk.PathNow);
+        Marks.Add(new SceneMark(burn.R, goes ? "DEPARTURE BURN" : "PHASING BURN", SceneInk.Burn, Burn: burn));
     }
 
     // Half of a hyperbola, from its periapsis to the edge of the sphere of influence.
@@ -158,18 +201,19 @@ public sealed class PlanScene
     #region Globe
 
     /// <summary>One event seen from its body, in the body frame.</summary>
-    public static PlanScene Event(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch)
+    public static PlanScene Event(PlanSystem system, PlanSolution solution, int index, LaunchPlan? launch, CraftBurn? burn = null)
     {
         MissionPlan plan = solution.Plan;
         PlanEvent e = plan.Events[index];
         PlanBody b = system[e.Body];
         // A craft has no globe to stand at.
         if (b.Craft)
-            return Map(system, plan, solution, b.Parent, Math.Max(0, index - 1), launch);
+            return Map(system, plan, solution, b.Parent, Math.Max(0, index - 1), launch, burn);
         PlanStop at = solution.Stops[index];
         PlanLeg? into = index > 0 ? solution.Legs[index - 1] : null, away = index < plan.Last ? solution.Legs[index] : null;
-        double time = at.Land?.Orbit?.PassAt ?? at.T;
-        V3 sun = at.Land?.Sun ?? b.ToBody(-b.FromStar(at.T)).Unit();
+        CraftBurn? own = away != null && burn != null && burn.Stop == index && burn.Centre == b.Name ? burn : null;
+        double time = index == 0 && own != null && Goes(b, own, away!) ? own.T : at.Land?.Orbit?.PassAt ?? at.T;
+        V3 sun = at.Land?.Sun ?? b.ToBody(-b.FromStar(time)).Unit();
         // The arrival of a landing moves so that the site is under it, so the globe turns with the site.
         double spin = at.Land is { Site: { } p, Orbit: null } ? Longitude(p.P) - e.Lon : b.Spin(time);
         var scene = new PlanScene { Radius = b.Radius, Sun = sun, Spin = spin, _into = index - 1, _away = index < plan.Last ? index : -1 };
@@ -184,7 +228,7 @@ public sealed class PlanScene
         else
         {
             if (index == 0)
-                scene.Departure(b, e, away!, leaving, launch);
+                scene.Departure(b, e, at, away!, leaving, launch, own);
             else if (at.Direct && into?.Centre == b)
             {
                 scene.Lines.Add(new SceneLine(into.Path(Steps * 2).Select(b.ToBody).ToArray(), SceneInk.PathNow, Leg: index - 1));
@@ -217,8 +261,15 @@ public sealed class PlanScene
                 if (into != null)
                     scene.FromMoon(b, into);
             }
-            if (index > 0 && leaving is { } next && !(at.Direct && into?.Centre == b))
+            if (index > 0 && away != null && Leaves(b, e, at, away, index, own) is { } real)
+                scene.Real(b, real, away);
+            else if (index > 0 && leaving is { } next && !(at.Direct && into?.Centre == b))
                 scene.Hyperbola(b, next, at.Orbit is { HasPlane: true } from ? b.ToBody(from.Normal) : PlanLimits.Plane(next, e).Normal, b.Radius + e.Pe, inbound: false, SceneInk.Path, dashed: true);
+            // A burn before the departure comes on top of the planned way out.
+            if (own != null && !Goes(b, own, away!))
+                scene.Orbit(b, own, b.ToBody, goes: false);
+            if (own != null)
+                scene.Extent = Math.Max(scene.Extent, 1.3 * own.R.Length);
         }
         return scene;
     }
@@ -234,8 +285,28 @@ public sealed class PlanScene
         return PlanLimits.Plane(v, PlanEdit.FromLatitude(e, v)).Normal;
     }
 
-    private void Departure(PlanBody b, PlanEvent e, PlanLeg away, V3? leaving, LaunchPlan? launch)
+    // The orbit before a burn, and the coast after it from where the craft is then.
+    private void Real(PlanBody b, CraftBurn burn, PlanLeg away)
     {
+        Orbit(b, burn, b.ToBody, goes: true);
+        CraftBurn own = burn.In(b.ToBody);
+        Burn = own;
+        PlanPass? way = own.Way(b.Mu);
+        double to = way != null || away.Leaving != null ? 12.0 * Math.Max(own.R.Length, b.Radius) : Math.Max(away.To.Length, own.R.Length);
+        Lines.Add(new SceneLine(CraftBurn.Outward(own.Out.R, own.Out.V, b.Mu, to, Steps), SceneInk.PathNow, Leg: _away));
+        if (way != null)
+            Passes.Add(way);
+    }
+
+    private void Departure(PlanBody b, PlanEvent e, PlanStop at, PlanLeg away, V3? leaving, LaunchPlan? launch, CraftBurn? burn)
+    {
+        if (Leaves(b, e, at, away, 0, burn) is { } real)
+        {
+            Real(b, real, away);
+            Extent = 3.2 * real.R.Length;
+            Eye = Side(b.ToBody(V3.Cross(real.R, real.V)).Unit());
+            return;
+        }
         double rp = b.Radius + e.Pe;
         Extent = 3.2 * rp;
         LiftOffOption? lift = e.FromSite ? launch?.Best : null;
@@ -261,7 +332,8 @@ public sealed class PlanScene
         Eye = Side(normal);
         if (lift != null)
         {
-            Marks.Add(new SceneMark(lift.Site * b.Radius, e.Site.Length > 0 ? e.Site : "SITE", SceneInk.Site));
+            // Where the site is at the lift-off, and not at the burn.
+            Marks.Add(new SceneMark(lift.Site * b.Radius, e.Site.Length > 0 ? e.Site : "SITE", SceneInk.Site, Ground: Longitude(lift.Site) - e.Lon));
             Eye = (lift.Site + Side(normal) * 0.8).Unit();
         }
     }
@@ -310,7 +382,7 @@ public sealed class PlanScene
             }
             Marks.Add(new SceneMark(o.ToPeriapsis * (b.Radius + o.Pe), "CAPTURE BURN", SceneInk.Burn));
             Extent = Math.Clamp(b.Radius + 0.6 * o.Ap, 1.4 * b.Radius, 2.6 * b.Radius) * 1.2;
-            Lines.Add(new SceneLine(GroundTrack(b, o), SceneInk.Track, Dashed: true));
+            Lines.Add(new SceneLine(GroundTrack(b, o), SceneInk.Track, Dashed: true, Ground: Spin));
             Eye = (site + Side(n) * 0.75 - v.Unit() * 0.2).Unit();
         }
         else if (land.Arc is { } arc)
@@ -324,7 +396,7 @@ public sealed class PlanScene
             var ring = new V3[Steps + 1];
             for (int i = 0; i <= Steps; i++)
                 ring[i] = PlanCosts.RingPoint(b, v, fpa, 2.0 * Math.PI * i / Steps, land.Angles.Glide) * (b.Radius * 1.003);
-            Lines.Add(new SceneLine(ring, SceneInk.Target));
+            Lines.Add(new SceneLine(ring, SceneInk.Target, Ground: Spin));
             if (land.Site != null)
             {
                 EntryConic c = PlanCosts.Entry(b, v.Length, fpa);
@@ -337,7 +409,7 @@ public sealed class PlanScene
             }
             Eye = (site - v.Unit() * 0.55 + V3.UnitZ * 0.25).Unit();
         }
-        Marks.Add(new SceneMark(site * b.Radius, e.Site.Length > 0 ? e.Site : "SITE", SceneInk.Site));
+        Marks.Add(new SceneMark(site * b.Radius, e.Site.Length > 0 ? e.Site : "SITE", SceneInk.Site, Ground: Spin));
     }
 
     private void Meeting(PlanSystem system, PlanBody b, PlanEvent e, PlanStop at, Meeting m, PlanLeg? into)

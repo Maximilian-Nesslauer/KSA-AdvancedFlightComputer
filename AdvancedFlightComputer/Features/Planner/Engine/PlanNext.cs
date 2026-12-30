@@ -103,8 +103,7 @@ public static class PlanNext
 
     private static double Planned(PlanFlight flight, NextBurn burn) => burn.Kind switch
     {
-        // In orbit at a stop the flight is still on the leg to it.
-        NextKind.Departure => flight.Stops[flight.Stops[flight.Leg + 1].Body == burn.Target ? flight.Leg : flight.Leg + 1].LeaveDv,
+        NextKind.Departure => flight.Stops[flight.LeavesFrom(burn)].LeaveDv,
         NextKind.DeepSpace => 1000.0 * flight.Legs[flight.Leg].BurnChange.Length,
         NextKind.Flyby => flight.Stops[flight.Leg + 1].FlybyDv,
         // From an orbit at a stop to a moon of it, the way is found anew for the least of both burns, so a dearer capture can come with a cheaper departure.

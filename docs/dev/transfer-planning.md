@@ -502,6 +502,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [PlanRest.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanRest.cs) | `Of`, `Solve`, `Join`, `Take` | What is left of a plan in flight, solved from where the craft is |
 | [PlanNext.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanNext.cs) | `Find`, `Steps` | The next burn from the real orbit |
 | [PlannerBurns.cs](../../AdvancedFlightComputer/Features/Planner/PlannerBurns.cs) | `Create`, `Guard`, `TakeShown` | The plans that crafts fly, and their burns in the game |
+| [CraftBurn.cs](../../AdvancedFlightComputer/Features/Planner/Engine/CraftBurn.cs), [CraftSpot.cs](../../AdvancedFlightComputer/Features/Planner/Engine/CraftSpot.cs) | `Of`, `Out`, `Escapes`, `Near` | The real departure burn and the place of the craft, for the pictures |
 | [PlannerFrame.cs](../../AdvancedFlightComputer/Features/Planner/PlannerFrame.cs) | `Read`, `Start` | Bodies and craft of the game as a `PlanSystem` |
 | [PlanEvent.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEvent.cs) | `PlanEvent`, `Means`, `Outcome`, `MissionPlan`, `MoonPath` | The input of the solver |
 | [PlanEdit.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanEdit.cs) | `Make`, `Fix`, `Insert`, `PicksMoonPath` | The choices on the page as events, and edits that keep a sequence flyable |
@@ -514,7 +515,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [PlanHeat.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHeat.cs) | `Of`, `High` | Peak heating of a pass or an entry |
 | [PlanSavings.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanSavings.cs) | `Ways`, `Find` | Where air would save delta-v |
 | [PlanAir.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanAir.cs) | `Pass` | A pass through the air that goes on |
-| [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | | Departures from the real orbit |
+| [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | `Place` | Departures from the real orbit |
 | [PlanBurnTime.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanBurnTime.cs) | `Departure` | What the length of the departure burn costs |
 | [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
 | [PlanLimits.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLimits.cs) | `Rows`, `LimitSet` | What an event can limit |

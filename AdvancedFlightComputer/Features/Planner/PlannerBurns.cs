@@ -192,6 +192,47 @@ internal static class PlannerBurns
     // The search looks for a burn there is still time for, so it would show the one a turn later.
     private static NextBurn AsMade(NextBurn burn, Node node) => burn with { T = node.Burn.Time.Seconds() / DayS, Change = Vector(node.Change) * 1e-3 };
 
+    private static (string Craft, CraftBurn? Burn, long Ms) _drawn = ("", null, 0);
+
+    /// <summary>The burn that leaves a stop of the plan on the page, as this craft makes it: the one in its flight plan, or else the one <see cref="Next"/> would create. Null while there is none. The same object until the burn changes.</summary>
+    public static CraftBurn? Drawn(Vehicle? craft)
+    {
+        const long EveryMs = 250;
+        if (craft is not { IsDisposed: false } || _craft != craft.Id || PlannerSession.System is not { } system || Flight is not { } flight || Next is not { Ready: true, Kind: NextKind.Departure or NextKind.Phasing } next
+            || Shown(craft) is not (PlanShown.Flown or PlanShown.NotFlown))
+        {
+            _drawn = ("", null, 0);
+            return null;
+        }
+        bool same = _drawn.Craft == craft.Id, burning = craft.FlightComputer.Burn is { StartedAt: not null };
+        if (same && !burning && Environment.TickCount64 - _drawn.Ms < EveryMs)
+            return _drawn.Burn;
+        // From the ignition on, the orbit of the craft has a part of the burn in it, so the picture stays as it was until the search gives the burn after this one.
+        if (same && _drawn.Burn is { } last && (burning || (last.T <= PlannerFrame.Now && Math.Abs(next.T - last.T) < 1.0 / DayS)))
+            return last;
+        CraftBurn? found = _done is { } done ? CraftBurn.Of(system, flight, next, done.From) : null, burn = burning ? found : Planned(craft, flight, next, found) ?? found;
+        _drawn = (craft.Id, same && burn != null && burn.Like(_drawn.Burn) ? _drawn.Burn : burn, Environment.TickCount64);
+        return _drawn.Burn;
+    }
+
+    // The burn made here, or else the first one in the flight plan when it is about the one found, with the state at cutoff that the game has worked out.
+    private static CraftBurn? Planned(Vehicle craft, PlanFlight flight, NextBurn next, CraftBurn? found)
+    {
+        Burn? own = Made(craft)?.Burn;
+        if ((own ?? craft.FlightComputer.BurnPlan.FindFirstExecutableBurn()) is not { } burn || !(burn.Time > Universe.GetElapsedTime()) || craft.Orbit is not { Parent: { } parent } orbit || (parent is IOrbiter ? parent.Id : "") != next.Centre)
+            return null;
+        doubleQuat common = parent.GetCci2Cce();
+        V3 Km(double3 cci) => Vector(cci.Transform(common)) * 1e-3;
+        var at = orbit.GetStateVectorsAt(burn.Time);
+        (V3 R, V3 V)? cut = null;
+        // A burn that ends in another sphere of influence is in the frame of that one.
+        if (burn.FlightPlan is { } plan && FiniteBurns.LastBurnPiece(plan)?.BurnTrajectory is { } flown && flown.NextParent == null)
+            cut = (Km(flown.PositionCci), Km(flown.VelocityCci));
+        var planned = new CraftBurn(next.Centre, flight.LeavesFrom(next), burn.Time.Seconds() / DayS, Km(at.PositionCci), Km(at.VelocityCci), Km(FiniteBurns.VlfToCci(orbit, burn.Time, burn.DeltaVVlf)), next.Kind == NextKind.Phasing, cut);
+        // The player can have a burn for something else first.
+        return own != null || (found != null && found.Near(planned)) ? planned : null;
+    }
+
     /// <summary>Takes a finished burn and starts the next search. Called by the page each frame it draws.</summary>
     public static void Poll(Vehicle? craft)
     {
@@ -329,6 +370,9 @@ internal static class PlannerBurns
             return "A BURN IS ALREADY PLANNED";
         if (burn.T <= PlannerFrame.Now)
             return "WORKING OUT BURN";
+        // Nothing else compares a plan from a free orbit with the one the craft is in.
+        if (!Holds(craft) && burn.Kind == NextKind.Departure && PlannerSession.Plan?.Events[0].Parked == null && Ui.Logic.PlannerText.Missed(burn.Dv, burn.PlannedDv))
+            return Ui.Logic.PlannerText.FreeOrbit;
         if (PatchAt(craft, burn) == null)
             return "BURN NOT ON TRAJECTORY";
         return CommsGate.PlanRefusal(craft);
