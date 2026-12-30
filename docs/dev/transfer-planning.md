@@ -491,7 +491,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 - **No automatic flybys of moons** about a planet in the sequence solver. It uses a moon flyby only if that is an event in the plan.
 - **A start at a moon is solved in two steps:** first the way to the orbit about its planet, with at most 40 days to choose the departure from, then the flight about the star. The two are not optimised together.
 - **Bodies:** the planets and small bodies of one star, their moons, and craft around any of these. Orbits with an eccentricity of 0.98 or more, and unbound ones, are left out.
-- **Chained passes of moons without burns** drift from the plan, because the plan has the moons as points. What the first pass leaves off grows over the second, and the corrections can cost much more than planned.
+- **Chained passes of moons without burns** drift from the plan, because the plan has the moons as points. What the first pass leaves off grows over the next. The corrections aim through each pass at what follows, and take most of it out: with two or three passes of one moon about nine in ten test plans fly within about 10 %. The others cost up to 90 % more, and a few flights lose their way before the last moon. With four passes that happens more often.
 - **Long legs about a planet with many turns** can have a departure that costs more than planned. Two of the test flights cost 1 km/s more.
 - **No guarantee of the best plan.** The grid has a finite step and the evolution is random. A cheaper plan can exist.
 
@@ -522,6 +522,7 @@ Some limits cannot hold whatever the dates are: an orbit about a small moon that
 | [PlanLeave.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLeave.cs) | `Place` | Departures from the real orbit |
 | [PlanBurnTime.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanBurnTime.cs) | `Departure` | What the length of the departure burn costs |
 | [PlanOwnWay.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanOwnWay.cs) | `Next` | The plan's own departure, for a pass of a moon that keeps its date or a burn on the way |
+| [PlanThrough.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanThrough.cs) | `Least`, `ToBurn` | The cheapest aim through a pass of a moon, with what comes after it |
 | [PlanStray.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanStray.cs) | `Of` | Moons in the way of a leg about a planet |
 | [PlanJoin.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanJoin.cs), [PlanHyperbola.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanHyperbola.cs) | | Moons passed on the way in and out |
 | [PlanLimits.cs](../../AdvancedFlightComputer/Features/Planner/Engine/PlanLimits.cs) | `Rows`, `LimitSet` | What an event can limit |
@@ -555,6 +556,7 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby. When the exact aim is not found, the pass that comes within a quarter of the sphere of influence of that body will do, because an early small burn and a trim after the pass cost far less than one large burn later.
 - `NextBurn.PlannedDv` is what the plan has for a departure, a deep-space burn, a flyby burn or a capture. A correction has none, unless the rest of the plan was solved again. A capture at a moon after a stop at its planet has none, because the way there is found anew for the least of both burns. The page warns when the burn costs over 10 % and over 100 m/s more, and offers **PLAN FROM CRAFT** where a plan can start.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
+- About a planet, a pass of a moon with a burn on the way after it is aimed so that the sum of the burn now, the correction after the pass, the burn on the way and what the arrival costs more is least (`PlanThrough`). An exact aim at the burn place costs more, and an aim at the pass alone leaves an error of hundreds of m/s behind it. The aim counts a way through another moon as a loss. A burn beside a moon under 30 m/s goes into these corrections. When the craft leaves the pass too far off for a correction to be found, it burns the transfer to the next moon at the date of the plan, which is what the aim counted.
 - A correction on the way to a capture counts what the capture then costs. A late correction can be small and still make the arrival at a small moon 40 to 80 m/s dearer.
 - A correction too small to burn now waits until the same error takes a larger one, before a flyby and on the way to a large sphere of influence too.
 - An aim that costs more than the way out in its direction and a correction at the edge of the sphere went astray, and is not used. Without a flyby burn under 5 km/s the planner says **OFF COURSE**.

@@ -129,6 +129,9 @@ internal static class Chains
             Add("SATURN", 1e5, 3e6, chain, all);
         foreach (string chain in new[] { "GANYMEDE +CALLISTO", "GANYMEDE GANYMEDE +CALLISTO" })
             Add("JUPITER", 3e5, 4e6, chain, all);
+        // The first pass is days after the start, so the craft leaves at once from the orbit it is in.
+        foreach (string chain in new[] { "TITAN TITAN +RHEA", "TITAN TITAN TITAN +DIONE" })
+            Add("SATURN", 1e5, 3e6, chain, (270.0, 12210.0), (315.0, 12400.0));
         if (only != null)
             cases = cases.Where(c => only.Split(',').Any(o => c.Name.Contains(o))).ToList();
         object gate = new();
@@ -148,7 +151,8 @@ internal static class Chains
                 double spent = double.PositiveInfinity;
                 bool there = true;
                 logs.Add(Flights.One(system, c.Name, c.Events, seed, c.Start, (ok, what) => there &= ok || !what.Contains("arrives at") && !what.Contains(": captured"), flown: (dv, _) => end = (spent = dv).ToString("F0"), solved: s));
-                late.Add(there && (c.Events.Length > 3 || spent < s.Dv + Math.Max(150.0, 0.1 * s.Dv)));
+                // The errors of two passes and more add up.
+                late.Add(there && spent < s.Dv + Math.Max(150.0, (c.Events.Length > 3 ? 0.15 : 0.1) * s.Dv));
                 flown.Add(end + (there ? "" : "!"));
             }
             lock (gate)

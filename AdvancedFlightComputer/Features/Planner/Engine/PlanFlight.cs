@@ -184,6 +184,9 @@ public sealed record PlanFlight
                 Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
+            // The aim through the pass takes out a small burn at a moon between two moons, and leaves no work for minutes beside it.
+            if (stops[^1].Dated && stops[^1].FlybyDv < PlanThrough.SmallDv && plan.Events[i + 1].Body is var on && system[on] != leg.Centre && !system[on].Craft)
+                stops[^1] = stops[^1] with { FlybyDv = 0.0 };
             if (stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0)
                 legs[^1] = legs[^1] with { Arriving = leg.Arriving ?? V3.Zero };
             if ((stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0) && legs[^1].From == legs[^1].Centre)
