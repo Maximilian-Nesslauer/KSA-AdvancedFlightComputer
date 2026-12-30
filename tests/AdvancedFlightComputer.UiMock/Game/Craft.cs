@@ -57,6 +57,14 @@ public readonly record struct FiniteBurnPhase(double Thrust, double MassFlowRate
 public sealed class PatchedConic(Orbit orbit)
 {
     public Orbit Orbit => orbit;
+    public BurnTrajectory? BurnTrajectory;
+}
+
+/// <summary>The arc of a burn. A burn here takes no time, so there is none.</summary>
+public sealed class BurnTrajectory
+{
+    public object? NextParent;
+    public double3 PositionCci, VelocityCci;
 }
 
 /// <summary>The coast the craft is on. The game also has the ones after each burn and each sphere of influence.</summary>
@@ -71,6 +79,7 @@ public sealed class Burn
     public double3 DeltaVVlf;
     public Vehicle Vehicle = null!;
     public bool IsGizmoActive;
+    public FlightPlan? FlightPlan;
 
     public static Burn Create(UniverseTime point, double seconds, double3 dvVlf, PatchedConic patch, Vehicle craft) => new() { Time = new UniverseTime(seconds), DeltaVVlf = dvVlf, Vehicle = craft };
 }
@@ -78,7 +87,7 @@ public sealed class Burn
 public sealed class BurnTarget
 {
     public UniverseTime? StartedAt;
-    public UniverseTime IgnitionTime;
+    public UniverseTime IgnitionTime, ImpulsiveInstant;
 }
 
 public sealed class BurnPlan
@@ -86,6 +95,7 @@ public sealed class BurnPlan
     public List<Burn> Burns { get; } = new();
     public int BurnCount => Burns.Count;
     public bool TryGetBurn(Burn burn) => Burns.Contains(burn);
+    public Burn? FindFirstExecutableBurn() => Burns.FirstOrDefault();
 }
 
 public sealed class FlightComputer
@@ -112,7 +122,7 @@ public static class InputEvents
         {
             if (e.AddBurn)
                 e.FlightComputer.BurnPlan.Burns.Add(e.Burn);
-            e.FlightComputer.Burn = new BurnTarget { IgnitionTime = e.Burn.Time };
+            e.FlightComputer.Burn = new BurnTarget { IgnitionTime = e.Burn.Time, ImpulsiveInstant = e.Burn.Time };
         }
         BurnUpdateBuffer.Clear();
     }

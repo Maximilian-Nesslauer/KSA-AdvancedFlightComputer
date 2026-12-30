@@ -28,6 +28,9 @@ namespace AdvancedFlightComputer.Core
         public static bool HasThrust(ReadOnlySpan<FiniteBurnPhase> phases) => !phases.IsEmpty && phases[0].Thrust > 0.0;
         public static int PhaseSignature(Vehicle craft) => craft.Phases.Length;
 
+        public static PatchedConic? LastBurnPiece(FlightPlan plan) => null;
+        public static double3 VlfToCci(Orbit orbit, UniverseTime at, double3 dvVlf) => dvVlf.Transform(orbit.GetStateVectorsAt(at).GetVlf2ParentCci() ?? doubleQuat.Identity);
+
         // The refiner is the one of the game. A burn here is flown at once, so it needs none.
         public static (UniverseTime BurnTime, double3 DvVlf) Refine(Orbit orbit, UniverseTime at, double3 dvVlf, ReadOnlySpan<FiniteBurnPhase> phases, in FiniteBurnGoal goal) => (at, dvVlf);
     }
@@ -53,6 +56,15 @@ namespace AdvancedFlightComputer.Features.Ui
     internal static class BurnModeInput
     {
         public static bool StockAutoOnNode(Vehicle craft) => false;
+    }
+}
+
+namespace AdvancedFlightComputer.Features.Ui.Console
+{
+    /// <summary>The bindings of the game are not here, so the keys are free. The window does not listen to them.</summary>
+    internal static class MapShortcut
+    {
+        public static string Hint => "Alt+M";
     }
 }
 

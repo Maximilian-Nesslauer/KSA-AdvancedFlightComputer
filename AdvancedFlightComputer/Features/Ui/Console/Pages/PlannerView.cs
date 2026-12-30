@@ -607,7 +607,7 @@ internal static class PlannerView
         }
         if (!burn.Ready)
             return CommitSpec.StatusOnly(double.IsFinite(burn.Until) ? PlannerText.Wait(burn.Why, When(burn.Until)) : burn.Why) with { Secondary = again };
-        return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
+        return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " " + When(burn.T), Tooltip: PlannerText.BurnTip,
             Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true).WithFuelFact(ShortFor(source, burn));
     }
 
