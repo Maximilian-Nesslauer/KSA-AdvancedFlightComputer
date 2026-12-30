@@ -95,6 +95,8 @@ public sealed record FlownStop
     internal V3 Beyond { get; init; }
     /// <summary>What the plan has for the departure from here, m/s, or 0.</summary>
     public double LeaveDv { get; init; }
+    /// <summary>What the plan has for the capture burn here, m/s, or 0.</summary>
+    public double CaptureDv { get; init; }
     /// <summary>The place of a landing, deg, or null.</summary>
     public GroundSite? Site { get; init; }
 }
@@ -162,6 +164,8 @@ public sealed record PlanFlight
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
             stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]) with { LeaveDv = s.Stops[i].DepartDv ?? 0.0, Site = plan.Events[i].Then == Outcome.Ground ? new GroundSite(plan.Events[i].Lat, plan.Events[i].Lon) : null };
+            if (stops[^1].Ap > 0.0 && stops[^1].Then != Outcome.PassOn)
+                stops[^1] = stops[^1] with { CaptureDv = s.Stops[i].Capture() };
         }
         return new PlanFlight { Craft = craft, Legs = legs, Stops = stops, Plan = plan, Solved = new KeptSolution(system, s), Left = system[plan.Events[0].Body] is { Craft: true, Parent: null } own && own.Name == craft ? own.Orbit : null };
     }

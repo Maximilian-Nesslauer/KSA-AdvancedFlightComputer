@@ -43,7 +43,7 @@ public sealed record NextBurn
     public double Due { get; init; } = double.NaN;
     /// <summary>The burn is not at an apsis, though it changes the orbit about the target.</summary>
     public bool Late { get; init; }
-    /// <summary>What the plan had for this departure, m/s, or 0.</summary>
+    /// <summary>What the plan has for this departure, burn on the way, flyby burn or capture, m/s, or 0. A correction has none, and neither has a capture at a moon after a stop at its planet.</summary>
     public double PlannedDv { get; init; }
     /// <summary>What the craft waits for comes at this time, days, or NaN.</summary>
     public double Until { get; init; } = double.NaN;
@@ -94,13 +94,24 @@ public static class PlanNext
     public static NextBurn Find(PlanSystem system, PlanFlight flight, in CraftState now, in CraftLimits limits, CancellationToken stop = default)
     {
         NextBurn found = Search(system, flight, now, limits, stop);
-        // In orbit at a stop the flight is still on the leg to it.
-        if (found.Kind == NextKind.Departure && flight.Legs.Count > 0 && flight.Stops[flight.Stops[flight.Leg + 1].Body == found.Target ? flight.Leg : flight.Leg + 1].LeaveDv is > 0.0 and var planned)
-            found = found with { PlannedDv = planned };
+        if (found.Ready && flight.Legs.Count > 0)
+            found = found with { PlannedDv = Planned(flight, found) };
         if (!found.Ready && flight.Legs.Count > 0)
             found = found with { Until = Until(system, flight, now, found) };
         return found;
     }
+
+    private static double Planned(PlanFlight flight, NextBurn burn) => burn.Kind switch
+    {
+        // In orbit at a stop the flight is still on the leg to it.
+        NextKind.Departure => flight.Stops[flight.Stops[flight.Leg + 1].Body == burn.Target ? flight.Leg : flight.Leg + 1].LeaveDv,
+        NextKind.DeepSpace => 1000.0 * flight.Legs[flight.Leg].BurnChange.Length,
+        NextKind.Flyby => flight.Stops[flight.Leg + 1].FlybyDv,
+        // From an orbit at a stop to a moon of it, the way is found anew for the least of both burns, so a dearer capture can come with a cheaper departure.
+        NextKind.Capture when flight.Leg > 0 && flight.Legs[flight.Leg] is var leg && leg.From == leg.Centre => 0.0,
+        NextKind.Capture => flight.Stops[flight.Leg + 1].CaptureDv,
+        _ => 0.0,
+    };
 
     // When a wait is over: at the edge of the sphere the craft is in, at the edge of the one it comes to, or at periapsis.
     private static double Until(PlanSystem system, PlanFlight flight, in CraftState now, NextBurn wait)
@@ -443,6 +454,9 @@ public static class PlanNext
             return new Miss(d.Length, 0.0, at, d.Length, V3.Zero, false);
         if (d.Length < target.Sphere && Entering(target, r, v, t, at, d, w, mu) is { } edge)
             return Within(target, to, edge.R, edge.V, edge.T);
+        // The steps have not come to the nearest approach. The offset across the way says nothing then, so the whole distance counts.
+        if (Math.Abs(V3.Dot(d, w.Unit())) > Math.Max(1e3, 1e-3 * d.Length))
+            return new Miss(d.Length, d.Length, at, d.Length, V3.Zero, false);
         // It passes outside: the straight line past the body stands for the bent one.
         double speed = Math.Max(1e-6, w.Length);
         return Across(target, to, d, w.Unit(), Math.Sqrt(Math.Max(1e-12, speed * speed - 2.0 * target.Mu / Math.Max(d.Length, target.Sphere))), at, d.Length, V3.Cross(d, w).Unit(), false);
@@ -803,6 +817,8 @@ public static class PlanNext
                 if (Aim(system, way, past with { Pe = pe1 }, body, r, v, at, near, mu, false, false, beside) is { } there && there.Change.Length < 0.3 && In(there.Change) != null)
                     starts.Add((there.Change, dated ? Math.Abs(high - 1.0) : Far(there.Change).Size));
             }
+            // The one that comes nearest there. A burn has to take out at least half of the miss.
+            V3? Rough() => starts.Where(x => x.Off < 0.25 * goal.Sphere && Math.Abs(Far(x.Change).Time - leg.Arrive) < late).OrderBy(x => x.Change.Length > 0.0 ? 2.0 * x.Off : x.Off).Select(x => (V3?)x.Change).FirstOrDefault();
             V3? sight = null;
             foreach ((V3 guess, _) in starts.OrderBy(x => x.Off).Take(3).Append(starts[0]).Distinct())
             {
@@ -815,6 +831,9 @@ public static class PlanNext
                 if (one is { } found && (sight == null || found.Length < sight.Value.Length))
                     sight = found;
             }
+            // Without an exact aim a pass that comes near the body still does: a small burn after it takes out the rest, where the next place on this leg can take a large one.
+            if (sight == null && !dated && goal.Name != leg.Centre)
+                sight = Rough();
             if (sight is not { } fix || fix.Length > 0.3 || In(fix) is not { } pass || Shape(pass.R, pass.V, body.Mu).Pe is var pe && pe < least)
                 continue;
             if (fix.Length < enough)

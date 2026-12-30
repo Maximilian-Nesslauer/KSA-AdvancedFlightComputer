@@ -545,7 +545,8 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - When no burn can pick the side of a body for a fair price, the departure aims at the body itself, and the first correction picks the side.
 - A departure to another body looks along its way out for a moon of the body it leaves. If the way goes through the sphere of influence of one, the burn waits some orbits, up to three days.
 - A flyby that a later burn or another moon counts on keeps its date, except that a leg with turns may miss it by up to 2 % of its time when the transfer does not exist from the edge of the sphere of influence. Other arrivals at moons may move a little where that is cheaper.
-- A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby.
+- A correction before a flyby aims through the pass at the body after it, with the time of the pass free. So it takes out the error that counts later, not the one at the flyby. When the exact aim is not found, the pass that comes within a quarter of the sphere of influence of that body will do, because an early small burn and a trim after the pass cost far less than one large burn later.
+- `NextBurn.PlannedDv` is what the plan has for a departure, a deep-space burn, a flyby burn or a capture. A capture at a moon after a stop at its planet has none, because the way there is found anew for the least of both burns. The page warns when the burn costs over 10 % and over 100 m/s more, and offers **PLAN FROM CRAFT** where a plan can start.
 - With a deep-space burn still ahead, a correction before it is made only if that is cheaper than putting the error into that burn.
 - A correction on the way to a capture counts what the capture then costs. A late correction can be small and still make the arrival at a small moon 40 to 80 m/s dearer.
 - A correction too small to burn now waits until the same error takes a larger one, before a flyby and on the way to a large sphere of influence too.
@@ -567,7 +568,7 @@ A mission takes months, and no burn ends exactly where it should. So the planner
 - The search runs again when the orbit changes, when the burn comes near, and every 20 s.
 - `PlannerBurns.Guard` keeps a created burn at its place in the orbit. Attitude firings change the period a little, which adds up over the hundreds of turns before a departure. It looks every 500 ms, moves the burn when the craft would be more than 0.1 degrees off, and turns the delta-v with it. It leaves a burn alone from 30 s before ignition, on an open orbit, and once the player changes it. The places are saved in `afc-mission-burns.json`. After a load, each one finds its burn in the flight plan by time and delta-v.
 
-The offline test `sloppy` flies plans with each burn a share too long or too short, and checks what the page says: no plan is complete on an orbit into the ground, and every wait has an end. It asks for no price or arrival.
+The offline test `sloppy` flies plans with each burn a share too long or too short, and checks what the page says: no plan is complete on an orbit into the ground, and every wait has an end. Most cases ask for no price or arrival. Earth to Venus, Earth and Jupiter with the burn at Venus up to 5 % or 2 degrees off has a limit on both.
 
 ### Changing a plan in flight
 

@@ -520,7 +520,7 @@ internal static class PlannerView
                 ConsoleUi.MutedWrapped(PlannerText.OtherPass(When(flight.Legs[flight.Leg].Depart)));
             Row("DV", Fmt.Dv(burn.Dv));
             if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
-                ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft));
+                ConsoleUi.WarningWrapped(burn.Kind == NextKind.Departure ? PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft) : PlannerText.OverPlan(burn.Kind.ToString(), burn.PlannedDv, PlannerSession.CraftElsewhere));
             if (source != null && !AutoStage.StagingHelpers.HasActiveEngineWithPropellant(source))
                 ConsoleUi.WarningWrapped(PlannerText.StageFirst);
             if (double.IsFinite(burn.Due))

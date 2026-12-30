@@ -106,7 +106,7 @@ internal static class PlannerText
 
     public static string StartsElsewhere(string start, string craft) => "PLAN STARTS AT " + start.ToUpperInvariant() + ". CRAFT IS AT " + craft.ToUpperInvariant() + ".";
 
-    /// <summary>The departure costs clearly more than the plan had for it, m/s.</summary>
+    /// <summary>The burn costs clearly more than the plan has for it, m/s.</summary>
     public static bool Missed(double dv, double planned) => planned > 0.0 && dv > 1.1 * planned && dv > planned + 100.0;
 
     /// <summary>Without an active engine the stock computer turns the craft by its control part, which can face the other way.</summary>
@@ -114,6 +114,10 @@ internal static class PlannerText
 
     /// <param name="first">The craft is where the plan starts. Later on RE-SOLVE plans another mission.</param>
     public static string MissedDeparture(double planned, bool first) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (first ? ". RE-SOLVE." : ". USE PLAN FROM CRAFT.");
+
+    /// <summary>The same for a burn after the departure.</summary>
+    /// <param name="elsewhere">The craft is where PLAN FROM CRAFT is offered.</param>
+    public static string OverPlan(string kind, double planned, bool elsewhere) => BurnWord(kind) + " OVER PLAN. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (elsewhere ? ". USE PLAN FROM CRAFT." : ".");
 
     public const string OtherOrbit = "PLAN LEAVES FROM ANOTHER ORBIT THAN THIS CRAFT IS IN. RE-SOLVE.";
 

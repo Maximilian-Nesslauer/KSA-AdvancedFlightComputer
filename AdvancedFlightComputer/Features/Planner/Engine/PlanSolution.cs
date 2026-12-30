@@ -201,6 +201,9 @@ public sealed class PlanStop
     /// <summary>The position of the body, or of its parent, about the star.</summary>
     public V3 FromStar;
 
+    /// <summary>The capture burn alone, without the plane change of a rendezvous, the deorbit of a landing and the departure.</summary>
+    internal double Capture() => Land != null ? Land.CaptureDv : Meet != null ? Math.Abs(Meet.CaptureDv) : CaptureDv ?? ArriveDv ?? Dv - (DepartDv ?? 0.0);
+
     internal void Take(in ArrivalCost a)
     {
         Dv = a.Dv;
