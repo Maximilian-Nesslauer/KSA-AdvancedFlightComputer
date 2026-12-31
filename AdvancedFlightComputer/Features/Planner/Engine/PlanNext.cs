@@ -43,7 +43,7 @@ public sealed record NextBurn
     public double Due { get; init; } = double.NaN;
     /// <summary>The burn is not at an apsis, though it changes the orbit about the target.</summary>
     public bool Late { get; init; }
-    /// <summary>What the plan has for this departure, burn on the way, flyby burn or capture, m/s, or 0. A correction has none unless the plan was solved again in flight, and neither has a capture at a moon after a stop at its planet.</summary>
+    /// <summary>What the plan has for this departure, burn on the way, flyby burn or capture, m/s, or 0. A correction has none unless the plan was solved again in flight. A burn on the way from orbits about its centre and a capture at a moon after a stop at its planet have none.</summary>
     public double PlannedDv { get; init; }
     /// <summary>What the craft waits for comes at this time, days, or NaN.</summary>
     public double Until { get; init; } = double.NaN;
@@ -106,6 +106,8 @@ public static class PlanNext
     private static double Planned(PlanFlight flight, NextBurn burn) => burn.Kind switch
     {
         NextKind.Departure => flight.Stops[flight.LeavesFrom(burn)].LeaveDv,
+        // From orbits about the centre the departure and the burn on the way share the cost another way than the plan has it, and only their sum counts.
+        NextKind.DeepSpace when flight.Legs.Skip(flight.Leg).Any(l => l.To == burn.Target && l.Centre == burn.Centre && l.Lead != null) => 0.0,
         NextKind.DeepSpace => 1000.0 * flight.Legs[flight.Leg].BurnChange.Length,
         NextKind.Correction when burn.Centre == flight.Legs[flight.Leg].Centre && flight.Legs[flight.Leg].FixAt is { } at && Math.Abs(burn.T - at) < FixDays + 1.0 => 1000.0 * flight.Legs[flight.Leg].FixChange.Length,
         NextKind.Flyby => flight.Stops[flight.Leg + 1].FlybyDv,
