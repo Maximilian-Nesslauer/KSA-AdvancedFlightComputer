@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using AdvancedFlightComputer.Core;
@@ -16,16 +17,18 @@ namespace AdvancedFlightComputer.Features.Planner;
 /// </summary>
 internal static class PlannerAgain
 {
-    // How long after a search that came too late the next one starts, ms, how long a search takes, s, and the most of the flight it may cover under warp, days.
+    // How long after a search that came too late the next one starts, ms, how long a search takes at least, s, how much longer than the last one it may take, and the most of the flight it may cover under warp, days.
     private const long AfterMs = 5000;
-    private const double SearchS = 5.0, MostWarpDays = 10.0;
+    private const double SearchS = 5.0, SearchShare = 1.5, MostWarpDays = 10.0;
 
-    private sealed record Job(Vehicle Craft, PlanFlight Flight, CraftState From, CancellationTokenSource Stop, Task<PlanAgain> Run);
+    private sealed record Job(Vehicle Craft, PlanFlight Flight, CraftState From, long StartedMs, CancellationTokenSource Stop, Task<PlanAgain> Run);
     private sealed record Check(Vehicle Craft, CancellationTokenSource Stop, Task<NextBurn> Run);
 
     private static Job? _job;
     private static Check? _check;
     private static long _notBeforeMs;
+    // How long the last search took, s. With moons at the end of the plan it is much longer than without.
+    private static double _tookS;
     // The craft whose player pressed RE-SOLVE.
     private static string _asked = "";
 
@@ -39,8 +42,10 @@ internal static class PlannerAgain
             return PlannerText.FlownKept;
         if (CourseCorrector.BurnPlanned(craft))
             return PlannerText.DeleteBurn;
-        if (PlannerBurns.State(craft) is not { Centre: "" } now || PlannerSession.System is not { } system || !PlanAgain.Can(system, held, now))
+        if (PlannerBurns.State(craft) is not { Centre: "" } now || PlannerSession.System is not { } system)
             return PlannerText.RestWaits;
+        if (!PlanAgain.Can(system, held, now))
+            return PlannerText.RestClose;
         if (!held.Due)
             PlannerBurns.Swap(held, held with { Due = true });
         _asked = craft.Id;
@@ -62,6 +67,8 @@ internal static class PlannerAgain
             if (!job.Run.IsCompleted)
                 return;
             _job = null;
+            if (job.Run.IsCompletedSuccessfully)
+                _tookS = (Environment.TickCount64 - job.StartedMs) / 1000.0;
             Take(job, craft, held);
             job.Stop.Dispose();
             return;
@@ -71,7 +78,7 @@ internal static class PlannerAgain
         _notBeforeMs = Environment.TickCount64 + AfterMs;
         CraftLimits limits = PlannerBurns.Limits(craft);
         // Under warp the first burn has to be ahead still when the search is done. Faster than this the search waits.
-        double passes = Universe.GetSimulationSpeed() * SearchS / PlannerFrame.DayS;
+        double passes = Universe.GetSimulationSpeed() * Math.Max(SearchS, SearchShare * _tookS) / PlannerFrame.DayS;
         if (passes > MostWarpDays)
             return;
         limits = limits with { LeadDays = limits.LeadDays + passes };
@@ -86,15 +93,15 @@ internal static class PlannerAgain
         }
         if (!PlanAgain.Can(system, held, now))
         {
-            // Close to the next event it stays as it is. The leg after that one is solved after its burn.
-            if (held.Legs[held.At(system, now).Leg].Centre.Length == 0)
+            // Close to the next event it stays as it is, and stays due for the coast after that one. A flyby can have no burn that would ask again.
+            if (held.Legs.Skip(held.At(system, now).Leg + 1).All(l => l.Centre.Length > 0))
                 Done(held);
             return;
         }
         var refine = new PlanRefine { Islands = Math.Clamp(Environment.ProcessorCount / 2, 1, 4) };
         var stop = new CancellationTokenSource();
         CancellationToken token = stop.Token;
-        _job = new Job(craft, held, now, stop, Task.Run(() => PlanAgain.Find(system, held, now, limits, refine, token), token));
+        _job = new Job(craft, held, now, Environment.TickCount64, stop, Task.Run(() => PlanAgain.Find(system, held, now, limits, refine, token), token));
     }
 
     // The flight plan is empty, and the page has no edit that this craft could take.
@@ -184,6 +191,7 @@ internal static class PlannerAgain
         _job = null;
         _check = null;
         _notBeforeMs = 0;
+        _tookS = 0.0;
         _asked = "";
     }
 }

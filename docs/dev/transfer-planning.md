@@ -625,7 +625,8 @@ With **MINIMISE > TIME** the end may not move later than the held plan really ge
 `PlannerAgain` does it in the game. `PlanFlight.Due` marks a flight with a new burn, and stays in the save. `PlannerBurns.Guard` calls it each 500 ms, also with the page closed, for the craft in control. One worker runs at a time.
 
 - It waits while a burn is in the flight plan or the page has an edit of the plan (**CHANGED**). Both also stop a search that runs.
-- Under warp the first burn is planned later, by what 5 s of the clock pass. Over 10 days in 5 s it waits.
+- Under warp the first burn is planned later, by what passes in 1.5 times the last search, and in 5 s at least. With a moon tour behind the arrival a search takes 5 to 20 s. When over 10 days pass in that time, it waits.
+- Within 5 days of the next event nothing is solved. The flight stays due as long as a later leg is about the star, because a flyby without a burn would not ask again.
 - An answer is dropped when the coast has changed or its first burn has passed. The next search starts 5 s later.
 - It creates no burn. **PLAN CHANGED** on the page says what changed until the next burn has flown (`PlanFlight.Changed`), and the log has both prices.
 

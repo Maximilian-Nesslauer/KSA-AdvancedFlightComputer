@@ -84,6 +84,7 @@ internal static class PlannerText
     public const string RestSolving = "SOLVING THE REST OF THE PLAN AGAIN";
     public const string RestKept = "NO CHEAPER WAY FROM HERE. PLAN KEPT.";
     public const string RestWaits = "PLAN KEPT. THE REST CAN BE SOLVED AGAIN ONCE THE CRAFT IS ABOUT THE STAR.";
+    public const string RestClose = "PLAN KEPT. NEXT EVENT TOO CLOSE TO SOLVE THE REST AGAIN, OR ORBIT NOT CLOSED.";
     public const string RestChanged = "PLAN CHANGED";
 
     /// <summary>What solving the rest of a flown plan again changed.</summary>
