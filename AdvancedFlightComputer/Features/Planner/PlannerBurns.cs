@@ -61,8 +61,8 @@ internal static class PlannerBurns
 
     private static readonly Dictionary<string, Node> _nodes = new(StringComparer.Ordinal);
     /// <summary>A <see cref="Node"/> in a save. The burn is one of the flight plan of the craft, which the game keeps.</summary>
-    /// <param name="Kind">What the plan has it for, with the three after it. Null in an older save, where the plan has moved on with the burn already.</param>
-    private sealed record SavedNode(string Centre, V3 Place, V3 Change, double TimeS, V3 DvVlf, NextKind? Kind = null, string Target = "", double T = 0.0, double? Arrives = null);
+    /// <param name="Kind">What the plan has it for, with those after it. Null in an older save, where the plan has moved on with the burn already.</param>
+    private sealed record SavedNode(string Centre, V3 Place, V3 Change, double TimeS, V3 DvVlf, NextKind? Kind = null, string Target = "", double T = 0.0, double? Arrives = null, bool KeepsDates = false);
 
     // Those of the save that have not found their burn again, and how often it was looked for.
     private static readonly Dictionary<string, (SavedNode Node, int Looked)> _lost = new(StringComparer.Ordinal);
@@ -276,13 +276,15 @@ internal static class PlannerBurns
             _work = null;
             if (ended.Run.IsCompletedSuccessfully && ReferenceEquals(ended.Flight, flight))
             {
-                (Flight, Next) = ended.Run.Result;
+                (PlanFlight at, Next) = ended.Run.Result;
+                // Only the leg comes from the search. The rest of the flight can have changed since it began.
+                Flight = at.Leg == flight.Leg ? flight : flight with { Leg = at.Leg };
                 CutoffMs = ended.Limits.CutoffMs + 1000.0 * ended.Limits.ShareError * Next.Change.Length;
                 (_done, _doneMs) = (ended, Environment.TickCount64);
                 // The leg only moves on, and a held plan remembers it.
                 if (_held.ContainsKey(craft.Id) && Flight.Leg != flight.Leg)
                 {
-                    Swap(flight, flight = Flight = flight with { Leg = Flight.Leg });
+                    Swap(flight, flight = Flight);
                 }
             }
             else if (ended.Run.IsFaulted)
@@ -573,7 +575,9 @@ internal static class PlannerBurns
         {
             PlanFlight after = node.Made is { } made ? held.With(made) : held with { Due = true, Changed = null };
             Swap(held, after);
+            // One that is finished already is for the flight before the burn.
             _work?.Stop.Cancel();
+            _work = null;
             // The plan of the page has moved on, so its burn is worked out again.
             if (_craft == id)
                 _doneMs = Environment.TickCount64 - FreshMs - 1;
@@ -600,7 +604,7 @@ internal static class PlannerBurns
             if (burn != null)
                 _nodes[id] = new Node(burn, saved.Centre, new double3(saved.Place.X, saved.Place.Y, saved.Place.Z), new double3(saved.Change.X, saved.Change.Y, saved.Change.Z), burn.Time, burn.DeltaVVlf)
                 {
-                    Made = saved.Kind is { } kind ? new NextBurn { Kind = kind, Centre = saved.Centre, Target = saved.Target, T = saved.T, Arrives = saved.Arrives ?? double.NaN } : null,
+                    Made = saved.Kind is { } kind ? new NextBurn { Kind = kind, Centre = saved.Centre, Target = saved.Target, T = saved.T, Arrives = saved.Arrives ?? double.NaN, KeepsDates = saved.KeepsDates } : null,
                 };
             if (burn != null || looked >= MostLooks || now.Seconds() > saved.TimeS)
                 _lost.Remove(id);
@@ -674,7 +678,7 @@ internal static class PlannerBurns
         Dictionary<string, SavedNode> burns = _lost.ToDictionary(l => l.Key, l => l.Value.Node);
         foreach ((string id, Node n) in _nodes)
             if (!n.Started && (!n.Loose || n.Made != null))
-                burns[id] = new SavedNode(n.Centre, Vector(n.Place), Vector(n.Change), n.Burn.Time.Seconds(), Vector(n.Burn.DeltaVVlf), n.Made?.Kind, n.Made?.Target ?? "", n.Made?.T ?? 0.0, n.Made is { } m && double.IsFinite(m.Arrives) ? m.Arrives : null);
+                burns[id] = new SavedNode(n.Centre, Vector(n.Place), Vector(n.Change), n.Burn.Time.Seconds(), Vector(n.Burn.DeltaVVlf), n.Made?.Kind, n.Made?.Target ?? "", n.Made?.T ?? 0.0, n.Made is { } m && double.IsFinite(m.Arrives) ? m.Arrives : null, n.Made?.KeepsDates ?? false);
         WriteOrDelete(Path.Combine(folder.FullName, BurnsFileName), burns.Count > 0 ? burns : null, newSaveId);
     }
 
