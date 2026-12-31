@@ -231,7 +231,8 @@ public static class PlanNext
     }
 
     // A correction this large is another transfer, and one this much larger than any use helps nobody, km/s.
-    private const double FarOff = 0.5, TooFar = 5.0;
+    private const double FarOff = 0.5;
+    internal const double TooFar = 5.0;
 
     /// <summary>
     /// A craft far off its course, after a burn that ended much too early. The way back to the dates of the plan can cost more than the whole transfer, so the arrival is free: the cheapest of all transfers
@@ -1164,6 +1165,16 @@ public static class PlanNext
     internal static double Cheapest(PlanSystem system, PlanBody b, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop)
         => Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop, again: Again(system, b, target))?.Cost ?? double.PositiveInfinity;
 
+    /// <summary>The apoapsis for a capture at another time than the plan's, with which the first orbits that the plan waits in still end at their date.</summary>
+    private static double Kept(PlanBody b, PlanLead lead, double at, double pe, double planned)
+    {
+        double turns = (lead.To - lead.From) * DayS / (2.0 * Math.PI * Math.Sqrt(Math.Pow(0.5 * (lead.Pe + lead.Ap), 3.0) / b.Mu));
+        if (!(turns > 0.0) || !(lead.To > at))
+            return planned;
+        double ap = 2.0 * Math.Cbrt(b.Mu * Math.Pow((lead.To - at) * DayS / (turns * 2.0 * Math.PI), 2.0)) - pe;
+        return ap > 0.6 * lead.Ap && ap < 1.6 * lead.Ap && ap < 0.95 * b.Sphere ? ap : planned;
+    }
+
     /// <summary>The apoapsis for a capture that has the moon in its place afterwards, at the least cost of the capture and what follows.</summary>
     private static double Settle(PlanBody b, FlownLeg next, FlownStop to, PlanBody moon, CraftState now, double at, double planned, CraftLimits limits, CancellationToken stop)
     {
@@ -1802,7 +1813,7 @@ public static class PlanNext
                 return Late(b, to, now, limits) ?? NextBurn.No("PERIAPSIS IS TOO CLOSE. CAPTURE AFTER IT", b.Name) with { PeRadius = pe };
             double high = to.Ap;
             if (to.FreeAp && next != null && system.Find(next.To) is { Craft: false } moon)
-                high = Settle(b, next, At(flight, flight.Leg + 2), moon, now, at, to.Ap, limits, stop);
+                high = flight.Stops[flight.Leg + 2].Dated && next.Lead is { Count: > 0 } lead ? Kept(b, lead[0], at, pe, to.Ap) : Settle(b, next, At(flight, flight.Leg + 2), moon, now, at, to.Ap, limits, stop);
             return Slow(b, now, at, high, NextKind.Capture);
         }
         double ap = pe / (1.0 - e) * (1.0 + e);
@@ -1810,8 +1821,14 @@ public static class PlanNext
             return pass;
         if (Unsafe(b, to, now, pe, ap, limits) is { } lift)
             return lift;
+        if (next != null && next.Centre == b.Name)
+        {
+            if (PlanOwnWay.Next(system, flight, next, At(flight, flight.Leg + 2), system[next.To], now, limits, out bool going, out _, stop) is { } own)
+                return own;
+            return going ? Search(system, flight with { Leg = flight.Leg + 1 }, now, limits, stop) : Onward(system, next, At(flight, flight.Leg + 2), system[next.To], now, limits, stop);
+        }
         if (next != null)
-            return next.Centre == b.Name ? Onward(system, next, At(flight, flight.Leg + 2), system[next.To], now, limits, stop) : Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop, on: Star(flight, flight.Leg + 1));
+            return Escape(system, next, flight.Stops[flight.Leg + 2], b, system[next.To], now, limits, stop, on: Star(flight, flight.Leg + 1));
         if (to.Then == Outcome.Orbit && to.Dip == 0.0 && to.Ap > 0.0)
         {
             double Loose(double r) => Math.Max(15.0, 0.1 * (r - b.Radius));

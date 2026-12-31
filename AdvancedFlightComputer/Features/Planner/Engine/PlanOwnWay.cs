@@ -159,6 +159,13 @@ internal static class PlanOwnWay
         for (int k = Math.Max(0, (int)Math.Round((leg.Depart - atPe) / turn) - 1); atPe + (k - 0.5) * turn < leg.Depart + 0.5 * turn; k++)
             for (int i = -17; i <= 17; i++)
                 Try(new Steps(double.NaN, double.NaN, k, new[] { ap0, pe0, TimeFromPeriapsis(e0, pe0, mu, i * 10.0 * Deg), 0.0 }));
+        // Far out a degree is days, and a plan can leave at apoapsis itself.
+        for (int i = -10; i <= 10; i++)
+        {
+            double leave = leg.Depart + 0.01 * i * turn, k = Math.Round((leave - atPe) / turn);
+            if (leave > from)
+                Try(new Steps(double.NaN, double.NaN, (int)k, new[] { ap0, pe0, leave - atPe - k * turn, 0.0 }));
+        }
         tries.Sort((x, y) => x.Cost.CompareTo(y.Cost));
 
         var found = new List<(Path Path, Steps Way)>();
@@ -172,7 +179,9 @@ internal static class PlanOwnWay
             if (Fly(way, x) is { } done)
                 found.Add((done, way));
         }
-        double worth = rest + 1.3 * flight.Stops[flight.Legs[flight.Leg] == leg ? flight.Leg : flight.Leg + 1].LeaveDv / 1000.0 + 0.1;
+        // A capture on another day than the plan's makes the departure dearer, and the cheapest way to the moon alone costs more still.
+        bool captured = flight.Legs[flight.Leg] != leg;
+        double worth = rest + 1.3 * flight.Stops[captured ? flight.Leg + 1 : flight.Leg].LeaveDv / 1000.0 + (captured ? PlanNext.TooFar : 0.1);
         // The cheapest way found anew, with what the days cost taken alike on both sides and the burn on the way as one more for the pilot.
         double? anew = null;
         foreach ((Path p, Steps way) in found.OrderBy(x => x.Path.Cost))

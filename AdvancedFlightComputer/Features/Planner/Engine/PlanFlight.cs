@@ -291,7 +291,13 @@ public sealed record PlanFlight
             return this with { Legs = legs };
         }
         if (double.IsNaN(burn.Arrives))
-            return this;
+        {
+            // After a stop the plan's own departure can go days off its date. The craft is on the next leg from then on.
+            if (burn.Kind != NextKind.Departure || Leg + 1 >= legs.Length || legs[Leg].To != burn.Centre || legs[Leg + 1] is not { } away || away.Centre != burn.Centre || away.To != burn.Target)
+                return this;
+            legs[Leg + 1] = away with { Depart = burn.T };
+            return this with { Legs = legs };
+        }
         FlownStop[] stops = Stops.ToArray();
         // In orbit at a stop the flight is still on the leg to it, and the burn is for the one after.
         int on = Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var own ? own : Leg;

@@ -46,6 +46,16 @@ internal static class Again
         cases.Add(new("EARTH VENUS MARS least time -2 %", evm, 12053.0, 700.0, -2.0, 0.0, 500.0) { Aim = PlanAim.LeastTime });
         cases.Add(new("EARTH MARS stay EARTH -2 %", new[] { "EARTH", "MARS", "EARTH" }, 12053.0, 900.0, -2.0, 0.0, 400.0) { Stay = "MARS" });
         cases.Add(new("EARTH JUPITER CALLISTO -2 %", new[] { "EARTH", "JUPITER", "CALLISTO" }, 12053.0, 700.0, -2.0, 0.0, 400.0) { Stay = "JUPITER" });
+        // Moons after a capture at their planet, with a pass that has to keep its date. The plan has its own way there from the orbit after the capture.
+        void Moons(string bodies, double start, string planet, double pe, double ap, params (double Percent, int Bad, double Over)[] errors)
+        {
+            foreach ((double percent, int bad, double over) in errors.Prepend((0.0, -1, 15.0)))
+                cases.Add(new(bodies + (bad < 0 ? " clean" : F($" {percent:+0;-0} %") + (bad > 0 ? " at " + planet : "")), bodies.Split(' '), start, 700.0, percent, 0.0, over, bad) { Stay = planet, Edit = e => e.Body == planet ? e with { Pe = pe, Ap = ap } : e });
+        }
+        Moons("EARTH SATURN TITAN RHEA", 12053.0, "SATURN", 1e5, 3e6, (-2.0, 0, 250.0));
+        Moons("EARTH SATURN TITAN IAPETUS", 12353.0, "SATURN", 1e5, 3e6, (-2.0, 0, 250.0), (-10.0, 3, 300.0));
+        Moons("EARTH JUPITER GANYMEDE CALLISTO", 12053.0, "JUPITER", 3e5, 4e6, (2.0, 0, 700.0));
+        Moons("EARTH VENUS EARTH JUPITER GANYMEDE CALLISTO", 12053.0, "JUPITER", 3e5, 4e6, (-2.0, 0, 250.0));
         // A craft that is about the star already, on an orbit of its own.
         (V3 r, V3 v) = system["EARTH"].Orbit.At(12060.0);
         PlanBody craft = PlanBody.Point("TEST", null, PlanEllipse.Of(r * 1.1, v * 1.02, 12050.0, system.Mu));
@@ -72,6 +82,8 @@ internal static class Again
             return c.Name + ": " + s.Failure;
         Flown clean = Fly(system, s, c with { Bad = -1 }, false, null), held = c.Bad < 0 ? clean : Fly(system, s, c, false, null), again = Fly(system, s, c, true, check);
         check(again.Done, $"{c.Name}: arrives: {again.End}");
+        if (c.Bodies.Contains("TITAN") || c.Bodies.Contains("GANYMEDE"))
+            check(clean.Done && clean.Dv < s.Dv + 300.0, F($"{c.Name}: the clean flight costs {clean.Dv:F0} m/s, planned {s.Dv:F0}"));
         check(again.Dv < clean.Dv + c.Over, F($"{c.Name}: flown for {again.Dv:F0} m/s, clean {clean.Dv:F0} and at most {c.Over:F0} more"));
         check(!held.Done || again.Dv < held.Dv + 15.0, F($"{c.Name}: flown for {again.Dv:F0} m/s, {held.Dv:F0} with the held plan"));
         // Every change saves something, so there are few of them, and no more burns than the held plan has.
