@@ -52,7 +52,7 @@ internal static class PlannerView
 
     // The scene of the picture, kept until what it shows changes.
     private static PlanScene? _scene;
-    private static (int Version, string View) _sceneOf;
+    private static (int Version, string View, CraftBurn? Burn) _sceneOf;
 
     private static PlanSystem System => PlannerSession.System!;
     private static MissionPlan Plan => PlannerSession.Plan!;
@@ -86,7 +86,7 @@ internal static class PlannerView
 
         if (!PlannerMap.Active)
         {
-            if (ConsoleUi.ButtonRow("FULL SCREEN", PlannerText.OpenMap, "AfcPlannerOpenMap", PlannerText.OpenMapTip))
+            if (ConsoleUi.ButtonRow("FULL SCREEN", PlannerText.OpenMap, "AfcPlannerOpenMap", PlannerText.OpenMapCard(MapShortcut.Hint)))
                 PlannerMap.Open();
             DrawStrip();
         }
@@ -166,6 +166,10 @@ internal static class PlannerView
             return;
         bool complete = shown == PlanShown.Flown && PlannerBurns.Next is { } next && next.Why.EndsWith("PLAN COMPLETE", StringComparison.Ordinal);
         Row("PLAN SHOWN", PlannerText.Shown(shown.ToString(), shown == PlanShown.OtherCraft ? Plan.Flight! : source?.Id ?? "", complete), shown == PlanShown.Flown ? PlanVerdict.Good : held ? PlanVerdict.Warn : PlanVerdict.None);
+        if (shown == PlanShown.Flown && PlannerAgain.Solving(source))
+            ConsoleUi.MutedWrapped(PlannerText.RestSolving);
+        else if (shown == PlanShown.Flown && PlannerBurns.Held(source?.Id)?.Changed is { } change)
+            Row(PlannerText.RestChanged, PlannerText.Rest(change.Dv, change.Days));
         if (shown == PlanShown.OtherCraft && source != null)
             ConsoleUi.MutedWrapped(PlannerText.CopyPlan);
         if (!held || shown == PlanShown.Flown)
@@ -234,7 +238,7 @@ internal static class PlannerView
             if (k % 2 == 0)
             {
                 stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Time(s, k / 2 - 1) : "--",
-                    s?.Legs[k / 2 - 1].Burn is { } burn ? "BURN " + Fmt.DvWhole(burn.Dv) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
+                    s?.Legs[k / 2 - 1].BurnDv is > 0.0 and var burns ? "BURN " + Fmt.DvWhole(burns) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
                 continue;
             }
             PlanEvent e = Plan.Events[k / 2];
@@ -520,7 +524,7 @@ internal static class PlannerView
                 ConsoleUi.MutedWrapped(PlannerText.OtherPass(When(flight.Legs[flight.Leg].Depart)));
             Row("DV", Fmt.Dv(burn.Dv));
             if (PlannerText.Missed(burn.Dv, burn.PlannedDv))
-                ConsoleUi.WarningWrapped(PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft));
+                ConsoleUi.WarningWrapped(burn.Kind == NextKind.Departure ? PlannerText.MissedDeparture(burn.PlannedDv, PlannerSession.StartsAtCraft) : PlannerText.OverPlan(burn.Kind.ToString(), burn.PlannedDv, PlannerSession.CraftElsewhere));
             if (source != null && !AutoStage.StagingHelpers.HasActiveEngineWithPropellant(source))
                 ConsoleUi.WarningWrapped(PlannerText.StageFirst);
             if (double.IsFinite(burn.Due))
@@ -537,11 +541,15 @@ internal static class PlannerView
             }
             if (burn.Kind == NextKind.Correction)
             {
-                Row("MISS NOW", PlannerText.Far(burn.MissBefore));
-                Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
+                // The correction of a plan solved again starts another way, and does not mend this one.
+                if (double.IsFinite(burn.MissBefore))
+                {
+                    Row("MISS NOW", PlannerText.Far(burn.MissBefore));
+                    Row("MISS AFTER", "+-" + PlannerText.Far(burn.MissAfter), burn.TrimLater ? PlanVerdict.None : PlanVerdict.Good);
+                }
                 if (burn.TrimLater)
                     ConsoleUi.MutedWrapped(PlannerText.TrimLater);
-                if (burn.Dv > PlannerText.LargeCorrection)
+                if (burn.Dv > PlannerText.LargeCorrection && !(burn.PlannedDv > 0.0))
                     ConsoleUi.MutedWrapped(PlannerText.CorrectionLarge);
             }
         }
@@ -607,11 +615,11 @@ internal static class PlannerView
         }
         if (!burn.Ready)
             return CommitSpec.StatusOnly(double.IsFinite(burn.Until) ? PlannerText.Wait(burn.Why, When(burn.Until)) : burn.Why) with { Secondary = again };
-        return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " IN " + When(burn.T), Tooltip: PlannerText.BurnTip,
+        return new CommitSpec(PlannerText.BurnVerb(burn.Kind.ToString()), FlownBy.StockAuto, PlannerBurns.Refusal(source), Fmt.Dv(burn.Dv) + " " + When(burn.T), Tooltip: PlannerText.BurnTip,
             Act: () => PlannerBurns.Create(source), Owner: Owner.AfcPlansStockFlies, Secondary: again, Plans: true).WithFuelFact(ShortFor(source, burn));
     }
 
-    public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Count(leg => leg.Burn != null), s.Legs.Sum(leg => leg.Burn?.Dv ?? 0.0));
+    public static string LegBurns(PlanSolution s) => PlannerText.Burns(s.Legs.Sum(leg => (leg.Trim != null ? 1 : 0) + (leg.Burn != null ? 1 : 0)), s.Legs.Sum(leg => leg.BurnDv));
 
     #endregion
 
@@ -666,6 +674,8 @@ internal static class PlannerView
         Row("PERIAPSIS", Height(lowest));
         if (leg.Centre != null)
             Row("APOAPSIS", leg.Apoapsis() is var ap && ap < 1e9 ? Height(ap) : "ESCAPE");
+        if (leg.Trim is { } trim)
+            DrawLegBurn(leg, trim, NameOf(Plan.Events[index + 1]), "CORRECTION");
         if (leg.Burn is { } burn)
             DrawLegBurn(leg, burn, NameOf(Plan.Events[index + 1]));
         if (leg.Arriving is not { } v)
@@ -679,11 +689,11 @@ internal static class PlannerView
 
     #endregion
 
-    private static void DrawLegBurn(PlanLeg leg, PlanBurn burn, string next)
+    private static void DrawLegBurn(PlanLeg leg, PlanBurn burn, string next, string head = "BURN")
     {
         static Vector Pack(V3 v) => new(v.X, v.Y, v.Z);
         (double prograde, double normal, double radial) = DepartureAim.Parts(Pack(burn.Change * 1000.0), Pack(burn.Position), Pack(burn.Before));
-        ConsoleUi.SectionHead("BURN", When(burn.T));
+        ConsoleUi.SectionHead(head, When(burn.T));
         Row("DV", Fmt.DvWhole(burn.Dv));
         Row("PROGRADE", RouteText.Signed(prograde));
         Row("NORMAL", RouteText.Signed(normal));
@@ -1026,6 +1036,8 @@ internal static class PlannerView
         ConsoleUi.ChoiceTable("AfcPlannerReasons", PlannerText.ReasonHeads, rows.ToArray(), -1, headTip: PlannerText.ReasonTip);
     }
 
+    private static bool MoonInTheWay(PlanSolution s) => s.Broken.Count > 0 && s.Broken.All(r => r.Moon.Length > 0);
+
     /// <summary>The limits that no plan holds together. A click frees one.</summary>
     private static void DrawClash(PlanSolution? s)
     {
@@ -1039,7 +1051,7 @@ internal static class PlannerView
             return;
         }
         if (s.Ok)
-            ConsoleUi.WarningWrapped(air ? PlannerText.NoEntry : PlannerText.Nearest);
+            ConsoleUi.WarningWrapped(air ? PlannerText.NoEntry : MoonInTheWay(s) ? PlannerText.NearestMoonInTheWay : PlannerText.Nearest);
         if (Plan.Events[0].Hold == null && Plan.Events.Any(e => e.Limits[LimitOn.Time]?.Least is { } least && least > Plan.Earliest + Plan.Window))
             ConsoleUi.MutedWrapped(PlannerText.RaiseWindow);
         if (clash.Clash.Count == 0)
@@ -1283,7 +1295,7 @@ internal static class PlannerView
         // Other rows of the event warn of these themselves. The one for the inclination needs an arrival from the star, and an orbit the solver did not pick.
         bool ownInc = at.Orbit == null && PlanStatus.LeastInclination(System, s, i) != null;
         foreach (PlanReading r in PlannerSession.Breaches.Where(r => r.Event == i && r.Quantity.Name is not ("TIME AFTER BRAKING" or "ENTRY WINDOW") && !(ownInc && r.Quantity.Name == "INC") && double.IsFinite(r.Value)))
-            ConsoleUi.WarningWrapped(r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
+            ConsoleUi.WarningWrapped(r.Moon.Length > 0 ? PlannerText.OtherMoon(r.Moon, s.Stops[i].T - r.At) : r.Quantity.Unit == "date" ? PlannerText.OffDate(r.Quantity.Name, r.Value - r.Limit) : PlannerText.OffLimit(r.Quantity.Name, r.Value, r.Limit, r.Quantity.Unit));
         if (PlannerSession.Breaches.Any(r => r.Event == i))
             DrawClash(s);
         Row(i == 0 ? "DEPARTURE DV" : "DV", Fmt.DvWhole(at.Dv));
@@ -1668,13 +1680,15 @@ internal static class PlannerView
         PlanBody? centre = e < 0 ? CentreOf(s, leg) : null;
         string view2 = e >= 0 ? "E" + e + Plan.Events[e].Body : "MAP" + (centre?.Name ?? "");
         string key = view2 + "/" + leg;
-        if (_scene == null || _sceneOf != (PlannerSession.Version, key))
+        Vehicle? source = PlannerSession.Source is { IsDisposed: false } own ? own : null;
+        CraftBurn? burn = PlannerBurns.Drawn(source);
+        if (_scene == null || _sceneOf != (PlannerSession.Version, key, burn))
         {
-            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch) : PlanScene.Map(System, Plan, s, centre, leg, PlannerSession.Launch);
-            _sceneOf = (PlannerSession.Version, key);
+            _scene = e >= 0 ? PlanScene.Event(System, s!, e, PlannerSession.Launch, burn) : PlanScene.Map(System, Plan, s, centre, leg, PlannerSession.Launch, burn);
+            _sceneOf = (PlannerSession.Version, key, burn);
         }
         bool landing = e >= 0 && Plan.Events[e].Then == Outcome.Ground;
-        PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint);
+        PlannerClick click = PlannerPicture.Draw(_scene, view2, ctx.PictureHeight, Head(s, e, leg, centre), landing ? PlannerText.SiteHint : e >= 0 ? PlannerText.GlobeHint : PlannerText.MapHint, CraftOn(source, e, centre));
         if (click.Event >= 0)
             Open(2 * click.Event + 1);
         else if (click.Leg >= 0)
@@ -1686,6 +1700,20 @@ internal static class PlannerView
             (double lat, double lon) = PlanPass.Ground(ground, _scene.Spin);
             MoveSite(e, lat, lon);
         }
+    }
+
+    // The craft where it is now, in the frame of the picture. A picture of an event shows it only in orbit at that body.
+    private static PictureCraft? CraftOn(Vehicle? source, int e, PlanBody? centre)
+    {
+        if (source == null || PlannerBurns.State(source) is not { } now)
+            return null;
+        string name = source.Id.ToUpperInvariant();
+        if (e >= 0)
+        {
+            PlanBody b = System[Plan.Events[e].Body];
+            return !b.Craft && now.Centre == b.Name ? new PictureCraft(b.ToBody(now.R), b.ToBody(now.V), null, name, name) : null;
+        }
+        return CraftSpot.Of(System, centre, now) is not { } spot ? null : new PictureCraft(spot.At, now.V, spot.Near != null ? spot.NearAt : null, name, PlannerText.CraftAt(name, spot.Near?.Name.ToUpperInvariant() ?? ""));
     }
 
     private static void DrawPorkchop(in PageContext ctx, PlanChart chart, PlanSolution s)
@@ -1814,7 +1842,7 @@ internal static class PlannerView
         }
         // The nearest plan is there to look at.
         if (!s.Holds)
-            return CommitSpec.StatusOnly(PlannerText.NoBurns) with { Secondary = again };
+            return CommitSpec.StatusOnly(MoonInTheWay(s) ? PlannerText.MoonInTheWay : PlannerText.NoBurns) with { Secondary = again };
         if (source != null && BurnCommit(source, again) is { } next)
             return next;
         return CommitSpec.StatusOnly(RouteText.Answer(s.Dv, FromNow(s.Stops[0].T))) with { Secondary = again };

@@ -364,18 +364,20 @@ internal static class Flights
 
     /// <param name="flown">Takes what the flight spent and what the plan has, m/s.</param>
     /// <param name="edit">Puts another flight in the place of the one flown, before each burn is looked for.</param>
+    /// <param name="solved">The plan to fly, or null to solve the events here.</param>
     internal static string One(PlanSystem system, string name, PlanEvent[] events, int seed, double start, Action<bool, string> check, double share = 1.0, double over = double.PositiveInfinity, Action<double, double>? flown = null,
-        Func<PlanFlight, CraftState, PlanFlight>? edit = null)
+        Func<PlanFlight, CraftState, PlanFlight>? edit = null, PlanSolution? solved = null)
     {
         var log = new System.Text.StringBuilder("FLIGHT " + name);
-        PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
+        PlanSolution s = solved ?? PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
         check(s.Ok, name + ": " + s.Failure);
         if (!s.Ok)
             return log.ToString();
         log.Append($" plan {s.Dv:F0} m/s, stops {string.Join(" ", s.Stops.Select(x => x.Dv.ToString("F0")))}, legs {string.Join(" ", s.Legs.Select(l => l.Days.ToString("F0") + (l.Burn is { } b ? "+" + b.Dv.ToString("F0") : "")))}\n");
         // A round parking orbit in the plane the plan leaves in.
         PlanBody home = system[events[0].Body];
-        double rp = home.Radius + events[0].Pe, t0 = Math.Max(start, s.Stops[0].T - 2.0);
+        // The orbits that the plan waits in come before its departure, and the craft has to fly them.
+        double begins = Math.Min(s.Stops[0].T, s.Legs[0].Begins), rp = home.Radius + events[0].Pe, t0 = Math.Max(start, begins - 2.0);
         PlanLeg first = s.Legs[0];
         V3 normal = first.Leaving is { } far ? home.FromBody(PlanLimits.Lowest(home.ToBody(far))) : V3.Cross(first.From, first.Velocity).Unit();
         V3 u = Basis(normal).U;
@@ -385,7 +387,7 @@ internal static class Flights
             HeldOrbit from = parked.From(home, t0);
             double pe0 = home.Radius + from.Pe, ap0 = home.Radius + from.Ap;
             (V3 r0, V3 v0, double at0) = (from.ToPeriapsis * pe0, V3.Cross(from.Normal, from.ToPeriapsis) * Math.Sqrt(2.0 * home.Mu * ap0 / (pe0 * (pe0 + ap0))), from.T);
-            if (at0 > s.Stops[0].T - 0.5)
+            if (at0 > begins - 0.5)
             {
                 // On a high orbit the next periapsis can come weeks after the departure.
                 double turn = 2.0 * Math.PI * Math.Sqrt(Math.Pow(0.5 * (pe0 + ap0), 3.0) / home.Mu) / DayS, back = at0 - turn * Math.Ceiling((at0 - t0) / turn);

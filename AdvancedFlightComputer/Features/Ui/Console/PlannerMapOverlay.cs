@@ -13,13 +13,13 @@ using KSA;
 namespace AdvancedFlightComputer.Features.Ui.Console;
 
 /// <summary>
-/// Draws the open stage on the map of the game. A map of coasts stands about the real star or planet, with the bodies where they are now and marks where they will be. An event stands about its real body and
-/// turns with its ground, so that places on it are right, though the sun of the game is the one of now.
+/// Draws the open stage on the map of the game. A map of coasts stands about the real star or planet, with the bodies where they are now and marks where they will be. An event stands about its real body: its
+/// orbits, asymptotes and b-planes stay with the stars, as the orbit lines of the game do. Only a site, a ground track and an entry ring turn with the ground, so before the date of the event they are not under the orbit that will reach them.
 /// </summary>
 internal static class PlannerMapOverlay
 {
     private static PlanScene? _scene;
-    private static (int Version, string View) _sceneOf;
+    private static (int Version, string View, CraftBurn? Burn) _sceneOf;
     private static readonly List<ScreenRect> _labels = new();
 
     // From the frame of the scene, in km, to the screen.
@@ -27,25 +27,36 @@ internal static class PlannerMapOverlay
     {
         private readonly Camera _camera;
         private readonly double3 _centreEcl, _centreEgo, _x, _y, _z;
-        private readonly double _radius;
+        private readonly double _radius, _spin;
         private readonly float2 _origin;
 
         /// <param name="body">Whose frame the scene is in, or null for one with the axes of the ecliptic.</param>
-        /// <param name="turnDeg">How far the body has turned from the scene.</param>
         /// <param name="radius">Of the body that hides what is behind it, km.</param>
-        public Lens(IGameViewport viewport, double3 centreEcl, PlanBody? body, double turnDeg, double radius)
+        public Lens(IGameViewport viewport, double3 centreEcl, PlanBody? body, double radius)
         {
             _camera = viewport.GetCamera();
             _origin = viewport.Position;
             _centreEcl = centreEcl;
             _centreEgo = _camera.EclToEgo(centreEcl);
             _radius = radius * 1000.0;
-            double c = Math.Cos(turnDeg * PlanMath.Deg), s = Math.Sin(turnDeg * PlanMath.Deg);
-            V3 x = new(c, s, 0.0), y = new(-s, c, 0.0), z = V3.UnitZ;
-            _x = Unpack(body?.FromBody(x) ?? new V3(1.0, 0.0, 0.0));
-            _y = Unpack(body?.FromBody(y) ?? new V3(0.0, 1.0, 0.0));
-            _z = Unpack(body?.FromBody(z) ?? V3.UnitZ);
+            _spin = body?.Spin(PlannerFrame.Now) ?? 0.0;
+            V3 x = new(1.0, 0.0, 0.0), y = new(0.0, 1.0, 0.0), z = V3.UnitZ;
+            _x = Unpack(body?.FromBody(x) ?? x);
+            _y = Unpack(body?.FromBody(y) ?? y);
+            _z = Unpack(body?.FromBody(z) ?? z);
         }
+
+        private Lens(in Lens still, double turnDeg)
+        {
+            this = still;
+            double c = Math.Cos(turnDeg * PlanMath.Deg), s = Math.Sin(turnDeg * PlanMath.Deg);
+            _x = still._x * c + still._y * s;
+            _y = still._y * c - still._x * s;
+        }
+
+        /// <summary>For something on the ground, which has turned since the scene. Null for all that stays with the stars.</summary>
+        /// <param name="ground">The longitude of the prime meridian that the scene gives its place for, deg.</param>
+        public Lens On(double? ground) => ground is { } then ? new Lens(in this, _spin - then) : this;
 
         public double3 Turn(V3 v) => _x * v.X + _y * v.Y + _z * v.Z;
 
@@ -63,15 +74,30 @@ internal static class PlannerMapOverlay
             return !(along > 0.0 && along < 1.0 && (ego * along - _centreEgo).Length() < _radius * 0.999);
         }
 
-        /// <summary>The direction from the body to its ground under a point of the screen, in the frame of the scene, or null beside it.</summary>
-        public V3? Ground(float2 screen)
+        /// <summary>The place of something of the game. Behind the camera it answers false, and the point is only good for the side of the screen to look at.</summary>
+        /// <param name="hidden">The body stands before it.</param>
+        public bool Place(double3 ecl, float2 middle, out float2 at, out bool hidden)
+        {
+            double3 ego = _camera.EclToEgo(ecl);
+            bool ahead = _camera.EgoToClip(ego).W > 0.001f;
+            // Mirrored at the camera, a point behind it comes out on the other side of the screen.
+            at = _origin + _camera.EclToScreen(ahead ? ecl : ecl - ego * 2.0, false);
+            if (!ahead)
+                at = middle + (middle - at);
+            double along = double3.Dot(_centreEgo, ego) / ego.LengthSquared();
+            hidden = along > 0.0 && along < 1.0 && (ego * along - _centreEgo).Length() < _radius * 0.999;
+            return ahead && float.IsFinite(at.X) && float.IsFinite(at.Y);
+        }
+
+        /// <summary>The latitude and longitude under a point of the screen, deg, or null beside the body.</summary>
+        public (double Lat, double Lon)? Ground(float2 screen)
         {
             double3 ray = _camera.ScreenToEgoRay(screen - _origin).Direction;
             double along = double3.Dot(ray, _centreEgo), gap = _centreEgo.LengthSquared() - along * along, half = _radius * _radius - gap;
             if (!(along > 0.0) || half < 0.0)
                 return null;
             double3 p = ray * (along - Math.Sqrt(half)) - _centreEgo;
-            return new V3(double3.Dot(p, _x), double3.Dot(p, _y), double3.Dot(p, _z)).Unit();
+            return PlanPass.Ground(new V3(double3.Dot(p, _x), double3.Dot(p, _y), double3.Dot(p, _z)), _spin);
         }
 
         private static double3 Unpack(V3 v) => new(v.X, v.Y, v.Z);
@@ -88,21 +114,23 @@ internal static class PlannerMapOverlay
         bool isEvent = e >= 0 && s != null;
         PlanBody? centre = isEvent ? system[plan.Events[e].Body] is { Craft: true } craft ? craft.Parent : system[plan.Events[e].Body] : PlannerView.CentreOf(s, leg);
         string view = (isEvent ? "E" + e + plan.Events[e].Body : leg >= 0 ? "L" + leg : "MAP") + "/" + (centre?.Name ?? "");
-        if (_scene == null || _sceneOf != (PlannerSession.Version, view))
+        Vehicle? source = PlannerSession.Source is { IsDisposed: false } own ? own : null;
+        CraftBurn? burn = PlannerBurns.Drawn(source);
+        if (_scene == null || _sceneOf != (PlannerSession.Version, view, burn))
         {
-            _scene = isEvent ? PlanScene.Event(system, s!, e, PlannerSession.Launch) : PlanScene.Map(system, plan, s, centre, leg, PlannerSession.Launch);
-            _sceneOf = (PlannerSession.Version, view);
+            _scene = isEvent ? PlanScene.Event(system, s!, e, PlannerSession.Launch, burn) : PlanScene.Map(system, plan, s, centre, leg, PlannerSession.Launch, burn);
+            _sceneOf = (PlannerSession.Version, view, burn);
         }
         if (Universe.CurrentSystem?.Get(centre?.Name ?? system.Star) is not { } real || real is not IFollowable body)
             return;
 
         bool globe = _scene.Radius > 0.0;
-        var lens = new Lens(viewport, real.GetPositionEcl(), globe ? centre : null, globe ? centre!.Spin(PlannerFrame.Now) - _scene.Spin : 0.0, centre?.Radius ?? 0.0);
+        var lens = new Lens(viewport, real.GetPositionEcl(), globe ? centre : null, centre?.Radius ?? 0.0);
         double reach = _scene.Extent;
         if (globe && _scene.Passes.Count > 0)
             reach = Math.Max(reach, 1.25 * _scene.Passes[0].Miss);
-        // The first solution of a plan shows where it goes, so the camera looks again then.
-        PlannerMap.Look(viewport, new PlannerMap.View(view + (leg < 0 && !isEvent ? plan.Events.Count + (s != null ? "+" : "-") : ""), body, lens.Turn(_scene.Eye), reach * 1000.0), sideWidth);
+        // The camera looks at the site where it is now. The first solution of a plan shows where it goes, so the camera looks again then.
+        PlannerMap.Look(viewport, new PlannerMap.View(view + (leg < 0 && !isEvent ? plan.Events.Count + (s != null ? "+" : "-") : ""), body, lens.On(_scene.Marks.Find(m => m.Ground != null)?.Ground).Turn(_scene.Eye), reach * 1000.0), sideWidth);
 
         ImDrawListPtr dl = ImGuiHelper.GetMainOverlayDrawList();
         ConsoleStyle.EnsureInitialized();
@@ -113,10 +141,16 @@ internal static class PlannerMapOverlay
             if (globe)
                 DrawSun(dl, in lens, _scene);
             foreach (SceneLine line in _scene.Lines)
-                Polyline(dl, in lens, line);
+            {
+                Lens on = lens.On(line.Ground);
+                Polyline(dl, in on, line);
+            }
             if (globe && _scene.Passes.Count > 0)
                 DrawPlane(dl, in lens, _scene.Passes[0], centre!.Radius);
             FrameCorners(dl, in lens, in free, PlannerReadouts.Of(system, plan, s, isEvent ? e : -1, leg, _scene));
+            // Before the marks of the plan, so its label has the first place.
+            if (source != null)
+                DrawCraft(dl, viewport, in lens, in free, source, system, s, centre, _scene, globe);
             if (globe)
                 DrawEvent(dl, in lens, system, s!, e, _scene);
             else
@@ -126,17 +160,70 @@ internal static class PlannerMapOverlay
         {
             ConsoleStyle.PopFont();
         }
-        if (globe && plan.Events[e].Then == Outcome.Ground && Clicked() && lens.Ground(ImGui.GetMousePos()) is { } ground)
-        {
-            (double lat, double lon) = PlanPass.Ground(ground, _scene.Spin);
+        if (globe && plan.Events[e].Then == Outcome.Ground && Clicked() && lens.Ground(ImGui.GetMousePos()) is var (lat, lon))
             PlannerView.MoveSite(e, lat, lon);
-        }
     }
 
     public static void Reset() => _scene = null;
 
     // A click that no window took.
     private static bool Clicked() => ImGui.IsMouseClicked(ImGuiMouseButton.Left) && !ImGui.GetIO().WantCaptureMouse;
+
+    #region Craft
+
+    /// <summary>Closer than this to its body the craft has no place of its own on the screen, px.</summary>
+    private const float AtBody = 16f;
+
+    // The craft where it is now, whatever the date of the picture. A picture of an event shows it only at that body.
+    private static void DrawCraft(ImDrawListPtr dl, IGameViewport viewport, in Lens lens, in ScreenRect free, Vehicle craft, PlanSystem system, PlanSolution? s, PlanBody? centre, PlanScene scene, bool globe)
+    {
+        CraftState? state = PlannerBurns.State(craft);
+        CraftSpot? spot = state is { } now ? CraftSpot.Of(system, centre, now) : null;
+        if (globe && (centre == null || PlannerFrame.PlaceOf(craft) != centre.Name))
+            return;
+        float scale = ImGuiHelper.InterfaceScale, inset = 16f * scale;
+        var middle = new float2(viewport.Position.X + viewport.Width * 0.5f, viewport.Position.Y + viewport.Height * 0.5f);
+        double3 ecl = craft.GetPositionEcl();
+        bool ahead = lens.Place(ecl, middle, out float2 at, out bool hidden);
+        if (!float.IsFinite(at.X) || !float.IsFinite(at.Y))
+            return;
+        string name = craft.Id.ToUpperInvariant(), body = spot is { Near: { } near } ? near.Name.ToUpperInvariant() : "";
+        // Off the free part of the screen: an arrowhead at its edge, on the line from the middle to the craft.
+        var room = new ScreenRect(free.X + inset, free.Y + inset, Math.Max(1f, free.W - 2f * inset), Math.Max(1f, free.H - 2f * inset));
+        if (!ahead || !room.Contains(at))
+        {
+            var from = new float2(room.X + room.W * 0.5f, room.Y + room.H * 0.5f);
+            float dx = at.X - from.X, dy = at.Y - from.Y, size = MathF.Sqrt(dx * dx + dy * dy);
+            if (!(size > 0.01f))
+                return;
+            float k = Math.Min(room.W * 0.5f / Math.Max(MathF.Abs(dx), 1e-3f), room.H * 0.5f / Math.Max(MathF.Abs(dy), 1e-3f));
+            var edge = new float2(from.X + dx * k, from.Y + dy * k);
+            Glyphs.Craft(dl, edge, new float2(dx / size, dy / size), 8f * scale, Palette.Flown.Solid, Palette.Shadow);
+            Label(dl, edge, PlannerText.CraftAt(name, spot is { Outside: false } ? body : ""), Palette.Flown, Array.Empty<string>(), free);
+            return;
+        }
+        string[] lines = PlannerReadouts.Craft(craft, s);
+        // Zoomed out, it is on its body: the arrowhead stands above the body and points down at it.
+        if (spot is { Near: not null } there && lens.See(there.NearAt, out float2 place) && Near(at, place, AtBody * scale))
+        {
+            var above = new float2(place.X, place.Y - 20f * scale);
+            Glyphs.Craft(dl, above, new float2(0f, 1f), 7f * scale, Palette.Flown.Solid, Palette.Shadow);
+            Label(dl, new float2(above.X, above.Y - 6f * scale), PlannerText.CraftAt(name, body), Palette.Flown, lines, free);
+            return;
+        }
+        // Along its velocity about the body it is at.
+        var way = new float2(0f, -1f);
+        if (state is { } moving && moving.V.Length > 0.0)
+        {
+            V3 v = moving.V.Unit() * (scene.Extent * 20.0);
+            if (lens.Place(ecl + new double3(v.X, v.Y, v.Z), middle, out float2 next, out _) && MathF.Sqrt((next.X - at.X) * (next.X - at.X) + (next.Y - at.Y) * (next.Y - at.Y)) is var step && step > 0.01f)
+                way = new float2((next.X - at.X) / step, (next.Y - at.Y) / step);
+        }
+        Glyphs.Craft(dl, at, way, 9f * scale, hidden ? Palette.Flown.A(0.4f) : Palette.Flown.Solid, Palette.Shadow);
+        Label(dl, at, name, hidden ? Palette.Dim : Palette.Flown, lines, free);
+    }
+
+    #endregion
 
     #region Map
 
@@ -170,20 +257,33 @@ internal static class PlannerMapOverlay
                     page = 2 * mark.Event + 1;
                 continue;
             }
+            // The burn that leaves a body, on the orbit of the craft.
+            if (mark.Burn is { } made)
+            {
+                if (s == null || !lens.See(mark.At, out float2 at))
+                    continue;
+                Glyphs.Diamond(dl, at, 5f * scale, Palette.Plan.Solid);
+                Arrow(dl, in lens, mark.At, made.Change, scene.Extent, at, Palette.Plan.Solid);
+                Label(dl, at, mark.Label, Palette.Plan, PlannerReadouts.Leaving(made));
+                continue;
+            }
             if (mark.Leg >= 0)
             {
-                if (s?.Legs[mark.Leg].Burn is not { } burn || !lens.See(mark.At, out float2 at))
+                if ((s?.Legs[mark.Leg].Trim is { } trim && trim.Position == mark.At ? trim : s?.Legs[mark.Leg].Burn) is not { } burn || !lens.See(mark.At, out float2 at))
                     continue;
                 bool full = leg < 0 || mark.Leg == leg;
                 Glyphs.Diamond(dl, at, 6f * scale, full ? Palette.Leg(mark.Leg).Solid : Palette.Leg(mark.Leg).A(0.6f));
                 if (full)
                     Arrow(dl, in lens, mark.At, burn.Change, scene.Extent, at, Palette.Plan.Solid);
-                Label(dl, at, mark.Label, full ? Palette.Leg(mark.Leg) : Palette.Dim, full ? PlannerReadouts.Burn(s.Legs[mark.Leg], burn) : Array.Empty<string>());
+                Label(dl, at, mark.Label, full ? Palette.Leg(mark.Leg) : Palette.Dim, full ? PlannerReadouts.Burn(s!.Legs[mark.Leg], burn) : Array.Empty<string>());
                 if (click && Near(mouse, at, 14f * scale))
                     page = 2 * mark.Leg + 2;
                 continue;
             }
-            if (mark.Body.Length == 0 || system.Find(mark.Body) is not { } body || !lens.See(body.Orbit.At(now).R, out float2 place))
+            // The craft that flies the plan has a mark of its own. As the start of the plan it stays on the orbit it has left.
+            if (mark.Body.Length == 0 || mark.Body == PlannerSession.Source?.Id)
+                continue;
+            if (system.Find(mark.Body) is not { } body || !lens.See(body.Orbit.At(now).R, out float2 place))
                 continue;
             Glyphs.Dot(dl, place, 3f * scale, (body.Craft ? Palette.Target : Palette.Dim).Solid);
             Label(dl, place, body.Name.ToUpperInvariant(), Palette.Dim, Array.Empty<string>());
@@ -228,12 +328,17 @@ internal static class PlannerMapOverlay
         }
         foreach (SceneMark mark in scene.Marks)
         {
-            if (!lens.See(mark.At, out float2 at))
+            if (!lens.On(mark.Ground).See(mark.At, out float2 at))
                 continue;
             switch (mark.Ink)
             {
                 case SceneInk.Burn:
                     Glyphs.Diamond(dl, at, 5f * scale, Palette.Plan.Solid);
+                    if (mark.Burn is { } made)
+                    {
+                        Arrow(dl, in lens, mark.At, made.Change, scene.Extent, at, Palette.Plan.Solid);
+                        break;
+                    }
                     foreach (PlanPass pass in scene.Passes)
                     {
                         // The burn of a capture points back.
@@ -408,7 +513,8 @@ internal static class PlannerMapOverlay
     }
 
     // Beside the point, in the first of a few places that is still free.
-    private static void Label(ImDrawListPtr dl, float2 at, string title, Rgb ink, string[] lines)
+    /// <param name="within">The part of the screen it has to stay in, or null.</param>
+    private static void Label(ImDrawListPtr dl, float2 at, string title, Rgb ink, string[] lines, ScreenRect? within = null)
     {
         if (title.Length == 0)
             return;
@@ -421,7 +527,8 @@ internal static class PlannerMapOverlay
         {
             float x = i % 2 == 0 ? at.X + gap : at.X - gap - w, y = at.Y - line * 0.5f + (i / 4 % 2 == 0 ? 1f : -1f) * (i / 2 % 2 == 0 ? 0f : h * 0.6f) + (i >= 4 ? (i < 8 ? -h - gap : h + gap) : 0f);
             box = new ScreenRect(x, y, w, h);
-            if (!Taken(in box))
+            bool inside = within is not { } room || (x >= room.X && y >= room.Y && x + w <= room.X + room.W && y + h <= room.Y + room.H);
+            if (inside && !Taken(in box))
                 break;
         }
         _labels.Add(box);

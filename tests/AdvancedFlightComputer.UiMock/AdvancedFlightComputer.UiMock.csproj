@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The mission planner UI outside of the game: the real sources, linked, on stand-ins for Brutal.ImGui and KSA. See README.md. Not in the solution, so neither the mod build nor the release sees it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Hooks of the real sources that only tests of the game set, and fields of the window that is not here. -->
+    <NoWarn>$(NoWarn);CS0649;CS0414</NoWarn>
+    <Mod>../../AdvancedFlightComputer</Mod>
+    <PlannerTests>../AdvancedFlightComputer.Planner.Tests</PlannerTests>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ImGui.NET" Version="1.91.6.1" />
+    <PackageReference Include="Silk.NET.Windowing" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.Input" Version="2.22.0" />
+    <PackageReference Include="Silk.NET.OpenGL" Version="2.22.0" />
+    <ProjectReference Include="$(Mod)/Features/Routes/Engine/AdvancedFlightComputer.Routes.Engine.csproj" />
+  </ItemGroup>
+  <!-- The real sources. A file added here has to compile on Shim, Game and Glue. -->
+  <ItemGroup>
+    <Compile Include="$(Mod)/Features/Planner/Engine/*.cs" LinkBase="Real/Engine" />
+    <Compile Include="$(Mod)/Features/Ui/Logic/*.cs;$(Mod)/Features/MultiPass/MultiPassLoss.cs;$(Mod)/Features/LandingSites/LandingSiteFile.cs" LinkBase="Real/Logic" />
+    <Compile Include="$(Mod)/Core/ConsoleUi.cs;$(Mod)/Core/LogHelper.cs;$(Mod)/Core/FormatHelper.cs;$(Mod)/Features/Ui/Canvas/*.cs;$(Mod)/Features/Ui/Pictures/PlannerPicture.cs" LinkBase="Real/Ui" />
+    <Compile Include="$(Mod)/Features/Ui/Console/AfcConsole.Map.cs;$(Mod)/Features/Ui/Console/ConsoleFooter.cs;$(Mod)/Features/Ui/Console/StageMenu.cs" LinkBase="Real/Ui" />
+    <Compile Include="$(Mod)/Features/Ui/Console/PlannerMap.cs;$(Mod)/Features/Ui/Console/PlannerMapOverlay.cs;$(Mod)/Features/Ui/Console/PlannerReadouts.cs" LinkBase="Real/Ui" />
+    <Compile Include="$(Mod)/Features/Ui/Console/Pages/PlannerView.cs;$(Mod)/Features/Ui/Console/Pages/RoutesView.cs" LinkBase="Real/Ui" />
+    <Compile Include="$(Mod)/Features/Planner/*.cs;$(Mod)/Features/Routes/RouteFrame.cs;$(Mod)/Features/Routes/RouteSession.cs" LinkBase="Real/Planner" />
+  </ItemGroup>
+  <!-- The bodies, the air and the flight model of the planner tests. -->
+  <ItemGroup>
+    <Compile Include="$(PlannerTests)/MockupSystem.cs;$(PlannerTests)/GameAir.cs" LinkBase="Bodies" />
+    <None Include="$(PlannerTests)/mockup.json" Link="mockup.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

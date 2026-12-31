@@ -22,11 +22,22 @@ public sealed record FlownLeg
     public double? BurnAt { get; init; }
     public V3 BurnPlace { get; init; }
     public V3 BurnChange { get; init; }
+    /// <summary>The correction before that burn, or instead of it, when the leg was solved again in flight: its time, or null without one or once it has flown, and its change of velocity.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? FixAt { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public V3 FixChange { get; init; }
     /// <summary>The velocity against the body left, or zero from an orbit about the centre.</summary>
     public V3 Leaving { get; init; }
     /// <summary>The most full turns about the centre on the way, and the pole that the transfer goes round. +Z when it is zero.</summary>
     public int Turns { get; init; }
     public V3 Pole { get; init; }
+    /// <summary>The orbits that the plan waits in before a pass that has to keep its date, and the velocity it leaves them with. Null in other legs and in older saves.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<PlanLead>? Lead { get; init; }
+    public V3 Going { get; init; }
+    /// <summary>The velocity against the body of a pass that has to keep its date, or zero.</summary>
+    public V3 Arriving { get; init; }
 }
 
 /// <summary>What the plan on a page is to the craft of the page.</summary>
@@ -95,9 +106,14 @@ public sealed record FlownStop
     internal V3 Beyond { get; init; }
     /// <summary>What the plan has for the departure from here, m/s, or 0.</summary>
     public double LeaveDv { get; init; }
+    /// <summary>What the plan has for the capture burn here, m/s, or 0.</summary>
+    public double CaptureDv { get; init; }
     /// <summary>The place of a landing, deg, or null.</summary>
     public GroundSite? Site { get; init; }
 }
+
+/// <summary>What solving the rest of a plan again changed: the delta-v still to burn, m/s, or null when the plan before had no way on, the date of the last event, days, and when it was done.</summary>
+public sealed record PlanChange(double? Dv, double Days, double T);
 
 /// <summary>A solved plan as the craft flies it: the legs and stops with their aims, and how far the craft is.</summary>
 public sealed record PlanFlight
@@ -116,6 +132,13 @@ public sealed record PlanFlight
     /// <summary>The orbit about the star that a craft left when it is the start itself. It is on another one after that.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public PlanEllipse? Left { get; init; }
+
+    /// <summary>A burn of it has flown since the rest was last solved, so it may be cheaper another way now (see <see cref="PlanAgain"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Due { get; init; }
+    /// <summary>What the last solve of the rest changed, up to the next burn. Null when it changed nothing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public PlanChange? Changed { get; init; }
 
     /// <summary>The bodies for the page of this flight: the craft as a start stays where it left.</summary>
     public PlanSystem Seen(PlanSystem system)
@@ -157,11 +180,20 @@ public sealed record PlanFlight
             legs.Add(new FlownLeg
             {
                 From = Leaves(system, system[plan.Events[i - 1].Body], leg.Centre).Name, To = plan.Events[i].Body, Centre = leg.Centre?.Name ?? "", Depart = leg.Depart, Arrive = leg.Arrive,
-                BurnAt = leg.Burn?.T, BurnPlace = leg.Burn?.Position ?? V3.Zero, BurnChange = leg.Burn?.Change ?? V3.Zero, Leaving = leg.Leaving ?? V3.Zero,
+                BurnAt = leg.Burn?.T, BurnPlace = leg.Burn?.Position ?? V3.Zero, BurnChange = leg.Burn?.Change ?? V3.Zero, FixAt = leg.Trim?.T, FixChange = leg.Trim?.Change ?? V3.Zero, Leaving = leg.Leaving ?? V3.Zero,
                 Turns = Math.Abs(leg.Turns), Pole = leg.Centre is { } c ? PlanTour.Pole(c, system[plan.Events[i - 1].Body], system[plan.Events[i].Body]) : V3.Zero,
             });
             stops.Add(Stop(system[plan.Events[i].Body], plan.Events[i], s.Stops[i], leg, i < plan.Last ? s.Legs[i] : null, i < plan.Last ? plan.Events[i + 1].Body : "") with { T = leg.Arrive, Dated = i < plan.Last && plan.Events[i].Then == Outcome.PassOn && !s.Stops[i].Direct && leg.Centre != null && s.Legs[i].Centre == leg.Centre && (s.Legs[i].Burn != null || system[plan.Events[i + 1].Body] != leg.Centre) });
+            // The aim through the pass takes out a small burn at a moon between two moons, and leaves no work for minutes beside it.
+            if (stops[^1].Dated && stops[^1].FlybyDv < PlanThrough.SmallDv && plan.Events[i + 1].Body is var on && system[on] != leg.Centre && !system[on].Craft)
+                stops[^1] = stops[^1] with { FlybyDv = 0.0 };
+            if (stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0)
+                legs[^1] = legs[^1] with { Arriving = leg.Arriving ?? V3.Zero };
+            if ((stops[^1].Dated || leg.Burn != null && leg.Lead.Count > 0) && legs[^1].From == legs[^1].Centre)
+                legs[^1] = legs[^1] with { Lead = leg.Lead, Going = leg.Velocity };
             stops[^1] = Inside(system[plan.Events[i].Body], stops[^1]) with { LeaveDv = s.Stops[i].DepartDv ?? 0.0, Site = plan.Events[i].Then == Outcome.Ground ? new GroundSite(plan.Events[i].Lat, plan.Events[i].Lon) : null };
+            if (stops[^1].Ap > 0.0 && stops[^1].Then != Outcome.PassOn)
+                stops[^1] = stops[^1] with { CaptureDv = s.Stops[i].Capture() };
         }
         return new PlanFlight { Craft = craft, Legs = legs, Stops = stops, Plan = plan, Solved = new KeptSolution(system, s), Left = system[plan.Events[0].Body] is { Craft: true, Parent: null } own && own.Name == craft ? own.Orbit : null };
     }
@@ -230,10 +262,28 @@ public sealed record PlanFlight
         }
     }
 
-    /// <summary>The same flight once this burn is made: another transfer has another arrival.</summary>
+    /// <summary>The stop a departure leaves from. In orbit at a stop the flight is still on the leg to it.</summary>
+    public int LeavesFrom(NextBurn burn) => Stops[Leg + 1].Body == burn.Target ? Leg : Leg + 1;
+
+    /// <summary>The same flight once this burn has flown: another transfer has another arrival, and what is left can be cheaper another way.</summary>
     public PlanFlight With(NextBurn burn)
     {
+        PlanFlight after = Moved(burn);
+        if ((burn.Kind is NextKind.Correction or NextKind.Departure) && Leg < Legs.Count && Legs[Leg] is var on && burn.Centre == on.Centre)
+        {
+            // It is not offered a second time.
+            FlownLeg[] legs = after.Legs.ToArray();
+            legs[Leg] = legs[Leg] with { FixAt = null, FixChange = V3.Zero, Depart = burn.Kind == NextKind.Departure && on.From == Craft ? Math.Min(legs[Leg].Depart, burn.T) : legs[Leg].Depart };
+            after = after with { Legs = legs };
+        }
+        return after with { Due = true, Changed = null };
+    }
+
+    private PlanFlight Moved(NextBurn burn)
+    {
         FlownLeg[] legs = Legs.ToArray();
+        if (burn.KeepsDates)
+            return this;
         // The steps from a long orbit are another way than the one with the planned burn.
         if (burn.Kind == NextKind.Phasing && Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var next && legs[next].BurnAt is { } at)
         {
@@ -241,7 +291,13 @@ public sealed record PlanFlight
             return this with { Legs = legs };
         }
         if (double.IsNaN(burn.Arrives))
-            return this;
+        {
+            // After a stop the plan's own departure can go days off its date. The craft is on the next leg from then on.
+            if (burn.Kind != NextKind.Departure || Leg + 1 >= legs.Length || legs[Leg].To != burn.Centre || legs[Leg + 1] is not { } away || away.Centre != burn.Centre || away.To != burn.Target)
+                return this;
+            legs[Leg + 1] = away with { Depart = burn.T };
+            return this with { Legs = legs };
+        }
         FlownStop[] stops = Stops.ToArray();
         // In orbit at a stop the flight is still on the leg to it, and the burn is for the one after.
         int on = Array.FindIndex(legs, Leg, l => l.To == burn.Target && l.Centre == burn.Centre) is >= 0 and var own ? own : Leg;

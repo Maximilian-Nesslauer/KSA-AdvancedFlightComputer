@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 - **TRANSFER: PLAN > MISSION.** Plans a sequence of events: flyby, orbit, landing and rendezvous, at planets, moons and craft of the loaded system, with returns from moons. A strip holds the plan, each event and each leg, with a page and a picture for each. Every edit solves dates and delta-v again in the background. Landings take a site, a pass window and light limits. A departure can start from a launch site, and **SET LAUNCH** hands its plane to **LAUNCH**. No burn is added.
-- **MISSION: OPEN ON MAP.** The mission planner over the full-screen map, with the stock UI hidden and the orbit lines on: stages at the top, the open stage at the right, a camera that follows the stage, and the trajectory with its burns, v-infinity, b-plane, latitude and longitude drawn at the real bodies.
+- **MISSION: OPEN ON MAP.** The mission planner over the full-screen map, with the stock UI hidden and the orbit lines on: stages at the top, the open stage at the right, a camera that follows the stage, and the trajectory with its burns, v-infinity, b-plane, latitude and longitude drawn at the real bodies. **Alt+M** opens and closes it when no game action has these keys, and **F4** leaves it.
 - **MISSION: deep-space burns.** After each solve the planner refines the plan in the background with up to one burn on each leg, and keeps it when it saves delta-v. The burns show on the map, in the event list and on the page of their leg. Each leg has its own colour.
 - **MISSION: moons count in the search.** The dates of a flight to a moon are searched with the cost as far as the moon. The solver picks the capture orbit at the planet or flies straight to the moon, whichever is cheaper, and the route list shows the delta-v as far as the moon.
 - **MISSION: whole passes at captures.** A faint dashed line shows the way in from the sphere of influence, and the way on without the capture burn.
@@ -25,6 +25,7 @@
 - **MISSION: events by result.** **FLYBY**, **ORBIT**, **LAND** and **RENDEZVOUS** say what an event is, and **BY**, **VIA** and **DRAG PASSES** how. **SOI ENTRY** and **SOI EXIT** are planets on the way to a moon or from one. **ASSIST** on an orbit about a planet slows the craft at one of its moons first and shows what each saves.
 - **MISSION: routes to a moon** are searched with the price of the way on to it, and some that arrive from other directions stay in the list.
 - **MISSION: MODE > SEARCH.** Searches routes past other bodies in the background, with the Yarnball engine and the bodies of the loaded system, and lists their dates and delta-v. Each route is then refined with deep-space burns, the cheapest first. Destinations are planets, moons, small bodies and craft. A click on a route shows it on the map and in the plan, with its dates held and the arrival orbit that the search priced.
+- **MISSION: the craft and its real departure in the pictures.** A white arrowhead with its name shows where the craft is. The departure is drawn at the place, in the plane and with the way out of the burn that is created or next, and the orbits of an event stay with the stars instead of turning with the ground.
 
 ## [0.22.0] - 2026-12-24
 

@@ -226,6 +226,11 @@ public sealed class PlanRest
             first = inward ? here.Name == now.Centre ? held.Leg : first : held.At(system, on).Leg + 1;
         }
         FlownLeg leg = held.Legs[first - 1];
+        if (leg.FixAt is { } fix && fix > on.T && leg.Centre == on.Centre)
+        {
+            (V3 r, V3 v) = Coast(on.R, on.V, fix - on.T, Mu(system, on.Centre));
+            on = new CraftState(on.Centre, r, v + leg.FixChange, fix);
+        }
         if (leg.BurnAt is { } at && at > on.T && leg.Centre == on.Centre)
         {
             (V3 r, V3 v) = Coast(on.R, on.V, at - on.T, Mu(system, on.Centre));
@@ -320,7 +325,7 @@ public sealed class PlanRest
         stops.AddRange(rest.Stops.Skip(1));
         var whole = new PlanSolution
         {
-            Plan = plan, Legs = legs, Stops = stops, Dv = stops.Sum(s => s.Dv) + legs.Sum(l => l.Burn?.Dv ?? 0.0), Penalty = stops.Skip(Shift).Sum(s => s.Penalty), Tours = rest.Tours,
+            Plan = plan, Legs = legs, Stops = stops, Dv = stops.Sum(s => s.Dv) + legs.Sum(l => l.BurnDv), Penalty = stops.Skip(Shift).Sum(s => s.Penalty), Tours = rest.Tours,
         };
         return Judged(whole, plan);
     }

@@ -15,6 +15,11 @@ internal readonly record struct PlannerClick(int Event, string Body, V3? Ground,
     public static readonly PlannerClick None = new(-1, "", null);
 }
 
+/// <summary>The craft on a picture, km in its frame.</summary>
+/// <param name="Body">Where the body is that it is at, or null.</param>
+/// <param name="AtBody">The label while it is too close to that body to have its own place.</param>
+internal readonly record struct PictureCraft(V3 At, V3 Way, V3? Body, string Label, string AtBody);
+
 /// <summary>Draws a <see cref="PlanScene"/>: a map of coasts, or a globe with an orbit about it. A drag turns it and the wheel zooms.</summary>
 internal static class PlannerPicture
 {
@@ -29,7 +34,7 @@ internal static class PlannerPicture
     private static float _travel;
 
     /// <param name="view">Names what is shown. The camera takes the aim of the scene when it changes, and keeps the one of the player while it stays.</param>
-    public static PlannerClick Draw(PlanScene scene, string view, float height, string head, string hint)
+    public static PlannerClick Draw(PlanScene scene, string view, float height, string head, string hint, PictureCraft? craft = null)
     {
         if (view != _aimedAt)
         {
@@ -86,6 +91,11 @@ internal static class PlannerPicture
         {
             if (mark.Label.Length > 0)
                 Picture.Text(in f, Screen(camera.See(mark.At)) + new float2(8f * f.Scale, -14f * f.Scale), mark.Label.ToUpperInvariant(), mark.Event >= 0 || mark.Ink != SceneInk.Body ? Palette.Text.Solid : Palette.Dim.Solid);
+        }
+        if (craft is { } own)
+        {
+            V3 seen = camera.See(own.At);
+            Craft(in f, own, Screen(seen), own.Body is { } body ? Screen(camera.See(body)) : null, camera.See(own.Way), Hidden(seen));
         }
         ConsoleStyle.PopFont();
         float row = Picture.TextLaneHeight();
@@ -189,6 +199,28 @@ internal static class PlannerPicture
                 Glyphs.Dot(f.Dl, at, 3f * s, (ink == SceneInk.Orbit ? Palette.Text : Palette.Dim).A(alpha));
                 break;
         }
+    }
+
+    private static void Craft(in PictureFrame f, in PictureCraft craft, float2 at, float2? body, V3 way, bool hidden)
+    {
+        float s = f.Scale, inset = 12f * s, size = (float)Math.Sqrt(way.X * way.X + way.Y * way.Y);
+        float2 head = size > 1e-6f ? new float2((float)way.X / size, -(float)way.Y / size) : new float2(0f, -1f);
+        string label = craft.Label;
+        var on = new float2(Math.Clamp(at.X, f.Min.X + inset, f.Max.X - inset), Math.Clamp(at.Y, f.Min.Y + inset, f.Max.Y - inset));
+        float dx = at.X - on.X, dy = at.Y - on.Y, off = MathF.Sqrt(dx * dx + dy * dy);
+        if (off > 0.5f)
+        {
+            // Outside the picture: at its edge, pointing out.
+            head = new float2(dx / off, dy / off);
+            label = craft.AtBody;
+        }
+        else if (body is { } place && (at.X - place.X) * (at.X - place.X) + (at.Y - place.Y) * (at.Y - place.Y) < 196f * s * s)
+        {
+            // Too close to its body: above it, pointing down.
+            (on, head, label) = (new float2(place.X, place.Y - 16f * s), new float2(0f, 1f), craft.AtBody);
+        }
+        Glyphs.Craft(f.Dl, on, head, 7f * s, Palette.Flown.A(hidden ? 0.4f : 1f), Palette.Shadow);
+        Picture.Text(in f, on + new float2(8f * s, -14f * s), label, Palette.Flown.Solid);
     }
 
     private static void Globe(in PictureFrame f, PlanScene scene, in SceneCamera camera, float2 centre, float r)

@@ -55,7 +55,7 @@ Window height adjusts to the active page with the top-right corner pinned. It gr
 
 Click the expand icon beside **X** to toggle **WIDE** mode (plot on the left, inputs on the right). Pages without a plot, such as **TUNE**, keep the narrow layout.
 
-Close the console with **X** or **F4**. While AFC is flying the craft, the head stays on screen as a compact strip with the stop button; click **OPEN AFC >** at the bottom left of the strip to reopen the page of the running mode.
+Close the console with **X** or **F4**. Over the mission map (**Alt+M**), **F4** leaves the map instead. While AFC is flying the craft, the head stays on screen as a compact strip with the stop button; click **OPEN AFC >** at the bottom left of the strip to reopen the page of the running mode.
 
 The active page, **WIDE** state and window position are saved in `ui.toml` in the mod folder. Use **RESET WINDOW POSITION** in the **AFC** menu or **WINDOW POSITION > RESET** on **TUNE > PREFERENCES** to dock the console again. **TUNE > PREFERENCES** also holds **OPEN AFC AT FLIGHT START**, **FOLDS OPEN**, **SHOW STAGING DIAGNOSTICS**, **F4 OPENS AFC**, **GUIDANCE ENABLED** and **NUMPAD NUDGES THE HOVER**.
 

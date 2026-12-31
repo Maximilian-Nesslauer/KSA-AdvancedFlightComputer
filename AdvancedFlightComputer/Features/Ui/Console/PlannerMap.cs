@@ -28,7 +28,12 @@ internal static class PlannerMap
 
     private readonly record struct Pose(double Azimuth, double Elevation, double Scope);
 
+    /// <summary>The game may take Alt+M for its own M as well. A camera mode that changed within this time of the press changed with it.</summary>
+    private const long SamePressMs = 150;
+
     private static CameraMode _modeBefore;
+    private static CameraMode _mode, _modeEarlier;
+    private static long _modeAt = long.MinValue / 2, _leftAt = long.MinValue / 2;
     private static IFollowable? _followedBefore;
     private static Pose _poseBefore;
     private static double3 _offsetBefore, _placeBefore;
@@ -54,11 +59,53 @@ internal static class PlannerMap
         _poseBefore = Read(map);
         _offsetBefore = map.PositionOffsetFollowing;
         _placeBefore = map.LastPositionCce;
-        viewport.SetCameraMode(CameraMode.Map);
+        SetMode(viewport, CameraMode.Map);
         _view = "";
         _moving = false;
         PlannerView.Active = true;
         Active = true;
+    }
+
+    /// <summary>For the shortcut. Ends in the camera mode from before the first press, also when the game has changed the mode with the same press.</summary>
+    public static void Toggle()
+    {
+        long now = Environment.TickCount64;
+        if (Active)
+        {
+            Close();
+            BackToMode();
+        }
+        else if (now - _leftAt <= SamePressMs)
+            // The change of the game came a frame earlier and has closed the planner.
+            BackToMode();
+        else
+        {
+            Open();
+            if (Active && now - _modeAt <= SamePressMs)
+                _modeBefore = _modeEarlier;
+        }
+    }
+
+    /// <summary>Notes a change of the camera mode that was not made here. Once a frame, before the shortcut.</summary>
+    public static void NoteMode()
+    {
+        if (MainViewport() is not { } viewport || viewport.Mode == _mode)
+            return;
+        _modeEarlier = _mode;
+        _mode = viewport.Mode;
+        _modeAt = Environment.TickCount64;
+    }
+
+    private static void SetMode(IGameViewport viewport, CameraMode mode)
+    {
+        viewport.SetCameraMode(mode);
+        _mode = viewport.Mode;
+    }
+
+    private static void BackToMode()
+    {
+        if (MainViewport() is { } viewport && viewport.Mode != _modeBefore)
+            SetMode(viewport, _modeBefore);
     }
 
     /// <param name="keepCamera">The player or the game has already changed the camera, so it stays as it is.</param>
@@ -73,7 +120,7 @@ internal static class PlannerMap
             return;
         MapController map = viewport.MapController;
         if (!keepCamera && viewport.Mode == CameraMode.Map && _modeBefore != CameraMode.Map)
-            viewport.SetCameraMode(_modeBefore);
+            SetMode(viewport, _modeBefore);
         if (_followedBefore is { } followed && followed is not Vehicle { IsDisposed: true })
         {
             if (viewport.MapCamera.Following != followed)
@@ -99,7 +146,10 @@ internal static class PlannerMap
         if (!Active)
             return false;
         if (Program.MainViewport is not { } viewport || viewport.Mode != CameraMode.Map)
+        {
+            _leftAt = Environment.TickCount64;
             Close(keepCamera: true);
+        }
         else if (EscMenu.Open)
         {
             // The key leaves the planner and not also the flight.

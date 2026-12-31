@@ -42,6 +42,10 @@ public sealed record PlanReading(int Event, PlanQuantity Quantity, double Value,
     public double Limit => Least is { } least && (Most is not { } most || Math.Abs(Value - least) <= Math.Abs(Value - most)) ? least : Most ?? Value;
 
     public bool Holds => Off <= Tolerance;
+
+    /// <summary>The moon in the way, for <see cref="PlanCheck.OtherMoon"/>, and when the craft comes into its sphere of influence.</summary>
+    public string Moon { get; init; } = "";
+    public double At { get; init; }
 }
 
 /// <summary>
@@ -135,6 +139,9 @@ public static class PlanCheck
         new("RENDEZVOUS", "h", v => v.Stop.Meet is { } m ? m.T * 24.0 : null, v => (null, v.Event.RdvMax), Always(24.0 * Minute)),
     };
 
+    /// <summary>How near the way to an event comes to a moon that the plan does not name there, when it goes through the sphere of influence. No limit of the event has a part in it.</summary>
+    public static readonly PlanQuantity OtherMoon = new("OTHER MOON", "km", _ => null, _ => (null, null), Always(0.0));
+
     // The middle of the times asked for, which can go past midnight.
     private static double MidDay(PlanEvent e) => 0.5 * (e.LstFrom + e.LstTo + (e.LstTo < e.LstFrom ? 24.0 : 0.0));
 
@@ -156,6 +163,9 @@ public static class PlanCheck
                 (double? least, double? most) = q.Asked(v);
                 found.Add(new PlanReading(i, q, value, least, most, q.Tolerance(v)));
             }
+            // The coast that a craft is on already is no part of the answer.
+            if (i > 0 && !(i == 1 && s.Plan.UnderWay && system[s.Plan.Events[0].Body].Craft) && PlanStray.Of(system, s.Legs[i - 1], system[s.Plan.Events[i - 1].Body], v.Body) is { } stray)
+                found.Add(new PlanReading(i, OtherMoon, stray.Distance, stray.Moon.Sphere, null, 0.0) { Moon = stray.Moon.Name, At = stray.T });
         }
         return found;
     }
@@ -168,9 +178,6 @@ public static class PlanCheck
     {
         if (leg.Entry != null)
             return null;
-        if (leg.Burn is not { } burn)
-            return Coast(leg.From, leg.Velocity, leg.Days, leg.Mu);
-        (V3 r, V3 v) = Coast(leg.From, leg.Velocity, burn.T - leg.Depart, leg.Mu);
-        return Coast(r, v + burn.Change, leg.Arrive - burn.T, leg.Mu);
+        return leg.Flown();
     }
 }

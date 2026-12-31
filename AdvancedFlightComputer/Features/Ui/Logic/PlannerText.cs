@@ -62,6 +62,8 @@ internal static class PlannerText
     public const string Custom = "CUSTOM";
     public const string OpenMap = "OPEN ON MAP";
     public const string OpenMapTip = "Plans over the map of the game. Closing the planner puts the camera and the game UI back.";
+    /// <param name="key">The shortcut, or nothing when the game has it.</param>
+    public static string OpenMapCard(string key) => key.Length > 0 ? $"{OpenMapTip} {key} opens and closes it." : OpenMapTip;
     public const string AddEvent = "+ EVENT";
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves from the dates and burns of the plan.";
@@ -79,6 +81,19 @@ internal static class PlannerText
     public const string MovedOn = "CRAFT HAS MOVED ON. SOLVING AGAIN.";
     public const string CopyPlan = "RE-SOLVE MAKES A PLAN OF ITS OWN FOR THIS CRAFT.";
     public const string FlownKept = "PLAN IS FLOWN. KEPT AS IT IS.";
+    public const string RestSolving = "SOLVING THE REST OF THE PLAN AGAIN";
+    public const string RestKept = "NO CHEAPER WAY FROM HERE. PLAN KEPT.";
+    public const string RestWaits = "PLAN KEPT. THE REST CAN BE SOLVED AGAIN ONCE THE CRAFT IS ABOUT THE STAR.";
+    public const string RestClose = "PLAN KEPT. NEXT EVENT TOO CLOSE TO SOLVE THE REST AGAIN, OR ORBIT NOT CLOSED.";
+    public const string RestChanged = "PLAN CHANGED";
+
+    /// <summary>What solving the rest of a flown plan again changed.</summary>
+    /// <param name="dv">The delta-v still to burn, m/s, or null when the plan before had no way on.</param>
+    /// <param name="days">The date of the last event.</param>
+    public static string Rest(double? dv, double days)
+        => (dv is { } less ? Signed(less, "F0", " m/s") : "NO WAY ON BEFORE") + ", END " + (System.Math.Abs(days) < 0.05 ? "+0 d" : Signed(days, "F1", " d"));
+
+    public static string DepartureOff(double dv) => "DEPARTURE BURN OFF. REST OF IT: " + Fmt.DvWhole(dv).ToUpperInvariant() + ". SEE TRANSFER > PLAN";
     public const string FlownUnread = "SOLUTION OF THE FLOWN PLAN CANNOT BE READ";
 
     /// <summary>What the plan on the page is, by the name of the state in the planner engine, which this layer does not see.</summary>
@@ -106,7 +121,7 @@ internal static class PlannerText
 
     public static string StartsElsewhere(string start, string craft) => "PLAN STARTS AT " + start.ToUpperInvariant() + ". CRAFT IS AT " + craft.ToUpperInvariant() + ".";
 
-    /// <summary>The departure costs clearly more than the plan had for it, m/s.</summary>
+    /// <summary>The burn costs clearly more than the plan has for it, m/s.</summary>
     public static bool Missed(double dv, double planned) => planned > 0.0 && dv > 1.1 * planned && dv > planned + 100.0;
 
     /// <summary>Without an active engine the stock computer turns the craft by its control part, which can face the other way.</summary>
@@ -115,7 +130,12 @@ internal static class PlannerText
     /// <param name="first">The craft is where the plan starts. Later on RE-SOLVE plans another mission.</param>
     public static string MissedDeparture(double planned, bool first) => "DEPARTURE MISSED. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (first ? ". RE-SOLVE." : ". USE PLAN FROM CRAFT.");
 
+    /// <summary>The same for a burn after the departure.</summary>
+    /// <param name="elsewhere">The craft is where PLAN FROM CRAFT is offered.</param>
+    public static string OverPlan(string kind, double planned, bool elsewhere) => BurnWord(kind) + " OVER PLAN. PLANNED " + Fmt.DvWhole(planned).ToUpperInvariant() + (elsewhere ? ". USE PLAN FROM CRAFT." : ".");
+
     public const string OtherOrbit = "PLAN LEAVES FROM ANOTHER ORBIT THAN THIS CRAFT IS IN. RE-SOLVE.";
+    public const string FreeOrbit = "PLAN LEAVES FROM A FREE ORBIT, FAR FROM THE ONE OF THIS CRAFT. SET ORBIT TO CRAFT.";
 
     /// <summary>The events that lost their limit on the arrival when two of them changed places.</summary>
     public static string ArriveDropped(string note, System.Collections.Generic.IReadOnlyCollection<string> events)
@@ -156,6 +176,9 @@ internal static class PlannerText
     /// <summary>In their place when the plan breaks no limit but the entry window of the craft.</summary>
     public const string NoEntryClashing = "NO ENTRY WINDOW. LOOKING FOR WHAT IS IN THE WAY";
     public const string NoEntry = "NO ENTRY WINDOW. NEAREST PLAN SHOWN.";
+    /// <summary>The same when only a moon in the way is wrong with the plan.</summary>
+    public const string MoonInTheWay = "MOON IN THE WAY";
+    public const string NearestMoonInTheWay = "MOON IN THE WAY. NEAREST PLAN SHOWN.";
     public const string NoBurns = "LIMITS NOT HELD";
     public static readonly string[] ClashHeads = { "LIMIT", "WITHOUT IT", "TOTAL DV" };
     public const string ClashTip = "No plan was found that holds these together. Each row has the value and the total DV with that limit off.";
@@ -254,6 +277,11 @@ internal static class PlannerText
 
     public static string SpeedKm(double kmPerS) => kmPerS.ToString("F3", Fmt.Inv) + " km/s";
 
+    /// <summary>The label of the craft where only the body it is at has a place on the screen.</summary>
+    public static string CraftAt(string craft, string body) => body.Length > 0 ? craft + " AT " + body : craft;
+
+    public static string OnLeg(int leg, int legs, double share) => string.Create(Fmt.Inv, $"LEG {leg} OF {legs}  {Math.Clamp(share * 100.0, 0.0, 100.0):F0} %");
+
     /// <summary>A distance in km, or in AU when it is one between planets.</summary>
     public static string Far(double km) => km >= 1.5e7 ? (km / 149597870.7).ToString("F3", Fmt.Inv) + " AU" : Fmt.Km(km);
 
@@ -261,6 +289,9 @@ internal static class PlannerText
 
     public static string OffLimit(string what, double value, double limit, string unit)
         => string.Create(Fmt.Inv, $"{what} {value:0.##} {unit.ToUpperInvariant()}. LIMIT {limit:0.##}.");
+
+    /// <param name="days">How long before the event the craft comes into the sphere of influence.</param>
+    public static string OtherMoon(string moon, double days) => string.Create(Fmt.Inv, $"ENTERS SOI OF {moon.ToUpperInvariant()} {days:0.#} D BEFORE THIS EVENT. MOVE DATES OR ADD THE MOON.");
 
     public static string OffDate(string what, double days) => string.Create(Fmt.Inv, $"{what} {System.Math.Abs(days):0.#} D {(days > 0.0 ? "AFTER" : "BEFORE")} THE LIMIT.");
 

@@ -539,7 +539,7 @@ internal static class PlannerSession
         // A plan under way has no window to move. What is left of a changed one is solved from where the craft is now.
         if (departed && (shown is PlanShown.Flown or PlanShown.Changed))
         {
-            SolveAgain(shown == PlanShown.Changed ? "" : Ui.Logic.PlannerText.FlownKept);
+            SolveAgain(shown == PlanShown.Changed ? "" : PlannerAgain.Ask(Source!));
             return;
         }
         // The plan of another craft stays with that one, and this craft gets its own.
