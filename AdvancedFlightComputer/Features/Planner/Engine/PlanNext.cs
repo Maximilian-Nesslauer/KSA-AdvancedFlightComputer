@@ -164,9 +164,9 @@ public static class PlanNext
                 return planned;
             if (Beside(target, now) && flight.Leg == flight.Legs.Count - 1)
                 return NextBurn.No("AT " + target.Name.ToUpperInvariant() + ". THE LAST KILOMETRES ARE NOT PLANNED HERE", target.Name);
-            if (PlanOwnWay.Next(system, flight, leg, to, target, now, limits, out bool going, stop) is { } own)
+            if (PlanOwnWay.Next(system, flight, leg, to, target, now, limits, out bool going, out bool other, stop) is { } own)
                 return own;
-            bool under = going || (leg.From != leg.Centre && !(system.Find(leg.From) is { } last && Beside(last, now))) || Coasting(system, leg, target, now) || !(Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0);
+            bool under = going || !other && ((leg.From != leg.Centre && !(system.Find(leg.From) is { } last && Beside(last, now))) || Coasting(system, leg, target, now) || !(Shape(now.R, now.V, Mu(system, now.Centre)).E < 1.0));
             if (!under)
                 return Onward(system, leg, to, target, now, limits, stop);
             if (target.Name == leg.Centre)
@@ -351,7 +351,7 @@ public static class PlanNext
     /// <summary>Days for one turn of the orbit, or null when it is open.</summary>
     private static double? Turn(in CraftState s, double mu) => 2.0 / s.R.Length - V3.Dot(s.V, s.V) / mu is var alpha && alpha > 0.0 ? 2.0 * Math.PI / (Math.Sqrt(mu * alpha) * alpha) / DayS : null;
 
-    private static (double T, double Distance) Nearest(PlanBody to, CraftState s, double mu, double from, double span)
+    internal static (double T, double Distance) Nearest(PlanBody to, CraftState s, double mu, double from, double span)
     {
         const int Samples = 160;
         double Gap(double t) => (Coast(s.R, s.V, t, mu).R - to.Orbit.At(s.T + t).R).Length;
@@ -1136,7 +1136,7 @@ public static class PlanNext
     private readonly record struct Way(double Cost, V3? First, double At, double Leave, double Arrive, double Pe, double Ap);
 
     // What a day about the planet is worth, km/s, and one between the pass of a moon and the date that the leg about the star after it counts on.
-    private const double DayKmS = 3e-4, DateKmS = 3e-3;
+    internal const double DayKmS = 3e-4, DateKmS = 3e-3;
 
     // A stop with what comes after it, for a moon that the craft passes on its way out of the planet.
     private static FlownStop At(PlanFlight flight, int stop) => flight.Stops[stop] is { Then: Outcome.PassOn } pass && stop + 1 < flight.Stops.Count ? pass with { Beyond = flight.Stops[stop + 1].Away } : flight.Stops[stop];
@@ -1155,6 +1155,14 @@ public static class PlanNext
     }
     // What a burn more has to save, km/s. Each one is work for the pilot.
     private const double Another = 0.01;
+
+    /// <summary>The burn at the moon of a way, km/s. One that is passed on the way to the star has to send the craft on: far from its date and on the wrong side of the orbit nothing does.</summary>
+    internal static double AtMoon(PlanBody b, PlanBody moon, FlownStop to, V3 against, double at) => to.Beyond.Length > 0.0 ? Beyond(b, moon, to, against, at)
+        : against.Length is var v && to.Ap > 0.0 ? Math.Abs(Math.Sqrt(Math.Max(0.0, moon.FarSq(v) + 2.0 * moon.Mu / to.Pe)) - Math.Sqrt(2.0 * moon.Mu * (1.0 / to.Pe - 1.0 / (to.Pe + to.Ap)))) : 0.0;
+
+    /// <summary>What the cheapest way from a long orbit to a moon costs with its arrival and its days, km/s, whatever the plan has. Infinity when there is none.</summary>
+    internal static double Cheapest(PlanSystem system, PlanBody b, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, CancellationToken stop)
+        => Steps(b, leg, to, target, now, now.T + limits.LeadDays, limits, stop, again: Again(system, b, target))?.Cost ?? double.PositiveInfinity;
 
     /// <summary>The apoapsis for a capture that has the moon in its place afterwards, at the least cost of the capture and what follows.</summary>
     private static double Settle(PlanBody b, FlownLeg next, FlownStop to, PlanBody moon, CraftState now, double at, double planned, CraftLimits limits, CancellationToken stop)
@@ -1190,8 +1198,6 @@ public static class PlanNext
             atPe += turn;
         double atAp = atPe - 0.5 * turn > from ? atPe - 0.5 * turn : atPe + 0.5 * turn, latest = Math.Max(leg.Depart + turn, from + 4.0 * turn), met = again?.Invoke(now, latest) ?? double.PositiveInfinity;
         bool Free(V3 r, V3 v, double t, double until) => again == null || double.IsPositiveInfinity(again(new CraftState(b.Name, r, v, t), until));
-        // The burn at the moon. One that is passed on the way to the star has to send the craft on: far from its date and on the wrong side of the orbit nothing does.
-        double AtMoon(V3 against, double at) => to.Beyond.Length > 0.0 ? Beyond(b, target, to, against, at) : against.Length is var v && to.Ap > 0.0 ? Math.Abs(Math.Sqrt(Math.Max(0.0, target.FarSq(v) + 2.0 * target.Mu / to.Pe)) - Math.Sqrt(2.0 * target.Mu * (1.0 / to.Pe - 1.0 / (to.Pe + to.Ap)))) : 0.0;
         Way? best = null;
         void Take(in Way w)
         {
@@ -1202,7 +1208,7 @@ public static class PlanNext
         (V3 V1, double Moon)? Arc(double rq, double t, double d)
         {
             (V3 r, V3 v) = target.Orbit.At(t + d);
-            return Transfer(leg, toPe * rq, r, d, mu, now.V) is { } arc && Shape(toPe * rq, arc.V1, mu).Pe > 0.98 * pe ? (arc.V1, AtMoon(arc.V2 - v, t + d)) : null;
+            return Transfer(leg, toPe * rq, r, d, mu, now.V) is { } arc && Shape(toPe * rq, arc.V1, mu).Pe > 0.98 * pe ? (arc.V1, AtMoon(b, target, to, arc.V2 - v, t + d)) : null;
         }
         // The transfer next.
         V3 along = V3.Cross(normal, toPe) * Speed(pe, ap);
@@ -1230,7 +1236,7 @@ public static class PlanNext
                     return 1e6;
                 (V3 r, V3 v) = Coast(now.R, now.V, start - now.T, mu);
                 (V3 there, V3 its) = target.Orbit.At(arrive);
-                return InwardStart.Transfer(r, v, there, arrive - start, mu, leg.Pole != V3.Zero ? leg.Pole : null, leg.Turns, 0.98 * pe) is { } arc ? (arc.V1 - v).Length + AtMoon(arc.V2 - its, arrive) + DayKmS * (arrive - now.T) : 1e6;
+                return InwardStart.Transfer(r, v, there, arrive - start, mu, leg.Pole != V3.Zero ? leg.Pole : null, leg.Turns, 0.98 * pe) is { } arc ? (arc.V1 - v).Length + AtMoon(b, target, to, arc.V2 - its, arrive) + DayKmS * (arrive - now.T) : 1e6;
             }
             double inward = Math.Min(t - from, 0.5 * turn);
             bool FreeInward(double start, double arrive)

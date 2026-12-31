@@ -98,6 +98,7 @@ internal static class Program
         {
             Chains.InTheWay(system, Check);
             Chains.Saved(system, Check);
+            Chains.Edge(system, Check);
             Chains.Run(system, Check, args.Contains("-v"), args.FirstOrDefault(a => a.StartsWith("only="))?[5..], args.FirstOrDefault(a => a.StartsWith("seeds=")) is { } seeds ? int.Parse(seeds[6..]) : 2);
             Console.WriteLine($"{_failures} of {_checks} chain checks failed");
             return _failures == 0 ? 0 : 1;
@@ -141,6 +142,7 @@ internal static class Program
             Tours.Dates(system, Check);
             Chains.InTheWay(system, Check);
             Chains.Saved(system, Check);
+            Chains.Edge(system, Check);
             Chains.Run(system, Check, verbose, null, 1);
             Flights.Timing(system, Check, verbose);
             Passes.Run(system, Check, verbose);

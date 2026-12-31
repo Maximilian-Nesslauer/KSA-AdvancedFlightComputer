@@ -5,7 +5,7 @@ using static AdvancedFlightComputer.Planner.Engine.PlanMath;
 
 namespace AdvancedFlightComputer.Planner.Tests;
 
-/// <summary>Moon tours by passes of a large moon from a long orbit about its planet: what the plan asks for, whether its coasts are free of other moons, and what it costs in flight.</summary>
+/// <summary>Moon tours by passes of a large moon from a long orbit about its planet: what the plan asks for, whether its coasts are free of other moons, and what it costs in flight. Trips straight to one moon too.</summary>
 internal static class Chains
 {
     private static PlanEvent In(PlanSystem system, string planet, double pe, double ap, double turn)
@@ -114,6 +114,31 @@ internal static class Chains
         check(old is { Ready: true, KeepsDates: false }, $"a save without them has a next burn: {old.Kind} {old.Dv:F0} m/s {old.Why}");
     }
 
+    /// <summary>A plan whose way to its burn leads out of the sphere of influence of the planet and back: the craft can't fly it, and finds another way to the moon.</summary>
+    public static void Edge(PlanSystem points, Action<bool, string> check)
+    {
+        PlanSystem system = Flights.WithSpheres(points);
+        PlanBody earth = system["EARTH"];
+        const double Start = 12352.0;
+        var events = new[] { In(system, "EARTH", 1e3, 6e4, 203.0), PlanEdit.Make(system["MOON"], GoalChoice.Capture) };
+        PlanSolution s = PlanSolver.Solve(system, PlanEdit.Fix(system, new MissionPlan { Events = events, Earliest = Start, Window = 700.0 }), default, new PlanRefine { Islands = 1 });
+        PlanLeg leg = s.Legs[0];
+        bool leaves = leg.Burn is { } k && Enumerable.Range(0, 200).Any(i => Coast(leg.From, leg.Velocity, i / 200.0 * (k.T - leg.Depart), earth.Mu).R.Length > earth.Sphere);
+        double own = double.PositiveInfinity, plain = double.PositiveInfinity;
+        bool there = true;
+        Flights.One(system, "EDGE", events, 1, Start, (ok, what) => there &= ok || !what.Contains("arrives at") && !what.Contains(": captured"), flown: (dv, _) => own = dv, solved: s);
+        Flights.One(system, "EDGE", events, 1, Start, (_, _) => { }, flown: (dv, _) => plain = dv, edit: (f, _) => f with { Legs = f.Legs.Select(l => l with { Lead = null }).ToArray() }, solved: s);
+        check(leaves, "the plan goes out of the sphere of influence of the Earth");
+        check(there && own < plain + 30.0, $"a plan that goes out of the sphere of influence: {own:F0} m/s flown{(there ? "" : ", and does not arrive")}, {plain:F0} without the way of the plan");
+    }
+
+    /// <summary>How often a flight has a departure right after a correction on the same leg: two searches that aim at different things.</summary>
+    private static int Undone(string log)
+    {
+        var burns = log.Split('\n').Where(l => l.Contains(" leg ") && !l.Contains(": None ")).Select(l => (Leg: l.Split(" leg ")[1].Split(' ')[0], Kind: l.Split(": ")[1].Split(' ')[0])).ToArray();
+        return burns.Zip(burns.Skip(1)).Count(x => x.First.Kind == "Correction" && x.Second.Kind == "Departure" && x.First.Leg == x.Second.Leg);
+    }
+
     public static void Run(PlanSystem points, Action<bool, string> check, bool verbose, string? only, int seeds)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
@@ -132,6 +157,16 @@ internal static class Chains
         // The first pass is days after the start, so the craft leaves at once from the orbit it is in.
         foreach (string chain in new[] { "TITAN TITAN +RHEA", "TITAN TITAN TITAN +DIONE" })
             Add("SATURN", 1e5, 3e6, chain, (270.0, 12210.0), (315.0, 12400.0));
+        // The pass is on the orbit that the plan waits in, so the first leg takes no time.
+        Add("SATURN", 1e5, 8e6, "TITAN +IAPETUS", (306.0, 12110.0));
+        // Straight to one moon, by a plan with a burn on the way. For the moon of the Earth its way is the cheaper one, and for most others one found anew is.
+        Add("EARTH", 1e3, 6e4, "+MOON", (1.0, 12209.0), (156.0, 12244.0));
+        // The orbit before the departure comes by the moon, which is no way to the burn of the plan.
+        Add("EARTH", 400.0, 2e5, "+MOON", (76.0, 12032.0), (37.0, 12587.0));
+        Add("JUPITER", 3e5, 4e6, "+CALLISTO", (82.0, 12455.0), (348.0, 12413.0));
+        Add("SATURN", 1e5, 8e6, "+ENCELADUS", (18.0, 12017.0), (39.0, 12282.0));
+        Add("SATURN", 1e5, 8e6, "+IAPETUS", (107.0, 12102.0));
+        Add("SATURN", 1e5, 5e6, "+DIONE", (9.0, 12141.0));
         if (only != null)
             cases = cases.Where(c => only.Split(',').Any(o => c.Name.Contains(o))).ToList();
         object gate = new();
@@ -145,6 +180,8 @@ internal static class Chains
             var flown = new List<string>();
             var logs = new List<string>();
             var late = new List<bool>();
+            var plain = new List<double>();
+            bool direct = c.Events.Length == 2;
             for (int seed = 1; s.Ok && seed <= seeds; seed++)
             {
                 string end = "?";
@@ -154,14 +191,21 @@ internal static class Chains
                 // The errors of two passes and more add up.
                 late.Add(there && spent < s.Dv + Math.Max(150.0, (c.Events.Length > 3 ? 0.15 : 0.1) * s.Dv));
                 flown.Add(end + (there ? "" : "!"));
+                // The same flight without the way of the plan. A moon that needs no date is not to cost more than that.
+                if (direct)
+                {
+                    Flights.One(system, c.Name, c.Events, seed, c.Start, (_, _) => { }, flown: (dv, _) => plain.Add(dv), edit: (f, _) => f with { Legs = f.Legs.Select(l => l with { Lead = null }).ToArray() }, solved: s);
+                    late.Add(spent < plain[^1] + 30.0);
+                }
             }
             lock (gate)
             {
-                Console.WriteLine($"{c.Name}: {(s.Ok ? $"{s.Dv:F0} m/s" : s.Failure)} holds {s.Holds} {string.Join(",", s.Broken.Select(r => $"E{r.Event + 1} {r.Quantity.Name}"))} in {(s.Ok ? s.Stops[^1].T - c.Start : 0.0):F0} d, solved in {took:F0} s; flown {string.Join(" ", flown)}; strays: {string.Join(", ", strays)}");
+                Console.WriteLine($"{c.Name}: {(s.Ok ? $"{s.Dv:F0} m/s" : s.Failure)} holds {s.Holds} {string.Join(",", s.Broken.Select(r => $"E{r.Event + 1} {r.Quantity.Name}"))} in {(s.Ok ? s.Stops[^1].T - c.Start : 0.0):F0} d, solved in {took:F0} s; flown {string.Join(" ", flown)}{(direct ? $", without the way of the plan {string.Join(" ", plain.Select(x => x.ToString("F0")))}" : "")}; strays: {string.Join(", ", strays)}");
                 if (verbose)
                     logs.ForEach(Console.WriteLine);
                 check(s.Ok, $"{c.Name}: {s.Failure}");
-                check(late.All(x => x), $"{c.Name}: planned {s.Dv:F0} m/s, flown {string.Join(" ", flown)}");
+                check(late.All(x => x), $"{c.Name}: planned {s.Dv:F0} m/s, flown {string.Join(" ", flown)}{(direct ? $", without the way of the plan {string.Join(" ", plain.Select(x => x.ToString("F0")))}" : "")}");
+                check(logs.All(x => Undone(x) == 0), $"{c.Name}: a departure undoes a correction {string.Join(" ", logs.Select(Undone))} times");
                 check(!s.Holds || strays.Count == 0, $"{c.Name}: holds, and comes into {string.Join(", ", strays)}");
             }
         });

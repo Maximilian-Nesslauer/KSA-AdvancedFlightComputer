@@ -24,11 +24,15 @@ internal static class PlanOwnWay
 
     private readonly record struct Path(double Cost, double Ap, double Pe, V3 Normal, double Leave, V3 Going);
 
-    /// <summary>The next burn of the plan's own way, or null when the craft is past it, or too far from it for it to be worth it.</summary>
+    /// <summary>
+    /// The next burn of the plan's own way, or null when the craft is past it, or too far from it for it to be worth it. To a goal that has no date to keep, it is also null when <see cref="PlanNext.Steps"/>
+    /// finds a cheaper way there.
+    /// </summary>
     /// <param name="going">The coast leads to the pass of the plan at its date, so no departure is left.</param>
-    public static NextBurn? Next(PlanSystem system, PlanFlight flight, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, out bool going, CancellationToken stop)
+    /// <param name="other">The craft still waits for its departure and has a better way to its goal than this one, even where its orbit comes near the goal by chance.</param>
+    public static NextBurn? Next(PlanSystem system, PlanFlight flight, FlownLeg leg, FlownStop to, PlanBody target, CraftState now, CraftLimits limits, out bool going, out bool other, CancellationToken stop)
     {
-        going = false;
+        going = other = false;
         if (!(to.Dated || leg.BurnAt != null) || leg.Lead is not { } lead || leg.From != leg.Centre || now.Centre != leg.Centre || system.Find(leg.Centre) is not { } b)
             return null;
         double mu = b.Mu, from = now.T + limits.LeadDays;
@@ -42,6 +46,7 @@ internal static class PlanOwnWay
             going = reaches;
             return null;
         }
+        other = !to.Dated;
         V3 toPe = (V3.Cross(now.V, V3.Cross(now.R, now.V)) * (1.0 / mu) - now.R.Unit()).Unit();
         // A plan can also leave at once from the orbit the craft is in.
         (V3 normal, double pePlan, double apPlan, double begins) = lead.Count > 0 ? (lead[^1].Normal, lead[^1].Pe, lead[^1].Ap, lead[0].From) : (n0, pe0, ap0, now.T);
@@ -53,24 +58,34 @@ internal static class PlanOwnWay
             atPe -= turn;
         while (atPe < from)
             atPe += turn;
+        // On the last turn the aim through the pass moves its periapsis for what follows, and a burn back to that of the plan would undo it.
+        if (to.Dated && leg.BurnAt == null && due > now.T && due - from < turn && PlanNext.Nearest(target, now, mu, Math.Max(0.0, due - now.T - 0.02 * turn), 0.04 * turn).Distance < target.Sphere)
+        {
+            going = true;
+            return null;
+        }
+        // The arrival at a goal without a date, as the steps of PlanNext count it, and what the plan itself has for all that follows its departure.
+        bool stops = to.Ap > 0.0 || to.Beyond.Length > 0.0;
+        double Arrival(V3 off) => to.Dated ? (off - leg.Arriving).Length : stops ? PlanNext.AtMoon(b, target, to, off, leg.Arrive) : Math.Max(0.0, off.Length - leg.Arriving.Length);
+        double rest = to.Dated ? 0.0 : leg.BurnChange.Length + Arrival(leg.Arriving);
 
-        // What the transfer from a state costs, with what its arrival is off the plan's: the pass can't take that out.
+        // What the transfer from a state costs. Before a pass that keeps its date, what its arrival is off the plan's counts, since the pass can't take that out. Before a goal, all that is left to burn does.
         (double Cost, V3 Going)? Go(V3 r, V3 v, double t)
         {
-            if (!(due - t > 1e-3) || !(t >= from) || PlanNext.Transfer(leg, r, aim, due - t, mu, leg.Going) is not { } arc || V3.Dot(r, arc.V1) < 0.0 && PlanNext.Shape(r, arc.V1, mu).Pe < floor)
+            // A plan has no edge about its centre. The craft leaves the sphere of influence there, and does not come back in time.
+            bool Out(V3 r, V3 v, double days) => PlanNext.TimeTo(r, v, mu, b.Sphere, outward: true) < days;
+            if (!(due - t > 1e-3) || !(t >= from) || PlanNext.Transfer(leg, r, aim, due - t, mu, leg.Going) is not { } arc || V3.Dot(r, arc.V1) < 0.0 && PlanNext.Shape(r, arc.V1, mu).Pe < floor || Out(r, arc.V1, due - t))
                 return null;
             double cost = (arc.V1 - v).Length;
             V3 end = arc.V2;
             if (leg.BurnAt != null)
             {
-                if (PlanNext.Transfer(leg with { Turns = 0 }, aim, target.Orbit.At(leg.Arrive).R, leg.Arrive - due, mu, arc.V2 + leg.BurnChange) is not { } last)
+                if (PlanNext.Transfer(leg with { Turns = 0 }, aim, target.Orbit.At(leg.Arrive).R, leg.Arrive - due, mu, arc.V2 + leg.BurnChange) is not { } last || Out(aim, last.V1, leg.Arrive - due))
                     return null;
-                cost += Math.Max(0.0, (last.V1 - arc.V2).Length - leg.BurnChange.Length);
+                cost += to.Dated ? Math.Max(0.0, (last.V1 - arc.V2).Length - leg.BurnChange.Length) : (last.V1 - arc.V2).Length;
                 end = last.V2;
             }
-            // At the goal the plan's speed of arrival is what it can stop from, so a slower one is as good.
-            V3 off = end - target.Orbit.At(leg.Arrive).V;
-            return (cost + (to.Dated ? (off - leg.Arriving).Length : Math.Max(0.0, off.Length - leg.Arriving.Length)), arc.V1);
+            return (cost + Arrival(end - target.Orbit.At(leg.Arrive).V), arc.V1);
         }
         Path? Fly(in Steps s, double[] x)
         {
@@ -157,10 +172,14 @@ internal static class PlanOwnWay
             if (Fly(way, x) is { } done)
                 found.Add((done, way));
         }
-        double worth = 1.3 * flight.Stops[flight.Legs[flight.Leg] == leg ? flight.Leg : flight.Leg + 1].LeaveDv / 1000.0 + 0.1;
+        double worth = rest + 1.3 * flight.Stops[flight.Legs[flight.Leg] == leg ? flight.Leg : flight.Leg + 1].LeaveDv / 1000.0 + 0.1;
+        // The cheapest way found anew, with what the days cost taken alike on both sides and the burn on the way as one more for the pilot.
+        double? anew = null;
         foreach ((Path p, Steps way) in found.OrderBy(x => x.Path.Cost))
         {
             if (p.Cost > worth)
+                break;
+            if (!to.Dated && p.Cost + Another + PlanNext.DayKmS * (leg.Arrive - now.T) > (anew ??= PlanNext.Cheapest(system, b, leg, to, target, now, limits, stop)))
                 break;
             bool raise = !double.IsNaN(way.Raise), lift = !double.IsNaN(way.Lift);
             if (!Clear(system, b, target, toPe, n0, pe0, p, raise ? way.Raise : lift ? way.Lift : double.NaN, raise, lift, now, due, mu, leg.BurnAt != null))
@@ -169,7 +188,8 @@ internal static class PlanOwnWay
             {
                 NextBurn go = PlanNext.FromOrbit(system, leg with { Depart = p.Leave }, to, target, now, limits, stop, dated: true);
                 // What is left to do is no more than the trims on the way do.
-                going = reaches && (p.Cost < Another || go.Dv < 1000.0 * Another);
+                going = reaches && (p.Cost - rest < Another || go.Dv < 1000.0 * Another);
+                other &= !going;
                 return !going && go.Ready ? go : null;
             }
             double at = raise ? way.Raise : way.Lift;
