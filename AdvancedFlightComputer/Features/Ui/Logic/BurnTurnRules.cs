@@ -9,11 +9,10 @@ internal enum PointingWarning
     NoRcs,
     CannotTurn,
     StallBand,
-    ShortBurn,
 }
 
 /// <summary>What the pointing check found for the next node, with the numbers its text names.</summary>
-internal readonly record struct PointingCheck(PointingWarning Warning, double StallEdgeRadians = 0.0, double BurnSeconds = 0.0, double MinimumSeconds = 0.0)
+internal readonly record struct PointingCheck(PointingWarning Warning, double StallEdgeRadians = 0.0)
 {
     public static readonly PointingCheck None = new(PointingWarning.None);
 
@@ -70,37 +69,10 @@ internal static class BurnTurnRules
     }
 
     /// <summary>
-    /// The shortest burn at <paramref name="throttle"/> that FlightComputer.ComputeMinimumDurationThrottleCap accepts:
-    /// twice the time the gimbal loop needs to settle, and the slew through <paramref name="pointingError"/> at half the
-    /// gimbal authority, which scales with the throttle. Its cap is the throttle at which the burn is exactly this long.
-    /// </summary>
-    public static double MinimumBurnSeconds(double gimbalAuthority, double pointingError, double settleSeconds, double throttle = 1.0)
-    {
-        double slew = gimbalAuthority > 0 && pointingError > 0 && throttle > 0
-            ? 2.0 * Math.Sqrt(pointingError / (0.5 * gimbalAuthority * throttle)) : 0.0;
-        return slew + settleSeconds / 0.5;
-    }
-
-    /// <summary>
-    /// The lowest throttle stock flies the node with: its planned throttle, or else the least throttle of the engines,
-    /// because FlightComputer.SolveBurnThrottle lowers the throttle of an unplanned burn down to that.
-    /// </summary>
-    public static double LowestThrottle(float? plannedThrottle, float minThrottle)
-    {
-        float least = Math.Clamp(minThrottle, 0f, 1f);
-        return Math.Clamp(plannedThrottle ?? least, least, 1f);
-    }
-
-    /// <summary>The burn length at <paramref name="throttle"/>, with the mass flow taken as linear in the throttle.</summary>
-    public static double FlownSeconds(double fullThrottleSeconds, double throttle)
-        => throttle > 0 ? fullThrottleSeconds / throttle : double.PositiveInfinity;
-
-    /// <summary>
     /// The first problem of a node that stock AUTO will fly. The RCS checks apply only while RCS holds pitch and yaw,
     /// because a lit engine steers with its gimbal and stock does not need RCS then.
     /// </summary>
-    public static PointingCheck Classify(bool gimbalSteers, bool rcsOnPitchAndYaw, bool rcsSwitchedOff, double deadband, double stallEdge,
-        double burnSeconds, double minimumSeconds)
+    public static PointingCheck Classify(bool gimbalSteers, bool rcsOnPitchAndYaw, bool rcsSwitchedOff, double deadband, double stallEdge)
     {
         if (!gimbalSteers)
         {
@@ -111,8 +83,6 @@ internal static class BurnTurnRules
             if (stallEdge > deadband && stallEdge >= StallBandWarnRadians)
                 return new PointingCheck(PointingWarning.StallBand, stallEdge);
         }
-        if (burnSeconds > 0 && double.IsFinite(minimumSeconds) && burnSeconds < minimumSeconds)
-            return new PointingCheck(PointingWarning.ShortBurn, 0.0, burnSeconds, minimumSeconds);
         return PointingCheck.None;
     }
 
@@ -122,7 +92,6 @@ internal static class BurnTurnRules
         PointingWarning.NoRcs => "NO RCS FOR PITCH AND YAW",
         PointingWarning.CannotTurn => "RCS TOO STRONG TO AIM",
         PointingWarning.StallBand => string.Create(Fmt.Inv, $"MAY NOT TURN FROM {Degrees(c.StallEdgeRadians):F0} DEG OFF"),
-        PointingWarning.ShortBurn => string.Create(Fmt.Inv, $"BURN {c.BurnSeconds:F1} s, AIM NEEDS {c.MinimumSeconds:F1} s"),
         _ => "",
     };
 
@@ -132,7 +101,6 @@ internal static class BurnTurnRules
         PointingWarning.NoRcs => "STOCK AUTO turns the craft to the burn with RCS before the engine lights. No thruster with propellant turns this craft in pitch and yaw, so the engine lights pointed wherever the craft points, or the burn waits.",
         PointingWarning.CannotTurn => "One RCS pulse turns this light craft so fast that STOCK AUTO does not start the turn from rest, and the burn waits. Smaller thrusters or more mass fix it.",
         PointingWarning.StallBand => string.Create(Fmt.Inv, $"From rest less than {Degrees(c.StallEdgeRadians):F0} deg off the burn attitude, STOCK AUTO does not fire the RCS of this craft, and the burn waits until the craft drifts out. Point the craft farther away before the turn starts."),
-        PointingWarning.ShortBurn => string.Create(Fmt.Inv, $"The engine needs about {c.MinimumSeconds:F1} s to settle its aim, and STOCK AUTO cannot stretch this burn further. The burn ends with an error in direction, so check the orbit after it."),
         _ => "",
     };
 

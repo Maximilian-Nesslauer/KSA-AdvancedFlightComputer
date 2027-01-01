@@ -20,6 +20,10 @@ internal static class PlannerText
     };
     public static readonly string[] LandVias = { "DIRECT", "ORBIT" };
     public static readonly string[] LandViaCards = { "Straight into the air from the approach.", "A burn into an orbit first, then a deorbit burn on a pass over the site." };
+
+    /// <summary>Why a landing can't go straight in, or empty. A body can have air and still turn too slowly to pick the site by the arrival time, as every moon does.</summary>
+    public static string NoDirectLanding(string body, bool fromOrbit, bool air)
+        => !fromOrbit ? "" : air ? body.ToUpperInvariant() + " TURNS TOO SLOWLY TO PICK THE SITE BY THE ARRIVAL TIME." : "NO AIR TO SLOW DOWN IN AT " + body.ToUpperInvariant() + ".";
     public static readonly string[] Aps = { "SOLVED", "SET" };
     public static readonly string[] ApCards = { "The solver picks the apoapsis and the plane for the way on.", "The orbit as entered." };
     public static readonly string[] OffOn = { "OFF", "ON" };
@@ -65,6 +69,13 @@ internal static class PlannerText
     /// <param name="key">The shortcut, or nothing when the game has it.</param>
     public static string OpenMapCard(string key) => key.Length > 0 ? $"{OpenMapTip} {key} opens and closes it." : OpenMapTip;
     public const string AddEvent = "+ EVENT";
+
+    /// <summary>The longest texts a box of the stage bar is made for, so that it keeps its width while the clock runs and the words change.</summary>
+    public readonly record struct StageRoom(string Mark, string Detail, string Status);
+    public static readonly StageRoom PlanRoom = new(Refining, "", "88888 m/s");
+    public static readonly StageRoom LegRoom = new("", "8888d 23h", "BURN 8888 m/s");
+    /// <param name="kind">What happens there, which only an edit changes.</param>
+    public static StageRoom EventRoom(string kind) => new("LIMIT", kind + "  IN 8888d 23h", AssumedWord + "  8888 m/s");
     public const string SolveVerb = "RE-SOLVE";
     public const string SolveTip = "Reads the craft and the bodies again, moves the window on to now, and solves from the dates and burns of the plan.";
     public const string Empty = "INSERT EVENT ADDS THE FIRST DESTINATION.";

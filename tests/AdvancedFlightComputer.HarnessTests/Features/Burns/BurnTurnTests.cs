@@ -21,13 +21,12 @@ internal static class BurnTurnSupport
         return VehicleFixtures.SpawnFromSaveData(t.System, home, LightProbeFixture.Design(rcsScale), id, orbit);
     }
 
-    internal static Burn AddNode(Vehicle vehicle, double leadSeconds, double deltaV, float? plannedThrottle = null)
+    internal static Burn AddNode(Vehicle vehicle, double leadSeconds, double deltaV)
     {
         UniverseTime now = Universe.GetElapsedTime();
         PatchedConic patch = new PatchedConic(now, UniverseTime.EndOfTime, PatchTransition.Burn,
             PatchTransition.Final, Orbit.CreateFrom(vehicle.Orbit), vehicle.ParentPatchIdHash);
         Burn burn = Burn.Create(OrbitPointCce.Zero, (now + leadSeconds).Seconds(), new double3(deltaV, 0.0, 0.0), patch, vehicle);
-        burn.PlannedThrottle = plannedThrottle;
         vehicle.FlightComputer.AddBurn(burn);
         return burn;
     }
@@ -42,7 +41,7 @@ internal static class BurnTurnSupport
 
     internal static string Numbers(FlightComputer fc)
         => $"rate bit {fc.RateBit} rad/s, rcs torque {fc.RcsTorqueAuthority} rad/s^2, deadband {fc.AngleDeadband} rad, "
-            + $"stall edge {BurnPointing.RestingStallEdge(fc):F4} rad, shortest aimed burn {BurnPointing.MinimumBurnSeconds(fc):F3} s, "
+            + $"stall edge {BurnPointing.RestingStallEdge(fc):F4} rad, "
             + $"control {fc.ActiveControlSystem.Y}/{fc.ActiveControlSystem.Z}";
 }
 
@@ -161,8 +160,7 @@ public sealed class BurnTurnWarpTest : AfcTest
 }
 
 // The pointing check before stock AUTO flies a node, on a light probe: full-size RCS blocks turn it so far per pulse
-// that stock never starts the turn, scaled blocks let stock aim it, RCS off is named, and a planned burn shorter than
-// the engine needs to settle its aim is warned about.
+// that stock never starts the turn, scaled blocks let stock aim it, also for a very short burn, and RCS off is named.
 public sealed class BurnPointingCheckTest : AfcTest
 {
     public override string Name => "afc-burn-pointing-check";
@@ -219,18 +217,10 @@ public sealed class BurnPointingCheckTest : AfcTest
             driver.Step(BurnTurnSupport.StepDt, 2);
 
             BurnTurnSupport.ClearNodes(fine);
-            BurnTurnSupport.AddNode(fine, 600.0, 0.05, plannedThrottle: 1f);
-            driver.Step(BurnTurnSupport.StepDt, 2);
-            check = BurnPointing.CheckNextNode(fine);
-            t.Check("a planned 0.05 m/s burn at full throttle is too short to aim", check.Warning == PointingWarning.ShortBurn
-                && check.BurnSeconds < check.MinimumSeconds, $"{check.Warning}: {check.Caution}");
-
-            BurnTurnSupport.ClearNodes(fine);
             BurnTurnSupport.AddNode(fine, 600.0, 0.05);
             driver.Step(BurnTurnSupport.StepDt, 2);
             check = BurnPointing.CheckNextNode(fine);
-            // FlightComputer.SolveBurnThrottle stretches an unplanned burn down to the least throttle of the engine.
-            t.Info($"unplanned 0.05 m/s burn: {check.Warning} {check.Caution}, least throttle {fc.ActiveEnginePerformanceMax.MinThrottle:F2}");
+            t.Check("a very short burn gives no warning, because the craft turns before the ignition", check.Warning == PointingWarning.None, $"{check.Warning}: {check.Caution}");
         }
         finally
         {

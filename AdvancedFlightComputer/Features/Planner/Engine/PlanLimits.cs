@@ -113,14 +113,23 @@ public sealed record LimitRow(LimitOn On, string Name, string Unit, bool CanSet,
         };
     }
 
-    /// <summary>The bound with one end typed again. The other end gives way.</summary>
+    /// <summary>The bound with one end typed again. Where it passes the other end, that one moves on with it, so that the range stays a range.</summary>
     public Bound Typed(Bound was, double? least, double? most)
     {
         if (On == LimitOn.Lan)
             return new Bound(least ?? was.Least, most ?? was.Most);
-        if (least is { } a)
-            return new Bound(Inside(a), was.Most is { } top ? Math.Max(top, Inside(a)) : null);
-        return new Bound(was.Least is { } low ? Math.Min(low, Inside(most!.Value)) : null, Inside(most!.Value));
+        double end = Inside((least ?? most)!.Value);
+        if ((least != null ? was.Most : was.Least) is not { } other)
+            return least != null ? new Bound(end, null) : new Bound(null, end);
+        double wide = was.Most is { } top && was.Least is { } low && top > low ? top - low : Step;
+        if (least != null && end >= other)
+            other = Inside(end + wide);
+        else if (least == null && end <= other)
+            other = Inside(end - wide);
+        // At the end of the scale there is no room beyond, so the typed end gives way by a step.
+        if (other == end)
+            return least != null ? new Bound(Inside(end - Step), end) : new Bound(end, Inside(end + Step));
+        return least != null ? new Bound(end, other) : new Bound(other, end);
     }
 
     private double Inside(double x) => Math.Clamp(x, Math.Max(Lowest, Free?.Least ?? Lowest), Highest);

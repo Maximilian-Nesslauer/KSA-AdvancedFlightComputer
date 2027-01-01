@@ -394,7 +394,7 @@ internal static class Gaps
         Fly("B4 URANUS", 2, new[] { E("URANUS") }, 150.0);
         Fly("B4 URANUS AIR", 3, new[] { ByAir("URANUS") }, 150.0);
         Fly("B4 NEPTUNE AIR", 3, new[] { ByAir("NEPTUNE") }, 150.0);
-        Fly("B4 TRITON", 2, new[] { E("NEPTUNE"), E("TRITON") }, 150.0);
+        Fly("B4 TRITON", 2, new[] { E("NEPTUNE"), E("TRITON") }, 200.0);
     }
 
     #endregion

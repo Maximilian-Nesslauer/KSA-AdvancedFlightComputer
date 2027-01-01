@@ -2013,6 +2013,39 @@ internal static class ConsoleUi
     /// typed absolute values (altitudes, angles) that a drag range cannot express.</summary>
     public static bool InputDoubleRow(ReadOnlySpan<char> label, ImString id, ref double value,
         double step, double stepFast, ImString format, ReadOnlySpan<char> tooltip = default, string unit = "")
+        => InputDoubleRow(label, id, ref value, step, stepFast, format, out _, tooltip, unit);
+
+    // The number being typed in a field that takes it only when it is done. Only one field is active at a time.
+    private static (string Key, double Value, int Frame) _typing = ("", 0.0, 0);
+
+    /// <summary>
+    /// An <see cref="InputDoubleRow(ReadOnlySpan{char}, ImString, ref double, double, double, ImString, ReadOnlySpan{char}, string)"/>
+    /// that gives the value once the field is left, Enter is pressed or a step button is let go. InputDouble itself gives every digit,
+    /// so 150 would come as 1 first.
+    /// </summary>
+    /// <param name="key">Names the field and what it edits, such as the event.</param>
+    public static bool InputDoubleDoneRow(ReadOnlySpan<char> label, ImString id, string key, ref double value,
+        double step, double stepFast, ImString format, ReadOnlySpan<char> tooltip = default, string unit = "")
+    {
+        int frame = ImGui.GetFrameCount();
+        // A page that closed meanwhile drops what was typed.
+        bool held = _typing.Key == key && frame - _typing.Frame <= 1;
+        double shown = held ? _typing.Value : value;
+        held |= InputDoubleRow(label, id, ref shown, step, stepFast, format, out bool active, tooltip, unit);
+        if (!held)
+            return false;
+        if (active)
+        {
+            _typing = (key, shown, frame);
+            return false;
+        }
+        _typing = ("", 0.0, 0);
+        value = shown;
+        return true;
+    }
+
+    private static bool InputDoubleRow(ReadOnlySpan<char> label, ImString id, ref double value,
+        double step, double stepFast, ImString format, out bool active, ReadOnlySpan<char> tooltip, string unit)
     {
         if (unit.Length > 0)
         {
@@ -2029,6 +2062,7 @@ internal static class ConsoleUi
         }
         bool changed = ImGui.InputDouble(id, ref value, step, stepFast, format,
             ImGuiInputTextFlags.CharsDecimal);
+        active = ImGui.IsItemActive();
         if (tooltip.Length > 0 && ConsoleWidgets.RowHovered)
             Card(label.ToString(), tooltip.ToString());
         EndRow();

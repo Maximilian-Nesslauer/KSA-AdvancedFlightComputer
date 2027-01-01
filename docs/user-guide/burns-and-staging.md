@@ -23,7 +23,6 @@ Before a burn, AFC checks whether the craft can aim it and posts a caution (not 
 - **RCS OFF: CRAFT DOES NOT TURN** / **NO RCS FOR PITCH AND YAW** - Stock AUTO uses RCS to slew before ignition. Without active pitch/yaw RCS with propellant, the engine ignites pointed wherever the craft happens to face, or the burn waits.
 - **RCS TOO STRONG TO AIM** - One RCS pulse rotates a light craft so quickly that stock AUTO does not start the turn from rest. Use smaller thrusters or more mass.
 - **MAY NOT TURN FROM n DEG OFF** - Starting from rest inside that small angle of the burn attitude, stock AUTO does not fire RCS and waits until the craft drifts outside. Point farther away before the turn starts.
-- **BURN s, AIM NEEDS s** - The engine needs more time to settle its aim than the burn lasts, leaving a direction error. Check the orbit after the burn.
 
 On a craft that needs a signal, the footer also warns when the burn would ignite without one:
 

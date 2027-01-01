@@ -1139,14 +1139,34 @@ internal sealed class Tour
         }
         // A tour known before stands when the search finds nothing cheaper.
         PlanSeed?[] burns = new PlanSeed?[_n];
+        // The start that a clearly cheaper one took the place of. It can still lead to the cheaper burns on the way.
+        ((List<Hop> Hops, TourState End, double Cost) Run, double[] Way)? other = null;
         if (Known is { } known && Fit(start, known) is { } old)
         {
             double[] whole = Settle(start, old, exit, new[] { 0.012, 0.002 }, known.Burns);
             if (Run(start, whole, exit, known.Burns) is { } q && (best == null || q.Cost < best.Value.Cost))
+            {
+                if (best is { } found && known.Burns.All(burn => burn == null) && q.Cost < found.Cost - PlanSolver.LeastSaving)
+                    other = (found, way);
                 (best, way, burns) = (q, whole, known.Burns);
+            }
+        }
+        // The way downhill can stop early, so another start from its end takes wider steps.
+        if (best is { } stopped && burns.All(burn => burn == null))
+        {
+            double[] wider = Settle(start, way, exit, new[] { 0.03, 0.002 });
+            if (Run(start, wider, exit) is { } q && q.Cost < stopped.Cost - PlanSolver.LeastSaving)
+            {
+                other ??= (stopped, way);
+                (best, way) = (q, wider);
+            }
         }
         if (best is { } first && How is { } how)
+        {
             (best, way, burns) = Refine(start, first, way, burns, exit, how);
+            if (other is { } second && Refine(start, second.Run, second.Way, new PlanSeed?[_n], exit, how) is var less && less.Run.Cost < best.Value.Cost)
+                (best, way, burns) = less;
+        }
         return best is { } result ? Result(start, result, way, burns) : TourResult.Fail("NO CONVERGENCE");
     }
 

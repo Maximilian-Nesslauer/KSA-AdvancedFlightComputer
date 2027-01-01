@@ -67,6 +67,7 @@ namespace Brutal.ImGuiApi
         public static bool Selectable(ImString label, bool selected = false, ImGuiSelectableFlags flags = 0, float2? size = null) => N.ImGui.Selectable(label.Text, selected, (N.ImGuiSelectableFlags)flags, size ?? default);
         public static bool InputDouble(ImString id, ref double value, double step, double stepFast, ImString format, ImGuiInputTextFlags flags = 0) => N.ImGui.InputDouble(id.Text, ref value, step, stepFast, format.Text, (N.ImGuiInputTextFlags)flags);
         public static bool IsItemActive() => N.ImGui.IsItemActive();
+        public static int GetFrameCount() => N.ImGui.GetFrameCount();
         public static bool IsItemHovered(ImGuiHoveredFlags flags = 0) => N.ImGui.IsItemHovered((N.ImGuiHoveredFlags)flags);
         public static float2 GetItemRectMin() => N.ImGui.GetItemRectMin();
         public static float2 GetItemRectMax() => N.ImGui.GetItemRectMax();

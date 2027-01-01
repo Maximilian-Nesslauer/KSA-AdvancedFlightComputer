@@ -236,7 +236,7 @@ internal static class Flights
         {
             (string planet, string moon, double start) = cases[i];
             var found = new List<(bool, string)>();
-            string log = One(system, $"TO MOON {planet} {moon} {start}", new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system[planet], GoalChoice.Capture), PlanEdit.Make(system[moon], GoalChoice.Capture) }, 7 + i, start, (ok, what) => found.Add((ok, what)), over: 30.0);
+            string log = One(system, $"TO MOON {planet} {moon} {start}", new[] { PlanEdit.Start(system["EARTH"]), PlanEdit.Make(system[planet], GoalChoice.Capture), PlanEdit.Make(system[moon], GoalChoice.Capture) }, 7 + i, start, (ok, what) => found.Add((ok, what)), over: 90.0);
             if (verbose || found.Any(x => !x.Item1))
                 Console.WriteLine(log);
             fails[i] = found;

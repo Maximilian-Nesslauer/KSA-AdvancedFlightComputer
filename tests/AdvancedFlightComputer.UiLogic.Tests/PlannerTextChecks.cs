@@ -45,6 +45,14 @@ internal static partial class Program
         Check("drag passes say why they are off before a moon", PlannerText.NoDrag("TITAN").Contains("TITAN") && PlannerText.DragOff("SATURN", "TITAN") == "DRAG PASSES OFF AT SATURN: THEY SAVE NOTHING BEFORE TITAN");
         Check("heating has its limit beside it", PlannerText.Heat(1473.4) == "1473 kW/m2" && PlannerText.HeatHigh(1473.4, 440.0) == "HEATING 1473 KW/M2, MAX 440.", PlannerText.HeatHigh(1473.4, 440.0));
         Check("a saving names the event, or the moon and the event after it", PlannerText.AirAt("E2 SATURN", "Saturn", "") == "E2 SATURN" && PlannerText.AirAt("E3 TITAN", "Titan", "E3") == "TITAN BEFORE E3", PlannerText.AirAt("E3 TITAN", "Titan", "E3"));
+        Check("a moon with air is not said to have none where a landing can't go straight in", PlannerText.NoDirectLanding("Titan", fromOrbit: true, air: true) == "TITAN TURNS TOO SLOWLY TO PICK THE SITE BY THE ARRIVAL TIME."
+            && PlannerText.NoDirectLanding("Moon", fromOrbit: true, air: false) == "NO AIR TO SLOW DOWN IN AT MOON." && PlannerText.NoDirectLanding("Mars", fromOrbit: false, air: true) == "", PlannerText.NoDirectLanding("Titan", fromOrbit: true, air: true));
+        string[] words = { "OUT OF REACH", "ENTRY V HIGH", "OUT OF PLANE", "LATE LAUNCH", "THIN WINDOW", "INC MISSED", "HEAT HIGH", "BALLISTIC", "OFF LIMIT", PlannerText.AssumedWord };
+        double[] waits = { -5.0, 0.0, 59.0, 3599.0, 86399.0, 9.0 * 86400.0 + 82800.0, 8888.0 * 86400.0 + 82800.0 };
+        PlannerText.StageRoom room = PlannerText.EventRoom("FLYBY");
+        Check("a box of the stage bar has room for every time and word, so its width stays", words.All(w => (w + "  " + Fmt.DvWhole(8888.0)).Length <= room.Status.Length)
+            && waits.All(t => ("FLYBY  " + RouteText.When(t)).Length <= room.Detail.Length && Fmt.Time(Math.Abs(t)).Length <= PlannerText.LegRoom.Detail.Length)
+            && ("BURN " + Fmt.DvWhole(8888.0)).Length <= PlannerText.LegRoom.Status.Length && Fmt.DvWhole(88888.0).Length <= PlannerText.PlanRoom.Status.Length);
         Check("each planner choice has a card", PlannerText.Views.Length == PlannerText.ViewCards.Length && PlannerText.Sequences.Length == PlannerText.SequenceCards.Length && PlannerText.Aims.Length == PlannerText.AimCards.Length
             && PlannerText.LiftOffs.Length == PlannerText.LiftOffCards.Length && PlannerText.Lights.Length == PlannerText.LightCards.Length);
     }

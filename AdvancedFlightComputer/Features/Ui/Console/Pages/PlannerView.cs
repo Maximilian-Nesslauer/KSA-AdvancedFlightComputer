@@ -232,13 +232,13 @@ internal static class PlannerView
         {
             if (k == 0)
             {
-                stages[k] = new Stage("PLAN", Plan.Events.Count + (Plan.Events.Count == 1 ? " EVENT" : " EVENTS"), s != null ? Fmt.DvWhole(s.Dv) : Plan.Last > 0 && PlannerSession.Running ? "SOLVING" : "", PlannerSession.Refining ? PlannerText.Refining : "");
+                stages[k] = new Stage("PLAN", Plan.Events.Count + (Plan.Events.Count == 1 ? " EVENT" : " EVENTS"), s != null ? Fmt.DvWhole(s.Dv) : Plan.Last > 0 && PlannerSession.Running ? "SOLVING" : "", PlannerSession.Refining ? PlannerText.Refining : "", Room: PlannerText.PlanRoom);
                 continue;
             }
             if (k % 2 == 0)
             {
                 stages[k] = new Stage(PlannerText.Page(k, ""), s != null ? Time(s, k / 2 - 1) : "--",
-                    s?.Legs[k / 2 - 1].BurnDv is > 0.0 and var burns ? "BURN " + Fmt.DvWhole(burns) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1));
+                    s?.Legs[k / 2 - 1].BurnDv is > 0.0 and var burns ? "BURN " + Fmt.DvWhole(burns) : "", Minor: true, Tint: Palette.Leg(k / 2 - 1), Room: PlannerText.LegRoom);
                 continue;
             }
             PlanEvent e = Plan.Events[k / 2];
@@ -247,7 +247,7 @@ internal static class PlannerView
                 (tone, word) = (PlanVerdict.Warn, PlannerText.AssumedWord);
             double dv = s?.Stops[k / 2].Dv ?? 0.0;
             stages[k] = new Stage(PlannerText.Page(k, NameOf(e)), KindOf(Plan, k / 2) + (s != null ? "  " + When(s.Stops[k / 2].T) : ""), word + (dv >= 1.0 ? "  " + Fmt.DvWhole(dv) : ""), e.Hold != null ? "HOLD" : e.Limits.All.Any(x => PlanLimits.Rows(System, Plan, k / 2).Any(r => r.On == x.Key && r.StateOf(x.Value) != LimitState.Free)) ? "LIMIT" : "",
-                Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad);
+                Good: tone == PlanVerdict.Good, Warn: tone == PlanVerdict.Warn, Danger: tone == PlanVerdict.Bad, Room: PlannerText.EventRoom(KindOf(Plan, k / 2)));
         }
         stages[pages] = new Stage(PlannerText.AddEvent);
         return stages;
@@ -936,9 +936,9 @@ internal static class PlannerView
             }
             if (state == LimitState.Free || limits[row.On] is not { } bound)
                 continue;
-            if (state is LimitState.Set or LimitState.Min or LimitState.Range && bound.Least is { } least && LimitField(row, state == LimitState.Set ? "SET" : row.On == LimitOn.Lan ? "FROM" : "MIN", "Least", ref least))
+            if (state is LimitState.Set or LimitState.Min or LimitState.Range && bound.Least is { } least && LimitField(i, row, state == LimitState.Set ? "SET" : row.On == LimitOn.Lan ? "FROM" : "MIN", "Least", ref least))
                 SetLimit(i, row, state == LimitState.Set ? Bound.At(least) : row.Typed(bound, least, null), "Least");
-            else if (state is LimitState.Max or LimitState.Range && bound.Most is { } most && LimitField(row, row.On == LimitOn.Lan ? "TO" : "MAX", "Most", ref most))
+            else if (state is LimitState.Max or LimitState.Range && bound.Most is { } most && LimitField(i, row, row.On == LimitOn.Lan ? "TO" : "MAX", "Most", ref most))
                 SetLimit(i, row, row.Typed(bound, null, most), "Most");
         }
         if (hidden && ConsoleUi.ButtonRow("MORE LIMITS", _more ? "HIDE" : "SHOW", "AfcPlannerMore", PlannerText.MoreTip))
@@ -951,11 +951,21 @@ internal static class PlannerView
     private static void SetLimit(int i, LimitRow row, Bound? bound, string field)
         => PlannerSession.SetEvent(i, Plan.Events[i] with { Limits = Plan.Events[i].Limits.With(row.On, bound) }, field.Length > 0 ? row.Name + field : "");
 
-    private static bool LimitField(LimitRow row, string end, string id, ref double value)
+    private static bool LimitField(int i, LimitRow row, string end, string id, ref double value)
     {
         id = "AfcPlannerLimit" + row.On + id;
         if (row.Unit != "date")
-            return Number("  " + end, "##" + id, ref value, row.Step, Math.Max(row.Lowest, row.Free?.Least ?? row.Lowest), row.Highest, row.Unit);
+        {
+            // Half a number typed would push the other end of a range away.
+            double now = value;
+            if (!ConsoleUi.InputDoubleDoneRow("  " + end, "##" + id, id + i, ref now, row.Step, row.Step * 10.0, "%.6g"u8, default, row.Unit) || !double.IsFinite(now))
+                return false;
+            now = Math.Clamp(now, Math.Max(row.Lowest, row.Free?.Least ?? row.Lowest), row.Highest);
+            if (now == value)
+                return false;
+            value = now;
+            return true;
+        }
         double seconds = FromNow(value);
         if (!ConsoleUi.TimeRow("  " + end + " FROM NOW", id, ref seconds, ""))
             return false;
@@ -1237,7 +1247,7 @@ internal static class PlannerView
 
     private static void DrawLandingInputs(int i, PlanEvent e, PlanBody b)
     {
-        int via = ConsoleUi.ChoiceRow("VIA", "AfcPlannerLandVia", PlannerText.LandVias, e.FromOrbit ? 1 : 0, new[] { b.LandsFromOrbit ? "NO AIR TO SLOW DOWN IN AT " + b.Name.ToUpperInvariant() + "." : "" }, PlannerText.LandViaCards);
+        int via = ConsoleUi.ChoiceRow("VIA", "AfcPlannerLandVia", PlannerText.LandVias, e.FromOrbit ? 1 : 0, new[] { PlannerText.NoDirectLanding(b.Name, b.LandsFromOrbit, b.EntryAlt > 0.0) }, PlannerText.LandViaCards);
         if (via >= 0 && via == 1 != e.FromOrbit)
         {
             // The site, the light and the entry limits stay.

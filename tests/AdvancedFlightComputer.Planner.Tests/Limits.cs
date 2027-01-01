@@ -91,7 +91,21 @@ internal static class Limits
             }
         }
         LimitRow inc = PlanLimits.Rows(system, plan, 2).First(r => r.On == LimitOn.Inc);
-        check(inc.Typed(new Bound(10.0, 20.0), 30.0, null) == new Bound(30.0, 30.0) && inc.Typed(new Bound(10.0, 20.0), null, 5.0) == new Bound(5.0, 5.0), "the other end of a range gives way");
+        check(inc.Typed(new Bound(10.0, 20.0), 30.0, null) == new Bound(30.0, 40.0) && inc.Typed(new Bound(30.0, 40.0), null, 20.0) == new Bound(10.0, 20.0), "the other end of a range moves on with the typed one");
+        check(inc.Typed(new Bound(10.0, 20.0), 15.0, null) == new Bound(15.0, 20.0) && inc.Typed(new Bound(10.0, 20.0), null, 90.0) == new Bound(10.0, 90.0), "an end typed inside its side leaves the other alone");
+        for (int i = 1; i < plan.Events.Count; i++)
+        {
+            foreach (LimitRow row in PlanLimits.Rows(system, plan, i).Where(r => r.States.Contains(LimitState.Range)))
+            {
+                Bound start = row.Start(LimitState.Range, null, 350.26)!.Value;
+                foreach (double typed in new[] { row.Lowest, row.Free?.Least ?? row.Lowest, 5.0, start.Least!.Value, 350.26, start.Most!.Value, 900.0, row.Highest })
+                {
+                    // Both ends of an angle may be the same, which is one value.
+                    Bound low = row.Typed(start, typed, null), high = row.Typed(start, null, typed);
+                    check(row.On == LimitOn.Lan || (row.StateOf(low) == LimitState.Range && row.StateOf(high) == LimitState.Range), $"{row.Name} stays a range with {typed} typed: {low} and {high}");
+                }
+            }
+        }
         check(new Bound(350.0, 20.0).OffAngle(5.0) == 0.0 && Math.Abs(new Bound(350.0, 20.0).OffAngle(30.0) - 10.0) < 1e-9, "a range of angles runs through 0");
 
         MissionPlan limited = plan.With(1, plan.Events[1] with { Limits = plan.Events[1].Limits.With(LimitOn.Lan, new Bound(350.0, 20.0)).With(LimitOn.Speed, new Bound(null, 5.0)) }).With(2, plan.Events[2] with { Hold = 1234.5, Ship = Entries.Ship });

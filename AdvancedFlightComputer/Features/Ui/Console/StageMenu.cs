@@ -12,7 +12,8 @@ namespace AdvancedFlightComputer.Features.Ui.Console;
 /// <param name="Mark">A short word after the name, such as HOLD.</param>
 /// <param name="Minor">A step between two stages, drawn smaller and dim.</param>
 /// <param name="Tint">The colour of its line in the pictures, drawn along its upper edge and in its name.</param>
-internal readonly record struct Stage(string Name, string Detail = "", string Status = "", string Mark = "", bool Good = false, bool Warn = false, bool Danger = false, bool Minor = false, Rgb? Tint = null);
+/// <param name="Room">The texts its width is made for, or null for its own.</param>
+internal readonly record struct Stage(string Name, string Detail = "", string Status = "", string Mark = "", bool Good = false, bool Warn = false, bool Danger = false, bool Minor = false, Rgb? Tint = null, PlannerText.StageRoom? Room = null);
 
 /// <summary>A menu of the stages of a plan: a row of joined buttons in order, one of them picked, wrapped onto more rows where there is no room.</summary>
 internal static class StageMenu
@@ -165,15 +166,18 @@ internal static class StageMenu
         return Pad * 1.5f + nameH + (detail ? smallH + Line : 0f) + (status ? smallH + Line : 0f);
     }
 
+    // The same from frame to frame: a box gets the room for its longest texts, and not for those of now.
     private static float[] Widths(ReadOnlySpan<Stage> stages, float room)
     {
         var widths = new float[stages.Length];
         for (int i = 0; i < widths.Length; i++)
         {
             Stage stage = stages[i];
-            float mark = stage.Mark.Length > 0 ? ConsoleUi.SmallWidth(stage.Mark) + 6f * ImGuiHelper.InterfaceScale : 0f;
+            PlannerText.StageRoom least = stage.Room ?? default;
+            float wide = Math.Max(ConsoleUi.SmallWidth(stage.Mark), ConsoleUi.SmallWidth(least.Mark ?? "")), mark = wide > 0f ? wide + 6f * ImGuiHelper.InterfaceScale : 0f;
+            float detail = Math.Max(ConsoleUi.SmallWidth(stage.Detail), ConsoleUi.SmallWidth(least.Detail ?? "")), status = Math.Max(ConsoleUi.SmallWidth(stage.Status), ConsoleUi.SmallWidth(least.Status ?? ""));
             float name = stage.Minor ? ConsoleUi.SmallWidth(stage.Name) : ConsoleUi.LabelWidth(stage.Name);
-            widths[i] = Math.Min(room, Pad * 2f + Math.Max(name + mark, Math.Max(ConsoleUi.SmallWidth(stage.Detail), ConsoleUi.SmallWidth(stage.Status))));
+            widths[i] = Math.Min(room, Pad * 2f + Math.Max(name + mark, Math.Max(detail, status)));
         }
         return widths;
     }

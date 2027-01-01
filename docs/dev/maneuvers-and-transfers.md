@@ -106,7 +106,7 @@ Six Harmony patches (`HyperbolicTargets.ApplyPatches`) adapt stock's bound-orbit
 ## Turn-warp and pointing diagnostics (`Burns`)
 
 - **`TurnWarp`:** warps uncapped to `AlignmentStartTime - 30 s` (`WarpLeadSeconds`) whenever the turn is more than `90 s` away (`30 + 60`) and stock AUTO is armed. `TurnWarp.Guard()` cancels only its own warp (`Universe.AutoWarpTime == owned.End`) if the target changes or alignment drifts within `15 s`.
-- **`BurnPointing` and `BurnTurnRules`:** models stock's RCS switching-line dead zone (`RestingStallEdge = 0.5 * deadband + max(rateBit^2 / authority, 10 * rateBit)`) and caches `ComputeTvcTrackSettleDuration` to classify pre-burn cautions in priority order: `RcsOff` -> `NoRcs` -> `CannotTurn` -> `StallBand` (`>= 5 deg`) -> `ShortBurn`.
+- **`BurnPointing` and `BurnTurnRules`:** models stock's RCS switching-line dead zone (`RestingStallEdge = 0.5 * deadband + max(rateBit^2 / authority, 10 * rateBit)`) to classify pre-burn cautions in priority order: `RcsOff` -> `NoRcs` -> `CannotTurn` -> `StallBand` (`>= 5 deg`).
 
 ## Code map
 
